@@ -146,6 +146,17 @@ function driveComments(
     if (e.type === "ended" && r.effects.some((x) => x.do === "refresh")) observe("reach", "agent-turn-ended");
     if (e.type === "sent" && box?.act === "add" && box.tag && r.effects.some((x) => x.do === "untag"))
       observe("reach", "typed-tag-out-when-sent");
+    if (e.type === "sent" && r.effects.some((x) => x.do === "caret")) observe("reach", "caret-after-the-sent-selection");
+    if (
+      e.type === "sent" &&
+      e.card &&
+      !e.card.startsWith("e:") &&
+      prev.draft &&
+      !prev.draft.tag &&
+      e.card in s.sending &&
+      !r.effects.length
+    )
+      observe("reach", "reply-sent-under-a-draft-moves-no-caret");
     if (
       (e.type === "cancel" || e.type === "activate") &&
       prev.draft?.tag !== undefined &&
@@ -210,7 +221,7 @@ defineOracle({
   law: {
     id: "comments-state-machine",
     statement:
-      "comments-state maintains exact thread/draft/editing/sending/asked state, monotonic resolve timers across undo/failed, compose clearing editing so boxOf opens add, edit answers closing editing only for the matching edit card, a sent comment that the server's list brings no longer on its way (it never shows twice), and its late answer leaving the next comment of its card alone. A comment sent shows at once: an edit sent closes its box (refused, it opens again, unless the person writes elsewhere by then: their text stays, and the page says the reason), a new comment on its way keeps its card (Esc, a click elsewhere or on another thread, and ✎ on another comment, are done when it has come; no next new comment before that), and ✎ or ✓ pressed on a comment on its way is done when its thread has it, at its answer or at the list that brings it, unless a newer press took its place: each of the person's presses does, and a list or another card's answer that does not bring the comment leaves it on its way with its waiting press. A click elsewhere keeps the box of a new comment that the person opened, and a click on a thread closes it. An open edit stays through a click on its own thread, ✓ on another thread and a list that has its thread; a click on another thread, or a list without its thread, closes it. A new comment that \"@agent\" typed in the page's text started asks for a box that starts with the tag; sent, the typed tag goes out of the text one time, and not sent (Esc, or a click elsewhere, which closes this draft alone), the text is left as typed. Words in the open box that are not sent (the window around the page says that it has some) are never lost to a press: a box that is emptied stays open; Esc, a click on another thread, ✎ elsewhere and a new comment on other text wait for the person's answer, Discard (the press is done) or Keep (Esc again keeps too); a click elsewhere leaves the box open, a typed tag's too; a box that sent its words has none, words typed in a new comment's box since it went stay with its thread's box, and a refused edit leaves a reply's words in their box.",
+      "comments-state maintains exact thread/draft/editing/sending/asked state, monotonic resolve timers across undo/failed, compose clearing editing so boxOf opens add, edit answers closing editing only for the matching edit card, a sent comment that the server's list brings no longer on its way (it never shows twice), and its late answer leaving the next comment of its card alone. A comment sent shows at once: an edit sent closes its box (refused, it opens again, unless the person writes elsewhere by then: their text stays, and the page says the reason), a new comment on its way keeps its card (Esc, a click elsewhere or on another thread, and ✎ on another comment, are done when it has come; no next new comment before that), and ✎ or ✓ pressed on a comment on its way is done when its thread has it, at its answer or at the list that brings it, unless a newer press took its place: each of the person's presses does, and a list or another card's answer that does not bring the comment leaves it on its way with its waiting press. A click elsewhere keeps the box of a new comment that the person opened, and a click on a thread closes it. An open edit stays through a click on its own thread, ✓ on another thread and a list that has its thread; a click on another thread, or a list without its thread, closes it. A new comment that \"@agent\" typed in the page's text started asks for a box that starts with the tag; sent, the typed tag goes out of the text one time, and not sent (Esc, or a click elsewhere, which closes this draft alone), the text is left as typed. A new comment on a selection, sent, puts the page's caret after its text one time, before the page has the keys again (the next key takes none of the text, so the comment stays); a reply, an edit and a comment that a tag started move no caret. Words in the open box that are not sent (the window around the page says that it has some) are never lost to a press: a box that is emptied stays open; Esc, a click on another thread, ✎ elsewhere and a new comment on other text wait for the person's answer, Discard (the press is done) or Keep (Esc again keeps too); a click elsewhere leaves the box open, a typed tag's too; a box that sent its words has none, words typed in a new comment's box since it went stay with its thread's box, and a refused edit leaves a reply's words in their box.",
     authority: "page-runtime/room/comments-state.ts",
   },
   arbitrary: Arbitrary.schema(CommentsHistorySchema),
@@ -250,6 +261,8 @@ defineOracle({
     "wait-through-another-answer",
     "typed-tag-out-when-sent",
     "typed-tag-stays-when-not-sent",
+    "caret-after-the-sent-selection",
+    "reply-sent-under-a-draft-moves-no-caret",
     "emptied-box-stays-open",
     "asks-before-compose",
     "asks-before-cancel",
@@ -301,6 +314,7 @@ defineOracle({
       {
         name: "sent-shows-at-once-and-waits-for-its-answer",
         enters: [
+          "caret-after-the-sent-selection",
           "edit-shows-at-once",
           "refused-edit-reopens",
           "edit-pressed-on-its-way",
@@ -558,7 +572,7 @@ defineOracle({
       },
       {
         name: "tag-typed-in-the-text",
-        enters: ["typed-tag-out-when-sent", "typed-tag-stays-when-not-sent"],
+        enters: ["typed-tag-out-when-sent", "typed-tag-stays-when-not-sent", "reply-sent-under-a-draft-moves-no-caret"],
         build: (): CommentsHistory => ({
           shown: true,
           ops: [
@@ -569,6 +583,8 @@ defineOracle({
             { type: "typed" },
             { type: "activate", id: "none" },
             { type: "compose" },
+            // (A reply's words that were on their way as the new comment's box opened: the caret is not theirs to move.)
+            { type: "sent", card: "t1", text: "v2" },
             { type: "activate", id: "none" },
             { type: "typed" },
             { type: "sent", card: "", text: "hi" },

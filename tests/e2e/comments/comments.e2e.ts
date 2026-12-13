@@ -131,8 +131,19 @@ journey("comments in the editor", () => {
     expect(added).toEqual([
       { text: "T tester now June is cheaper?", acts: "edit resolve", box: "Reply", top: card[0].top, height: added[0].height },
     ]);
+    // Pete's Backspace after Enter took the commented text, and its comment with it. The keys are the page's again,
+    // with the caret after that text: a Backspace takes one letter, and the comment stays (⌘Z: the letter is back).
     await ed.shows(`
-      We go to [{Lisbon in May}], before the crowds.
+      We go to {Lisbon in May}|, before the crowds.
+    `);
+    await ed.press("Backspace");
+    await ed.shows(`
+      We go to {Lisbon in Ma}|, before the crowds.
+    `);
+    expect(await cards(ed)).toEqual(["T tester now June is cheaper?"]);
+    await ed.press("ControlOrMeta+z");
+    await ed.shows(`
+      We go to {Lisbon in May}|, before the crowds.
     `);
     // A reply, in the thread's own box (a click on the box's edge gives its text the keys): the same.
     await tab.page.locator("erga-comment-box #box").click({ position: { x: 2, y: 12 } });
@@ -163,13 +174,13 @@ journey("comments in the editor", () => {
     await ed.clickIn("erga-comments", "[data-act=resolve]");
     await expect.poll(() => cards(ed)).toEqual([]);
     await ed.shows(`
-      We go to [Lisbon in May], before the crowds.
+      We go to Lisbon in May|, before the crowds.
     `);
     expect(await pill()).toBe(true);
     await ed.clickIn("erga-comments", "#undo");
     await expect.poll(() => cards(ed)).toEqual([ASKED]);
     await ed.shows(`
-      We go to [{Lisbon in May}], before the crowds.
+      We go to {Lisbon in May}|, before the crowds.
     `);
     expect(await pill()).toBe(false);
   });
@@ -178,12 +189,12 @@ journey("comments in the editor", () => {
     await ed.toFrame({ type: "erga-comments", show: false });
     await expect.poll(() => cards(ed)).toEqual([]);
     await ed.shows(`
-      We go to [Lisbon in May], before the crowds.
+      We go to Lisbon in May|, before the crowds.
     `);
     await ed.toFrame({ type: "erga-comments", show: true });
     await expect.poll(() => cards(ed)).toEqual([ASKED]);
     await ed.shows(`
-      We go to [{Lisbon in May}], before the crowds.
+      We go to {Lisbon in May}|, before the crowds.
     `);
   });
 
@@ -440,6 +451,13 @@ journey("comments in the editor", () => {
     await ed.clickIn("erga-controls", "[data-act=comment]");
     await boxFocused(ed, "Comment");
     expect((await theBox(ed))!.rect).toEqual(await slotOnScreen(ed));
+    // Two taps elsewhere in the text (the first one leaves the selection as it is), then the box again: the caret
+    // stays where she tapped, also as the comment goes.
+    const tapped = await ed.charAt("p", 2);
+    await ed.click(tapped.x, tapped.y);
+    await ed.click(tapped.x, tapped.y);
+    await tab.page.locator("erga-comment-box #box").click({ position: { x: 2, y: 12 } });
+    await boxFocused(ed, "Comment");
     await ed.type("@");
     await tab.page.locator("erga-comment-box [role=option]").filter({ hasText: "tester" }).click();
     await boxFocused(ed, "Comment");
@@ -463,7 +481,7 @@ journey("comments in the editor", () => {
     expect(half!.height).toBeLessThanOrEqual(380);
     expect(half!.text).toBeLessThanOrEqual(half!.top);
     await ed.shows(`
-      We go to {Lisbon in May}, before the [{crowds}].
+      We| go to {Lisbon in May}, before the {crowds}.
     `);
     // A tap elsewhere closes it, also before the comment's answer (then, when it has come); a tap on the highlight
     // opens it again.

@@ -9,8 +9,10 @@
 //   listed: the server's open threads (after each change the document tells of: frame.ts)
 //   compose --sent--> on its way --answered--> the new thread, in use
 //   sent: the text shows in its card at once, as the comment it will be (comments.ts), and the answer changes nothing
-//   that shows; on an error, the reason shows over its box, which has the text again (a card's key: its thread's id,
-//   "" for the new comment's, editKey for an edit's). A new comment on its way keeps its card open: Esc, a click
+//   that shows. A new comment's: the page has the keys again, with the caret after the comment's text (caret), so the
+//   next key takes none of it (Pete's Backspace took the text that was still selected, and its comment). On an
+//   error, the reason shows over its box, which has the text again (a card's key: its thread's id, "" for the new
+//   comment's, editKey for an edit's). A new comment on its way keeps its card open: Esc, a click
 //   elsewhere, a click on another thread and ✎ on another comment are done when it has come (`after`); no next new
 //   comment before that.
 //   A press after one that waits takes its place: the person is elsewhere by then.
@@ -138,6 +140,8 @@ export type Effect =
   | { do: "focus" }
   /** The typed "@agent" that started the comment just sent goes out of the text. */
   | { do: "untag"; tag: AnchorJSON }
+  /** The page's caret goes after the text of the comment just sent: the next key takes none of it. */
+  | { do: "caret"; after: AnchorJSON }
   /** The server's threads again (a reply may have come just before the turn's end). */
   | { do: "refresh" };
 
@@ -295,9 +299,11 @@ function move(was: State, e: Exclude<CommentEvent, { type: "words" | "keep" | "d
         return done({ ...s, editing: null, sending, errors });
       }
       if (!e.card && !s.draft) return done(s);
-      // (A new comment: the focus back to the page's text, as its text goes; and the tag that started it, out of the text.)
-      const untag: Effect[] = s.draft?.tag ? [{ do: "untag", tag: s.draft.tag }] : [];
-      return done({ ...s, sending, errors, words: false, asking: null }, e.card ? [] : [...untag, { do: "focus" }]);
+      // (A new comment: the focus back to the page's text, as its text goes; and the tag that started it, out of the
+      // text. One on a selection: the caret after it.)
+      const d = s.draft;
+      const first: Effect[] = !d ? [] : d.tag ? [{ do: "untag", tag: d.tag }] : [{ do: "caret", after: d.anchor }];
+      return done({ ...s, sending, errors, words: false, asking: null }, e.card ? [] : [...first, { do: "focus" }]);
     }
     case "edit": {
       if (!e.comment) return done(e.thread in s.sending ? { ...s, after: { card: e.thread, act: "edit" } } : s);

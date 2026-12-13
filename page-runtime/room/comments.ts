@@ -246,6 +246,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     else if (f.do == "refresh") void refresh();
     else if (f.do == "explain") o.explain(f.message);
     else if (f.do == "untag") untag(f.tag);
+    else if (f.do == "caret") caretAfter(f.after);
     else if (f.do == "timer") {
       const t = win.setTimeout(() => {
         timers.delete(t);
@@ -861,6 +862,15 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       at = text && resolveAnchor(text, anchorFromJSON(tag));
     const changes = at && at.kind == "found" && tagOut(ed.units, src(ed), at.from, at.to);
     if (changes) dispatch(ed, { changes, userEvent: "delete" });
+  }
+  /** The caret after a sent comment's text, when that text is still the page's selection (the editor's page only). */
+  function caretAfter(a: AnchorJSON) {
+    const text = o.text(),
+      ed = o.tags,
+      at = text && resolveAnchor(text, anchorFromJSON(a)),
+      sel = page.selectionNow();
+    if (ed && at && at.kind == "found" && sel.from == at.from && sel.to == at.to)
+      dispatch(ed, { selection: { anchor: at.to }, userEvent: "select" });
   }
   /** The editor just inserted text here, possibly before this module loaded. */
   function typed() {

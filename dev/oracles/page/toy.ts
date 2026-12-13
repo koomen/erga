@@ -349,8 +349,9 @@ function toyMove(was: CommentState, e: ToyMove): ToyStep {
       if (e.card.startsWith("e:") && (!s.editing || toyEditKey(s.editing.comment) !== e.card)) return out(s);
       if (!e.card && !s.draft) return out(s);
       // An edit sent closes its box; a new comment sent gives the page the focus, after the typed tag that started it
-      // went out of the text.
+      // went out of the text, or (one on a selection) after the caret went to the end of its text.
       const untag: CommentEffect[] = e.card === "" && s.draft?.tag ? [{ do: "untag", tag: s.draft.tag }] : [];
+      const caret: CommentEffect[] = e.card === "" && s.draft && !("tag" in s.draft) ? [{ do: "caret", after: s.draft.anchor }] : [];
       return out(
         {
           ...s,
@@ -361,7 +362,7 @@ function toyMove(was: CommentState, e: ToyMove): ToyStep {
           words: false,
           asking: null,
         },
-        e.card === "" ? [...untag, { do: "focus" }] : []
+        e.card === "" ? [...untag, ...caret, { do: "focus" }] : []
       );
     }
     case "edit": {

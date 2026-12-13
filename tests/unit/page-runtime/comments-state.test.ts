@@ -37,7 +37,8 @@ test("a new comment: the box sent it, it shows at once and the page has the focu
   const composed = run(initial(), { type: "compose", anchor: ANCHOR }).state;
   expect(boxOf(composed)).toEqual({ card: "", act: "add", anchor: ANCHOR });
   const sent = run(composed, { type: "sent", card: "", text: "  June is cheaper?  " }, { type: "sent", card: "", text: "x" });
-  expect(sent.effects).toEqual([{ do: "focus" }]);
+  // (The caret after its text, then the keys: the next key takes none of the text.)
+  expect(sent.effects).toEqual([{ do: "caret", after: ANCHOR }, { do: "focus" }]);
   expect(sent.state.sending).toEqual({ "": "June is cheaper?" });
   // The answer changes nothing that shows, and takes no focus: the person may be in the reply's box by then.
   const { state, effects } = run(sent.state, { type: "answered", action: "add", thread: thread("t1", "June is cheaper?"), card: "" });
