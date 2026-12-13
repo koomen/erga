@@ -45,3 +45,14 @@ export function awakeTimeout(ms: number, expire: () => void): { stop(): void } {
   }, TICK_MS);
   return { stop: () => clearInterval(t) };
 }
+
+/** `p`'s value, or "late" once `ms` of the run's awake time passed without it. */
+export function awakeRace<T>(p: Promise<T>, ms: number): Promise<T | "late"> {
+  return new Promise((done, fail) => {
+    const t = awakeTimeout(ms, () => done("late"));
+    p.then(
+      (v) => (t.stop(), done(v)),
+      (e) => (t.stop(), fail(e))
+    );
+  });
+}

@@ -1,7 +1,7 @@
 // What a run of gaps.ts says of itself: how far it is, while it runs (a long run, of hours, can be judged without
 // stopping it), and why a worker that gave no answer went.
 
-/** The time left at the pace so far. */
+/** In ms. */
 export const msLeft = (done: number, total: number, elapsedMs: number) => ((total - done) * elapsedMs) / done;
 
 /** "gaps: 200/800 faults (25%), about 2h00m left": the time left at the pace so far. */
