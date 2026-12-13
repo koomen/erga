@@ -14,7 +14,7 @@
 // every law that does by a fixed case (`killers`), which shows the laws with no catch of their own, and apart the laws
 // that caught it only by a random history (`byChance`: another run may not).
 
-import { stoppedSince } from "./gaps-pause";
+import { awakeRace, stoppedSince } from "./gaps-pause";
 import { lineIndexOf, posToLineCol, sourceMapLookup } from "./gaps-sourcemap";
 import { refusal } from "./deploy-sandbox";
 import { progressLine } from "./gaps-progress";
@@ -823,75 +823,88 @@ async function runCoordinator(): Promise<void> {
       const workers = hitIds.length > 0 ? await Promise.all(Array.from({ length: workerCount }, spawnReady)) : [];
       let cursor = 0;
 
+      const hasLazyCache = [...fullSet].some((id) => (siteToCases[id]?.length ?? 0) > 0);
+      // One fault, in the worker `h.w` (a new one when it is dead). `h.gone`: given up on, its answer no longer counts.
+      const one = async (id: number, h: { w: PersistentWorker; fresh: boolean; gone: boolean }) => {
+        const mark = (r: SiteResult) => h.gone || record(id, r);
+        let req = { op: "test", id, caseIds: siteToCases[id] ?? [], full: fullSet.has(id) };
+        // A case that waits for ever under the fault: the cases after it run in a new worker, so a law that catches
+        // the fault is still named. With none, the fault stays a timeout. Once only: under a fault that every case
+        // waits on, a timeout for each case went on for 9 hours (2026-12-13, merge.ts with the edits oracle).
+        let hung = false;
+        let caught: { killedBy: string; killers: Set<string> } | null = null;
+        const withCaught = (r: SiteResult): SiteResult =>
+          caught
+            ? {
+                id,
+                status: "killed",
+                killedBy: caught.killedBy,
+                killers: [...new Set([...caught.killers, ...(r.killers ?? [])])],
+                ...(r.byChance ? { byChance: r.byChance } : {}),
+              }
+            : hung && r.status == "survived"
+              ? { id, status: "timeout" }
+              : r;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (h.w.dead) {
+            h.w = await spawnReady();
+            h.fresh = true;
+          }
+          const w = h.w;
+          const wasFresh = h.fresh;
+          h.fresh = false;
+          const t0 = Date.now();
+          const res = await w.request(req, singleTimeoutMs);
+          // A gate stopped the run meanwhile: the answer may be the pause's. The fault runs again, in a new worker.
+          if (stoppedSince(t0)) {
+            w.kill();
+            attempt = -1;
+            continue;
+          }
+          if (!res.timedOut && !res.crashed && res.json?.result) {
+            const result = res.json.result as SiteResult;
+            const retryFresh = !wasFresh && attempt == 0 && (res.json.dirty || (hasLazyCache && result.status === "survived"));
+            if (res.json.dirty || req.full || retryFresh) w.kill();
+            if (retryFresh) continue;
+            mark(withCaught(result));
+            break;
+          }
+          w.kill();
+          const at = res.timedOut && !req.full ? w.at : null;
+          if (at?.killedBy) {
+            caught ??= { killedBy: at.killedBy, killers: new Set() };
+            for (const k of at.killers) caught.killers.add(k);
+          }
+          const stuck = at ? req.caseIds.indexOf(at.ci) : -1;
+          if (stuck >= 0 && stuck + 1 < req.caseIds.length && !hung) {
+            req = { ...req, caseIds: req.caseIds.slice(stuck + 1) };
+            hung = true;
+            attempt = -1;
+            continue;
+          }
+          mark(withCaught({ id, status: res.timedOut ? "timeout" : "killed", killedBy: res.timedOut ? undefined : "process-crash" }));
+          break;
+        }
+      };
+      // A fault with no answer after this much awake time ends as a timeout, wherever it waits (2026-12-13: a run
+      // stood 5 hours at 111 of 114 faults, its coordinator and its last worker both idle).
+      const faultMs = 10 * Math.max(timeoutMs, 30_000);
       const drainSlot = async (initial: PersistentWorker) => {
-        let w = initial;
-        let fresh = true;
-        const hasLazyCache = [...fullSet].some((id) => (siteToCases[id]?.length ?? 0) > 0);
+        let w: PersistentWorker = initial,
+          fresh = true;
         for (;;) {
           await yieldIfBusy();
           const idx = cursor++;
           if (idx >= hitIds.length) return;
           const id = hitIds[idx]!;
-          let req = { op: "test", id, caseIds: siteToCases[id] ?? [], full: fullSet.has(id) };
-          // A case that waits for ever under the fault: the cases after it run in a new worker, so a law that catches
-          // the fault is still named. With none, the fault stays a timeout. Once only: under a fault that every case
-          // waits on, a timeout for each case went on for 9 hours (2026-12-13, merge.ts with the edits oracle).
-          let hung = false;
-          let caught: { killedBy: string; killers: Set<string> } | null = null;
-          const withCaught = (r: SiteResult): SiteResult =>
-            caught
-              ? {
-                  id,
-                  status: "killed",
-                  killedBy: caught.killedBy,
-                  killers: [...new Set([...caught.killers, ...(r.killers ?? [])])],
-                  ...(r.byChance ? { byChance: r.byChance } : {}),
-                }
-              : hung && r.status == "survived"
-                ? { id, status: "timeout" }
-                : r;
-          for (let attempt = 0; attempt < 2; attempt++) {
-            if (w.dead) {
-              w = await spawnReady();
-              fresh = true;
-            }
-            const wasFresh = fresh;
-            fresh = false;
-            const t0 = Date.now();
-            const res = await w.request(req, singleTimeoutMs);
-            // A gate stopped the run meanwhile: the answer may be the pause's. The fault runs again, in a new worker.
-            if (stoppedSince(t0)) {
-              w.kill();
-              attempt = -1;
-              continue;
-            }
-            if (!res.timedOut && !res.crashed && res.json?.result) {
-              const result = res.json.result as SiteResult;
-              const retryFresh = !wasFresh && attempt == 0 && (res.json.dirty || (hasLazyCache && result.status === "survived"));
-              if (res.json.dirty || req.full || retryFresh) w.kill();
-              if (retryFresh) continue;
-              record(id, withCaught(result));
-              break;
-            }
-            w.kill();
-            const at = res.timedOut && !req.full ? w.at : null;
-            if (at?.killedBy) {
-              caught ??= { killedBy: at.killedBy, killers: new Set() };
-              for (const k of at.killers) caught.killers.add(k);
-            }
-            const stuck = at ? req.caseIds.indexOf(at.ci) : -1;
-            if (stuck >= 0 && stuck + 1 < req.caseIds.length && !hung) {
-              req = { ...req, caseIds: req.caseIds.slice(stuck + 1) };
-              hung = true;
-              attempt = -1;
-              continue;
-            }
-            record(
-              id,
-              withCaught({ id, status: res.timedOut ? "timeout" : "killed", killedBy: res.timedOut ? undefined : "process-crash" })
-            );
-            break;
+          const h: Parameters<typeof one>[1] = { w, fresh, gone: false };
+          if ((await awakeRace(one(id, h), faultMs)) == "late") {
+            h.gone = true;
+            h.w.kill();
+            record(id, { id, status: "timeout" });
+            console.error(`NOTE  fault ${id} had no answer in ${faultMs / 1000} s awake (at ${JSON.stringify(h.w.at)}): a timeout`);
           }
+          ({ w, fresh } = h);
         }
       };
 

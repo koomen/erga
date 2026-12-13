@@ -102,7 +102,8 @@ export class PersistentWorker {
   async why(timedOut: boolean, timeoutMs: number): Promise<string> {
     const { exitCode, signalCode } = this.proc;
     const ended = exitCode != null || signalCode != null ? { exitCode, signal: signalCode } : null;
-    if (timedOut || ended) await this.stderrRead;
+    // (Not for ever: a process that the worker started may hold its stderr open.)
+    if (timedOut || ended) await Promise.race([this.stderrRead, Bun.sleep(5_000)]);
     return whyGone({ timedOut, timeoutMs, ended, stderr: this.stderrBuf });
   }
 
