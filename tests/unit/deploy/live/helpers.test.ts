@@ -67,6 +67,11 @@ test("live page trace records main-doc status, pending nav, request failures, pa
   expect(maskLiveUrl("https://app.example.com/cb?code=abc&state=xyz&erga-pass=p1&t=tok&ok=1")).toBe(
     "https://app.example.com/cb?code=<masked>&state=<masked>&erga-pass=<masked>&t=<masked>&ok=1"
   );
+  // A value goes whole, with its hyphens, dots and escapes; a line's words after its address stay, and a masked line stays as it is.
+  expect(maskLiveUrl("https://app.example.com/cb?code=ab-c_d.e~f%2Bg&ok=1")).toBe("https://app.example.com/cb?code=<masked>&ok=1");
+  const line = 'goto "https://app.example.com/cb?code=<masked>&next=/" tried twice';
+  expect(maskLiveUrl('goto "https://app.example.com/cb?code=abc&next=/" tried twice')).toBe(line);
+  expect(maskLiveUrl(line)).toBe(line);
   // A share link's token is after the "#", with or without a query before it; another page's fragment stays.
   expect(maskLiveUrl("goto https://app.example.com/s/#abc-DEF_123 tried twice")).toBe(
     "goto https://app.example.com/s/#<masked> tried twice"

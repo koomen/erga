@@ -4,9 +4,16 @@ import type { Page } from "playwright-core";
 
 const AUTH_TRANSIT = /^\/(?:auth\/(?:oidc|sign-in|logout|callback)|_edge\/|oauth2\/)/;
 
+const PASSES = "erga-pass|t|code|state";
+/** The name of a query parameter whose value is a pass or a one-time code. */
+export const SECRET_PARAM_NAME = new RegExp(`^(?:${PASSES})$`, "i");
+/** Such a parameter in a line. Its value ends at a space or a quote too: a line holds more than its address. */
+export const SECRET_PARAM = new RegExp(`([?&](?:${PASSES})=)(<masked>|[^&#\\s"'<>]*)`, "gi");
+/** A share link's token (/s/#…). */
+export const SHARE_TOKEN = /(\/s\/?(?:\?[^#\s]*)?#)([\w-]+)/g;
+
 /** Masks sensitive query parameters (`erga-pass`, `t`, `code`, `state`) and a share link's token (/s/#…) in URLs before printing diagnostics. */
-export const maskLiveUrl = (u: string): string =>
-  u.replace(/([?&](?:erga-pass|t|code|state)=)[^&#]*/gi, "$1<masked>").replace(/(\/s\/?(?:\?[^#\s]*)?#)[\w-]+/g, "$1<masked>");
+export const maskLiveUrl = (u: string): string => u.replace(SECRET_PARAM, "$1<masked>").replace(SHARE_TOKEN, "$1<masked>");
 
 /** A request with no answer for this long is a stalled connection, not a slow page (the checks wait 20 s). */
 export const UNANSWERED_MS = 5000;

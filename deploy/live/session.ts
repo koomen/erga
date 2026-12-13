@@ -5,6 +5,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { BrowserContext, Page } from "playwright-core";
 import type { AwsEntry, Entry } from "../cli/config.ts";
+import type { Evidence } from "./evidence.ts";
 import {
   formatPageTrace,
   issuerLanding,
@@ -53,6 +54,8 @@ export interface Run {
   stamp: string;
   docs: string[];
   tokens: string[];
+  /** Where its failed checks keep their traces (evidence.ts). */
+  evidence: Evidence;
 }
 
 export const short = (e: unknown) => (e instanceof Error ? e.message : String(e)).split("\n")[0].slice(0, 300);

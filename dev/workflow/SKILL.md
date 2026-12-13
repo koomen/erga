@@ -193,7 +193,10 @@ branch, and auto-deploy mode configured via `bun erga track`.
   Settings (a token's scope and revoke), the approval pages' words, the documents' frames (a link's address, that
   address in a new profile, a PDF) and the gate's answers; and, where hc is, a real Claude Code session (haiku) in an
   hc terminal that attaches itself to a document's pane with this checkout's bridge (`deploy/live/attach.ts`). One
-  `PASS`, `FAIL` or `SKIP` line each; exit code 1 on a FAIL. It deletes what it made, and revokes the tokens it
+  `PASS`, `FAIL` or `SKIP` line each; exit code 1 on a FAIL. A FAIL line names what it kept in
+  `.erga/live/<UTC>-<host>/` (7 days): the check's whole line, and for each browser profile a Playwright trace
+  (`bunx playwright-core show-trace <zip>`) and a HAR, with no cookie, token or password in them
+  (`deploy/live/evidence.ts`). It deletes what it made, and revokes the tokens it
   approved. Its credentials are in `.erga/live/<host>.json`,
   never printed. `bun erga live setup <host>` gives a test instance its test issuer (a Worker on workers.dev) and its
   people; `--test-instance` makes an instance one (it sets the mark): without it, setup refuses an instance with no

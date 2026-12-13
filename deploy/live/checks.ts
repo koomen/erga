@@ -2,7 +2,8 @@
 // test people (setup.ts: ada its admin, bob and cy), in real browsers, headless, each person in a new profile.
 // Playwright's Chromium, Firefox and WebKit run side by side (at most 4 at once); the checks that change what the
 // instance holds (a token) run once, in Chromium, after them. Each check prints one line: PASS,
-// FAIL (with what it saw) or SKIP (why it can't run here), and the run ends with exit code 1 on a FAIL.
+// FAIL (with what it saw, and the files it kept: evidence.ts) or SKIP (why it can't run here), and the run ends with
+// exit code 1 on a FAIL.
 //
 // What it makes it deletes at its end: its documents (named "Live check ..."), and the tokens it approved (an app's,
 // and the bridge's of attach.ts, the check of a real terminal agent attached to a document's pane). The
@@ -19,6 +20,7 @@
 // frame's second request (a link in it) has no pass, where the first one had it in its address.
 
 import { loadavg } from "node:os";
+import { join } from "node:path";
 import { type Browser, type BrowserType, chromium, firefox, type Page, webkit } from "playwright-core";
 import { entryOf, ergaDir, isAws, readConfig } from "../cli/config.ts";
 import { ROOT } from "../root.ts";
@@ -28,6 +30,7 @@ import { checkApprovalWords, checkGrantCap, checkSettings, checkTrustedSilentCon
 import { type AttachWarmup, startAttachWarmup } from "./attach.ts";
 import { ALB_COOKIE_PREFIX } from "../../gate/alb.ts";
 import { checkAwsAlbCrossSiteBrowser, checkAwsPrivateAgent, isAlbAwsEntry, runAwsGateProbes } from "./aws.ts";
+import { checked, evidenceOf, tracedContext } from "./evidence.ts";
 import { checkEditComments, checkOffline, type FrameCheckDeps } from "./frames.ts";
 import { checkReaderRecheck, restorePending } from "./reader-recheck.ts";
 import { frameCssResult, liveConcurrency, maskCallbackUrl, maskLiveUrl, removeToken, runPool, watchCallback } from "./helpers.ts";
@@ -53,7 +56,6 @@ import {
   tool,
   runPausedSince,
   until,
-  withCheckNotes,
   workerName,
   type Ok,
   type Run,
@@ -101,17 +103,9 @@ async function inBrowser(
   onSignInDone?: () => void
 ): Promise<void> {
   const person: Person = BROWSER_PERSON[name] ?? "ada";
-  const add = (check: string, r: Ok) => run.report.add(check, name, r);
-  const fresh = () => browser.newContext({ viewport: { width: 1100, height: 800 } });
+  const fresh = () => tracedContext(browser, { viewport: { width: 1100, height: 800 } });
   const check = async (id: string, title: string, body: () => Promise<Ok>) => {
-    if (!only(id)) return;
-    let r: Ok;
-    try {
-      r = await withCheckNotes(body);
-    } catch (e) {
-      r = fail(short(e));
-    }
-    add(title, r);
+    if (only(id)) run.report.add(title, name, await checked(run.evidence, `${name}-${id}`, title, body));
   };
   const ownerCtx = await fresh();
   let owned: { page: Page; doc: Awaited<ReturnType<typeof newDoc>> } | null = null;
@@ -392,16 +386,9 @@ async function once(
   }
 ): Promise<void> {
   await (coord.plan.overlapOnceWithBrowsers ? coord.adaReady : coord.browsersDone);
-  const fresh = () => browser.newContext({ viewport: { width: 1100, height: 800 } });
+  const fresh = () => tracedContext(browser, { viewport: { width: 1100, height: 800 } });
   const check = async (id: string, title: string, body: () => Promise<Ok>) => {
-    if (!only(id)) return;
-    let r: Ok;
-    try {
-      r = await withCheckNotes(body);
-    } catch (e) {
-      r = fail(short(e));
-    }
-    run.report.add(title, "", r);
+    if (only(id)) run.report.add(title, "", await checked(run.evidence, id, title, body));
   };
   const ada = await fresh();
   const adaPage = (await signIn(run, ada, "ada")).page;
@@ -755,6 +742,7 @@ export async function liveChecks(host: string, o: { browsers: string[]; only: st
     recordLoadSpike(erga, { trigger: `live:start:${host}`, active: machineActive(erga) });
     const cfgEntry = entryOf(readConfig(erga), host);
     const aws = cfgEntry && isAws(cfgEntry) ? cfgEntry : null;
+    const stamp = new Date().toISOString().slice(0, 16);
     const run: Run = {
       l,
       dir: erga,
@@ -763,9 +751,10 @@ export async function liveChecks(host: string, o: { browsers: string[]; only: st
       origin: `https://${host}`,
       issuer: l.issuer.url,
       report: new Report(),
-      stamp: new Date().toISOString().slice(0, 16),
+      stamp,
       docs: [],
       tokens: [],
+      evidence: evidenceOf(join(erga, "live"), stamp, host, [l.password, l.secret, l.key]),
     };
     const only = (c: string) => !o.only || o.only.includes(c);
     console.log(
@@ -829,24 +818,25 @@ export async function liveChecks(host: string, o: { browsers: string[]; only: st
       // Each browser's own checks, side by side; on Cloudflare overlapped with once(), on AWS followed by once().
       const browsersDone = Promise.all(
         runBrowsers.map(async (name) => {
-          try {
+          // A check too: the profile that the browser's checks share is its own, and a failure outside them keeps its trace.
+          const r = await checked(run.evidence, `${name}-checks`, "The browser's checks", async () => {
             const b = await launchBrowser(name);
-            await inBrowser(run, name, b, only, plan.browserParallel, name == "chromium" ? resolveAdaReady : undefined).catch((e) =>
-              run.report.add("The browser's checks", name, fail(short(e)))
-            );
-          } catch (e) {
-            run.report.add("The browser's checks", name, fail(short(e)));
-          } finally {
-            if (name == "chromium") resolveAdaReady();
-          }
+            await inBrowser(run, name, b, only, plan.browserParallel, name == "chromium" ? resolveAdaReady : undefined);
+            return pass();
+          });
+          if (r.ok === false) run.report.add("The browser's checks", name, r);
+          if (name == "chromium") resolveAdaReady();
         })
       ).then(() => undefined);
 
       const onceDone = runOnce
-        ? (async () => {
+        ? checked(run.evidence, "once", "The checks once, in Chromium", async () => {
             const b = await launchBrowser("chromium");
             await once(run, b, only, membersEnsured, { plan, adaReady, browsersDone, attachWarmup, awsGateProbe, awsPrivateProbe });
-          })().catch((e) => run.report.add("The checks once, in Chromium", "", fail(short(e))))
+            return pass();
+          }).then((r) => {
+            if (r.ok === false) run.report.add("The checks once, in Chromium", "", r);
+          })
         : Promise.resolve();
 
       await Promise.all([browsersDone, onceDone]);
