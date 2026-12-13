@@ -658,6 +658,50 @@ journey("an admin on the admin pages", () => {
     expect(await stayed()).toBe(true);
   });
 
+  // Pete, 2026-12-13: "Redesign admin pages to get rid of all of the horizontal lines." Space, bands and the type's
+  // weight make the structure (client/styles/admin.css); a border is a control's or nothing.
+  test("no admin page draws a line between things: no rule, row divider or table line, wide or on a phone", async () => {
+    const before = page.viewportSize()!;
+    /** Each element in the page that draws a line: an hr, a chart's line, or a top or bottom border with no side border. */
+    const lines = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll<HTMLElement>("main.admin-main, main.admin-main *, .admin-side, .admin-side *")].flatMap((el) => {
+          const c = getComputedStyle(el),
+            r = el.getBoundingClientRect(),
+            drawn = (side: string) =>
+              parseFloat(c.getPropertyValue(`border-${side}-width`)) > 0 && c.getPropertyValue(`border-${side}-style`) != "none";
+          const what = `${location.pathname} ${el.tagName.toLowerCase()}${[...el.classList].map((k) => `.${k}`).join("")}`;
+          // (A chart's line has no height.)
+          if (el.tagName == "line") return [`${what}: line`];
+          if (!r.width || !r.height || c.visibility == "hidden") return [];
+          if (el.tagName == "HR") return [`${what}: hr`];
+          return (["top", "bottom"] as const).filter((s) => drawn(s) && !drawn("left")).map((s) => `${what}: border-${s}`);
+        })
+      );
+    const found: string[] = [];
+    /** The page as it is, wide and on a phone: a resize, not a second visit. */
+    const both = async () => {
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 800 });
+        found.push(...(await lines()).map((l) => `${width}: ${l}`));
+      }
+    };
+    for (const path of await page.$$eval(".admin-side a", (as) => as.map((a) => a.getAttribute("href")!))) {
+      await go(path, `.admin-side a[href="${path}"][aria-current="page"]`);
+      await both();
+    }
+    // The Deploy page's other tabs: the jobs' history, and a job's log.
+    await go("/admin/deploy", ".ops-view");
+    for (const tab of ["history", "logs"]) {
+      await clickOn(page, `.ops-view a.tab[href*="${tab}"]`);
+      await page.waitForSelector(`.ops-view a.tab[href*="${tab}"][aria-selected="true"]`);
+      await both();
+    }
+    await page.setViewportSize(before);
+    expect(found).toEqual([]);
+    expect(await stayed()).toBe(true);
+  });
+
   // (Cut list, brought back.) The counts are those of the first step: nothing after it opened or edited a document.
   test("Analytics: the day's people, views and edits, the lists ten at a time with Load more, 7 days in place; nobody else sees the page", async () => {
     // The counts land after each answer, and the edit when its version is cut: the admin is the 13th active person.

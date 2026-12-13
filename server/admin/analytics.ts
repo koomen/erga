@@ -136,7 +136,7 @@ function barChart(id: string, dates: string[], series: Series[], unit: string): 
   return `<div class="plot">
       <span class="y-max" aria-hidden="true">${max ? compact(max) : ""}</span>
       <svg id="${id}" viewBox="0 0 ${n * W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(`${unit} each day, ${short(dates[0])} to ${short(dates[n - 1])}`)}">
-        <line class="grid" x1="0" x2="${n * W}" y1="${H / 2}" y2="${H / 2}"/>${days}<line class="base" x1="0" x2="${n * W}" y1="${H}" y2="${H}"/>
+        ${days}
       </svg>
       ${max ? "" : `<p class="no-data">Nothing yet</p>`}
     </div>

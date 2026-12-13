@@ -27,11 +27,11 @@
 .ops-view .seg button[aria-checked="true"] { color: var(--fg-strong); background: color-mix(in srgb, var(--chrome) 16%, transparent); font-weight: 600; }
 .ops-view .seg button:focus-visible { outline: 2px solid var(--caret, var(--fg-strong)); outline-offset: 1px; }
 .ops-view .seg button:disabled { cursor: wait; opacity: 0.6; }
-.ops-view .tabs { display: flex; gap: 22px; border-bottom: 1px solid var(--rule); }
-.ops-view .tab { padding: 6px 0 8px; margin-bottom: -1px; font-size: 14px; color: var(--soft); text-decoration: none; }
-.ops-view .tab:hover { color: var(--fg-strong); }
-.ops-view .tab[aria-selected="true"] { color: var(--fg-strong); font-weight: 600; border-bottom: 2px solid var(--fg-strong); }
-.ops-view .job { text-decoration: none; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; min-width: 0; margin: 12px 0 16px; padding: 10px 14px; border: 1px solid var(--rule); border-radius: 10px; font-size: 13px; color: var(--soft); }
+.ops-view .tabs { display: flex; gap: 2px; }
+.ops-view .tab { padding: 6px 12px; border-radius: 8px; font-size: 14px; color: var(--soft); text-decoration: none; }
+.ops-view .tab:hover { color: var(--fg-strong); background: color-mix(in srgb, var(--chrome) 12%, transparent); }
+.ops-view .tab[aria-selected="true"] { color: var(--fg-strong); font-weight: 600; background: color-mix(in srgb, var(--chrome) 16%, transparent); }
+.ops-view .job { text-decoration: none; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; min-width: 0; margin: 12px 0 16px; padding: 10px 14px; border-radius: 10px; background: var(--admin-fill); font-size: 13px; color: var(--soft); }
 .ops-view .job code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; color: var(--fg-strong); }
 .ops-view .job > span { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ops-view .job .light { width: 10px; height: 10px; }
@@ -40,7 +40,7 @@
 .ops-view .job.failed .light { background: var(--bad); }
 .ops-view .job.failed > span { color: var(--bad); }
 .ops-view .job.none { color: var(--soft); }
-.ops-view a.job:hover { border-color: var(--chrome); }
+.ops-view a.job:hover { background: color-mix(in srgb, var(--chrome) 12%, transparent); }
 @keyframes ops-pulse { 50% { opacity: .25; } }
 .ops-view .note { margin: 6px 4px; font-size: 13.5px; color: var(--soft); }
 .ops-view .note.bad { color: var(--bad); }
@@ -86,7 +86,7 @@
 .ops-view .confirm .btn { padding: 5px 14px; font-size: 13.5px; }
 
 /* Deploys: the instance's commits, in one column. */
-.ops-view .c-head { margin: 0; padding: 0 0 6px 6px; border-bottom: 1px solid var(--rule); font-size: 11.5px; font-weight: 600; color: var(--soft); }
+.ops-view .c-head { margin: 0; padding: 0 0 6px 6px; font-size: 11.5px; font-weight: 600; color: var(--soft); }
 /* A tag at a branch's head: the instance's branch, its upstream, and vX.Y.Z release tags. */
 .ops-view .ref { margin-right: 8px; padding: 2px 7px; border-radius: 6px; background: var(--code-bg); box-shadow: inset 0 0 0 1px var(--rule); font: 11px var(--font-mono); color: var(--fg); }
 .ops-view .ref.rel { font-weight: 600; color: var(--ok); background: color-mix(in srgb, var(--ok) 11%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ok) 30%, transparent); }
@@ -131,8 +131,8 @@
 }
 
 /* Logs: a job's output. */
-.ops-view .logs { border: 1px solid var(--rule); border-radius: 12px; overflow: hidden; }
-.ops-view .log-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; padding: 10px 14px; border-bottom: 1px solid var(--rule); font-size: 13px; color: var(--soft); }
+.ops-view .logs { border-radius: 12px; overflow: hidden; background: var(--admin-fill); }
+.ops-view .log-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; padding: 10px 14px; font-size: 13px; color: var(--soft); }
 .ops-view .log-head code { min-width: 0; overflow-wrap: anywhere; font-size: 13.5px; color: var(--fg-strong); }
 .ops-view .log-head .state { margin-left: auto; font-weight: 600; }
 .ops-view .state.ok { color: var(--ok); }
@@ -144,10 +144,14 @@
 .ops-view .log .bad { color: var(--bad); font-weight: 600; }
 
 /* History: the jobs. */
-.ops-view .history { display: grid; grid-template-columns: 96px minmax(0, 1fr) auto auto auto; border: 1px solid var(--rule); border-radius: 12px; overflow: hidden; }
+.ops-view .history { display: grid; grid-template-columns: 96px minmax(0, 1fr) auto auto auto; row-gap: 2px; }
 .ops-view .h-row { display: contents; color: var(--fg); text-decoration: none; }
-.ops-view .h-row > * { display: flex; align-items: center; min-width: 0; padding: 7px 10px; border-top: 1px solid var(--rule); font-size: 13px; white-space: nowrap; }
-.ops-view .h-head > * { border-top: 0; font-size: 11.5px; font-weight: 600; color: var(--soft); }
+.ops-view .h-row > * { display: flex; align-items: center; min-width: 0; padding: 7px 10px; font-size: 13px; white-space: nowrap; }
+/* Every other job on a faint band, its ends rounded: the eye keeps a row across its columns. */
+.ops-view .h-row:nth-child(even) > * { background: var(--admin-stripe); }
+.ops-view .h-row > :first-child { border-radius: 8px 0 0 8px; }
+.ops-view .h-row > :last-child { border-radius: 0 8px 8px 0; }
+.ops-view .h-head > * { font-size: 11.5px; font-weight: 600; color: var(--soft); }
 .ops-view a.h-row:hover > * { background: color-mix(in srgb, var(--chrome) 8%, transparent); }
 .ops-view .h-state { gap: 7px; color: var(--soft); }
 .ops-view .h-row.ok .light { background: var(--ok); }

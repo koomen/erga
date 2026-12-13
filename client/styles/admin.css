@@ -9,7 +9,10 @@
      right, the controls of every page in one column width;
    - words for people in the text font; a key, an ID, a URL or an environment name in the mono font (code);
    - one spacing scale (4, 8, 12, 16, 24, 32, 48 px), one control height (34 px), one colour each for working, waiting
-     and failed. */
+     and failed;
+   - no line between things: no rule, no row divider, no table line. Space, alignment and the type's weight make the
+     structure; where a group needs an edge, it is a band of the page's chrome colour (--admin-fill), never a stroke. Only a
+     control (a field, a button, a segmented control) has a border. tests/e2e/access/admin.e2e.ts holds every page to it. */
 
 /* The header is every page's bars (server/pages/bars.ts); your agent is every page's (server/pages/agent.ts). */
 /* The sidebar beside the page. */
@@ -44,7 +47,7 @@
 }
 
 /* Working, waiting and failed: one colour each, on every page. */
-:root { --ok: #1f7a4d; --warn: #b45309; --bad: #c2410c; }
+:root { --ok: #1f7a4d; --warn: #b45309; --bad: #c2410c; --admin-fill: color-mix(in srgb, var(--chrome) 7%, transparent); --admin-stripe: color-mix(in srgb, var(--chrome) 5%, transparent); }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --ok: #4cc38a; --warn: #f0a742; --bad: #ff8a65; } }
 :root[data-theme="dark"] { --ok: #4cc38a; --warn: #f0a742; --bad: #ff8a65; }
 
@@ -80,7 +83,7 @@ main.admin-main select:disabled { border-color: transparent; background-color: t
 main.admin-main .input.secret, main.admin-main form.configure .input { font-family: var(--font-mono); font-size: 12.5px; }
 
 /* A row: its name and the line under it at the left, its control at the right. */
-ol.rows > li { padding: 14px 4px; }
+main.admin-main ol.rows > li, main.admin-main ol.rows > li:first-child { padding: 12px 4px; border: 0; }
 ol.rows > :is(li.setting, li.provider, li.deploy-secret) { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 24px; }
 :is(li.setting, li.provider, li.deploy-secret) .about { min-width: 0; }
 :is(li.setting, li.provider) .key, ol.users .title { margin: 0; font-size: 14px; font-weight: 600; color: var(--fg-strong); }
@@ -120,13 +123,18 @@ dialog.proceed.links-off p { font-size: 13.5px; line-height: 1.45; color: var(--
 .keys-mode { min-width: 15em; }
 /* The Sites row: each domain, the document that has it, and whether it is published. */
 ol.rows > li:is(.sites, .templates) { display: block; }
+main.admin-main ol.rows > li:is(.sites, .templates):not(:first-child) { margin-top: 20px; }
 ol.rows > li:is(.sites, .templates) .key { margin: 0; font-size: 14px; font-weight: 600; color: var(--fg-strong); }
 ol.rows > li:is(.sites, .templates) .desc { margin: 2px 0 0; font-size: 13px; line-height: 1.45; color: var(--soft); }
 ol.rows > li.sites .set { margin: 6px 0 0; font-size: 12px; color: var(--chrome); }
 .site-list { width: 100%; border-collapse: collapse; margin: 10px 0 0; font-size: 13px; }
-.site-list td { padding: 8px 10px 8px 0; border-top: 1px solid var(--rule); vertical-align: middle; }
+.site-list td { padding: 8px 10px; vertical-align: middle; }
+/* A table's rows: every other one on a faint band, its ends rounded, so the eye keeps a row across its columns. */
+:is(.site-list, .use-docs) tbody tr:nth-child(odd) > * { background: var(--admin-stripe); }
+:is(.site-list, .use-docs) tbody tr > :first-child { border-radius: 8px 0 0 8px; }
+:is(.site-list, .use-docs) tbody tr > :last-child { border-radius: 0 8px 8px 0; }
 .site-list td.domain { font: 600 12.5px var(--font-mono); color: var(--fg-strong); white-space: nowrap; }
-.site-list td.state { text-align: right; padding-right: 0; font-size: 12px; color: var(--soft); white-space: nowrap; }
+.site-list td.state { text-align: right; font-size: 12px; color: var(--soft); white-space: nowrap; }
 .site-list a { color: var(--fg); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--chrome) 60%, transparent); text-underline-offset: 2px; }
 .site-list .free { color: var(--chrome); }
 .site-list .dot { display: inline-block; margin-right: 6px; width: 8px; height: 8px; border-radius: 50%; background: var(--chrome); }
@@ -194,7 +202,7 @@ li.deploy-secret .key { font-size: 13px; font-weight: 600; }
 
 /* Authentication: a card for the sign-in mode, then one for each provider (or for the proxy): its name, its state and
    its switch at the top, then its app. */
-section.provider, section.mode { margin: 0 0 16px; padding: 20px; border: 1px solid var(--rule); border-radius: 12px; }
+section.provider, section.mode { margin: 0 0 12px; padding: 20px; border-radius: 12px; background: var(--admin-fill); }
 section.provider > header, section.mode > header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0; }
 section.mode > .summary { margin: 10px 0 0; font-size: 13.5px; color: var(--fg); }
 section.mode .note { margin: 6px 0 0; font-size: 13px; color: var(--soft); }
@@ -225,7 +233,7 @@ section.provider > .provider-hint { margin: 6px 0 0; }
 .server details { margin: 16px 0 0; font-size: 13px; }
 .server details > summary { cursor: pointer; color: var(--fg-strong); font-weight: 500; }
 .server ol.steps { margin: 8px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; color: var(--fg); }
-.server form.configure { margin: 16px 0 0; padding-top: 16px; border-top: 1px solid var(--rule); display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: end; }
+.server form.configure { margin: 20px 0 0; display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: end; }
 .server form.configure label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--soft); }
 .server form.configure .input { width: 100%; }
 .server form.configure .lede { grid-column: 1 / -1; margin: 0 0 4px; font-size: 13px; }
@@ -236,8 +244,6 @@ section.provider > .provider-hint { margin: 6px 0 0; }
 :is(.add-user, .add-rule) .input { flex: 1; min-width: 120px; }
 .users-section > .hint { margin: -8px 0 12px; }
 
-/* The Access page: no line between its rows; the space holds it together. */
-:is(section.signin, section.admins, section.everyone) ol.rows > li { border: 0; }
 section.everyone ol.rows > li.setting { padding: 10px 4px; }
 /* Sign-in: one choice, each option a card; the chosen one shows what it needs under it. */
 section.signin .choices { display: grid; gap: 6px; margin-top: 10px; }
@@ -289,8 +295,9 @@ ol.users .avatar.waiting { background: transparent; border: 1.5px dashed var(--r
 /* The changelog: one row each: who (their avatar, and how), what changed (each change on its own line), when. */
 /* A live list with no rows yet (server/news/), and the words the page shows instead. */
 [data-live-kind][hidden], .changes-empty[hidden] { display: none; }
-.changes { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(150px, max-content) minmax(0, 1fr) max-content; column-gap: 24px; border-bottom: 1px solid var(--rule); }
-.changes > li.change { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: start; padding: 12px 4px; border-top: 1px solid var(--rule); font-size: 13.5px; line-height: 1.55; }
+.changes { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(150px, max-content) minmax(0, 1fr) max-content; column-gap: 24px; }
+.changes > li.change { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: start; padding: 12px 10px; border-radius: 10px; font-size: 13.5px; line-height: 1.55; }
+.changes > li.change:nth-child(odd) { background: var(--admin-stripe); }
 .changes > li.change > time { margin: 0; padding-top: 3px; font-size: 12.5px; color: var(--soft); font-feature-settings: "tnum"; white-space: nowrap; text-align: right; }
 .changes .who { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .changes .who .by { color: var(--fg-strong); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -310,13 +317,13 @@ ol.users .avatar.waiting { background: transparent; border: 1.5px dashed var(--r
 .changes .to { color: var(--soft); margin: 0 4px; }
 .changes .badge { margin: 0 0 0 4px; }
 .changes .title { color: var(--fg-strong); }
-.changes-empty { margin: 0; padding: 48px 24px; border: 1px dashed var(--rule); border-radius: 12px; text-align: center; font-size: 13.5px; color: var(--soft); }
+.changes-empty { margin: 0; padding: 48px 24px; border-radius: 12px; background: var(--admin-fill); text-align: center; font-size: 13.5px; color: var(--soft); }
 
 /* The Feedback page: who sent each feedback, its text, then when, the page and its id; at its right, Resolve or Reopen. The
    resolved ones are under the unresolved, closed until a click on their line. */
-.feedback { list-style: none; margin: 0; padding: 0; border-bottom: 1px solid var(--rule); }
+.feedback { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .feedback[hidden] { display: none; }
-.feedback > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; align-items: start; padding: 12px 4px; border-top: 1px solid var(--rule); }
+.feedback > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; align-items: start; padding: 14px 16px; border-radius: 12px; background: var(--admin-fill); }
 .feedback .from { grid-column: 1; margin: 0 0 8px; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: 13.5px; }
 .feedback .from .name { font-weight: 600; color: var(--fg-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .feedback .from :is(.login, .via), .feedback .from.none { font-size: 12.5px; color: var(--soft); white-space: nowrap; }
@@ -343,7 +350,7 @@ ol.users .avatar.waiting { background: transparent; border: 1.5px dashed var(--r
 /* The Document LLM API's use (/admin/agents): this month's documents with their spend and the total, then the part of
    the daily spend limit that today's calls used. */
 .llm-use .period { margin: 12px 0 0; font-size: 13.5px; color: var(--fg-strong); }
-.use-docs tfoot :is(th, td) { border-bottom: 0; font-weight: 600; color: var(--fg-strong); }
+.use-docs tfoot :is(th, td) { padding-top: 12px; font-weight: 600; color: var(--fg-strong); }
 .use-docs tfoot th { padding-left: 4px; text-align: left; }
 .llm-use :is(.use-docs, .none) + .spend { margin-top: 20px; }
 .llm-use .spend { height: 8px; margin: 12px 0 0; border-radius: 999px; overflow: hidden; background: color-mix(in srgb, var(--chrome) 16%, transparent); }
@@ -354,7 +361,7 @@ ol.users .avatar.waiting { background: transparent; border: 1.5px dashed var(--r
 .llm-use :is(.pct, .none) { color: var(--soft); }
 .llm-use .bad, .llm-use .gone { color: var(--bad); }
 .use-docs { width: 100%; margin: 12px 0 0; border-collapse: collapse; font-size: 13px; font-feature-settings: "tnum"; }
-.use-docs :is(th, td) { padding: 8px 4px 8px 16px; border-bottom: 1px solid var(--rule); text-align: right; white-space: nowrap; }
+.use-docs :is(th, td) { padding: 8px 4px 8px 16px; text-align: right; white-space: nowrap; }
 .use-docs thead th { font-size: 12px; font-weight: 500; color: var(--soft); }
 .use-docs :is(thead th, tbody th):first-child { width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; padding-left: 4px; text-align: left; font-weight: 500; }
 .use-docs tbody th { color: var(--fg-strong); }
@@ -385,7 +392,7 @@ ol.users .avatar.waiting { background: transparent; border: 1.5px dashed var(--r
 .range a[aria-current="page"] { color: var(--fg-strong); background: color-mix(in srgb, var(--chrome) 16%, transparent); }
 .range a:focus-visible { outline: 2px solid var(--caret); outline-offset: 1px; }
 main.admin-main > .charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin: 0 0 40px; }
-.chart { min-width: 0; padding: 16px 16px 14px; border: 1px solid var(--rule); border-radius: 12px; }
+.chart { min-width: 0; padding: 16px 16px 14px; border-radius: 12px; background: var(--admin-fill); }
 /* The Deploy page's section for the deployer's token (server/admin/deploy.ts): how to make one, and the field. */
 .deployer-status { margin-top: 36px; max-width: 640px; }
 .deployer-status dl { display: grid; grid-template-columns: 11em minmax(0, 1fr); align-items: baseline; gap: 8px 16px; margin: 12px 0 0; font-size: 13px; }
@@ -409,15 +416,14 @@ main.admin-main > .charts { display: grid; grid-template-columns: repeat(2, minm
 .chart rect.s2, .legend .key.s2 { fill: var(--series-2); background: var(--series-2); }
 .chart rect.hit { fill: transparent; }
 .chart g:hover rect.hit { fill: color-mix(in srgb, var(--chrome) 14%, transparent); }
-.chart line { stroke: var(--rule); stroke-width: 1px; vector-effect: non-scaling-stroke; }
-.chart line.grid { stroke-dasharray: 2 3; }
 .chart .no-data { position: absolute; inset: 16px 0 0; display: grid; place-items: center; margin: 0; font-size: 12.5px; color: var(--soft); }
 .chart .x-axis { display: flex; justify-content: space-between; margin: 6px 0 0; font-size: 11.5px; color: var(--soft); }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 10px 0 0; padding: 0; list-style: none; font-size: 12.5px; color: var(--fg); }
 .legend strong { font-weight: 600; color: var(--fg-strong); font-feature-settings: "tnum"; }
 .legend .key { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 3px; vertical-align: -1px; }
-ol.people-rows { margin: 0; padding: 0; list-style: none; border-bottom: 1px solid var(--rule); }
-ol.people-rows > li { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; padding: 10px 4px; border-top: 1px solid var(--rule); }
+ol.people-rows { margin: 0; padding: 0; list-style: none; }
+ol.people-rows > li { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; padding: 10px; border-radius: 10px; }
+ol.people-rows > li:nth-child(odd) { background: var(--admin-stripe); }
 ol.people-rows .name { min-width: 0; display: flex; align-items: baseline; gap: 8px; overflow: hidden; }
 ol.people-rows .title { flex: none; font-size: 14px; font-weight: 600; color: var(--fg-strong); }
 ol.people-rows .note { min-width: 0; font-size: 13px; color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
