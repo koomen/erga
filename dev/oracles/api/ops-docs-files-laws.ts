@@ -2,6 +2,7 @@
 // Owned targets: server/operations/operation.ts, server/operations/documents.ts, server/operations/editor.ts,
 //                server/operations/shared.ts, server/operations/pages.ts.
 
+import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { SERVER_TOOL_SPECS } from "../../../contracts/tools/index.ts";
 import { HOME_OWNER, HOME_SLUG } from "../../../document/model/names.ts";
@@ -161,19 +162,19 @@ const realDocOpsTarget: OracleTarget<DocOpsCase> = {
               : c.kind === "find_relative_hash"
                 ? "/ada/notes#slide2"
                 : `${ROOT}/ada/notes?edit`;
-          const r = await safe(() => findDocument(ada, ref, "open"));
+          const r = await safe(() => Effect.runPromise(findDocument(ada, ref, "open")));
           observe("res", { ok: r.ok, docId: r.ok ? r.value.id : null });
           return;
         }
         case "find_home_alias": {
           await s.dir.add({ id: "home1111", owner: HOME_OWNER, title: "Home", slug: HOME_SLUG, created: 1000 });
-          const r = await safe(() => findDocument(ada, "/_home?edit", "open"));
+          const r = await safe(() => Effect.runPromise(findDocument(ada, "/_home?edit", "open")));
           observe("res", { ok: r.ok, docId: r.ok ? r.value.id : null });
           return;
         }
         case "shared_with_query": {
           const isShared = isSharedDocument("/erga/shared?v=1");
-          const r = await safe(() => findDocument(ada, "/erga/shared?v=1", "edit"));
+          const r = await safe(() => Effect.runPromise(findDocument(ada, "/erga/shared?v=1", "edit")));
           observe("res", { isShared, rejectedWriteStatus: r.ok ? 200 : r.status });
           return;
         }
