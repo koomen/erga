@@ -1,0 +1,273 @@
+// The spreadsheet's page API (templates/spreadsheet/api.js) against a small model of a book (sheet-helpers.ts).
+//
+//   - sheet.api-edits: one person's edits, one after the other, leave the page with the cells, formulas, widths and
+//     sheets that the model has: cells move with their rows and columns, and each formula's reference follows.
+//   - sheet.api-two-people: two people's edits of the same moment (one types cells; the other types other cells, or
+//     puts in or takes out rows or columns) merge to the same page whichever comes first: the one that the model has
+//     after the one edit and then the other. What was typed into a line that the other took out goes with it.
+//
+// Limits: the two people's cells are inside the sheet's first rows and columns (its padding), which the page has from
+// the start. A value that goes in with a new row far outside can land beside its place (api.js, the second Trap).
+
+import { Arbitrary, Schema } from "effect";
+import { defineOracle, differs, pass } from "../index.ts";
+import {
+  type Edit,
+  type Model,
+  PAGE,
+  PICKS,
+  type Shown,
+  colName,
+  a1,
+  dropSheet,
+  edited,
+  inputOf,
+  merged,
+  modelOf,
+  renameSheet,
+  reshape,
+  setCell,
+  shownModel,
+  shownOf,
+  valueOf,
+} from "./sheet-helpers.ts";
+
+const int = (minimum: number, maximum: number) => Schema.Int.check(Schema.isBetween({ minimum, maximum }));
+const CellSchema = Schema.Struct({ r: int(0, 7), c: int(0, 5), pick: int(0, PICKS - 1), fr: int(0, 7), fc: int(0, 5), look: int(0, 5) });
+const OpSchema = Schema.Struct({
+  kind: Schema.Literals(["set", "set", "set", "rows", "cols", "width", "add", "del", "rename", "tidy"]),
+  sheet: int(0, 3),
+  cells: Schema.Array(CellSchema).check(Schema.isMinLength(1), Schema.isMaxLength(3)),
+  at: int(0, 8),
+  n: int(1, 2),
+  out: Schema.Boolean,
+  px: int(0, 300),
+});
+type Op = typeof OpSchema.Type;
+const LOOKS = [undefined, undefined, undefined, undefined, "font-weight: bold", ""] as const;
+
+/** One step of a history, on the model and as the page's edit. Null: the page refuses it (a spreadsheet keeps one sheet). */
+function step(m: Model, op: Op, count: { n: number }): Edit | null {
+  const s = m[op.sheet % m.length];
+  if (op.kind == "set") {
+    const cells: Record<string, unknown> = {};
+    // (A cell that the list names two times takes the last one.)
+    for (const x of op.cells.filter((x, i) => !op.cells.slice(i + 1).some((y) => y.r == x.r && y.c == x.c))) {
+      const v = valueOf(m, x.pick, x.fr, x.fc, op.sheet + 1),
+        look = LOOKS[x.look];
+      setCell(s, x.r, x.c, v, look);
+      cells[a1(x.r, x.c)] = look === undefined ? inputOf(v) : { value: inputOf(v), style: look };
+    }
+    return ["set_cells", { sheet: s.name, cells }];
+  }
+  if (op.kind == "rows" || op.kind == "cols") {
+    const rows = op.kind == "rows",
+      from = rows ? op.at : Math.min(op.at, 5);
+    reshape(m, s, rows, from, op.out ? -op.n : op.n);
+    return rows
+      ? [op.out ? "delete_rows" : "insert_rows", { sheet: s.name, [op.out ? "row" : "before"]: from + 1, count: op.n }]
+      : [op.out ? "delete_columns" : "insert_columns", { sheet: s.name, [op.out ? "column" : "before"]: colName(from), count: op.n }];
+  }
+  if (op.kind == "width") {
+    const c = Math.min(op.at, 5),
+      px = op.px < 20 ? null : op.px;
+    px == null ? s.widths.delete(c) : s.widths.set(c, px);
+    return [
+      "set_column_width",
+      op.out ? { sheet: s.name, column: colName(c), width: px } : { sheet: s.name, widths: { [colName(c)]: px } },
+    ];
+  }
+  if (op.kind == "add") {
+    const name = `S${++count.n}`,
+      before = op.out ? s.name : null;
+    m.splice(before ? m.indexOf(s) : m.length, 0, { name, cells: new Map(), widths: new Map() });
+    return ["add_sheet", before ? { name, before } : { name }];
+  }
+  if (op.kind == "del") {
+    if (m.length < 2) return null;
+    dropSheet(m, s);
+    return ["delete_sheet", { sheet: s.name }];
+  }
+  if (op.kind == "rename") {
+    const old = s.name;
+    renameSheet(m, s, `R${++count.n}`);
+    return ["rename_sheet", { sheet: old, name: s.name }];
+  }
+  return ["tidy", { marks: op.out }];
+}
+
+const HistorySchema = Schema.Struct({ ops: Schema.Array(OpSchema).check(Schema.isMinLength(1), Schema.isMaxLength(7)) });
+type History = typeof HistorySchema.Type;
+const cell = (r: number, c: number, pick: number, fr = 0, fc = 0, look = 0) => ({ r, c, pick, fr, fc, look });
+const op = (kind: Op["kind"], o: Partial<Op> = {}): Op => ({
+  kind,
+  sheet: 0,
+  cells: [cell(0, 0, 0)],
+  at: 0,
+  n: 1,
+  out: false,
+  px: 0,
+  ...o,
+});
+/** A sheet with a text, a formula on a block and one on a cell; then a second sheet with a formula that reads the first. */
+const START = [
+  op("set", { cells: [cell(0, 0, 1), cell(1, 1, 8, 1, 0), cell(4, 2, 7, 3, 1, 4)] }),
+  op("add"),
+  op("set", { sheet: 1, cells: [cell(0, 0, 10, 1, 1), cell(2, 2, 11, 2, 0)] }),
+];
+
+defineOracle<History, History, Shown>({
+  id: "sheet.api-edits",
+  owns: ["templates/spreadsheet/api.js"],
+  law: {
+    id: "edits-follow-the-model",
+    statement:
+      "After one person's edits of a spreadsheet, one after the other (cells, rows, columns, widths, sheets, tidy), the page has the cells, the widths and the sheets that a small model has: cells move with their rows and columns, a formula's reference follows them, and one whose cells all went is #REF!.",
+    authority: "templates/spreadsheet/api.js",
+  },
+  arbitrary: Arbitrary.schema(HistorySchema),
+  histories: {
+    fixedSeeds: [0, 1, 2],
+    runs: 40,
+    fixed: [
+      {
+        name: "rows-in-and-out",
+        history: { ops: [...START, op("rows", { at: 1, n: 2 }), op("rows", { at: 3, out: true }), op("tidy", { out: true })] },
+      },
+      {
+        name: "columns-in-and-out-with-widths",
+        history: { ops: [...START, op("width", { at: 2, px: 160 }), op("cols", { at: 1 }), op("cols", { at: 0, n: 2, out: true })] },
+      },
+      {
+        name: "a-sheet-renamed-and-one-deleted",
+        history: { ops: [...START, op("rename"), op("add", { out: true }), op("del", { sheet: 2 }), op("del", { sheet: 0 })] },
+      },
+      {
+        name: "the-last-sheet-stays",
+        history: { ops: [op("del"), op("set", { cells: [cell(2, 2, 2, 0, 0, 4)] }), op("set", { cells: [cell(2, 2, 6, 0, 0, 5)] })] },
+      },
+      {
+        name: "a-width-for-columns-and-back",
+        history: { ops: [op("width", { at: 1, px: 90, out: true }), op("width", { at: 1, px: 0 }), op("width", { at: 3, px: 44 })] },
+      },
+    ],
+  },
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      drive: (h, observe) => {
+        const m = modelOf(),
+          count = { n: 1 };
+        let html = PAGE;
+        for (const x of h.ops) {
+          const e = step(m, x, count);
+          if (e) html = edited(html, e);
+        }
+        observe("page", shownOf(html));
+      },
+    },
+  ],
+  model: (h) => {
+    const m = modelOf(),
+      count = { n: 1 };
+    for (const x of h.ops) step(m, x, count);
+    return shownModel(m);
+  },
+  check: (_h, trace, expected) =>
+    differs("edits-follow-the-model", "page", trace.find((o) => o.checkpoint === "page")?.value, expected) ?? pass,
+});
+
+const PairSchema = Schema.Struct({
+  start: Schema.Array(OpSchema).check(Schema.isMaxLength(3)),
+  typed: Schema.Array(CellSchema).check(Schema.isMinLength(1), Schema.isMaxLength(3)),
+  other: OpSchema,
+});
+type Pair = typeof PairSchema.Type;
+/** The second person's edit: other cells than the first person's, or rows, columns or a width of the same sheet. */
+function otherOf(h: Pair): Op {
+  const kind = h.other.kind == "set" || h.other.kind == "rows" || h.other.kind == "cols" || h.other.kind == "width" ? h.other.kind : "rows";
+  const mine = new Set(h.typed.map((x) => `${x.r},${x.c}`));
+  const cells = h.other.cells.filter((x) => !mine.has(`${x.r},${x.c}`));
+  return { ...h.other, kind: kind == "set" && !cells.length ? "rows" : kind, cells, sheet: 0 };
+}
+
+defineOracle<Pair, Pair, Shown>({
+  id: "sheet.api-two-people",
+  owns: ["templates/spreadsheet/api.js"],
+  law: {
+    id: "two-people-merge-to-the-model",
+    statement:
+      "Two people's edits of a spreadsheet at the same moment, one who types cells and one who types other cells or puts in or takes out rows or columns, merge to the same page whichever comes first, and after the grid's tidy it is the page of the one edit and then the other: each typed cell is in its row and column, a typed formula's reference follows the other's rows and columns, and what was typed into a line that the other took out goes with the line.",
+    authority: "templates/spreadsheet/api.js",
+    limits: ["Both people's cells are inside the sheet's padding (its first rows and columns)."],
+  },
+  arbitrary: Arbitrary.schema(PairSchema),
+  histories: {
+    fixedSeeds: [0, 1, 2],
+    runs: 40,
+    fixed: [
+      {
+        name: "a-formula-typed-while-a-row-comes-above",
+        history: { start: START, typed: [cell(5, 3, 7, 4, 2)], other: op("rows", { at: 1, n: 2 }) },
+      },
+      {
+        name: "typed-into-a-row-that-the-other-takes-out",
+        history: { start: START, typed: [cell(1, 0, 0), cell(3, 4, 8, 4, 2)], other: op("rows", { at: 1, n: 1, out: true }) },
+      },
+      {
+        name: "typed-right-of-a-column-that-goes",
+        history: { start: START, typed: [cell(0, 4, 2), cell(2, 5, 9, 4, 2)], other: op("cols", { at: 1, n: 2, out: true }) },
+      },
+      {
+        name: "each-in-a-cell-of-their-own",
+        history: { start: START, typed: [cell(6, 1, 3)], other: op("set", { cells: [cell(6, 2, 4, 0, 0, 4)] }) },
+      },
+      // (Three that random histories found, 2026-12-13: the typed cell was in the new column, its formula did not
+      // follow the new row, and the cell stayed as a row of its own.)
+      {
+        name: "a-look-typed-while-a-column-comes-before",
+        history: { start: [], typed: [cell(0, 3, 0, 0, 0, 4)], other: op("cols", { at: 3 }) },
+      },
+      {
+        name: "typed-over-a-formula-while-a-row-comes-above",
+        history: { start: [op("set", { cells: [cell(3, 0, 7, 1, 0)] })], typed: [cell(3, 0, 7, 1, 1)], other: op("rows") },
+      },
+      {
+        name: "a-look-typed-into-a-row-that-goes",
+        history: { start: [], typed: [cell(2, 1, 0, 0, 0, 4)], other: op("rows", { at: 2, out: true }) },
+      },
+    ],
+  },
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      drive: (h, observe) => {
+        const m = modelOf(),
+          count = { n: 1 };
+        let html = PAGE;
+        for (const x of h.start) {
+          const e = step(m, { ...x, sheet: 0, kind: x.kind == "del" || x.kind == "rename" || x.kind == "add" ? "set" : x.kind }, count);
+          if (e) html = edited(html, e);
+        }
+        const a = step(m, op("set", { cells: h.typed }), count)!,
+          b = step(m, otherOf(h), count)!;
+        for (const first of ["a", "b"] as const) observe(first, shownOf(edited(merged(html, a, b, first), ["tidy", {}])));
+      },
+    },
+  ],
+  model: (h) => {
+    const m = modelOf(),
+      count = { n: 1 };
+    for (const x of h.start)
+      step(m, { ...x, sheet: 0, kind: x.kind == "del" || x.kind == "rename" || x.kind == "add" ? "set" : x.kind }, count);
+    step(m, op("set", { cells: h.typed }), count);
+    step(m, otherOf(h), count);
+    return shownModel(m);
+  },
+  check: (_h, trace, expected) =>
+    differs("two-people-merge-to-the-model", "a", trace.find((o) => o.checkpoint === "a")?.value, expected) ??
+    differs("two-people-merge-to-the-model", "b", trace.find((o) => o.checkpoint === "b")?.value, expected) ??
+    pass,
+});

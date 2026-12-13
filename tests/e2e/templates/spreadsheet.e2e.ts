@@ -45,7 +45,7 @@ journey("the Spreadsheet template: a grid with formulas", () => {
       .toBe(`${ref} sg-ed`);
   }
 
-  test("/new?template=spreadsheet makes a document; typed cells and a formula show its result, and the file holds what was typed; undo and redo; an agent's edit and the document's own function show", async ({
+  test("/new?template=spreadsheet makes a document; typed cells and a formula show its result, and the file holds what was typed; undo and redo; an agent's edit and the document's own function show; undo of rows keeps the agent's cells", async ({
     tab,
   }) => {
     page = tab.page;
@@ -92,21 +92,54 @@ journey("the Spreadsheet template: a grid with formulas", () => {
     await page.keyboard.press("Enter");
     await expect.poll(() => shown("A3", "B1")).toEqual(["10", "20"]);
     await expect.poll(file).toEqual([["7", "=A3*2", "=WITH_TAX(100)"], ["3"], ["=SUM(A1:A2)"]]);
+    // Undo of rows keeps another's work. A deleted row comes back after the agent's change in another row, which
+    // keeps its place under it (the undo was refused, and its step was lost).
+    const agent = (cells: Record<string, string>) =>
+      runTool(s.root, "call_edit", { document: id, path: "index.html", edit: "set_cells", input: { cells } });
+    const menu = async (label: string) => {
+      await page.keyboard.press("Shift+F10");
+      await clickInPage(page, page.frameLocator("#frame").locator(".sg-menu [role=menuitem]", { hasText: label }));
+    };
+    await goTo("A2");
+    await menu("Delete row");
+    await expect.poll(file).toEqual([["7", "=A2*2", "=WITH_TAX(100)"], ["=SUM(A1:A1)"]]);
+    expect((await agent({ D2: "x" })).ok).toBe(true);
+    await expect.poll(() => shown("D2")).toEqual(["x"]);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(file).toEqual([["7", "=A3*2", "=WITH_TAX(100)"], ["3"], ["=SUM(A1:A2)", "", "", "x"]]);
+    // A new row above row 2, and the agent types in it: undo says why not, and nothing goes (the row went, with the
+    // agent's text).
+    await menu("Insert row above");
+    const after = [["7", "=A4*2", "=WITH_TAX(100)"], ["theirs"], ["3"], ["=SUM(A1:A3)", "", "", "x"]];
+    await expect.poll(file).toEqual(after.map((row, i) => (i == 1 ? [] : row)));
+    expect((await agent({ A2: "theirs" })).ok).toBe(true);
+    await expect.poll(() => shown("A2")).toEqual(["theirs"]);
+    await page.keyboard.press("ControlOrMeta+z");
+    const toast = () => inPage<string>(page, `document.querySelector(".sg-toast:not([hidden])")?.textContent ?? ""`);
+    await expect.poll(toast).toBe("Row 2 has newer content (A2): this step is not undone while it is there.");
+    expect(await file()).toEqual(after);
+    // Another's edit of rows since: the step's rows are not where it has them, and it says that it can not go back.
+    const rows = await runTool(s.root, "call_edit", { document: id, path: "index.html", edit: "insert_rows", input: { before: 1 } });
+    expect(rows.ok).toBe(true);
+    await expect.poll(() => shown("A2")).toEqual(["7"]);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(toast).toBe("Rows or columns changed since: this step can not be taken back.");
+    expect((await file()).slice(1)).toEqual([["7", "=A5*2", "=WITH_TAX(100)"], ["theirs"], ["3"], ["=SUM(A2:A4)", "", "", "x"]]);
   });
 
   test("a new load as a reader shows the same results from the file; the sheet is read only: a key changes nothing, and a notice says how to edit", async ({
     tab,
   }) => {
     await openTab(tab, address);
-    await expect.poll(() => shown("A3", "B1", "C1")).toEqual(["10", "20", "108.75"]);
-    expect(await typed("A3")).toBe("=SUM(A1:A2)");
-    await goTo("A1");
+    await expect.poll(() => shown("A5", "B2", "C2")).toEqual(["10", "20", "108.75"]);
+    expect(await typed("A5")).toBe("=SUM(A2:A4)");
+    await goTo("A2");
     await page.keyboard.type("9");
     await expect
       .poll(() => inPage<string>(page, `document.querySelector(".sg-toast:not([hidden])")?.textContent ?? ""`))
       .toBe("Read only. Turn on the pencil to edit.");
-    expect(await shown("A1")).toEqual(["7"]);
-    expect((await file())[0][0]).toBe("7");
+    expect(await shown("A2")).toEqual(["7"]);
+    expect((await file())[1][0]).toBe("7");
     // Spreadsheet PDF: landscape sheet; beforeprint builds plain table with evaluated formula values.
     const pdf = await exportPdfCheck(s, id);
     expect([pdf.status, pdf.contentType, pdf.header, pdf.eof]).toEqual([200, "application/pdf", "%PDF-", true]);
@@ -118,7 +151,7 @@ journey("the Spreadsheet template: a grid with formulas", () => {
     );
     expect(printed.text).toContain("108.75");
     expect(printed.text).toContain("20");
-    expect(printed.rows).toBe(3);
+    expect(printed.rows).toBe(5);
   });
 });
 
@@ -161,6 +194,61 @@ journey("the Spreadsheet template served as it is, on a plain server", () => {
         )
       )
       .toBe(true);
+    // Selections, fill, copy and paste with real keys.
+    const goTo = async (ref: string) => {
+      await pressOn(page, ".sg-name");
+      await page.keyboard.type(ref);
+      await page.keyboard.press("Enter");
+    };
+    const typed = (...refs: string[]) => page.evaluate((refs) => refs.map((r) => (window as any).sheet.formula(r)), refs);
+    const enter = async (ref: string, text: string) => {
+      await goTo(ref);
+      await page.keyboard.type(text);
+      await page.keyboard.press("Enter");
+    };
+    await enter("A2", "5");
+    await enter("C1", "=a1:a2");
+    await enter("D1", "=a1*2");
+    // Shift+Space on a selection made upward takes its rows, not the last one alone.
+    await goTo("A2");
+    await page.keyboard.press("Shift+ArrowUp");
+    await page.keyboard.press("Shift+Space");
+    expect(await page.evaluate(() => document.querySelector<HTMLInputElement>(".sg-name")!.value)).toBe("1:2");
+    // Ctrl+D on a whole column fills its first cell down to the sheet's last row with content, and no further.
+    await goTo("D1");
+    await page.keyboard.press("Control+Space");
+    await page.keyboard.press("ControlOrMeta+d");
+    await expect.poll(async () => (await cells()).table).toEqual(["4", "=A1*2+WITH_TAX(100)", "=A1:A2", "=A1*2", "5", "=A2*2"]);
+    // A cell that a block spilled into copies as its value. A copy from this sheet moves its references where it is
+    // pasted; the same text from another app is that text (it was pasted as the sheet's last copy).
+    const paste = async (from: string | null, to: string) => {
+      if (from) {
+        await goTo(from);
+        await page.keyboard.press("ControlOrMeta+c");
+      }
+      await goTo(to);
+      await page.keyboard.press("ControlOrMeta+v");
+    };
+    await paste("C2", "F1");
+    await paste("D1", "F2");
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(SITE).origin });
+    await page.evaluate(() => navigator.clipboard.writeText("=A1*2"));
+    await paste(null, "F3");
+    await expect.poll(() => typed("F1", "F2", "F3")).toEqual(["5", "=C2*2", "=A1*2"]);
+    // A cell with two texts (two edits of one moment): the typed one wins over the one that an edit of rows moved
+    // there, whose mark knows more such edits.
+    await page.evaluate(() => (document.querySelector("table.sheet td")!.innerHTML = "<!--1.1-->=B9<!--1-->typed"));
+    await expect.poll(() => typed("A1")).toEqual(["typed"]);
+    // Each sheet keeps its place while a formula on another sheet points at it.
+    await goTo("A200");
+    const top = () => page.evaluate(() => document.querySelector(".sg-scroll")!.scrollTop);
+    const place = await top();
+    expect(place).toBeGreaterThan(0);
+    await pressOn(page, ".sg-add");
+    await page.keyboard.type("=");
+    await pressOn(page, ".sg-tab");
+    expect(await top()).toBe(place);
+    await page.keyboard.press("Escape");
     // A phone's width: the bar is under the grid, and nothing is wider than the window.
     const size = page.viewportSize()!;
     await page.setViewportSize({ width: 390, height: 844 });

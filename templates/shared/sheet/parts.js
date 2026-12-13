@@ -212,7 +212,7 @@ export function installParts(app) {
     const taken = (x) => app.book.sheets.some((s) => s.name.toLowerCase() == x.toLowerCase());
     do name = `Sheet${n++}`;
     while (taken(name));
-    app.act(["add_sheet", { name }], ["delete_sheet", { sheet: name }], { goto: name });
+    app.reshape("add_sheet", { name }, { goto: name });
     app.focusGrid();
   }
   function tabMenu(i, x, y) {
