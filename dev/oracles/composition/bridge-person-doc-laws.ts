@@ -616,7 +616,8 @@ function runModel(plan: History): Record<string, unknown> {
   const busyByThread = new Map<string, boolean>();
   const disconnectedRetained = new Map<string, string>(); // docKey -> bridgeId
   let currentDocText = INIT_HTML;
-  let dirtySinceCut = false; // Initial creation starts at version 1; real content changes mark dirty.
+  // The text of the latest version (creation cuts version 1): a turn's end cuts one only if the text differs from it.
+  let cutText = INIT_HTML;
   let versionCount = 1;
 
   const activeFor = (doc: string | null): "boundA" | "global" | null => {
@@ -689,23 +690,17 @@ function runModel(plan: History): Record<string, unknown> {
       if (conn) busyByThread.set(`${s.which}:${doc ?? ""}`, false);
       expected[`step:${i}`] = { op: s.op, which: s.which, doc: s.doc, connected: conn };
     } else if (s.op == "disk_edit") {
-      if (s.body != currentDocText) {
-        currentDocText = s.body;
-        dirtySinceCut = true;
-      }
+      currentDocText = s.body;
       expected[`step:${i}`] = { op: s.op, body: s.body, roomMatchesDisk: true };
     } else if (s.op == "room_edit") {
-      if (s.body != currentDocText) {
-        currentDocText = s.body;
-        dirtySinceCut = true;
-      }
+      currentDocText = s.body;
       expected[`step:${i}`] = { op: s.op, body: s.body, diskMatchesRoom: true };
     } else if (s.op == "turn_done") {
       const conn = bridges[s.which].connected;
-      const shouldCut = conn && dirtySinceCut;
+      const shouldCut = conn && currentDocText != cutText;
       if (shouldCut) {
         versionCount++;
-        dirtySinceCut = false;
+        cutText = currentDocText;
       }
       expected[`step:${i}`] = {
         op: s.op,
@@ -880,6 +875,20 @@ defineOracle<History, History, Record<string, unknown>>({
           "reconnected-preserved-thread",
           "global-doc-unbound",
         ],
+      },
+      {
+        // An edit that brings the text back to the latest version's: the turn's end cuts none (document/history/
+        // versions.ts: "unless nothing changed since the latest one"). Found by a gate's random seed, 2026-12-13.
+        name: "edits-back-to-the-latest-version-cut-none",
+        history: [
+          { op: "room_edit", body: "<h1>Room 2</h1>" },
+          { op: "connect_bridge", which: "global" },
+          { op: "turn_done", which: "global" },
+          { op: "disk_edit", body: "<h1>Disk 1</h1>" },
+          { op: "room_edit", body: "<h1>Room 2</h1>" },
+          { op: "turn_done", which: "global" },
+        ],
+        enters: ["room-to-disk-synced", "global-bridge-connected", "turn-done-cut-version", "disk-to-room-synced"],
       },
     ],
   },
