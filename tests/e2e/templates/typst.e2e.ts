@@ -108,9 +108,21 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
       true
     );
     await expect.poll(() => paper<string>(`r.querySelector(".blk .plainb").textContent`)).toBe("= Thesis");
-    // Source: the whole file as text.
+    // Source: the whole file as text, at once where it stays: at each frame from the click on, the panes are never side
+    // by side on their way, and the file's first line is where it ends. (The source came in from the side, then moved
+    // to the middle: Pete, 2026-12-12.)
+    await paper(
+      `(window.__seen = [], (function go() { const c = r.querySelector(".srcp .code.full").getBoundingClientRect(); window.__seen.push([r.querySelector(".ts").classList.contains("split"), r.querySelector(".srcp").checkVisibility() ? Math.round(c.left) + "," + Math.round(c.top) : ""]); if (window.__seen.length < 600) requestAnimationFrame(go); })(), true)`
+    );
     await click('.erga-choice[data-id="source"]');
     await expect.poll(() => paper<string>(`r.querySelector(".panes").dataset.mode`)).toBe("source");
+    // (Some frames after it, as many as the panes took to move.)
+    await paper(
+      `new Promise((done) => { const n = window.__seen.length; (function wait() { window.__seen.length > n + 40 ? done(true) : requestAnimationFrame(wait); })(); })`
+    );
+    const seen = await paper<[boolean, string][]>(`window.__seen.splice(0)`);
+    expect(seen.filter(([split]) => split).length, "frames with the panes side by side").toBe(0);
+    expect([...new Set(seen.map(([, at]) => at).filter(Boolean))], "where the source's first line was drawn").toHaveLength(1);
     expect(await paper<string>(`r.querySelector(".code.full .ta").value`)).toBe(await file());
     // A breadcrumb name overrides the source without rewriting it. Clearing it follows the paper again.
     const rename = async (title: string) => {
@@ -149,6 +161,13 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
      */
     const magnified = async (shown: string | null, k: number, was = before) => {
       await expect.poll(level).toBe(shown);
+      // The level is the bars' alone: on the paper's root it made each element of a long paper's picture be styled
+      // again at each step, 0.4 s each ("zooming in and out of this doc is painfully slow": Pete, 2026-12-12).
+      await expect
+        .poll(() =>
+          paper<string[]>(`[r.querySelector(".ts").style.getPropertyValue("--z"), r.querySelector(".dock").style.getPropertyValue("--z")]`)
+        )
+        .toEqual(["", k == 1 ? "" : String(k)]);
       await expect.poll(async () => (await drawn(".paper")).width).toBe(Math.round(was.paper.width * k));
       await expect.poll(() => drawn(".bar"), { message: `at ${shown}, the paper's bar` }).toEqual(was.bar);
       // (The page has heard the level, and with it what Erga's bars cover, which it takes at its next frame.)

@@ -496,17 +496,20 @@ async function mount(host) {
   function shift(was) {
     const now = mode();
     if (was == now) return draw();
-    const k = st.sel < 0 ? topBlock(was) : -1;
-    enterSplit(was);
+    const k = st.sel < 0 ? topBlock(was) : -1,
+      // (Line by line and Source take turns at once, where they end: the doors were slow on a long paper.)
+      doors = was == "side" || now == "side";
+    if (doors) enterSplit(was);
     moving = true;
     draw();
     // (While a pane changes its width, the page is typeset again at each frame: its lines follow the pane.)
     const follow = () => moving && (void pump(), requestAnimationFrame(follow));
-    requestAnimationFrame(follow);
+    if (doors) requestAnimationFrame(follow);
     if (k >= 0) showBlock(now, k);
     clearTimeout(settleTimer);
-    settleTimer = setTimeout(settle, reduced.matches ? 0 : MOVE_MS);
+    if (doors) settleTimer = setTimeout(settle, reduced.matches ? 0 : MOVE_MS);
     keepInView();
+    if (!doors) settle();
   }
 
   /** What the caret is in stays in sight: the open block on the page, and the caret's line in the source. */

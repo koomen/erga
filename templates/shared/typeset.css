@@ -28,8 +28,9 @@
 }
 
 /* The two panes. While one pane has the window (reading, Line by line, Source), the page is a plain column that the
-   window scrolls. While both show (Side by side) or a mode changes, the panes fill the window (.split) and each scrolls
-   in itself: a pane that goes or comes moves like a door, and the lines of the one that stays follow its width. */
+   window scrolls, and Line by line and Source take turns at once. While both show (Side by side), or on the way to it
+   or from it, the panes fill the window (.split) and each scrolls in itself: a pane that goes or comes moves like a
+   door, and the lines of the one that stays follow its width. */
 .panes { display: flex; }
 .pane { position: relative; flex: 1 1 0; min-width: 0; min-height: 0; }
 .ts:not(.split) .pane.off { display: none; }

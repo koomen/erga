@@ -24,7 +24,12 @@
 export function underZoom(root, column) {
   /** The viewer's last word: the level, and the part of the page's window in sight (px of the page). */
   let said = null;
-  const set = (name, value) => (value == null ? root.style.removeProperty(name) : root.style.setProperty(name, value));
+  // (On the bars themselves, not on the paper's root: a value there is the style of each of the paper's elements to
+  // work out again, a picture of many thousands on a long paper, at each step of the zoom.)
+  const set = (name, value) => {
+    for (const el of root.querySelectorAll(".dock, .keys"))
+      value == null ? el.style.removeProperty(name) : el.style.setProperty(name, value);
+  };
   function place() {
     const z = said?.zoom ?? 1,
       s = said?.shows;
