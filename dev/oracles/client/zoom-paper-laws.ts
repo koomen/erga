@@ -17,8 +17,9 @@ const { underZoom } = await import("../../../templates/shared/typeset/zoom.js" a
 
 const LAW = "CLIENT.ZOOM_PAPER_AS_DOCUMENT";
 const STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
-const GUTTER = 24,
-  TOP = 56;
+const TOP = 56;
+/** The room beside the text in a place `w` px wide (shared/browser/zoom.ts, gutterOf). */
+const gutter = (w: number) => Math.round(Math.min(64, Math.max(18, w / 25)));
 
 const Action = Schema.Union([
   Schema.Struct({ t: Schema.Literal("key"), dir: Schema.Literals([1, -1]) }),
@@ -293,8 +294,8 @@ function model(p: History): (Step | null)[] {
     clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v)),
     across = (x: number, L: number) => {
       if (L <= 1) return (w * (1 - L)) / 2;
-      const lo = w - GUTTER - band.r * L,
-        hi = GUTTER - band.l * L;
+      const lo = w - gutter(w) - band.r * L,
+        hi = gutter(w) - band.l * L;
       return lo >= hi ? clamp(((band.l + band.r) / 2) * (1 - L), hi, lo) : clamp(x, lo, hi);
     },
     upDown = (y: number, L: number) => (L < 1 ? clamp(y, 0, TOP * (1 - L)) : clamp(y, H * (1 - L), 0)),
@@ -465,7 +466,7 @@ defineOracle({
     for (const s of steps) {
       if (s.level > 1) r.add("in");
       if (s.level < 1) r.add("out");
-      if ((band.r - band.l) * s.level > w - 2 * GUTTER) r.add("wider");
+      if ((band.r - band.l) * s.level > w - 2 * gutter(w)) r.add("wider");
     }
     let L = 1;
     for (const [i, a] of p.actions.entries()) {

@@ -8,6 +8,7 @@ import {
   detentLevel,
   detentRaw,
   fitLevel,
+  gutterOf,
   keepFor,
   keepZoom,
   keptZoom,
@@ -213,7 +214,7 @@ test("a column page is only magnified: its text stays put across while it fits, 
   expect(layOf(rested.state)).toEqual({ w: 1, h: 1 });
   expect(zoomAim(pinched, rested.state, W, H)).toBe(null);
   // At 200% (the most), a wider text (100 to 900) is wider than its place: the wheel moves it across until its edge
-  // is 24 px inside, no further. The narrower one stays where it is.
+  // is the place's gutter (40 px of 1000) inside, no further. The narrower one stays where it is.
   const big = after(
     col,
     { type: "keep", keep: "column", band: { l: 100, t: 0, r: 900, b: 2000 }, w: W, h: H },
@@ -221,9 +222,9 @@ test("a column page is only magnified: its text stays put across while it fits, 
   ).state;
   expect(big.level).toBe(2);
   const right = after(big, { type: "pan", dx: 5000, dy: 0, w: W, h: H }).state;
-  expect(right.x + 900 * 2).toBe(W - 24);
+  expect(right.x + 900 * 2).toBe(W - 40);
   const left = after(big, { type: "pan", dx: -5000, dy: 0, w: W, h: H }).state;
-  expect(left.x + 100 * 2).toBe(24);
+  expect(left.x + 100 * 2).toBe(40);
   const fits = after(col, { type: "to", level: 2, w: W, h: H });
   expect(after(fits.state, { type: "pan", dx: 300, dy: 0, w: W, h: H }).effects).toEqual([]);
   // Up and down (the wheel past the page's end): as far as the picture's bottom, and back to its top.
@@ -340,41 +341,55 @@ test("on a phone, Safari's own pinch (its gesture events) is taken from it, so a
   }
 });
 
-test("Fit: a column's text as wide as its place less 24 px at each side, again as the place or the column changes, kept; a level, a key, a pinch or ⌘0 leave it, the wheel does not", () => {
+test("Fit: a column's text as wide as its place less the place's gutter at each side (4% of it, 18 to 64 px), a deck's slide too, again as the place or the column changes, kept; a level, a key, a pinch or ⌘0 leave it, the wheel does not", () => {
   // A 600 px column in the middle of a 1000 px place.
   const band = { l: 200, t: 0, r: 800, b: 0 };
   const column = after(still, { type: "keep", keep: "column", band, w: W, h: H }).state;
   const fit = after(column, { type: "fit", w: W, h: H });
   expect(fit.effects).toEqual(["draw", "save"]);
-  expect(fit.state).toMatchObject({ fit: true, level: (W - 48) / 600 });
+  expect([390, 646, 1058, 1440, 2400].map(gutterOf)).toEqual([18, 26, 42, 58, 64]);
+  expect(fit.state).toMatchObject({ fit: true, level: (W - 80) / 600 });
   /** The text's edges on the screen, px from the place's left. */
   const text = (s: Zoom) => [s.x + band.l * s.level, s.x + band.r * s.level].map(Math.round);
-  expect(text(fit.state)).toEqual([24, W - 24]);
+  expect(text(fit.state)).toEqual([40, W - 40]);
   // The place narrower (the window, the agent's panel): the level again, the text at the edges again.
   const narrow = after(fit.state, { type: "size", w: 700, h: H }).state;
-  expect(narrow).toMatchObject({ fit: true, level: (700 - 48) / 600 });
+  expect(narrow).toMatchObject({ fit: true, level: (700 - 56) / 600 });
   expect(after(narrow, { type: "pan", dx: 0, dy: 100, w: 700, h: H }).state.fit).toBe(true);
   // The page says another column (its window narrowed): Fit follows it.
   const moved = after(narrow, { type: "keep", keep: "column", band: { l: 50, t: 0, r: 650, b: 0 }, w: 700, h: H });
-  expect(moved.state).toMatchObject({ fit: true, level: (700 - 48) / 600 });
+  expect(moved.state).toMatchObject({ fit: true, level: (700 - 56) / 600 });
   expect(moved.effects[0]).toBe("draw");
   // Without Fit, the size changes nothing; the limits hold.
   expect(after(column, { type: "size", w: 300, h: H }).effects).toEqual([]);
   expect(fitLevel("column", band, 5000, H)).toBe(MAX_ZOOM);
   expect(fitLevel("column", band, 100, H)).toBe(MIN_ZOOM);
   expect(fitLevel("none", null, W, H)).toBe(1);
-  expect(fitLevel("all", { l: 0, t: 0, r: 500, b: 200 }, W, H)).toBe(2);
+  // A deck's slide: as high as the place, or as wide as it less the gutter at each side.
+  expect(fitLevel("all", { l: 0, t: 0, r: 400, b: 200 }, W, H)).toBe(2);
+  expect(fitLevel("all", { l: 0, t: 0, r: W, b: 100 }, W, H)).toBe((W - 80) / W);
+  // Smaller than 100% the page is in the place's middle. Its text is not, beside a scrollbar of 15 px: the gutter at
+  // the side where the text comes nearer the place's edge, and more at the other.
+  const beside = { l: 8, t: 0, r: 377, b: 0 },
+    small = after(still, { type: "keep", keep: "column", band: beside, w: 400, h: H }, { type: "fit", w: 400, h: H }).state,
+    gaps = [small.x + beside.l * small.level, 400 - small.x - beside.r * small.level];
+  expect(small.level).toBeLessThan(1);
+  expect(gaps.map(Math.round)).toEqual([18, 32]);
   // Leaving it: each says the level, and keeps it as a level.
   for (const e of [{ type: "to", level: 1.5, w: W, h: H }, key(1), pinch({ x: 10, y: 10 }, 1.1, 1)[0], { type: "reset" }] as ZoomEvent[])
     expect(after(fit.state, e).state.fit, e.type).toBe(false);
   // At the level it has already: still out of Fit, drawn and kept.
-  const at1 = after(column, { type: "fit", w: 648, h: H }).state;
+  const at1 = after(
+    still,
+    { type: "keep", keep: "column", band: { l: 26, t: 0, r: 626, b: 0 }, w: 652, h: H },
+    { type: "fit", w: 652, h: H }
+  ).state;
   expect(at1).toMatchObject({ fit: true, level: 1 });
   expect(after(at1, { type: "reset" })).toMatchObject({ state: { fit: false, level: 1 }, effects: ["draw", "save", "say"] });
-  expect(after(at1, { type: "to", level: 1, w: 648, h: H })).toMatchObject({ state: { fit: false }, effects: ["draw", "save"] });
+  expect(after(at1, { type: "to", level: 1, w: 652, h: H })).toMatchObject({ state: { fit: false }, effects: ["draw", "save"] });
   // This browser keeps it, with its level for the first frame.
-  expect(keepZoom(fit.state)).toBe(`fit:${Math.round(((W - 48) / 600) * 1000) / 1000}`);
-  expect(keptZoom(keepZoom(fit.state))).toEqual({ fit: true, level: Math.round(((W - 48) / 600) * 1000) / 1000 });
+  expect(keepZoom(fit.state)).toBe(`fit:${Math.round(((W - 80) / 600) * 1000) / 1000}`);
+  expect(keptZoom(keepZoom(fit.state))).toEqual({ fit: true, level: Math.round(((W - 80) / 600) * 1000) / 1000 });
   expect(keepZoom({ fit: false, level: 1 })).toBe(null);
   expect(keptZoom(null)).toEqual({ fit: false, level: 1 });
   expect(keptZoom("1.5")).toEqual({ fit: false, level: 1.5 });

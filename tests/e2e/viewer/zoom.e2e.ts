@@ -41,18 +41,24 @@ const zoomParts = (page: Page) => ({
         (b) => b.textContent! + (b.getAttribute("aria-checked") == "true" ? " ✓" : "")
       )
     ),
-  /** The page's text across, drawn, less its place's width less 48 px (24 at each side): 0 when it fits. */
-  fitGap: async () => {
-    const text = (await inDoc<number>(
+  /**
+   * The room on the screen at each side of the page's text, to the window's edge or the agent's panel's, less the
+   * gutter of the page's place (4% of its width, 18 to 64 px: shared/browser/zoom.ts, gutterOf): [0, 0] when Fit fits.
+   */
+  fitRoom: async () => {
+    const text = (await inDoc<{ l: number; r: number }>(
       page,
-      `(() => { const r = [...document.querySelectorAll("p, li, h1, h2, h3, h4, h5, h6, blockquote")].map((e) => e.getBoundingClientRect()).filter((q) => q.width); return Math.max(...r.map((q) => q.right)) - Math.min(...r.map((q) => q.left)); })()`
+      `(() => { const r = [...document.querySelectorAll("p, li, h1, h2, h3, h4, h5, h6, blockquote")].map((e) => e.getBoundingClientRect()).filter((q) => q.width); return { l: Math.min(...r.map((q) => q.left)), r: Math.max(...r.map((q) => q.right)) }; })()`
     ))!;
-    const { scale, w } = await page.evaluate(() => ({
-      scale: (window as any).ergaFrames.scale() as number,
-      w: document.getElementById("frame")!.offsetWidth,
-    }));
-    // (Not -0.)
-    return Math.round(text * scale - (w - 48)) || 0;
+    return page.evaluate((text) => {
+      const f = document.getElementById("frame")!,
+        at = f.getBoundingClientRect().left,
+        scale = (window as any).ergaFrames.scale() as number,
+        gutter = Math.round(Math.min(64, Math.max(18, f.offsetWidth / 25))),
+        panel = document.body.classList.contains("agent-open") ? document.getElementById("agent")!.getBoundingClientRect().right : 0;
+      // (Not -0.)
+      return [at + text.l * scale - panel - gutter, innerWidth - at - text.r * scale - gutter].map((n) => Math.round(n) || 0);
+    }, text);
   },
 });
 
@@ -108,8 +114,8 @@ journey("the document's zoom in the viewer", () => {
     await expect.poll(() => page.evaluate(() => (window as any).__kept)).toBe(false);
   });
 
-  test("the level opens the zoom menu: 100%, Fit, the levels; Fit fills the place as the window and the agent change, until a key; on a phone the corner has the level", async () => {
-    const { level, pill, menu, said, items, fitGap, scale, pick } = zoomParts(page);
+  test("the level opens the zoom menu: 100%, Fit, the levels; Fit fills the place less its gutter at each side, at 1440, 1058 and 390 px and beside the agent, until a key; on a phone the corner has the level", async () => {
+    const { level, pill, menu, said, items, fitRoom, scale, pick } = zoomParts(page);
     await clickOn(page, "#btn-zoom");
     await expect.poll(menu).toBe(true);
     expect(await items()).toEqual(["100% ✓", "Fit", "50%", "75%", "90%", "100% ✓", "125%", "150%", "200%"]);
@@ -119,24 +125,29 @@ journey("the document's zoom in the viewer", () => {
     await expect.poll(level).toBe("75%");
     await expect.poll(menu).toBe(false);
     await expect.poll(said).toBe("Zoom 75%");
-    // Fit: the text as wide as the place, less 24 px at each side; again as the window and the agent's panel change.
+    // Fit: the text as wide as the place, less the place's gutter at each side (58 px of 1440, 42 of 1058, 18 of 390);
+    // again as the window and the agent's panel change.
+    const was = page.viewportSize()!;
+    await page.setViewportSize({ width: 1440, height: was.height });
     await pick("fit");
     await expect.poll(level).toBe("Fit");
-    await expect.poll(fitGap).toBe(0);
+    // (1440 px: the text, at the window's left, is at its largest, 200%, and has more room at its right.)
+    await expect.poll(fitRoom).toEqual([0, 108]);
     await clickOn(page, "#btn-zoom");
     expect(await items()).toEqual(["100%", "Fit ✓", "50%", "75%", "90%", "100%", "125%", "150%", "200%"]);
     await page.keyboard.press("Escape");
-    const was = page.viewportSize()!;
     const wide = await scale();
-    await page.setViewportSize({ width: 900, height: was.height });
-    await expect.poll(fitGap).toBe(0);
+    await page.setViewportSize({ width: 1058, height: was.height });
+    await expect.poll(fitRoom).toEqual([0, 0]);
     const narrow = await scale();
     expect(narrow).toBeLessThan(wide);
+    // (Beside the panel the page is smaller than 100%, in its place's middle: its text's right edge fits, and its left
+    // has the page's own room too, and the 16 px from the panel to the page's place.)
     await clickOn(page, "#agent-fab");
-    await expect.poll(fitGap, { message: "the agent's panel open" }).toBe(0);
+    await expect.poll(fitRoom, { message: "the agent's panel open" }).toEqual([31, 0]);
     expect(await scale()).toBeLessThan(narrow);
     await clickOn(page, "#agent-close");
-    await expect.poll(fitGap, { message: "the agent's panel closed" }).toBe(0);
+    await expect.poll(fitRoom, { message: "the agent's panel closed" }).toEqual([0, 0]);
     expect(await level()).toBe("Fit");
     // A key leaves Fit: a step from where it is, and the window's size then changes nothing.
     await page.locator(".erga-crumbs").click({ position: { x: 4, y: 4 } });
@@ -144,7 +155,7 @@ journey("the document's zoom in the viewer", () => {
     await expect.poll(level).toMatch(/^\d+%$/);
     const stepped = await level();
     await page.setViewportSize(was);
-    await expect.poll(fitGap).toBeLessThan(-10);
+    await expect.poll(async () => (await fitRoom()).reduce((a, b) => a + b)).toBeGreaterThan(10);
     expect(await level()).toBe(stepped);
     // A phone: no room in the bar; the level shows in the corner opposite the agent FAB, and opens the same menu.
     await pick(0.75);
@@ -167,7 +178,7 @@ journey("the document's zoom in the viewer", () => {
     // Fit on a phone: the corner says so.
     await pick("fit", "#zoom-pill");
     await expect.poll(pill).toBe("Fit");
-    await expect.poll(fitGap).toBe(0);
+    await expect.poll(fitRoom).toEqual([0, 0]);
     await pick(1, "#zoom-pill");
     await expect.poll(pill).toBe(null);
     await page.setViewportSize({ width: 1200, height: 800 });

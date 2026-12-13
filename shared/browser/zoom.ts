@@ -11,8 +11,8 @@
 // canvas's camera) gets the gestures instead.
 //
 // Fit (the zoom's menu) is a level that follows the page's place: its text, or its slide, as large as the place lets it
-// be (fitLevel), again each time the place gets another size (the window, the agent's panel) or the page says other
-// edges. A level, a key, a pinch or ⌘0 leaves it; the wheel does not.
+// be with a gutter at each side (fitLevel, gutterOf), again each time the place gets another size (the window, the
+// agent's panel) or the page says other edges. A level, a key, a pinch or ⌘0 leaves it; the wheel does not.
 //
 // A column page (most documents: its text is one column, whose edges the page says: Band) is only magnified, viewing
 // and editing alike, and never laid out again: what shows when a pinch rests is what showed as it ended. Larger than
@@ -136,8 +136,12 @@ export type Keep = "none" | "width" | "all" | "column";
 /** The edges of a column page's text (across: `t` and `b` are not used), or of a deck's slide: px of the page at 100%, from its top left. */
 export type Band = { l: number; t: number; r: number; b: number };
 
-/** The least room between a column page's text and its place's edges, as the wheel moves it across: px. */
-export const GUTTER = 24;
+/**
+ * The gutter of a place `w` px wide: the room that Fit leaves between the place's edges and a column page's text or a
+ * deck's slide, and the least that the wheel leaves there as it moves a column across. px of the screen: 4% of the
+ * place, from the reader's own gutter on a phone (18 px: templates/shared/erga.css) to 64 px on a wide window.
+ */
+export const gutterOf = (w: number) => Math.round(Math.min(64, Math.max(18, w / 25)));
 
 /**
  * What of its layout the page keeps: a deck keeps all of it; editing keeps its 100% width on wide windows so the
@@ -164,13 +168,18 @@ type Shown =
 export type Zoom = Shown & { fit: boolean };
 
 /**
- * Fit's level in a place `w` by `h` px: a column page's text as wide as the place less GUTTER at each side; a deck's
- * slide as large as the place; any other page fills its place at 100% already.
+ * Fit's level in a place `w` by `h` px: a column page's text as wide as the place less its gutter at each side; a
+ * deck's slide as large as the place lets it be, with that gutter at its sides; any other page fills its place at 100%
+ * already.
  */
 export function fitLevel(keep: Keep, band: Band | null, w: number, h: number): number {
   if (!band || !(band.r > band.l) || !(w > 0)) return 1;
-  if (keep == "column") return clampZoom((w - 2 * GUTTER) / (band.r - band.l));
-  if (keep == "all" && band.b > band.t && h > 0) return clampZoom(Math.min(w / (band.r - band.l), h / (band.b - band.t)));
+  const room = w - 2 * gutterOf(w),
+    wide = band.r - band.l;
+  // (Smaller than 100%, the page sits in the place's middle, and its text's middle may be elsewhere, as beside a
+  // scrollbar: the edge of its text that is farther from the place's middle fits.)
+  if (keep == "column") return clampZoom(room > wide ? room / wide : room / 2 / Math.max(w / 2 - band.l, band.r - w / 2));
+  if (keep == "all" && band.b > band.t && h > 0) return clampZoom(Math.min(room / wide, h / (band.b - band.t)));
   return 1;
 }
 
@@ -246,8 +255,8 @@ const num = (n: number) => (Number.isFinite(n) ? n : 0);
 function across(x: number, level: number, band: Band, w: number): number {
   if (level <= 1) return (w * (1 - level)) / 2;
   const mid = (band.l + band.r) / 2,
-    lo = w - GUTTER - band.r * level,
-    hi = GUTTER - band.l * level;
+    lo = w - gutterOf(w) - band.r * level,
+    hi = gutterOf(w) - band.l * level;
   // (The text fits: where its middle is at 100%, inside the place's edges. Wider: within its edges.)
   return lo >= hi ? Math.min(lo, Math.max(hi, mid * (1 - level))) : Math.min(hi, Math.max(lo, x));
 }

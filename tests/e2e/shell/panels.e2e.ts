@@ -263,7 +263,7 @@ journey("the panels and the bars over a page", () => {
     expect((await zoomed()).height).toBeCloseTo(start.height, 0);
   });
 
-  test("editing, a pinch zooms around the pointer and the page keeps its width and its height, the point still under the pointer as it rests; the wheel moves it down to its bottom, and across until its text's edge is 24 px inside the window; the keys reach 50% and 200%, under the bars", async () => {
+  test("editing, a pinch zooms around the pointer and the page keeps its width and its height, the point still under the pointer as it rests; the wheel moves it down to its bottom, and across until its text's edge is the gutter inside the window; the keys reach 50% and 200%, under the bars", async () => {
     /** The page as drawn against its place (the window beside the agent's pane): 0 where it ends at the place's edge. */
     const edges = () =>
       ed.eval<{ left: number; right: number }>(`(() => {
@@ -349,7 +349,8 @@ journey("the panels and the bars over a page", () => {
         `Math.max(...[...${F}.body.querySelectorAll("p, li, h1, h2, h3")].map((e) => e.getBoundingClientRect().right)) * (window.ergaFrame?.zoom ?? 1)`
       )) -
       (await ed.eval<number>(`innerWidth - (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--frame-r")) || 0)`));
-    await soon(async () => Math.round(await textRight())).toBe(-24);
+    // (The gutter of the page's place, the 688 px beside the agent's pane: 4% of it.)
+    await soon(async () => Math.round(await textRight())).toBe(-28);
 
     // The keys, down to the least and back to 100%: the bars stay where they are, at their size.
     for (let i = 0; i < 10; i++) await ed.press("ControlOrMeta+Minus");

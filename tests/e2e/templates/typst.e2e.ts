@@ -276,8 +276,8 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     await zoomKey("Equal");
     await magnified("125%", 1.25);
     // The agent's panel opens over the paper, which at 125% is wider than the part that the panel leaves clear: the
-    // paper's left edge comes to that part's, with the 24 px that a document keeps beside its text, and the paper's
-    // bar to its middle.
+    // paper's left edge comes to that part's, with the gutter that a document keeps beside its text (28 px of that
+    // part's 688), and the paper's bar to its middle.
     await page.click("#agent-fab");
     /** The part that the panel leaves clear, in px of the screen: its left edge and its middle. */
     const clear = async () => {
@@ -292,15 +292,15 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
         },
         { message: "the panel opened at 125%: the paper's left edge and its bar's middle, from the clear part's" }
       )
-      .toEqual([24, 0]);
+      .toEqual([28, 0]);
     // At 100% the paper and its bar are in that part's middle. From there too the paper is only magnified, about
     // that middle.
     const { middle } = await clear();
     const beside = { paper: { ...before.paper, middle }, bar: { ...before.bar, middle } };
     await zoomKey("Digit0");
     await magnified("100%", 1, beside);
-    // Fit: the paper as wide as the part that the panel leaves clear, less 24 px at each side; again as the panel closes
-    // and opens; never typeset again. Then 100%.
+    // Fit: the paper as wide as the part that the panel leaves clear, less its gutter at each side (28 px of 688, 44 of
+    // the window's 1100); again as the panel closes and opens; never typeset again. Then 100%.
     await page.click("#btn-zoom");
     await page.click('#zoom-menu [data-level="fit"]');
     await expect.poll(level).toBe("Fit");
@@ -309,11 +309,11 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
       return [Math.round(b.x), Math.round(b.x + b.width)];
     };
     const part = Math.round((await clear()).left);
-    await expect.poll(fitEdges, { message: "Fit beside the panel: the paper's edges" }).toEqual([part + 24, 1100 - 24]);
+    await expect.poll(fitEdges, { message: "Fit beside the panel: the paper's edges" }).toEqual([part + 28, 1100 - 28]);
     await page.click("#agent-close");
-    await expect.poll(fitEdges, { message: "Fit, the panel closed" }).toEqual([24, 1100 - 24]);
+    await expect.poll(fitEdges, { message: "Fit, the panel closed" }).toEqual([44, 1100 - 44]);
     await page.click("#agent-fab");
-    await expect.poll(fitEdges, { message: "Fit, the panel open again" }).toEqual([part + 24, 1100 - 24]);
+    await expect.poll(fitEdges, { message: "Fit, the panel open again" }).toEqual([part + 28, 1100 - 28]);
     expect(await laidOut(), "Fit: the paper is not laid out or typeset again").toEqual(wideLayout);
     await page.click("#btn-zoom");
     await page.click('#zoom-menu [data-level="1"]');
