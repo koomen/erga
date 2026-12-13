@@ -347,7 +347,7 @@ test("usernames: email. Erga names the account from the address when only her Wo
   const listed = await only(workspace);
   await listed.directory.setSignIn(koomen, "people");
   expect((await signInWithGoogle(listed.platform)).status).toBe(403);
-  await listed.directory.addUser(koomen, { provider: "google", handle: ADA.email }, "user");
+  await listed.directory.people.addUser(koomen, { provider: "google", handle: ADA.email }, "user");
   expect((await signInWithGoogle(listed.platform)).headers.get("location")).toBe("/auth/username");
   // Both providers on: she chooses.
   const both = await only(workspace);
@@ -387,7 +387,7 @@ test("a test sign-in by someone refused, or with no account yet, notes why besid
     error: expect.stringContaining("may not sign in here"),
   });
   // An admin added her: she has no account yet, and goes on to choose a username; the test notes that.
-  await directory.addUser({ login: "koomen", admin: true }, { provider: "google", handle: "ada@example.com" }, "user");
+  await directory.people.addUser({ login: "koomen", admin: true }, { provider: "google", handle: "ada@example.com" }, "user");
   expect((await signInWithGoogle(platform, "&app=pending")).headers.get("location")).toBe("/auth/username");
   expect((await apps.read("google")).pending?.test?.error).toContain("has no account here");
   expect(await apps.values("google", "active")).toBeNull();

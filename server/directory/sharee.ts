@@ -44,7 +44,7 @@ export async function sharee(dir: Directory, typed: string, giving: boolean, who
   const by = user ? null : dir.providers.find((p) => SIGN_IN_PROVIDERS[p]?.handle == "email");
   if (add && who) {
     if (user) await dir.users.setRole(who, user.login, "user");
-    else if (by) await dir.addUser(who, { provider: by, handle: t }, "user");
+    else if (by) await dir.people.addUser(who, { provider: by, handle: t }, "user");
     else throw new NotAllowed({ message: byLogin(dir, t) });
     return login ?? t;
   }

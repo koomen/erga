@@ -377,7 +377,7 @@ export class Users {
 
   /**
    * An account by its username, with explicit access unless `access: false` (or changes the role of one that's there).
-   * Admins only. A person who hasn't signed in yet is added by their provider account instead (Directory.addUser, people.ts).
+   * Admins only. A person who hasn't signed in yet is added by their provider account instead (People.addUser).
    */
   async add(by: Actor, login: string, opts: { role?: UserRole; name?: string; access?: boolean } = {}): Promise<User> {
     await Effect.runPromise(this.mustAdmin(by));

@@ -149,7 +149,7 @@ test("a Google account and a GitHub account with the same email are two accounts
 test("a person who waits as an email an account verified later waits no more once that account signs in", async () => {
   const dir = new Directory(memory(), { admins: ["koomen"], providers: ["google"] });
   await dir.identities.createAccount("erin", google("g-5", "erin@a.example"), writes("erin"));
-  const { person } = await dir.addUser(ADMIN, { provider: "google", handle: "erin@b.example" }, "user");
+  const { person } = await dir.people.addUser(ADMIN, { provider: "google", handle: "erin@b.example" }, "user");
   expect(person).toBeDefined();
   // Erin's Google account changes its email to the one the admin added, and signs in: her account, and no wait.
   expect(await resolve(dir, google("g-5", "erin@b.example"), { join: false })).toEqual({ kind: "in", login: "erin" });
@@ -236,7 +236,7 @@ test("a server that moves to single sign-on: each account keeps its person by th
   await writeKeeps(q, [{ login: "bo", email: "bo@example.com" }], 9);
   expect(await resolve(dir, sso("s-rob", "robert@example.com"), { join: false })).toEqual({ kind: "refused" });
   // An admin who adds that address as a person changes the account's role: no second account waits.
-  expect(await dir.addUser({ login: "koomen", admin: true }, { provider: "sso", handle: "bo@example.com" }, "user")).toMatchObject({
+  expect(await dir.people.addUser({ login: "koomen", admin: true }, { provider: "sso", handle: "bo@example.com" }, "user")).toMatchObject({
     user: { login: "bo" },
   });
   expect(await resolve(dir, sso("s-bo", "bo@example.com"), { join: false })).toEqual({ kind: "in", login: "bo", claimed: true });

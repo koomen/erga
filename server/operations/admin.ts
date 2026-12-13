@@ -398,7 +398,7 @@ export const ADMIN_OPERATIONS = byContract([
         const handles = need<string | string[]>(args, "handle", action);
         const role = roleValue(need(args, "role", action));
         const add = async (handle: string) => {
-          const r = await dir.addUser(who, { provider, handle }, role);
+          const r = await dir.people.addUser(who, { provider, handle }, role);
           return {
             ...(r.user ? { user: userOf(r.user) } : {}),
             ...(r.person ? { person: personOf(r.person) } : {}),

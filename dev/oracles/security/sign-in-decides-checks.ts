@@ -208,10 +208,15 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
     const unlistUnknown = await throwsOf(() => dir.users.unlist(root, "ghost-user"), NotFound);
     const unlistNonAdmin = await throwsOf(() => dir.users.unlist({ login: "bob", admin: true }, "carol"), NotAllowed);
 
-    const addBoot = await dir.addUser(root, { provider: "github", handle: "root" }, "admin");
-    const addMissGh = await throwsOf(() => dir.addUser(root, { provider: "github", handle: "nobody-gh" }, "user"), NotAllowed);
-    const addWaitGh = await dir.addUser(root, { provider: "github", handle: "octocat" }, "user");
-    const addExistingEmail = await dir.addUser(root, { provider: "google", handle: "ada@example.com" }, "admin");
+    const addBoot = await dir.people.addUser(root, { provider: "github", handle: "root" }, "admin");
+    // Only an admin: nobody else hears even that root is one already.
+    const addByNonAdmin = await throwsOf(
+      () => dir.people.addUser({ login: "bob", admin: true }, { provider: "github", handle: "root" }, "admin"),
+      NotAllowed
+    );
+    const addMissGh = await throwsOf(() => dir.people.addUser(root, { provider: "github", handle: "nobody-gh" }, "user"), NotAllowed);
+    const addWaitGh = await dir.people.addUser(root, { provider: "github", handle: "octocat" }, "user");
+    const addExistingEmail = await dir.people.addUser(root, { provider: "google", handle: "ada@example.com" }, "admin");
     await dir.identities.link("ada", {
       provider: "google",
       subject: "g-ada",
@@ -220,14 +225,17 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
       emails: [{ email: "ada@example.com", verified: true }],
       groups: [],
     });
-    const addKnownEmail = await dir.addUser(root, { provider: "google", handle: "ada@example.com" }, "admin");
+    const addKnownEmail = await dir.people.addUser(root, { provider: "google", handle: "ada@example.com" }, "admin");
     await h.sql.run(
       "INSERT INTO people (provider, handle, role, created, login) VALUES ('google', 'bob-keep@example.com', 'user', 1, 'bob')"
     );
-    const addKeeps = await dir.addUser(root, { provider: "google", handle: "bob-keep@example.com" }, "user");
-    const addWaitEmail = await dir.addUser(root, { provider: "google", handle: "newbie@example.com" }, "user");
+    const addKeeps = await dir.people.addUser(root, { provider: "google", handle: "bob-keep@example.com" }, "user");
+    const addWaitEmail = await dir.people.addUser(root, { provider: "google", handle: "newbie@example.com" }, "user");
     const noLookupDir = new Directory(h.sql, { admins: ["root"], providers: ["github"] });
-    const addNoLookup = await throwsOf(() => noLookupDir.addUser(root, { provider: "github", handle: "octocat" }, "user"), NotAllowed);
+    const addNoLookup = await throwsOf(
+      () => noLookupDir.people.addUser(root, { provider: "github", handle: "octocat" }, "user"),
+      NotAllowed
+    );
     const ssoDir = new Directory(h.sql, { admins: ["root"], providers: ["sso"] });
     const ssoNoRule = await throwsOf(() => ssoDir.setSignIn(root, "anyone"), NotAllowed);
     const ssoAlwaysMay = await ssoDir.maySignIn({ ...bobUser, access: false });
@@ -260,7 +268,7 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
       groups,
     });
     const joinMemberUnderPeople = await dir.mayJoin(vouched("member@example.com", ["workspace:example.com"]));
-    await dir.addUser(root, { provider: "google", handle: "boss@other.com" }, "admin");
+    await dir.people.addUser(root, { provider: "google", handle: "boss@other.com" }, "admin");
     await dir.rules.set(root, { kind: "workspace", value: "example.com" });
     await dir.setSignIn(root, "group");
     const joinInvitedOutsideGroup = await dir.joining(vouched("newbie@example.com", [], "sub-new"));
@@ -325,6 +333,7 @@ export async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<
         unlistUnknown &&
         unlistNonAdmin &&
         Boolean(addBoot.note?.includes("already an admin")) &&
+        addByNonAdmin &&
         addMissGh &&
         addWaitGh.person?.handle === "octocat" &&
         addExistingEmail.person?.handle === "ada@example.com" &&

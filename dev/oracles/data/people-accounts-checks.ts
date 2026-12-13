@@ -3,6 +3,7 @@
 
 import * as Effect from "effect/Effect";
 import type { Param, Sql } from "../../../server/directory/model.ts";
+import { Identities } from "../../../server/directory/identities.ts";
 import { People, personHandle } from "../../../server/directory/people.ts";
 import { LOCKED, NotAllowed, NotFound, roleValue, Users } from "../../../server/directory/users.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
@@ -581,7 +582,7 @@ async function checkPeopleBoundaries(failures: string[]): Promise<void> {
   users.pagesChanged = async (k) => {
     pages.push(k);
   };
-  const people = new People(sql, users);
+  const people = new People(sql, users, new Identities(sql, users));
 
   assert(failures, (await people.any()) === false, "people.any strictly false when empty");
 
@@ -673,7 +674,7 @@ async function checkPeopleBoundaries(failures: string[]): Promise<void> {
       return sql.run(q, ...p);
     },
   };
-  const racePeople = new People(raceSql, users);
+  const racePeople = new People(raceSql, users, new Identities(raceSql, users));
   const raceLoser = await racePeople.match({
     provider: "google",
     subject: "g-loser",
