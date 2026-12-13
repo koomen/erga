@@ -8,7 +8,7 @@
 // document/api/operations.ts), not here. Two calls run there, as the person's agent, since only the host knows what
 // they need: write's one file (its differences, one undo step: documents.ts) and versions' diff (from "last_turn").
 
-import { roleMay } from "../directory/index.ts";
+import { roleMay, type DocRow } from "../directory/index.ts";
 import type { DocName } from "../../contracts/http/document.ts";
 import { EDITORS_READ_VERSIONS } from "../../document/model/content.ts";
 import { describeUnapplied } from "../../document/model/merge.ts";
@@ -21,17 +21,17 @@ import { publishingOf } from "./publishing.ts";
 import { HEAD_FIELDS, headOf, withHead, type PageHead } from "../../shared/page-head.ts";
 import { EDITOR_TOOL_SPECS } from "../../contracts/tools/index.ts";
 import {
-  isSharedDocument,
+  actOf,
+  byContract,
   type Caller,
   described,
   findDocument,
   findWithRole,
   iso,
-  type Operation,
+  isSharedDocument,
   OperationError,
   platformOf,
   runInDocument,
-  actOf,
 } from "./operation.ts";
 import { copyShared, lsShared } from "./shared.ts";
 
@@ -54,11 +54,22 @@ function named(n: DocName, caller: Caller) {
 }
 
 /** A tree operation, as an editor: the tree after it, or what's wrong. */
-async function treeOp(caller: Caller, ref: unknown, op: TreeOp) {
-  const doc = await findDocument(caller, ref, "edit");
+const treeOp = async (caller: Caller, ref: unknown, op: TreeOp) => treeIn(caller, await findDocument(caller, ref, "edit"), op);
+
+/** The same in a document that the caller may edit, found already. */
+async function treeIn(caller: Caller, doc: DocRow, op: TreeOp) {
   const r = await platformOf(caller).docs.treeOp(doc, op, actOf(caller));
   if (!r.ok) throw new OperationError({ message: r.error, status: r.status });
   return { document: described(doc, caller), entries: r.entries };
+}
+
+/** Whether a cp or mv names another document to go to. */
+const toOther = (args: Record<string, unknown>) => args.to_document != null && String(args.to_document).trim() != "";
+
+/** The two documents of a cp or mv, as the caller may use them: `document`, and `to_document` (else the same one). */
+async function endsOf(caller: Caller, args: Record<string, unknown>, move: boolean) {
+  const src = await findDocument(caller, args.document, move || !toOther(args) ? "edit" : "open");
+  return { src, dst: toOther(args) ? await findDocument({ ...caller, here: undefined }, args.to_document, "edit") : src };
 }
 
 /**
@@ -67,16 +78,8 @@ async function treeOp(caller: Caller, ref: unknown, op: TreeOp) {
  * bytes go through the agent. A file at the destination is replaced (the old one stays in the versions). `to` that
  * ends with "/", or names a folder there, takes it inside. A move then deletes what it copied.
  */
-async function copyFiles(caller: Caller, args: Record<string, unknown>, move: boolean) {
+async function copyFiles(caller: Caller, args: Record<string, unknown>, move: boolean, { src, dst }: { src: DocRow; dst: DocRow }) {
   const platform = platformOf(caller);
-  const other = args.to_document != null && String(args.to_document).trim() != "";
-  const src = await findDocument(caller, args.document, move || !other ? "edit" : "open");
-  const dst = other ? await findDocument({ ...caller, here: undefined }, args.to_document, "edit") : src;
-  if (move && dst.id == src.id) {
-    const r = await platform.docs.treeOp(src, { op: "move", from: String(args.from ?? ""), to: String(args.to ?? "") }, actOf(caller));
-    if (!r.ok) throw new OperationError({ message: r.error, status: r.status });
-    return { document: described(src, caller), entries: r.entries };
-  }
   const raw = String(args.from ?? "").trim();
   const from = raw == "." || raw == "./" ? "" : cleanFilePath(raw);
   const snap = await platform.docs.snapshot(src);
@@ -117,7 +120,7 @@ async function copyFiles(caller: Caller, args: Record<string, unknown>, move: bo
   };
 }
 
-export const EDITOR_OPERATIONS: Operation[] = [
+export const EDITOR_OPERATIONS = byContract([
   {
     ...EDITOR_TOOL_SPECS.ls,
     run: async (args, caller) => {
@@ -198,14 +201,18 @@ export const EDITOR_OPERATIONS: Operation[] = [
   },
   {
     ...EDITOR_TOOL_SPECS.mv,
-    run: (args, caller) =>
-      args.to_document != null && String(args.to_document).trim() != ""
-        ? copyFiles(caller, args, true)
-        : treeOp(caller, args.document, { op: "move", from: String(args.from ?? ""), to: String(args.to ?? "") }),
+    run: async (args, caller) => {
+      const ends = await endsOf(caller, args, true);
+      // (No other document, or its own named as the other one: a move inside it.)
+      return ends.dst.id != ends.src.id
+        ? copyFiles(caller, args, true, ends)
+        : treeIn(caller, ends.src, { op: "move", from: String(args.from ?? ""), to: String(args.to ?? "") });
+    },
   },
   {
     ...EDITOR_TOOL_SPECS.cp,
-    run: (args, caller) => (isSharedDocument(args.document) ? copyShared(args, caller) : copyFiles(caller, args, false)),
+    run: async (args, caller) =>
+      isSharedDocument(args.document) ? copyShared(args, caller) : copyFiles(caller, args, false, await endsOf(caller, args, false)),
   },
   {
     ...EDITOR_TOOL_SPECS.rm,
@@ -270,4 +277,4 @@ export const EDITOR_OPERATIONS: Operation[] = [
       return { current: r.current, from: r.from, files: r.files };
     },
   },
-];
+]);

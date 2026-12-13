@@ -8,7 +8,7 @@ import { domainName, domainNamed, ERGA, ergaName, forgetSite, isServed, LIVE_FIL
 import { PUBLISHING_TOOL_SPECS } from "../../contracts/tools/index.ts";
 import { byLine } from "../../shared/attribution.ts";
 import { addressOf } from "../../document/model/names.ts";
-import { type Caller, described, findDocument, iso, type Operation, OperationError, platformOf, said } from "./operation.ts";
+import { byContract, type Caller, described, findDocument, iso, OperationError, platformOf, said } from "./operation.ts";
 
 /** A domain as "Publish to" lists it: its name, and the document that has it now (null: free). */
 interface Choice {
@@ -63,7 +63,7 @@ const PUBLISH_WAIT_MS = 30_000;
 
 const named = (document: unknown) => (typeof document == "string" && document.trim() ? said(document) : "the document open on the page");
 
-export const PUBLISHING_OPERATIONS: Operation[] = [
+export const PUBLISHING_OPERATIONS = byContract([
   {
     ...PUBLISHING_TOOL_SPECS.set_publishing,
     beforeAsk: async (args) => {
@@ -154,7 +154,7 @@ export const PUBLISHING_OPERATIONS: Operation[] = [
       return { document: described(doc, caller), publishing: await publishingOf(caller, doc), live };
     },
   },
-];
+]);
 
 /** After a change: this isolate forgets what it serves of each domain (the others ask its site object again), and the open admin pages hear of it. */
 async function changed(caller: Caller, domains: (string | null | undefined)[]): Promise<void> {

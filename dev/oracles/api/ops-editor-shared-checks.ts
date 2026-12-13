@@ -278,6 +278,11 @@ export async function runEditorDeepChecks(): Promise<void> {
       runOperation(edOp("mv"), { document: doc1.id, from: "dir/style.css", to: "s.css", to_document: doc2.id }, bob)
     );
     assert(!mvViewer.ok && mvViewer.status === 403, "viewer cannot cross-doc mv");
+    // Nor cp INTO doc1 from his own doc2: the destination asks the right to edit.
+    const cpIntoViewed = await safe(() =>
+      runOperation(edOp("cp"), { document: doc2.id, from: "index.html", to: "bobs.html", to_document: doc1.id }, bob)
+    );
+    assert(!cpIntoViewed.ok && cpIntoViewed.status === 403, "viewer cannot cp into the document");
 
     // cp "./" into "./" across docs & cp replacing existing file populates replaced[]
     const cpDot = (await runOperation(edOp("cp"), { document: doc1.id, from: "./", to: "./", to_document: doc2.id }, ada)) as {

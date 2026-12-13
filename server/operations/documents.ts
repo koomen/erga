@@ -28,20 +28,20 @@ import { describeUnapplied } from "../../document/model/merge.ts";
 import { DOCUMENT_TOOL_SPECS } from "../../contracts/tools/index.ts";
 import type { Platform } from "../platform.ts";
 import {
+  actOf,
+  byContract,
   type Caller,
   described,
   findDocument,
   findWithRole,
   isSharedDocument,
   iso,
-  pageLimit,
-  said,
-  type Operation,
-  OperationError,
-  platformOf,
   namedDocument,
+  OperationError,
+  pageLimit,
+  platformOf,
   runInDocument,
-  actOf,
+  said,
 } from "./operation.ts";
 import { sitePages } from "./pages.ts";
 import { addressOf } from "../../document/model/names.ts";
@@ -201,7 +201,7 @@ async function templatesOf<T>(caller: Caller, named: (d: DocRow) => T) {
 /** How many documents list_documents gives, if not told (all: at most 100). */
 const DOCUMENTS_SHOWN = 20;
 
-export const DOCUMENT_OPERATIONS: Operation[] = [
+export const DOCUMENT_OPERATIONS = byContract([
   {
     ...DOCUMENT_TOOL_SPECS.skill,
     run: (args, caller) => {
@@ -412,16 +412,14 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
       return { deleted: described(doc, caller) };
     },
   },
-  ...([true, false] as const).map(
-    (archived): Operation => ({
-      ...(archived ? DOCUMENT_TOOL_SPECS.archive_document : DOCUMENT_TOOL_SPECS.unarchive_document),
-      run: async (args, caller) => {
-        const doc = await findDocument(caller, args.document, "open");
-        await caller.dir.lists.archive(doc.id, caller.who.login, archived);
-        return { [archived ? "archived" : "unarchived"]: described(doc, caller) };
-      },
-    })
-  ),
+  {
+    ...DOCUMENT_TOOL_SPECS.archive_document,
+    run: async (args, caller) => ({ archived: await archive(args, caller, true) }),
+  },
+  {
+    ...DOCUMENT_TOOL_SPECS.unarchive_document,
+    run: async (args, caller) => ({ unarchived: await archive(args, caller, false) }),
+  },
   {
     ...DOCUMENT_TOOL_SPECS.template_document,
     asks: (args) =>
@@ -621,12 +619,20 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
         const k = await dir.personKeys.clear(who, String(args.api_key));
         return { removed: k.name, label: k.label };
       }
-      if (!(await platformOf(caller).grants.revoke(who.login, String(args.token), who.via, undefined, who.grant)))
-        throw new OperationError({ message: `You have no token "${args.token}".`, status: 404 });
-      return { revoked: args.token };
+      const token = String(args.token);
+      if (!(await platformOf(caller).grants.revoke(who.login, token, who.via, undefined, who.grant)))
+        throw new OperationError({ message: `You have no token "${token}".`, status: 404 });
+      return { revoked: token };
     },
   },
-];
+]);
+
+/** Puts the document on the caller's archive list, or takes it off; the result: the document, as an answer names one. */
+async function archive(args: Record<string, unknown>, caller: Caller, archived: boolean) {
+  const doc = await findDocument(caller, args.document, "open");
+  await caller.dir.lists.archive(doc.id, caller.who.login, archived);
+  return described(doc, caller);
+}
 
 /** What a document token is told for a share with everyone, by link, or with add_user, and for what else opens the document wider (share_document). */
 const TOKEN_ASKS =

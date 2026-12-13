@@ -8,7 +8,7 @@
 
 import { ANYONE, contextOf, FEEDBACK_MAX, FEEDBACK_STATUSES, type FeedbackRow, type FeedbackStatus } from "../directory/index.ts";
 import { FEEDBACK_TOOL_SPECS } from "../../contracts/tools/index.ts";
-import { iso, type Operation, OperationError, said } from "./operation.ts";
+import { byContract, iso, OperationError, said } from "./operation.ts";
 
 /** The path of the page it was sent from: a path on this site, short; a URL gives its path. */
 export function pageOf(page: unknown): string | null {
@@ -44,7 +44,7 @@ const answerOf = (f: FeedbackRow) => ({
   ...(f.context ? { context: f.context } : {}),
 });
 
-export const FEEDBACK_OPERATIONS: Operation[] = [
+export const FEEDBACK_OPERATIONS = byContract([
   {
     ...FEEDBACK_TOOL_SPECS.send_feedback,
     off: async (caller) => ((await caller.dir.config.get("feedback")) ? null : "Feedback is off on this server."),
@@ -79,4 +79,4 @@ export const FEEDBACK_OPERATIONS: Operation[] = [
     asks: (args) => `Mark the feedback ${said(args.id)} as ${said(args.status)}`,
     run: async (args, caller) => answerOf(await caller.dir.feedback.setStatus(caller.who, String(args.id ?? ""), statusOf(args.status))),
   },
-];
+]);

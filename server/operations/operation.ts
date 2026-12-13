@@ -36,7 +36,16 @@ import { AuthError, type AuthOps, type Grant } from "../identity/index.ts";
 import { forgetDecisions, forwardedAs } from "../documents/index.ts";
 import { DocumentBehind, type Platform } from "../platform.ts";
 import { SHARED_DOCUMENT } from "../pages/index.ts";
-import { ANY_DOCUMENT, DOCUMENT, LOGIN, str, type ToolContent, type ToolSpec } from "../../contracts/tools/index.ts";
+import {
+  ANY_DOCUMENT,
+  DOCUMENT,
+  LOGIN,
+  str,
+  type ToolContent,
+  type ToolName,
+  type ToolResult,
+  type ToolSpec,
+} from "../../contracts/tools/index.ts";
 import type { Act } from "../../shared/attribution.ts";
 import type { Role } from "../../document/model/access.ts";
 import { HOME_OWNER, HOME_SLUG, nameOf } from "../../document/model/names.ts";
@@ -93,6 +102,20 @@ export interface Operation extends ToolSpec {
   /** Its answer: text, JSON, or content items. Throws an OperationError (or NotAllowed, ConfigError) to act on. */
   run(args: Record<string, unknown>, caller: Caller): Promise<string | object | ToolContent[]>;
 }
+
+/** An operation held to its contract (contracts/tools/, by its name): its answer is the one that the contract writes. */
+type Contracted<Name extends ToolName> = Operation & {
+  readonly name: Name;
+  run(args: Record<string, unknown>, caller: Caller): Promise<ToolResult<Name>>;
+};
+
+/**
+ * A group's operations, each held to its contract: the typecheck fails at the answer that is not its contract's, and
+ * at an operation whose own type is lost (one written as a plain Operation: its name is any text).
+ */
+export const byContract = <const Names extends readonly ToolName[]>(
+  ops: { readonly [At in keyof Names]: Contracted<Names[At]> }
+): Operation[] => [...ops];
 
 /**
  * Whether `caller` may use `op` at all: admin power for an admin one, a reach beyond one document for a wide one, and
