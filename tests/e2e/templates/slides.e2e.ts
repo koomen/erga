@@ -29,6 +29,7 @@ import {
   inPage,
   newDoc,
   openTab,
+  near,
   pictures,
   pressDeck,
   rawKey,
@@ -336,6 +337,17 @@ journey("the Slides template: a new deck", () => {
         ];
       })
       .toEqual([true, true, true, true]);
+    // A second image dragged over the picture: the sign is on the picture and says so. Dropped, it is in the picture's
+    // place, where the picture is and as wide, and the slide has no box more.
+    const [was] = (await pictures(page)).filter((i) => i.box[2] > 0),
+      swap = await dragTo(page, { x: Math.round(was.box[0] + was.box[2] / 2), y: Math.round(was.box[1] + was.box[3] / 2) }, [
+        onDisk("swap.png"),
+      ]);
+    expect((await sign(page)).map((x) => x.part)).toEqual(["into", "ghost", "chip Imagein place of the picture on slide 2"]);
+    await swap.drop();
+    await expect
+      .poll(async () => (await pictures(page)).filter((i) => i.box[2] > 0).map((i) => [i.src, i.style]))
+      .toEqual([["images/swap.png", was.style]]);
     expect(await textOf("section:nth-of-type(2) h2")).toBe("Second!");
     expect(await inPage<number>(page, "ergaSteps.count()")).toBe(2);
     // An image pasted is a box of the slide too, not a part of a text's line.
@@ -346,9 +358,21 @@ journey("the Slides template: a new deck", () => {
     await expect
       .poll(async () => (await pictures(page)).map((i) => [i.src, i.in, i.loaded]), { timeout: 10_000 })
       .toEqual([
-        ["images/chart.png", "slide", true],
+        ["images/swap.png", "slide", true],
         ["images/pasted.png", "slide", true],
       ]);
+    // The pasted picture lies on the other one. Files dragged over it have their sign on it: where boxes lie on each
+    // other, a drop is on the one on top (and after a paste, files dragged in are a drop again).
+    const [below, top] = await pictures(page),
+      mid = { x: Math.round(top.box[0] + top.box[2] / 2), y: Math.round(top.box[1] + top.box[3] / 2) },
+      third = await dragTo(page, mid, [onDisk("third.png")]),
+      on = await sign(page);
+    expect([
+      mid.x > below.box[0] && mid.x < below.box[0] + below.box[2] && mid.y > below.box[1] && mid.y < below.box[1] + below.box[3],
+      on.map((x) => x.part),
+      near(on[1]?.box ?? [], top.box),
+    ]).toEqual([true, ["into", "ghost", "chip Imagein place of the picture on slide 2"], true]);
+    await third.cancel();
     expected(tab);
     // Slides PDF: exact 16:9 pages (960 × 540 pt = 13.333 × 7.5 in), one per slide with no trailing blank page.
     const pdf = await exportPdfCheck(s, await idOf(page.url().split("?")[0]));

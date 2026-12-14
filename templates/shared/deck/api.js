@@ -235,16 +235,19 @@ function slideHtml(ids, layout, title, text) {
   );
 }
 
+const obj = (properties, required) => ({ type: "object", properties, required });
+// A slide or a box: by its number, or by its id.
+const REF = { anyOf: [{ type: "integer", minimum: 1 }, { type: "string" }] };
 const SLIDE = {
-  anyOf: [{ type: "integer", minimum: 1 }, { type: "string" }],
+  ...REF,
   description: "The slide: its number, from 1, in the deck's order, or its id (the same after slides move).",
 };
 const BOX = {
-  anyOf: [{ type: "integer", minimum: 1 }, { type: "string" }],
+  ...REF,
   description: "The box: its number on its slide, from 1, in the slide's order (the last is on top), or its id (then slide is not needed).",
 };
 const ONTO = {
-  anyOf: [{ type: "integer", minimum: 1 }, { type: "string" }],
+  ...REF,
   description: "The slide it goes to: its number or its id. There it is the last box.",
 };
 const X = { type: "number", description: "Its left edge, in percent of the slide's width (the margin is 6)." };
@@ -277,9 +280,8 @@ const EDITS = [
   {
     name: "add_slide",
     description: "Adds a slide after another: in a layout, or a whole slide from its HTML.",
-    input: {
-      type: "object",
-      properties: {
+    input: obj(
+      {
         after: {
           anyOf: [{ type: "integer", minimum: 0 }, { type: "string" }],
           description: "The slide it comes after, by number or id; 0 for the start.",
@@ -293,28 +295,27 @@ const EDITS = [
             'In place of a layout and words: the whole slide as HTML, one <section class="slide"> with its boxes (a copy of a slide). It and its boxes get new ids.',
         },
       },
-      required: ["after"],
-    },
+      ["after"]
+    ),
   },
   {
     name: "duplicate_slide",
     description: "Puts a copy of a slide after it.",
-    input: { type: "object", properties: { slide: SLIDE }, required: ["slide"] },
+    input: obj({ slide: SLIDE }, ["slide"]),
   },
-  { name: "delete_slide", description: "Deletes a slide.", input: { type: "object", properties: { slide: SLIDE }, required: ["slide"] } },
+  { name: "delete_slide", description: "Deletes a slide.", input: obj({ slide: SLIDE }, ["slide"]) },
   {
     name: "set_layout",
     description:
       "Gives a slide another layout. Its words stay: each text box goes to the layout's place for it, an empty box with no place goes, and a place with no box gets an empty one.",
-    input: { type: "object", properties: { slide: SLIDE, layout: LAYOUT }, required: ["slide", "layout"] },
+    input: obj({ slide: SLIDE, layout: LAYOUT }, ["slide", "layout"]),
   },
   {
     name: "set_theme",
     description:
       "Gives the deck a theme: the six properties of its look in the page's <style id=\"theme\"> (--paper, --ink, --muted, --accent, --display, --text). For a look of your own, edit that style's text.",
-    input: {
-      type: "object",
-      properties: {
+    input: obj(
+      {
         theme: {
           type: "string",
           enum: Object.keys(THEMES),
@@ -323,24 +324,19 @@ const EDITS = [
             .join(". "),
         },
       },
-      required: ["theme"],
-    },
+      ["theme"]
+    ),
   },
   {
     name: "move_slide",
     description: "Moves a slide to another place in the deck.",
-    input: {
-      type: "object",
-      properties: { slide: SLIDE, to: { type: "integer", minimum: 1, description: "Its number after the move." } },
-      required: ["slide", "to"],
-    },
+    input: obj({ slide: SLIDE, to: { type: "integer", minimum: 1, description: "Its number after the move." } }, ["slide", "to"]),
   },
   {
     name: "add_box",
     description: "Adds a box to a slide: a text box, or a whole box from its HTML. It becomes the slide's last box.",
-    input: {
-      type: "object",
-      properties: {
+    input: obj(
+      {
         slide: SLIDE,
         text: { type: "string", description: "Its text, plain; each line is a paragraph." },
         role: ROLE,
@@ -354,39 +350,33 @@ const EDITS = [
             "In place of text, role, align and w: the whole box as HTML, one element with class box and its place in its style (a copy of a box, a table, a drawing). It gets a new id. Without x and y it keeps its place, a little lower and to the right where a box is there already.",
         },
       },
-      required: ["slide"],
-    },
+      ["slide"]
+    ),
   },
   {
     name: "set_box",
     description:
       "Moves a box, sets its width, its text style, its text's size, how its text lines up, its text's colour or its fill. Give only what changes.",
-    input: {
-      type: "object",
-      properties: { slide: SLIDE, box: BOX, x: X, y: Y, w: W, role: ROLE, align: ALIGN, size: SIZE, tone: TONE, fill: FILL },
-      required: ["box"],
-    },
+    input: obj({ slide: SLIDE, box: BOX, x: X, y: Y, w: W, role: ROLE, align: ALIGN, size: SIZE, tone: TONE, fill: FILL }, ["box"]),
   },
   {
     name: "duplicate_box",
     description:
       "Puts a copy of a box on its slide, a little lower and to the right, or on another slide. It becomes that slide's last box.",
-    input: {
-      type: "object",
-      properties: {
+    input: obj(
+      {
         slide: SLIDE,
         box: BOX,
         onto: { ...ONTO, description: `${ONTO.description} On another slide the copy is at the same place. Without it: its own slide.` },
       },
-      required: ["box"],
-    },
+      ["box"]
+    ),
   },
   {
     name: "order_box",
     description: "Puts a box over or under its slide's other boxes: the last box of a slide is on top.",
-    input: {
-      type: "object",
-      properties: {
+    input: obj(
+      {
         slide: SLIDE,
         box: BOX,
         to: {
@@ -397,25 +387,24 @@ const EDITS = [
           description: 'Its number after the move (1 is at the back, the last is on top), or "front", or "back".',
         },
       },
-      required: ["box", "to"],
-    },
+      ["box", "to"]
+    ),
   },
   {
     name: "move_box",
     description: "Moves a box to another slide, at the same place, with its id.",
-    input: { type: "object", properties: { slide: SLIDE, box: BOX, onto: ONTO }, required: ["box", "onto"] },
+    input: obj({ slide: SLIDE, box: BOX, onto: ONTO }, ["box", "onto"]),
   },
   {
     name: "align_boxes",
     description: "Lines up two or more boxes of a slide on one edge, or spaces them evenly.",
-    input: {
-      type: "object",
-      properties: {
+    input: obj(
+      {
         slide: SLIDE,
         boxes: {
           type: "array",
           minItems: 2,
-          items: { anyOf: [{ type: "integer", minimum: 1 }, { type: "string" }] },
+          items: REF,
           description: "The boxes: each one's number on the slide, or its id (with ids, slide is not needed).",
         },
         to: {
@@ -425,20 +414,19 @@ const EDITS = [
             "left, right, top: on that edge of the one furthest out. center: on the middle of the room they take, left to right. columns: the same gap between them, left to right, in the room they take now. rows: their top edges the same distance apart, from the highest to the lowest. (A box's height fits its content: the source has no bottom edge to line up.)",
         },
       },
-      required: ["boxes", "to"],
-    },
+      ["boxes", "to"]
+    ),
   },
   {
     name: "delete_box",
     description: "Deletes a box.",
-    input: { type: "object", properties: { slide: SLIDE, box: BOX }, required: ["box"] },
+    input: obj({ slide: SLIDE, box: BOX }, ["box"]),
   },
   {
     name: "split_box",
     description: "Moves the end of a box's text to a copy of its slide, put after it: for text that runs off the slide.",
-    input: {
-      type: "object",
-      properties: {
+    input: obj(
+      {
         slide: SLIDE,
         box: BOX,
         keep: {
@@ -447,16 +435,16 @@ const EDITS = [
           description: "How many of its lines stay: its paragraphs and headings, and each item of a list among them.",
         },
       },
-      required: ["box", "keep"],
-    },
+      ["box", "keep"]
+    ),
   },
   {
     name: "add_image",
     description: "Puts an image on a slide, as a box that a person can move and size.",
-    input: {
-      type: "object",
-      properties: {
+    input: obj(
+      {
         slide: SLIDE,
+        box: { ...BOX, description: "A picture of the slide that the image takes the place of: where it is, and as wide." },
         file: {
           type: "object",
           description: "The image: its address from the page (images/…), its name, and its size in px if known.",
@@ -472,25 +460,24 @@ const EDITS = [
           description: "One of several images at once: which (from 0). Each sits a little further down and right.",
         },
       },
-      required: ["slide", "file"],
-    },
+      ["slide", "file"]
+    ),
   },
   {
     name: "several",
     description: "Makes two or more of Erga's deck edits (not one of the deck's own) as one step, which one Undo takes back.",
-    input: {
-      type: "object",
-      properties: {
+    input: obj(
+      {
         edits: {
           type: "array",
           minItems: 2,
-          items: { type: "object", properties: { edit: { type: "string" }, input: { type: "object" } }, required: ["edit"] },
+          items: obj({ edit: { type: "string" }, input: { type: "object" } }, ["edit"]),
           description:
             "Each one's name and its input, as given alone. A number is a slide's or a box's as the deck is before the first of them, and each changes another box or slide.",
         },
       },
-      required: ["edits"],
-    },
+      ["edits"]
+    ),
   },
 ];
 
@@ -585,6 +572,7 @@ const deck = {
         });
       return ops;
     };
+    const NO_PLACE = { refused: "x, y and w are numbers: percent of the slide." };
     const place = (name, lo, hi) => (input[name] == null ? null : num(input[name]) == null ? NaN : clamp(input[name], lo, hi));
 
     if (edit == "add_slide") {
@@ -698,7 +686,7 @@ const deck = {
       const w = place("w", 8, 100) ?? was("width") ?? 30;
       let x = place("x", 4 - w, 96) ?? was("left") ?? (100 - w) / 2,
         y = place("y", -50, 96) ?? was("top") ?? 44;
-      if ([w, x, y].some(Number.isNaN)) return { refused: "x, y and w are numbers: percent of the slide." };
+      if ([w, x, y].some(Number.isNaN)) return NO_PLACE;
       // With no place given: in the middle, and a little lower and to the right of a box that is there already.
       const at = slides[n - 1].boxes.map((b) => styleOf(attrOf(b.open, "style")));
       const taken = () =>
@@ -735,7 +723,7 @@ const deck = {
       const w = place("w", 2, 100),
         x = place("x", 4 - (w ?? (Number.parseFloat(style.get("width")) || 0)), 96),
         y = place("y", -50, 96);
-      if ([w, x, y].some(Number.isNaN)) return { refused: "x, y and w are numbers: percent of the slide." };
+      if ([w, x, y].some(Number.isNaN)) return NO_PLACE;
       if (x != null) style.set("left", pct(x));
       if (y != null) style.set("top", pct(y));
       if (w != null) style.set("width", pct(w));
@@ -883,19 +871,33 @@ const deck = {
       ];
     }
     if (edit == "add_image") {
-      const { slide: n, file, index = 0 } = input;
+      const { slide: n, file, index = 0, box: k } = input;
       if (noSlide(n)) return { refused: noSlide(n) };
       if (!file || typeof file.src != "string" || !file.src) return { refused: "file.src is the image's address from the page." };
-      const ratio = file.width > 0 && file.height > 0 ? file.width / file.height : 1.5;
+      const sized = file.width > 0 && file.height > 0,
+        alt = String(file.name ?? "").replace(/\.[^.]+$/, "");
+      // On a picture: in its place. (Of several at once, the first: the others are boxes of their own.)
+      if (k != null && !index) {
+        if (noBox(n, k)) return { refused: noBox(n, k) };
+        if (slides[n - 1].boxes[k - 1].tag != "img") return { refused: `Box ${k} of slide ${n} is not a picture.` };
+        const px = (v) => (sized ? String(Math.round(v)) : null);
+        return Object.entries({ src: file.src, width: px(file.width), height: px(file.height), alt }).map(([name, value]) => ({
+          op: "attr",
+          el: boxSel(n, k),
+          name,
+          value,
+        }));
+      }
+      const ratio = sized ? file.width / file.height : 1.5;
       // By default: a third of the slide wide, or as wide as leaves it 60% of the slide's height, in the middle.
       const w = place("w", 2, 100) ?? r1(Math.max(2, Math.min(34, (60 * ratio * 9) / 16))),
         x = place("x", 4 - w, 96) ?? (100 - w) / 2,
         y = place("y", -50, 96) ?? clamp(50 - ((w / ratio) * 16) / 9 / 2, 4, 80);
-      if ([w, x, y].some(Number.isNaN)) return { refused: "x, y and w are numbers: percent of the slide." };
-      const size = file.width > 0 && file.height > 0 ? ` width="${Math.round(file.width)}" height="${Math.round(file.height)}"` : "";
+      if ([w, x, y].some(Number.isNaN)) return NO_PLACE;
+      const size = sized ? ` width="${Math.round(file.width)}" height="${Math.round(file.height)}"` : "";
       // (One of several at once: each a little further down and right.)
       const step = Number.isInteger(index) && index > 0 ? index : 0;
-      const img = `<img class="box" id="${ids("box")}" src="${escAttr(file.src)}"${size} alt="${escAttr(String(file.name ?? "").replace(/\.[^.]+$/, ""))}" style="left: ${pct(x + 2.5 * step)}; top: ${pct(y + 4.5 * step)}; width: ${pct(w)}">`;
+      const img = `<img class="box" id="${ids("box")}" src="${escAttr(file.src)}"${size} alt="${escAttr(alt)}" style="left: ${pct(x + 2.5 * step)}; top: ${pct(y + 4.5 * step)}; width: ${pct(w)}">`;
       return [{ op: "insert", html: img, into: slideSel(n) }];
     }
     if (edit == "several") {

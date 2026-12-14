@@ -7,7 +7,7 @@
 
 import { LAYOUTS, THEMES } from "./api.js";
 import { alignOf, isText, roleOf } from "./bars.js";
-import { clamp, endsOn, fitSize, freeSpot, linesOf, moveAll, r1 } from "./hands.js";
+import { clamp, endsOn, fitSize, freeSpot, linesOf, moveAll, r1, touches } from "./hands.js";
 import { countAt } from "./store.js";
 
 export function makeActs(h) {
@@ -234,9 +234,18 @@ export function makeActs(h) {
       if (await edit("split_box", { slide: n, box: k, keep })) say(`The rest is on slide ${n + 1}`);
       settle();
     },
-    /** A picture a person dropped or pasted on a plain server (store.js reads the file): a box at that point of the slide (percent), or in its middle. */
-    async addImage(img, at) {
+    /**
+     * A picture a person dropped or pasted on a plain server (store.js reads the file): a box at that point of the
+     * slide (percent), or in its middle. Dropped on a picture (the box on top there; `swap`: the first of the files),
+     * it takes the picture's place.
+     */
+    async addImage(img, at, swap) {
       if (!img || !slide()) return say("That file is not an image this browser can read.");
+      const on = swap && at ? boxes().findLast((b) => touches({ ...at, w: 0, h: 0 }, placeOf(b))) : null;
+      if (on?.matches("img")) {
+        if (await edit("add_image", { slide: nOf(on), box: kOf(on), file: img })) objectMode(on);
+        return;
+      }
       const ratio = img.width / img.height,
         w = r1(Math.max(2, Math.min(34, (60 * ratio * 9) / 16))),
         tall = ((w / ratio) * 16) / 9;

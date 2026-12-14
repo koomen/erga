@@ -422,6 +422,22 @@ describe("the Slides template's edits", () => {
     expect(edit(starter, "add_image", { slide: 1, file: { src: "images/b.png" }, x: 20, y: 60, index: 2 })).toContain(
       `style="left: 25%; top: 69%; width: 34%"`
     );
+    // An image put on a picture (`box`) takes its place: the box stays where it is and as wide, with its id. An
+    // image of no known size has none of the old one's; a text box is no picture; the second of several is a new box.
+    const id = idsOf(html)[0][3],
+      chart = { src: "images/c.png", name: "Chart c.png", width: 300, height: 300 },
+      there = `style="left: 20%; top: 60%; width: 34%">`;
+    const swapped = edit(html, "add_image", { box: id, file: chart });
+    expect([boxes(slides(swapped)[0])[2], idsOf(swapped)[0][3]]).toEqual([
+      `<img class="box" src="images/c.png" width="300" height="300" alt="Chart c" ${there}`,
+      id,
+    ]);
+    expect(boxes(slides(edit(html, "add_image", { slide: 1, box: 3, file: { src: "images/d.png" } }))[0])[2]).toBe(
+      `<img class="box" src="images/d.png" alt="" ${there}`
+    );
+    expect(edit(html, "add_image", { slide: 1, box: 1, file: chart })).toBe("REFUSED: Box 1 of slide 1 is not a picture.");
+    expect(edit(html, "add_image", { slide: 1, box: 9, file: chart })).toBe("REFUSED: There's no box 9 on slide 1: it has boxes 1 to 3.");
+    expect(boxes(slides(edit(html, "add_image", { slide: 1, box: 3, file: chart, index: 1 }))[0])).toHaveLength(4);
     html = edit(html, "add_box", { slide: 1, text: "After" });
     html = edit(html, "set_box", { slide: 1, box: 3, w: 20 });
     expect(boxes(slides(html)[0])[2]).toContain(`style="left: 20%; top: 60%; width: 20%"`);

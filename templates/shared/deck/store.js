@@ -93,10 +93,13 @@ async function ergaStore() {
           if (!files.length || !r) return;
           e.preventDefault();
           e.stopPropagation();
+          // (To the deck, slides.js: this drop is a paste, and takes no picture's place. Until files are dragged in.)
+          if (window.ergaDrop) window.ergaDrop.pasted = true;
           dropFiles(files, r.left + r.width / 2, r.top + r.height / 2);
         },
         true
       );
+      on(window, "dragenter", () => window.ergaDrop && (window.ergaDrop.pasted = false), true);
     },
     stop() {},
   };
@@ -321,7 +324,8 @@ async function pageStore(deck, hooks) {
         if (hasFiles(e) || boxOf(e)) e.preventDefault();
         if (!s) return;
         const at = { x: ((e.clientX - s.left) / s.width) * 100, y: ((e.clientY - s.top) / s.height) * 100 };
-        for (const f of files) await ed.addImage(await this.image(f), at.x >= 0 && at.x <= 100 && at.y >= 0 && at.y <= 100 ? at : null);
+        const on = at.x >= 0 && at.x <= 100 && at.y >= 0 && at.y <= 100 ? at : null;
+        for (const f of files) await ed.addImage(await this.image(f), on, f == files[0]);
       });
     },
     stop() {

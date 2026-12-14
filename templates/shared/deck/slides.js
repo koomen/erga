@@ -221,11 +221,26 @@ window.ergaSteps = {
 };
 
 // Where a dropped image lands (Erga asks while files are dragged over the deck, and at the drop): centred on the
-// pointer, a third of the slide wide, as a box of its own. The deck's edit add_image puts it there (api.js).
+// pointer, a third of the slide wide, as a box of its own. On a picture of the slide (the box on top there), it takes
+// the picture's place. The deck's edit add_image does either (api.js).
+// `ergaDrop.pasted` is the deck editor's (store.js, which alone writes it): a pasted image comes as a drop at the
+// slide's middle, and is a box of its own, also over a picture. It is true from a paste until files are dragged in.
 window.ergaDrop = ({ x, y, files }) => {
   const file = files[0],
     slide = cur;
   if (file?.kind != "image" || !slide) return null;
+  const on = document.elementsFromPoint(x, y).find((b) => b.parentElement == slide),
+    pic = !window.ergaDrop.pasted && on?.matches("img.box") ? on : null;
+  if (pic) {
+    const q = pic.getBoundingClientRect();
+    return {
+      box: { x: q.left, y: q.top, width: q.width, height: q.height },
+      into: pic,
+      label: `in place of the picture on slide ${at + 1}`,
+      edit: "add_image",
+      input: { slide: at + 1, box: [...slide.children].indexOf(pic) + 1 },
+    };
+  }
   const r = slide.getBoundingClientRect(),
     ratio = (file.width ?? 3) / (file.height ?? 2);
   const w = Math.max(2, Math.min(34, (60 * ratio * 9) / 16)),
