@@ -1,5 +1,15 @@
 // Erga Security Oracle 4a: Account Resolution, Username Step & Dev Sign-In.
 // Owns: server/identity/accounts.ts.
+// Survivors: three faults in accounts.ts that change no answer today. Their guards stay: sign-in code keeps a guard that
+// only a later mistake elsewhere would need.
+// - The join cookie's purpose "join" made "": the purpose only keeps one kind of signed value from being read as
+//   another (server/signed.ts), and no other kind has the purpose "".
+// - vouchedSignIn, `name &&` before `name == outcome.suggestion` taken out: assigned() gives null or a name that is not
+//   empty (usernames.ts), so the comparison alone says the same. The guard is all that keeps makeAccount from an empty
+//   name, should assigned() and suggest() both ever give "".
+// - refusedPage, `Object.hasOwn(SIGN_IN_PROVIDERS, v.provider) &&` taken out: for a provider's name that is a key of
+//   every object ("constructor", "__proto__"), `?.only` is undefined, the answer the guard gives. It stays as the guard
+//   against such keys, as devSignIn has it.
 
 import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";

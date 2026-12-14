@@ -1,4 +1,13 @@
 // Erga Oracles for System 7 (Users, People, Identities & ServerConfig).
+// Survivors: faults in identities.ts that change no answer today.
+// - createAccount, the access word "user" made "": every reader asks only whether users.access is null (users.ts), so
+//   a person with "" is on the list of people as one with "user" is.
+// - find, the test `u_login != null && u_role != null && u_created != null` before rememberRow, with a part taken out or
+//   an && made || (six faults): role and created are NOT NULL in users, so the three are null together (the account is
+//   gone: a LEFT JOIN) or not at all. The whole test stays: it keeps a half-read row, and so a wrong role, out of the
+//   cache.
+// - groupsOf, `raw ?` or `Array.isArray(v) ?` taken out: what is no JSON list then throws inside the `try`, whose catch
+//   answers [] as the tests do. They stay: an identity with no groups (most of them) gets its [] without a throw.
 import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { Directory } from "../../../server/directory/directory.ts";
