@@ -9,13 +9,15 @@
 // has the rules' own step, unless it changes a box or leaves the caret in one (Backspace in an empty paragraph after
 // a slide stays). The HTML stays well-formed.
 //
-// Survivors: 11 faults in scope.ts, each with no effect that a key can show.
+// Survivors: 12 faults in scope.ts, each with no effect that a key can show.
 // - `within`, from outside every box: `>=` for `>` and `<=` for `<`. No key's change ends where a box starts.
 // - `within`: `return undefined` for `return false`.
 // - `within`, the caret: the anchor read twice, and no `p >= lo`. No step of the rules leaves its head outside a box
 //   that holds its anchor, or its caret before a box that holds its changes.
 // - `scoped`, the caret's box: `home = b ? of(b) : null`. It differs from the code where the range's start is in a
 //   box and its end is not: the step then changes that box from outside every box, and stays as well.
+// - `scoped`, the caret's box with the range's start in no text: `null` for `b ? of(b) : null`. From there the rules
+//   take only Tab, whose step changes the end's box from outside every box, and stays as well.
 // - `scoped`, the range in two boxes: `b &&` for `a && b &&`. With the start in no text, the box is the end's own.
 // - `scoped`, a box's own Backspace: without `kind == "delete"`, `from == to`, `a` or `editable(a)`. No other key at a
 //   caret, and no range in one box, leaves its box; the rules take no key from an end in no text or in a locked block.
@@ -83,8 +85,9 @@ const ActionSchema = Schema.Struct({
     "retype",
   ]),
   unit: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 7 })),
-  // ("span-far": to the block after the next. "to-gap", "from-gap": one end is between two blocks, in no text.)
-  at: Schema.Literals(["start", "mid", "end", "span-one", "span-two", "span-far", "to-gap", "from-gap"]),
+  // ("span-far": to the block after the next. "to-gap", "from-gap": one end is between two blocks, in no text; "gap":
+  // a caret there.)
+  at: Schema.Literals(["start", "mid", "end", "span-one", "span-two", "span-far", "to-gap", "from-gap", "gap"]),
 });
 type Action = typeof ActionSchema.Type;
 const HistorySchema = Schema.Struct({
@@ -150,6 +153,7 @@ function selectionOf(page: Page, a: Action): [number, number] {
   if (a.at == "span-two") return [mid(u), mid(next)];
   if (a.at == "span-far") return [mid(u), mid(page.units[Math.min(page.units.length - 1, u.id + 2)]!)];
   if (a.at == "to-gap") return [mid(u), u.node.to];
+  if (a.at == "gap") return [u.node.to, u.node.to];
   if (a.at == "from-gap") return [u.node.from, mid(u)];
   return [mid(u), mid(u)];
 }
@@ -353,6 +357,7 @@ defineOracle<History, History, Seen>({
           actions: [
             { kind: "tab", unit: 0, at: "to-gap" },
             { kind: "tab", unit: 1, at: "from-gap" },
+            { kind: "tab", unit: 0, at: "gap" },
             { kind: "type", unit: 0, at: "to-gap" },
             { kind: "tab", unit: 3, at: "mid" },
             { kind: "shift-tab", unit: 3, at: "mid" },
@@ -403,7 +408,7 @@ defineOracle<History, History, Seen>({
     if (plan.actions.some((a) => a.kind == "tab" || a.kind == "shift-tab")) r.add("tab");
     if (plan.deck != "many-blocks") r.add("list");
     if (plan.deck == "loose-text") r.add("loose");
-    if (plan.actions.some((a) => a.at == "to-gap" || a.at == "from-gap")) r.add("gap");
+    if (plan.actions.some((a) => a.at.endsWith("gap"))) r.add("gap");
     if (plan.actions.some((a) => a.kind == "retype")) r.add("retype");
     return r;
   },
