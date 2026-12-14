@@ -236,7 +236,14 @@ const unit = async (): Promise<Step> => {
   const jobs = skipE2e ? Math.max(1, Math.min(12, cores - 4)) : Math.max(1, Math.ceil((cores * 3) / 8));
   const r = await runUnit(files, { env, jobs, releaseGate: workerBuildP });
   const said = `the gate model's check among them (${MODEL.map((f) => `${f.split("/").pop()?.split(".")[0]} ${Math.round((r.ms[f] ?? 0) / 1000)} s`).join(", ")})`;
-  const out = r.failed.length ? r.failed.map((f) => f.out).join("\n\n") : `${r.passed} pass in ${files.length} files, ${said}`;
+  // The longest batches of this run, for whoever makes the step shorter (a batch's files share its time).
+  const longest = [...r.batches]
+    .sort((x, y) => y.ms - x.ms)
+    .slice(0, 8)
+    .map((b) => `${b.files[0]}${b.files.length > 1 ? ` (+${b.files.length - 1})` : ""} ${(b.ms / 1000).toFixed(1)} s`);
+  const out = r.failed.length
+    ? r.failed.map((f) => f.out).join("\n\n")
+    : `${r.passed} pass in ${files.length} files, ${said}\nthe longest: ${longest.join(", ")}`;
   return { name: "unit tests", ok: !r.failed.length, seconds: seconds(t), out };
 };
 if (skipE2e) console.log("\n== browser tests: skipped (non-runtime diff on passed base)");

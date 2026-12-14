@@ -500,9 +500,9 @@ journey("a document's page loads one time, for a reader and in the editor", () =
   /**
    * `again`: loaded again in the editor, then out and back in by the pencil, too: beside a pane at the right. (At the
    * left it is the mirror of that, and the last step takes the pencil into the editor beside it; with no pane the frame
-   * is the whole window, as on the first step's way in by the pencil.)
+   * is the whole window, as on the first step's way in by the pencil: there it is only loaded again, `reload`.)
    */
-  const CASES: { what: string; set: () => Promise<unknown>; want: Spot; agent: boolean; again: boolean }[] = [
+  const CASES: { what: string; set: () => Promise<unknown>; want: Spot; agent: boolean; again: boolean; reload?: boolean }[] = [
     // The agent open at the left, 380px wide, 16px from the window's edge and from the document.
     { what: "the agent open", set: keep({ "erga:agent:v1": "open" }), want: { l: 16 + 380 + 16, r: WIDTH }, agent: true, again: false },
     {
@@ -527,9 +527,10 @@ journey("a document's page loads one time, for a reader and in the editor", () =
       want: { l: 0, r: WIDTH },
       agent: false,
       again: false,
+      reload: true,
     },
   ];
-  for (const { what, set, want, agent, again } of CASES) {
+  for (const { what, set, want, agent, again, reload } of CASES) {
     // The document showed across the window, then slid beside the panel; and the page ran three times.
     test(`${what}: opened in the editor, the document is where it stays from the first frame, and the page's scripts run one time`, async () => {
       await set();
@@ -547,6 +548,10 @@ journey("a document's page loads one time, for a reader and in the editor", () =
         }),
         "the widget drew"
       ).toBe(true);
+      if (reload) {
+        still(await open("reload", want, up), want, `${what}, reload`);
+        expect(count(), `${what}: loaded again in the editor`).toEqual(times(1));
+      }
     });
 
     if (again)

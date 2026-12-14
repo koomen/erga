@@ -745,9 +745,7 @@ journey("pages on Documents and in the viewer; a document with one page, then mo
     expect(await js(page, `window.sameLoad === true`)).toBe(true);
   });
 
-  // (Rename in place is the editor's tree's, above: the same tree, F2 and Rename folder. Rename page in a menu is
-  // clicked nowhere.)
-  test("on Documents: New folder, New page and Move to… (always with the warning here: Documents can't read the page's links), and delete a folder", async () => {
+  test("on Documents: New folder, New page, Rename page (its words kept) and Move to… (always with the warning here: Documents can't read the page's links), and delete a folder", async () => {
     const sub = `#pages-${doc.id}`;
     // (Each change shows in the tree when its answer is read: `answered`.)
     await clickOn(page, `${sub} .et-foot .et-add:nth-child(2)`);
@@ -770,11 +768,21 @@ journey("pages on Documents and in the viewer; a document with one page, then mo
     await doc.agentTool("rm", { path: "colophon.html" });
     expect(await doc.tree()).toContain("old-news.html");
     await expect.poll(async () => (await rows(page, sub)).some((x) => x[0] == "old-news.html")).toBe(true);
+    await doc.agentTool("write", { path: "old-news.html", content: "<p>Kept words.</p>" });
     await act(page, "old-news.html", "more", sub);
+    await menuItem(page, "Rename page");
+    await page.evaluate(`document.activeElement.select()`);
+    await type(page, "Older news");
+    await press(page, "Enter");
+    await answered(page);
+    expect((await doc.tree()).filter((p) => p.endsWith("news.html"))).toEqual(["older-news.html"]);
+    expect(await doc.agentTool("read", { path: "older-news.html" })).toContain("Kept words.");
+    await expect.poll(async () => (await rows(page, sub)).some((x) => x[0] == "older-news.html")).toBe(true);
+    await act(page, "older-news.html", "more", sub);
     await menuItem(page, "Move page to…");
     await menuItem(page, "archive");
     await answered(page);
-    expect(await doc.tree()).toContain("archive/old-news.html");
+    expect(await doc.tree()).toContain("archive/older-news.html");
     await expect
       .poll(() => js(page, `document.querySelector("${sub} .et-banner.note")?.textContent ?? ""`))
       .toMatch(/Moved\. .* finds its styles, images and links by where it was/);

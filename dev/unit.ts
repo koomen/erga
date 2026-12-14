@@ -27,6 +27,8 @@ export interface UnitRun {
   passed: number;
   /** Each finished file's time. */
   ms: Record<string, number>;
+  /** Each batch that ran, with its time. */
+  batches: { files: string[]; ms: number }[];
 }
 
 /**
@@ -159,7 +161,7 @@ export async function runUnit(
     beforeBatch?: () => Promise<void>;
   } = {}
 ): Promise<UnitRun> {
-  const out: UnitRun = { failed: [], unfinished: [], passed: 0, ms: {} };
+  const out: UnitRun = { failed: [], unfinished: [], passed: 0, ms: {}, batches: [] };
   const { ready, waiting, shared, waits } = planUnitJobs(files);
   const totalBatches = ready.length + waiting.length;
   const running = new Set<ReturnType<typeof Bun.spawn>>();
@@ -245,6 +247,7 @@ export async function runUnit(
       }
       const elapsed = Math.round(performance.now() - t);
       for (const f of batch) out.ms[f] = elapsed;
+      out.batches.push({ files: batch, ms: elapsed });
       out.passed += Number(/^\s*(\d+) pass$/m.exec(b)?.[1] ?? 0);
       if (code != 0) out.failed.push({ file: batch.join(", "), out: (a + b).trim() });
     }
