@@ -65,8 +65,8 @@ const noted = <T extends object>(checks: T): T =>
       return (...args: unknown[]) => {
         const r = v.apply(target, args);
         return r instanceof Promise
-          ? r.catch((e) => {
-              throw withHeard(e);
+          ? r.catch(async (e) => {
+              throw await withHeard(e);
             })
           : r;
       };
@@ -318,7 +318,8 @@ export async function until<T>(f: () => Promise<T> | T, ms = 5_000, what = "the 
     } catch (e) {
       last = e;
     }
-    if (Date.now() > end)
+    if (Date.now() > end) {
+      const heard = await heardNote();
       throw new Error(
         `${what} didn't hold within ${limit} ms (last: ${last instanceof Error ? last.message : JSON.stringify(last)})${
           detail
@@ -328,8 +329,9 @@ export async function until<T>(f: () => Promise<T> | T, ms = 5_000, what = "the 
                   .catch((e) => String(e))
               )?.slice(0, 2000)}`
             : ""
-        }${heardNote()}`
+        }${heard}`
       );
+    }
     await new Promise((r) => setTimeout(r, 20));
   }
 }

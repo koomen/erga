@@ -9,12 +9,20 @@
 //   - a request that was refused (400 and up) or failed;
 //   - a request of the page's scripts with no answer yet, and since when;
 //   - each socket: open or closed, how many messages it heard, the last one and when;
-//   - a console error or an uncaught error.
+//   - a console error or an uncaught error;
+//   - the server, asked now: how long a fresh request for a static file takes, and its processes (vite, workerd) with
+//     their state and CPU time, so a note tells a server that went quiet (B: every request and socket silent, 12-12:
+//     6 to 17 s) from one request that got no answer from a server that is up (A: steady.e2e's DELETE after a reset,
+//     12-12 and 12-14). A stopped process shows state T: a gate paused it.
 
+import { spawnSync } from "node:child_process";
+import { loadavg } from "node:os";
 import type { BrowserContext, Page, Request } from "playwright-core";
+import { descendants } from "../../../dev/workflow/pid";
 import { PING, PONG } from "../../../contracts/room/socket";
 
 interface Heard {
+  context: BrowserContext;
   /** When the step started: older lines are another step's. */
   from: number;
   lines: [at: number, text: string][];
@@ -31,7 +39,7 @@ const path = (url: string) => url.replace(/^\w+:\/\/[^/]+/, "").slice(0, 120);
 export function hear(context: BrowserContext): void {
   let h = all.get(context);
   if (!h) {
-    const made: Heard = (h = { from: 0, lines: [], waiting: new Map(), sockets: [] });
+    const made: Heard = (h = { context, from: 0, lines: [], waiting: new Map(), sockets: [] });
     all.set(context, made);
     const tab = (p: Page | null) => `tab ${p ? context.pages().indexOf(p) + 1 : "?"}`;
     const of = (r: Request) => {
@@ -83,7 +91,7 @@ export function hear(context: BrowserContext): void {
 }
 
 /** For a wait that failed: what the step's tabs heard, or nothing to say. */
-export function heardNote(): string {
+export async function heardNote(): Promise<string> {
   const h = now;
   if (!h) return "";
   const t = Date.now(),
@@ -97,11 +105,53 @@ export function heardNote(): string {
         s.closed ? `${s.what}: closed ${ago(s.at)}` : `${s.what}: open, heard ${s.n}${s.n ? `, the last ${ago(s.at)}: ${s.last}` : ""}`
       ),
   ];
-  return out.length ? `\nwhat the step's tabs heard:\n${out.slice(-30).join("\n")}` : "";
+  const server = await serverNow(h.context);
+  return (
+    (out.length ? `\nwhat the step's tabs heard:\n${out.slice(-30).join("\n")}` : "") +
+    (server.length ? `\nthe server, asked now:\n${server.join("\n")}` : "")
+  );
+}
+
+/**
+ * The step's server, asked now (a wait failed): a fresh request's time, and, if it was slow (over 1 s) or refused, the
+ * server's processes. (Only then: finding them blocks the worker for some 200 ms at load 30, and a few waits fail on
+ * purpose, as openAgent's for a panel that did not open by itself.) Nothing for a tab with no server.
+ */
+async function serverNow(context: BrowserContext): Promise<string[]> {
+  const origin = context
+    .pages()
+    .map((p) => /^http:\/\/127\.0\.0\.1:\d+/.exec(p.url())?.[0])
+    .find(Boolean);
+  if (!origin) return [];
+  const t = Date.now();
+  const answer = await fetch(`${origin}/logo.png`, { signal: AbortSignal.timeout(3000) }).then(
+    async (r) => (await r.arrayBuffer(), `answered ${r.status}`),
+    (e: Error) => (e.name == "TimeoutError" ? "no answer" : e.message)
+  );
+  const ms = Date.now() - t;
+  const said = `GET /logo.png ${answer} in ${ms} ms; the machine's load ${loadavg()
+    .map((x) => x.toFixed(0))
+    .join(" ")}`;
+  if (answer == "answered 200" && ms <= 1000) return [said];
+  const port = origin.split(":")[2];
+  const listen = spawnSync("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"], { encoding: "utf8", timeout: 5000 }).stdout ?? "";
+  const pids = [...new Set(listen.split("\n").filter(Boolean).map(Number))].flatMap((p) => [p, ...descendants(p)]);
+  const ps = pids.length
+    ? (spawnSync("ps", ["-o", "pid=,stat=,%cpu=,time=,comm=", "-p", pids.join(",")], { encoding: "utf8", timeout: 5000 }).stdout ?? "")
+        .split("\n")
+        .map((l) =>
+          l
+            .trim()
+            .replace(/\s+/g, " ")
+            .replace(/ \S*\/(?=[^/ ]+$)/, " ")
+        )
+        .filter(Boolean)
+    : [];
+  return [said, ...ps.map((l) => `process (pid state %cpu time name): ${l}`)];
 }
 
 /** `e`, a wait's failure, with the note. */
-export function withHeard(e: unknown): unknown {
-  if (e instanceof Error && !e.message.includes("what the step's tabs heard")) e.message += heardNote();
+export async function withHeard(e: unknown): Promise<unknown> {
+  if (e instanceof Error && !/what the step's tabs heard|the server, asked now/.test(e.message)) e.message += await heardNote();
   return e;
 }
