@@ -642,6 +642,8 @@ const realRoomTreeTarget: OracleTarget<RoomTreePlan> = {
     ]);
     const diskFolders = new Set<string>(["kept-dir"]);
     let failNextCommit = false;
+    /** A change that comes while the next commit is under way (once). */
+    let duringCommit: (() => void) | null = null;
     let savedDocUpdates: Uint8Array[] = [new Uint8Array([0xff, 0xff, 0xff])]; // corrupt journal -> docOf returns null -> fresh epoch!
     let loadReconcile = true;
     const logs: string[] = [];
@@ -666,6 +668,9 @@ const realRoomTreeTarget: OracleTarget<RoomTreePlan> = {
           }
           for (const [p, text] of c.write) disk.set(p, enc(text));
           for (const p of c.remove) disk.delete(p);
+          const late = duringCommit;
+          duringCommit = null;
+          late?.();
           return Effect.void;
         }),
       compact: () => Effect.succeed(false),
@@ -695,17 +700,27 @@ const realRoomTreeTarget: OracleTarget<RoomTreePlan> = {
       room.as(ada, () => textAt(room.doc, "index.html")!.insert(3, "ROOM "));
       disk.set("index.html", enc("<p>disk1 DISK</p>"));
       await Effect.runPromise(room.fileChanged("index.html"));
-      const mergedDiskOk = room.text("index.html") === "<p>ROOM disk1 DISK</p>";
+      // A second change on disk before the room wrote the first merge: its base is the first change, not the room's text.
+      disk.set("index.html", enc("<p>disk1 DISK MORE</p>"));
+      await Effect.runPromise(room.fileChanged("index.html"));
+      const mergedDiskOk = room.text("index.html") === "<p>ROOM disk1 DISK MORE</p>";
       disk.delete("index.html");
       await Effect.runPromise(room.fileChanged("index.html"));
-      const dirtyKeptOnDelete = room.text("index.html") === "<p>ROOM disk1 DISK</p>";
+      const dirtyKeptOnDelete = room.text("index.html") === "<p>ROOM disk1 DISK MORE</p>";
 
       // Commit failure preserves unsaved edits and succeeds on next flush!
       failNextCommit = true;
       await Effect.runPromise(room.flush);
       const failedNotSaved = !room.saved && logs.some((l) => l.includes("commit failed"));
       await Effect.runPromise(room.flush);
-      const recoveredSaved = room.saved && new TextDecoder().decode(disk.get("index.html")!) === "<p>ROOM disk1 DISK</p>";
+      const recoveredSaved = room.saved && new TextDecoder().decode(disk.get("index.html")!) === "<p>ROOM disk1 DISK MORE</p>";
+      // An edit while the room writes: what the room wrote is the base for a change on disk after it.
+      room.as(ada, () => textAt(room.doc, "index.html")!.insert(3, "X "));
+      duringCommit = () => room.as(ada, () => textAt(room.doc, "index.html")!.insert(3, "LATE "));
+      await Effect.runPromise(room.flush);
+      disk.set("index.html", enc("<p>X ROOM disk1 DISK MORE!</p>"));
+      await Effect.runPromise(room.fileChanged("index.html"));
+      const lateEditMergedOk = room.text("index.html") === "<p>LATE X ROOM disk1 DISK MORE!</p>";
 
       // putBlob without store.putBlob fails cleanly; move binary without writeBytes fails cleanly.
       const noBlobRes = await Effect.runPromise(Effect.result(room.putBlob("x.bin", { hash: "h", size: 1, at: 1 }, ada)));
@@ -744,6 +759,7 @@ const realRoomTreeTarget: OracleTarget<RoomTreePlan> = {
         dirtyKeptOnDelete,
         failedNotSaved,
         recoveredSaved,
+        lateEditMergedOk,
         noBlobFailed: noBlobRes._tag === "Failure",
         noMoveBinFailed: noMoveBinRes._tag === "Failure",
         lockAndGhostCleared,
@@ -802,6 +818,7 @@ defineOracle<RoomTreePlan, RoomTreePlan, Record<string, unknown>>({
           dirtyKeptOnDelete: true,
           failedNotSaved: true,
           recoveredSaved: true,
+          lateEditMergedOk: true,
           noBlobFailed: true,
           noMoveBinFailed: true,
           lockAndGhostCleared: true,

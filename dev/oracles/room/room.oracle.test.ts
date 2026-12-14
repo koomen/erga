@@ -6,6 +6,7 @@
 import "./core-laws.ts";
 import "./wire-laws.ts";
 import "./start-laws.ts";
+import "./stored-laws.ts";
 import "./version-reads-laws.ts";
 import "./participants-laws.ts";
 import "./history-versions-laws.ts";

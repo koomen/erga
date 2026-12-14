@@ -71,21 +71,7 @@ import * as Latch from "effect/Latch";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Y from "yjs";
-import {
-  Encoder,
-  Decoder,
-  Awareness,
-  type AwarenessChange,
-  writeSyncStep1,
-  readSyncMessage,
-  SYNC_STEP1,
-  MSG_AWARENESS,
-  MSG_QUERY_AWARENESS,
-  MSG_SYNC,
-  applyAwarenessUpdate,
-  removeAwarenessStates,
-  mapAwarenessUpdate,
-} from "../../contracts/room/yjs.ts";
+import { type Encoder, type Decoder, Awareness, type AwarenessChange, readSyncMessage } from "../../contracts/room/yjs.ts";
 import { rebaseWithDrops, withShared, type DroppedChange } from "../model/merge";
 import {
   applyChanges,
@@ -119,8 +105,10 @@ import { FileStore, StateStore, StoreError } from "../store/storage";
 import { parentOf } from "../model/pages";
 import { NOTHING, nextWrites, retryIn, type Commit as Planned, type WriteEvent, type Writes } from "./writes";
 import type { Act } from "../../shared/attribution.ts";
-import { awarenessMessage, named, storedMessage, syncUpdate } from "./messages.ts";
+import { awarenessMessage, storedMessage, syncUpdate } from "./messages.ts";
+import { connectTab } from "./connect.ts";
 import { looseLeft, tookTag, type Taken } from "./loose.ts";
+import { Stored } from "./stored.ts";
 
 /** One tab of a participant, joined to the room (its socket). Its participant's record keeps it: the room has no list. */
 export interface Connection {
@@ -153,8 +141,8 @@ export type PushResult =
 
 export class Room {
   readonly awareness: Awareness;
-  /** Each text file as storage last had it: the base for merging edits made there. */
-  private stored = new Map<string, string>();
+  /** What storage last had of each text file: the base for merging edits made there (stored.ts). */
+  private stored = new Stored(hashText, (path) => this.log(`  no base kept for ${path}: merged from the room's text`));
   /**
    * What the files hold of the history: each client's clock at the last write that left no file behind (none: the
    * files are behind since the room opened). A new epoch starts from the files, so a page takes this, and nothing
@@ -377,7 +365,7 @@ export class Room {
         const behind = new Set(unwritten);
         // Due at once: storage has an older text of these.
         const waiting: string[] = [];
-        for (const [path, t] of texts(self.doc)) behind.has(path) ? waiting.push(path) : self.stored.set(path, t.toString());
+        for (const [path, t] of texts(self.doc)) behind.has(path) ? waiting.push(path) : self.stored.set(path, t.toString(), null);
         if (waiting.length) {
           self.step({ on: "waiting", paths: waiting });
           self.pending.openUnsafe();
@@ -414,7 +402,6 @@ export class Room {
       if (!t) this.act(() => putAsset(this.doc, path, digest(bytes), id));
       return;
     }
-    this.stored.set(path, text);
     if (!t) {
       this.act(() => {
         const nt = new Y.Text();
@@ -428,6 +415,7 @@ export class Room {
       // (the history stays, so open tabs still merge).
       this.mergeText(t, t.toString(), text);
     }
+    this.stored.set(path, text, this.text(path));
   }
 
   /** Files deleted while the room was closed. */
@@ -446,76 +434,25 @@ export class Room {
 
   // ------------------------------------------------------------ participants
 
-  /**
-   * A participant's tab joins: `send` carries the room's messages to it. A tab
-   * that already holds a history names its epoch; if it isn't this room's,
-   * it's refused (null) rather than merged. A read-only one (someone who may
-   * only view the document) gets everything, and its own edits are dropped;
-   * its caret still shows. Each edit that the connection sends is its
-   * participant's, and so are its name tag and its presence.
-   */
+  /** A participant's tab joins (connect.ts): `send` carries the room's messages to it. */
   connect(
     participant: Participant,
     send: (message: Uint8Array) => void,
     opts: { epoch?: string | null; readOnly?: boolean } = {}
   ): Connection | null {
-    if (opts.epoch && opts.epoch != this.epoch) return null;
-    /** The presence that the tab brought: its Yjs clients. */
-    const clients = new Set<number>();
-    const hello = new Encoder();
-    hello.writeUint(MSG_SYNC);
-    writeSyncStep1(hello, this.doc);
-    send(hello.toBytes());
-    const present = [...this.awareness.getStates().keys()];
-    if (present.length) send(awarenessMessage(this.awareness, present));
-    // All that the files hold: a participant that was away catches up.
-    if (this.filed.size) send(storedMessage(this.filed));
-    const conn: Connection = {
-      readOnly: !!opts.readOnly,
-      send,
-      receive: (message) => {
-        try {
-          const decoder = new Decoder(message);
-          const type = decoder.readUint();
-          if (type == MSG_SYNC) {
-            const update = decoder.peekUint() != SYNC_STEP1;
-            // Read-only or revoked: only its request for what it's missing (step 1); its updates are dropped.
-            if (update && (opts.readOnly || !participant.canEdit())) return true;
-            const reply = new Encoder();
-            reply.writeUint(MSG_SYNC);
-            const taking = (this.taking = { conn, author: participant.author, updates: [] });
-            try {
-              this.by(participant, () => readSyncMessage(decoder, reply, this.doc, conn));
-            } finally {
-              this.taking = null;
-            }
-            // The tab's update alone goes to the others; with more (its name tags put right), to the tab itself too.
-            const [first, more] = taking.updates;
-            if (first) this.tell(syncUpdate(more ? Y.mergeUpdates(taking.updates) : first), more ? null : conn);
-            if (reply.length > 1) send(reply.toBytes());
-          } else if (type == MSG_AWARENESS) {
-            // Its presence says who it is as the room knows them, never as the tab says; and it speaks for its own
-            // tabs only: not for a client that shows someone else.
-            const { user, kind } = participant.author;
-            const mine = mapAwarenessUpdate(decoder.readBytes(), (client, state) => {
-              const shown = clients.has(client) ? undefined : (this.awareness.states.get(client)?.user as Author | undefined);
-              if (shown && (shown.user != user || shown.kind != kind)) return undefined;
-              if (state) clients.add(client);
-              return named(state, participant.author);
-            });
-            applyAwarenessUpdate(this.awareness, mine, conn);
-          } else if (type == MSG_QUERY_AWARENESS) {
-            send(awarenessMessage(this.awareness, [...this.awareness.getStates().keys()]));
-          }
-          return true;
-        } catch (e) {
-          this.log(`  dropped a malformed message: ${(e as Error).message}`);
-          return false;
-        }
-      },
-      close: () => removeAwarenessStates(this.awareness, [...clients], null),
+    const sync = (conn: Connection, decoder: Decoder, reply: Encoder) => {
+      const taking = (this.taking = { conn, author: participant.author, updates: [] });
+      try {
+        this.by(participant, () => readSyncMessage(decoder, reply, this.doc, conn));
+      } finally {
+        this.taking = null;
+      }
+      // The tab's update alone goes to the others; with more (its name tags put right), to the tab itself too.
+      const [first, more] = taking.updates;
+      if (first) this.tell(syncUpdate(more ? Y.mergeUpdates(taking.updates) : first), more ? null : conn);
     };
-    return conn;
+    const room = { epoch: this.epoch, doc: this.doc, awareness: this.awareness, filed: this.filed, log: this.log, sync };
+    return connectTab(room, participant, send, opts);
   }
 
   /**
@@ -618,6 +555,10 @@ export class Room {
   /** The paths whose file storage may not have as the room does, after a change. */
   private noteDirty(tr: Y.Transaction): void {
     const edited = pathsTouched(this.doc, tr, false);
+    for (const path of edited) {
+      const t = textAt(this.doc, path);
+      if (t) this.stored.edited(path, t, tr);
+    }
     if (edited.size) this.markDirty(...edited);
   }
 
@@ -702,7 +643,7 @@ export class Room {
           const text = this.text(path);
           // Deleted in the room by a participant (an agent's undo taking back a file it made), or moved away: storage follows.
           if (text == null) return hasFile(this.doc, path) ? "asset" : "gone";
-          return text == this.stored.get(path) ? "same" : "text";
+          return this.stored.same(path, text, true) ? "same" : "text";
         },
       })!;
       const updates = this.unsaved;
@@ -718,7 +659,7 @@ export class Room {
       return this.state.commit({ update, write, remove: c.remove, unwritten: c.later, ...(ids ? { ids } : {}) }).pipe(
         Effect.map(() => {
           this.step({ on: "committed" });
-          for (const [path, text] of write) this.stored.set(path, text);
+          for (const [path, text] of write) this.stored.set(path, text, this.text(path));
           for (const path of c.remove) this.stored.delete(path);
           if (filed) this.sayStored(filed);
         }),
@@ -820,8 +761,7 @@ export class Room {
         // The file was made from what storage holds: the room's edits since (not written yet) stay, merged with it.
         // (One made from the room's text has them already: they are in one time. withShared.)
         const base = from == "storage" ? before && self.asText(path, before) : from.text;
-        if (base != null) self.stored.set(path, withShared(base, self.text(path) ?? base, text));
-        const dropped = self.takeText(path, text);
+        const dropped = self.takeText(path, text, base != null ? withShared(base, self.text(path) ?? base, text) : undefined);
         yield* self.write(true);
         const written = self.text(path);
         return {
@@ -838,20 +778,20 @@ export class Room {
    * page, a moved file): merged in as storage's would be, and written with
    * the next write, in the same commit as the change to the history.
    */
-  private takeText(path: string, text: string): DroppedChange[] {
+  private takeText(path: string, text: string, base?: string): DroppedChange[] {
     // (Text in place of a file kept whole, a blob: the file is text from now on, putText.)
-    const dropped = this.take(path, new TextEncoder().encode(text));
+    const dropped = this.take(path, new TextEncoder().encode(text), base);
     this.stored.delete(path);
     this.step({ on: "edited", paths: [path] });
     return dropped;
   }
 
   /** Takes storage's version of a file into the room (inside the queue). */
-  private take(path: string, bytes: Uint8Array | null): DroppedChange[] {
+  private take(path: string, bytes: Uint8Array | null, given?: string): DroppedChange[] {
     const t = textAt(this.doc, path);
     if (!bytes) {
       // Deleted (or renamed away, on disk). Text the room has unsaved edits to stays.
-      if (t ? t.toString() == this.stored.get(path) : hasFile(this.doc, path)) this.act(() => dropFile(this.doc, path));
+      if (t ? this.stored.same(path, t.toString(), false) : hasFile(this.doc, path)) this.act(() => dropFile(this.doc, path));
       this.stored.delete(path);
       return [];
     }
@@ -863,7 +803,7 @@ export class Room {
       return [];
     }
     if (!t) {
-      this.stored.set(path, text);
+      this.stored.set(path, text, null);
       this.act(() => {
         const nt = new Y.Text();
         nt.insert(0, text);
@@ -872,10 +812,10 @@ export class Room {
       this.log(`  new file: ${path}`);
       return [];
     }
-    const base = this.stored.get(path) ?? "";
+    const base = given ?? this.stored.base(path, t.toString());
     if (text == base) return [];
-    this.stored.set(path, text);
     const dropped = this.mergeText(t, base, text);
+    this.stored.set(path, text, t.toString());
     this.log(`  changed on disk: ${path}`);
     // The room had edits storage didn't: write the merge back.
     if (t.toString() != text) this.markDirty(path);
@@ -1105,3 +1045,4 @@ const viewOnly = (p: Participant) => `${p.author.name} can only view this docume
 export function digest(bytes: Uint8Array): string {
   return createHash("sha1").update(bytes).digest("hex").slice(0, 16);
 }
+export const hashText = (text: string) => digest(new TextEncoder().encode(text));

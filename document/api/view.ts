@@ -11,7 +11,7 @@ import type { DocName } from "../../contracts/http/document.ts";
 import { assets, texts, isTextPath as isTextFile } from "../model/content.ts";
 import { resolvePage } from "../model/pages.ts";
 import { headOf, type PageHead } from "../../shared/page-head.ts";
-import { digest } from "../room/room.ts";
+import { digest, hashText } from "../room/room.ts";
 import { io, NoSuchDocument, type StoreError } from "../store/storage.ts";
 import { throttle } from "../../shared/time.ts";
 import type { Storage } from "../store/storage.ts";
@@ -63,8 +63,6 @@ const TELL_EVERY_MS = 2000;
 
 /** Where what viewers see is kept in the document's storage, while no file changes. */
 const VIEW = "view";
-
-const hashText = (text: string) => digest(new TextEncoder().encode(text));
 
 /** What the document's view needs: its storage, and its room's shared doc (opened if it isn't; null: no document). */
 export interface ViewOptions {

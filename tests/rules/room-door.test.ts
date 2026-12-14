@@ -34,5 +34,6 @@ test("one record of who is in a document: the participants' one map, and no list
     ].map((m) => m[1]);
   expect(kept("participants.ts")).toEqual(["all"]);
   // The room keeps its files and who hears of its tree: it asks the participants to send its messages (`tell`).
-  expect(kept("room.ts")).toEqual(["stored", "filed", "treeListeners"]);
+  expect(kept("room.ts")).toEqual(["filed", "treeListeners"]);
+  expect(kept("stored.ts")).toEqual(["texts", "digests", "unheard"]);
 });
