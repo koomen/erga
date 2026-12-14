@@ -9,7 +9,7 @@
 // they need: write's one file (its differences, one undo step: documents.ts) and versions' diff (from "last_turn").
 
 import * as Effect from "effect/Effect";
-import { ID, roleMay, type DocRow } from "../directory/index.ts";
+import { roleMay, type DocRow } from "../directory/index.ts";
 import type { DocName } from "../../contracts/http/document.ts";
 import type { DocumentBehind } from "../platform.ts";
 import { EDITORS_READ_VERSIONS } from "../../document/model/content.ts";
@@ -141,7 +141,7 @@ const pageFromTemplate = Effect.fnUntraced(function* (caller: Caller, ref: unkno
   const builtIn = templateById(named);
   let from: string | null = null;
   if (!builtIn) {
-    const standard = caller.who.onlyDoc == null && ID.test(named) && (yield* Effect.promise(() => caller.dir.lists.isStandard(named)));
+    const standard = caller.who.onlyDoc == null && (yield* Effect.promise(() => caller.dir.lists.isStandard(named)));
     if (standard) from = named;
     else {
       const found = yield* Effect.mapError(

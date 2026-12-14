@@ -25,21 +25,23 @@ export function templatePicker(o: {
   cancel: () => void;
   plain: (e: unknown) => string;
 }) {
-  // The templates of one page, read the first time it opens.
+  // The templates of one page, read as the first new page's line shows, so the menu opens at once (a failed read:
+  // again, at the next line or press).
   let templates: Promise<Listed[]> | null = null;
-
-  async function pick(anchor: HTMLElement, e: Naming) {
-    templates ??= o.run("list_documents", { templates: true, ...WHOLE_LIST }).then(
+  const load = () =>
+    (templates ??= o.run("list_documents", { templates: true, ...WHOLE_LIST }).then(
       // (A template whose pages were never counted is offered too: new refuses it if it has more than one.)
       (a) => a.documents.filter((d) => d.pages == null || d.pages == 1),
       (err) => {
         templates = null;
         throw err;
       }
-    );
+    ));
+
+  async function pick(anchor: HTMLElement, e: Naming) {
     let list: Listed[];
     try {
-      list = await templates;
+      list = await load();
     } catch (err) {
       e.error = `Couldn't read the templates: ${o.plain(err)}`;
       o.render();
@@ -63,6 +65,8 @@ export function templatePicker(o: {
 
   /** The line under a new page's name. */
   return (depth: number, e: Naming): HTMLElement => {
+    // (A failed read shows when the button is pressed, which reads again.)
+    load().catch(() => {});
     const p = el("p", { className: "et-msg et-from", style: `--depth: ${depth}` });
     const b = el(
       "button",

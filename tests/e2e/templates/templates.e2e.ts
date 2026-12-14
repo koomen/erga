@@ -252,7 +252,7 @@ journey("a new document from the picker", () => {
   });
 
   // Pete: "get rid of the "new document" quick action button. i never use it."
-  test("the viewer's bar has no +; Documents' New, in one typeface, Document makes a blank document and opens it in the editor", async ({
+  test("the viewer's bar has no +; Documents' New, in one typeface, Document makes a blank document and opens it in the editor; the page tree's From a template… adds a Design Board page to it", async ({
     tab,
   }) => {
     await editorReady(page);
@@ -432,11 +432,9 @@ journey("a new document from the picker", () => {
       scrollsInPre: true,
       noPageOverflow: true,
     });
-    // Document template exports a clean PDF and resets system dark mode in print media.
+    // Document template resets system dark mode in print media. (Its PDF export is the one export of every template:
+    // tests/unit/server/export-pdf.test.ts, and the slides', board's, talk's and spreadsheet's journeys check it.)
     const docId = await idOf(page.url().split("?")[0]);
-    const docPdf = await exportPdfCheck(s, docId);
-    expect([docPdf.status, docPdf.contentType, docPdf.header, docPdf.eof]).toEqual([200, "application/pdf", "%PDF-", true]);
-    expect(docPdf.pages).toBeGreaterThanOrEqual(1);
     await page.emulateMedia({ media: "print", colorScheme: "dark" });
     const printColors = await inPage<{ bg: string; color: string; accent: string }>(
       page,
@@ -444,14 +442,8 @@ journey("a new document from the picker", () => {
     );
     await page.emulateMedia({ media: "screen", colorScheme: "light" });
     expect(printColors).toEqual({ bg: "rgb(255, 255, 255)", color: "rgb(27, 35, 48)", accent: "#1f5f8b" });
-  });
-
-  test("the page tree's New page offers From a template…: by the keys, a Design Board page in a document, its page API beside it", async ({
-    tab,
-  }) => {
-    const made = await runTool<{ id: string; address: string }>(s.root, "create_document", { files: { "index.html": "<h1>Plan</h1>" } });
-    await openTab(tab, `${s.root}${made.result!.address}?edit`);
-    await editorReady(page);
+    // In the same editor, the page tree's New page offers From a template…: by the keys, a Design Board page in this
+    // document, its page API beside it. (Its own test opened a document of its own: 0.7 s more.)
     await page.evaluate(`document.getElementById("doc-title").click()`);
     await page.locator(".et-foot .et-add", { hasText: "New page" }).click();
     await page.keyboard.type("Board");
@@ -460,7 +452,7 @@ journey("a new document from the picker", () => {
     await page.locator('.et-menu [role="menuitem"]', { hasText: "Design Board" }).click();
     await expect.poll(() => page.locator(".et-from").textContent()).toMatch(/Design Board/);
     await page.keyboard.press("Enter");
-    const ls = async () => (await runTool<{ entries: { path: string }[] }>(s.root, "ls", { document: made.result!.id })).result!.entries;
+    const ls = async () => (await runTool<{ entries: { path: string }[] }>(s.root, "ls", { document: docId })).result!.entries;
     await expect.poll(async () => (await ls()).map((e) => e.path).sort()).toEqual(["api.js", "board.html", "index.html"]);
   });
 
