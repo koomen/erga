@@ -218,6 +218,21 @@ test("a batch: a row's numbers paint that row alone; a row that fails opens the 
   expect(view(again)).toBe("card");
 });
 
+test("a failed row that runs again in its batch's quiet second: the card goes, and after the second the line comes", () => {
+  const row = (state: "running" | "error") => ({ id: "0", title: "0.png", state, detail: "1 MB" });
+  // (Tried again from the card: the batch is raised again, and the card stays up for it.)
+  const failed = run(
+    initial,
+    upload("q", { rows: [row("running")] }),
+    { t: "row", key: "q", row: row("error") },
+    upload("q", { rows: [row("error")] })
+  ).state;
+  expect([view(failed), failed.open]).toEqual(["card", true]);
+  const again = run(failed, { t: "row", key: "q", row: row("running") });
+  expect([view(again.state), again.state.open, again.effects]).toEqual(["none", false, [[DRAW]]]);
+  expect(view(run(again.state, { t: "timeout", key: "q", what: "quiet", n: 1 }).state)).toBe("line");
+});
+
 test("a message of the page: only what an alert has, cut to size, under the page's own keys, and never the agent's button", () => {
   const read = (alert: object) => readMessage({ type: "erga-alert", op: "raise", alert }, "page/");
   const forged = read({

@@ -237,9 +237,9 @@ export function toyAlertStep(s: AlertState, e: AlertEvent): [AlertState, AlertEf
       if (!old || old.done) return [s, []];
       const was: AlertRow | undefined = old.rows.find((r) => r.id === e.row.id);
       const next = put({ ...old, rows: was ? old.rows.map((r) => (r === was ? e.row : r)) : [...old.rows, e.row] });
-      const shown = toyAlertShows(next.alerts[at]!);
+      if (!toyAlertShows(next.alerts[at]!)) return settle(next, toyAlertShows(old) ? [draw] : []);
       const numbers = !!was && JSON.stringify({ ...was, p: 0, detail: "" }) === JSON.stringify({ ...e.row, p: 0, detail: "" });
-      return [next, !shown ? [] : numbers ? [{ t: "paint", key: e.key, row: e.row.id }] : [draw, ...news(next.alerts[at]!, old)]];
+      return [next, numbers ? [{ t: "paint", key: e.key, row: e.row.id }] : [draw, ...news(next.alerts[at]!, old)]];
     }
     case "end": {
       if (!old) return [s, []];

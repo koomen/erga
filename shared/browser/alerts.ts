@@ -238,10 +238,11 @@ export function step(s: State, e: Event): [State, Effect[]] {
       const i = old.rows.findIndex((r) => r.id == e.row.id),
         was = old.rows[i];
       const next = put({ ...old, rows: was ? old.rows.map((r) => (r == was ? e.row : r)) : [...old.rows, e.row] });
-      const shown = shows(next.alerts[at]);
+      // (Its one failed row runs again in its quiet second: it shows no more, and the card goes with it.)
+      if (!shows(next.alerts[at])) return settle(next, shows(old) ? [draw] : []);
       // Only its numbers changed: the row alone is painted, so they can change many times a second.
       const numbers = !!was && same({ ...was, p: 0, detail: "" }, { ...e.row, p: 0, detail: "" });
-      return [next, !shown ? [] : numbers ? [{ t: "paint", key: e.key, row: e.row.id }] : [draw, ...news(next.alerts[at], old)]];
+      return [next, numbers ? [{ t: "paint", key: e.key, row: e.row.id }] : [draw, ...news(next.alerts[at], old)]];
     }
     case "end": {
       if (!old) return [s, []];
