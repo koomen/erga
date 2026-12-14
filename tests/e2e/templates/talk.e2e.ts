@@ -7,8 +7,8 @@
 // back, with the talk on the stop that it changed: also on a phone, where a finger that types has the text tools' row
 // and the stop to itself, and a reader's finger steps or moves across a stop brought closer. A person who may comment
 // selects a stop's text. The same files run as a talk on a plain server,
-// with no viewer: there Tidy lays the stops in rows, a skipped stop is no step of a reader's talk, and a pill brings
-// the stop back after a drag on the ground.
+// with no viewer: there Tidy lays the stops in rows, a skipped stop is no step of a reader's talk, a pill brings
+// the stop back after a drag on the ground, and a line that says data-build comes at a step of its own.
 //
 // T5, budget 8.5 s (tests/e2e/budget.ts). The risk it covers: A talk on a canvas does not move its camera to a stop, or
 // leaves it away from one; the strip, the stop's bar, a drag or an agent's edit changes the wrong stop, or the source
@@ -26,7 +26,7 @@
 // than one empty stop, or undo does not bring the example back; the ground's dots leave the canvas, a move has no
 // arrowhead, a zoom-in shows the words of the stop around it, or a palette does not colour the paper; Tidy leaves the
 // stops where they are, a skipped stop is a step of a reader's talk, on its path or in sight, or the pill does not
-// bring the stop back; the talk does not get Erga's text editor beside its own.
+// bring the stop back; a build shows before its step, or the editor hides one; the talk does not get Erga's text editor beside its own.
 import { selectText } from "../comments/comments";
 import { dragTo as dragFiles, onDisk } from "../helpers/drops";
 import { editor } from "../helpers/editor";
@@ -644,16 +644,18 @@ journey("the Canvas Slides template: a talk of five stops", () => {
   });
 });
 
-test("served as it is, with no viewer: the bar shows the stops; → goes to the next one, and the ground's dots keep to the canvas; a path's line with an arrowhead joins each stop to the next; O shows them all, and the bar's overview button leaves that; an address with a stop's id goes to the stop, and the stop that holds a zoom-in clears its words; in the page's own editor a drag on the canvas's image moves it, a shape leaves an image where its layout puts it, Tidy rows the stops, a skipped stop is no step", async ({
+test("served as it is, with no viewer: the bar shows the stops; → goes to the next one, and the ground's dots keep to the canvas; a build has a step of its own; an arrowed line joins each stop to the next; O shows them all, the bar's overview button leaves that; an address with a stop's id goes to it, and the stop that holds a zoom-in clears its words; in the page's own editor a drag on the canvas's image moves it, a shape leaves an image where its layout puts it, Tidy rows the stops, a skipped stop is no step", async ({
   tab,
 }) => {
   const page = tab.page,
     SITE = "https://site.example/";
   // (The talk as an agent could write it: with an image on its canvas, over a corner of the first stop.)
   const image = `<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==" alt="" style="position: absolute; left: 20px; top: 20px; width: 96px; height: auto">`;
-  // (And stop 3 has the layout Split, with an image where the layout puts it: with no place of its own.)
+  // (And stop 3 has the layout Split, with an image where the layout puts it: with no place of its own. The last
+  // lines of stops 1 and 5 are builds.)
   await servedAsItIs(page, s, SITE, (html) =>
     html
+      .replace(/<p>(?=What one|It adds)/g, "<p data-build>")
       .replace("  </div>\n</main>", `    ${image}\n  </div>\n</main>`)
       .replace('<section class="stop" id="s3"', '<section class="stop split" id="s3"')
       .replace(
@@ -670,7 +672,25 @@ test("served as it is, with no viewer: the bar shows the stops; → goes to the 
       over: !!document.querySelector(".stage")?.classList.contains("overview"),
       hash: location.hash,
     }));
-  await expect.poll(talk).toEqual({ at: "1 / 5", current: 0, over: false, hash: "#s1" });
+  /** Whether the build of stop 1, and that of stop 5, shows (v or h), and its class. */
+  const built = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll("[data-build]")].map((b) => getComputedStyle(b).visibility[0] + (b.getAttribute("class") ?? "-")).join()
+    );
+  const step = async (key: string, at: string, hash: string, shows: string) => {
+    await (key == "ArrowRight" ? rawKey(page, key) : page.keyboard.press(key));
+    await expect.poll(async () => [await talk(), await built()]).toEqual([{ at, current: 0, over: false, hash }, shows]);
+  };
+  // A build is a step: the bar counts 1.1 and 1.2 of the 5 stops, and the address names it. Space shows the build,
+  // Page Up hides it and leaves no class, and the bar's → shows it again.
+  await step("Home", "1.1 / 5", "#s1", "h-,h-");
+  await step(" ", "1.2 / 5", "#s1.2", "vbuilt,h-");
+  await step("PageUp", "1.1 / 5", "#s1", "h-,h-");
+  await step("ArrowRight", "1.2 / 5", "#s1.2", "vbuilt,h-");
+  // (The list's picture of step 1.1 has no build in it: step 1.2's is another.)
+  const drawn = (i: number): Promise<string> => page.evaluate(`ergaSteps.image(${i}, { width: 320, height: 180 }).toDataURL()`);
+  const whole = await drawn(1);
+  expect(await drawn(0)).not.toBe(whole);
   // (An agent's question, which stops hold too much text, has its answer with no editor on the page: none here.)
   expect(await page.evaluate(() => (window as unknown as { talkOverflow(): Promise<unknown[]> }).talkOverflow())).toEqual([]);
   await rawKey(page, "ArrowRight");
@@ -696,6 +716,8 @@ test("served as it is, with no viewer: the bar shows the stops; → goes to the 
   ).toEqual(["path-end", "path-end", "path-end"]);
   await page.keyboard.press("o");
   await expect.poll(talk).toEqual({ at: "2 / 5", current: 1, over: true, hash: "#s2@all" });
+  // (The overview shows every build.)
+  expect(await built()).toBe("vbuilt,v-");
   await expect.poll(ground).toEqual([40, 0, 0]);
   await page.evaluate(() => document.querySelector("erga-steps")!.shadowRoot!.querySelector<HTMLElement>(".over")!.click());
   await expect.poll(talk).toEqual({ at: "2 / 5", current: 1, over: false, hash: "#s2" });
@@ -752,6 +774,8 @@ test("served as it is, with no viewer: the bar shows the stops; → goes to the 
     await press('.bar [data-act="skip"]');
   };
   await skip("s3");
+  // (The editor shows every build and marks none; its steps are the stops, and stop 1's picture has its build.)
+  expect([await page.evaluate("ergaSteps.count()"), await built(), await drawn(0)]).toEqual([5, "v-,v-", whole]);
   await expect.poll(out).toEqual({ stops: ["s3 true 0.4", "s4 false 0.4"], chips: "3,4", lines: 2 });
   await press('.bar [data-act="skip"]');
   await expect.poll(out).toEqual({ stops: [], chips: "", lines: 3 });
@@ -782,8 +806,9 @@ test("served as it is, with no viewer: the bar shows the stops; → goes to the 
   expect(
     await page.evaluate(() => [...document.querySelectorAll(".stop")].filter((e) => !e.getClientRects().length).map((e) => e.id))
   ).toEqual(["s2"]);
+  // (Back to a stop is to all of it: its last step.)
   await page.keyboard.press("PageUp");
-  await expect.poll(talk).toEqual({ at: "1 / 4", current: 0, over: false, hash: "#s1" });
+  await expect.poll(talk).toEqual({ at: "1.2 / 4", current: 0, over: false, hash: "#s1.2" });
   await rawKey(page, "ArrowRight");
   await expect.poll(talk).toEqual({ at: "2 / 4", current: 2, over: false, hash: "#s3" });
   await rawKey(page, "ArrowRight");
@@ -797,4 +822,12 @@ test("served as it is, with no viewer: the bar shows the stops; → goes to the 
   await expect.poll(pill).toBe("Back to stop 3");
   await page.evaluate(() => document.querySelector("talk-back")!.shadowRoot!.querySelector("button")!.click());
   await expect.poll(async () => `${await pill()} ${(await talk()).hash}`).toBe(" #s4");
+  // An address opens at the step that it names: stop 5 with its build, and then without it.
+  for (const [hash, shows] of [
+    ["#s5.2", "vbuilt,vbuilt"],
+    ["#s5", "vbuilt,h-"],
+  ]) {
+    await page.evaluate((to) => void (location.hash = to), hash);
+    await expect.poll(async () => `${(await talk()).hash} ${await built()}`).toBe(`${hash} ${shows}`);
+  }
 });

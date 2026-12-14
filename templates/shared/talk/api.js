@@ -219,7 +219,7 @@ const SHAPES = { whole: null, square: "1", wide: "16 / 9", tall: "3 / 4", round:
 export default {
   name: "talk",
   description:
-    "The talk's stops: add, copy, delete, order, place, tidy, restyle, skip, split, start blank; an image on the canvas or in a stop: add, place, shape, replace, delete. Text with no room in its stop gets smaller type, then runs off the stop: eval_in_page with `return await talkOverflow()` lists each such stop, with `from` for split_stop.",
+    "The talk's stops: add, copy, delete, order, place, tidy, restyle, skip, split, start blank; an image on the canvas or in a stop: add, place, shape, replace, delete. Text with no room in its stop gets smaller type, then runs off the stop: eval_in_page with `return await talkOverflow()` lists each such stop, with `from` for split_stop. A block in a stop that says data-build comes at a step of its own (3.2).",
   edits: [
     {
       name: "add_stop",

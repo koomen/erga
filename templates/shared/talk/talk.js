@@ -6,7 +6,9 @@
 // address says where the camera is, by the stop's id: "#s3" on that stop, "#s3@all" in the overview, "#s3@1280,640,0.5"
 // once a hand moved it (and "#s3@all@1280,640,0.5" once a hand moved it in the overview). A stop with no id of its own
 // is named by its number ("#3"): an address written so opens too. A stop of class "skip" stays on the canvas, and
-// the talk passes over it and over the zoom-ins in it: the editor alone shows them, pale.
+// the talk passes over it and over the zoom-ins in it: the editor alone shows them, pale. A block in a stop that says
+// data-build is a build: a reader's talk shows the stop without it first, and each build at a step of its own after
+// that ("#s3.2": s3 with its first build, which the steps' list counts 3.2). The editor has no such steps.
 //
 // In the editor the text is the editor's, as on any page. The stops are the talk's: a drag on a stop's frame moves
 // it, a drag on a corner sizes it (hands.js), and the strip under the top bars adds and deletes stops and changes
@@ -17,6 +19,8 @@
 // page in this browser only, and "Save a copy" downloads it.
 
 import { createStage, turn } from "../stage.js";
+import { glide } from "./flight.js";
+import { picture } from "./picture.js";
 
 const stageEl = document.querySelector(".stage"),
   canvas = stageEl.querySelector(".canvas");
@@ -42,11 +46,16 @@ const erga = window.ergaEditor ?? null;
 erga?.register({ text: true });
 let own = false;
 const editing = () => (erga ? !!erga.editing : own);
+/** A stop's builds: its blocks that say data-build. Each comes at a step of its own in a reader's talk, in their order. */
+const builds = (el) => [...(el?.querySelectorAll("[data-build]") ?? [])];
+/** How many steps a stop's builds add to the talk: none in the editor, which shows them all. */
+const built = (el) => (editing() ? 0 : builds(el).length);
 
 // The stop the talk is at (and its element); whether a hand has the camera; whether the overview shows; and whether
 // the camera is still on the stop, which a hand moved under it (then a step goes on from the stop).
 let at = 0,
   cur = null,
+  part = 0,
   free = false,
   over = false,
   onIt = false;
@@ -240,37 +249,6 @@ st.onMove(() => {
   tools?.hands.seat();
 });
 
-/**
- * The path from camera a to camera b: van Wijk and Nuij's smooth zoom and pan, which pulls back a little on a long
- * move so that the pan stays slow on the screen. S is the path's length.
- */
-function glide(a, b) {
-  const vw = st.view().w,
-    w0 = vw / a.s,
-    w1 = vw / b.s,
-    dx = b.x - a.x,
-    dy = b.y - a.y,
-    d = Math.hypot(dx, dy),
-    r2 = RHO * RHO;
-  if (d < 1) {
-    const S = Math.abs(Math.log(w1 / w0)) / RHO;
-    return { S, at: (t) => ({ x: a.x + dx * t, y: a.y + dy * t, s: a.s * (b.s / a.s) ** t }) };
-  }
-  const b0 = (w1 * w1 - w0 * w0 + r2 * r2 * d * d) / (2 * w0 * r2 * d),
-    b1 = (w1 * w1 - w0 * w0 - r2 * r2 * d * d) / (2 * w1 * r2 * d);
-  // (ln(√(b² + 1) − b) is −asinh(b): written so, it keeps its digits where a small stop is far from a large one.)
-  const r0 = -Math.asinh(b0),
-    r1 = -Math.asinh(b1),
-    S = (r1 - r0) / RHO;
-  return {
-    S,
-    at: (t) => {
-      const r = RHO * t * S + r0,
-        u = (w0 / (r2 * d)) * (Math.cosh(r0) * Math.tanh(r) - Math.sinh(r0));
-      return { x: a.x + u * dx, y: a.y + u * dy, s: (vw * Math.cosh(r)) / (w0 * Math.cosh(r0)) };
-    },
-  };
-}
 /** With reduced motion: the picture fades out, the camera is at `b`, the picture fades in. Nothing travels. */
 function cut(b, id) {
   const layers = [canvas, ...stageEl.querySelectorAll(":scope > [data-depth]")];
@@ -299,7 +277,7 @@ function fly(b, ms) {
   if (!placed) return Promise.resolve(void put(b)).then(() => true);
   bound = b;
   if (still()) return cut(b, id);
-  const { S, at: point } = glide(a, b),
+  const { S, at: point } = glide(a, b, st.view().w, RHO),
     dr = swing(a.r, b.r);
   if (!(S >= 1e-4 || Math.abs(dr) >= 0.01)) {
     bound = null;
@@ -508,9 +486,10 @@ function nearest() {
   return best;
 }
 
-/** Stop i is the current one. */
-function mark(i) {
-  const all = stops();
+/** Stop i is the current one, with the first p of its builds: as many as before on the same stop, none on another. */
+function mark(i, p) {
+  const all = stops(),
+    was = cur;
   at = clamp(i | 0, 0, Math.max(0, all.length - 1));
   // (A stop that the talk passes over is no step of it: the next one is, or the last one before.)
   if (all[at] && !given(all[at])) {
@@ -519,6 +498,8 @@ function mark(i) {
     at = to >= 0 ? to : back >= 0 ? back : at;
   }
   cur = all[at] ?? null;
+  // (The same stop: its element, or after an edit that wrote it anew the one with its id.)
+  part = clamp(p ?? (cur && (cur == was || (cur.id && cur.id == known.id)) ? part : 0), 0, built(cur));
   known = { sign: cur ? signOf(cur) : "", id: cur?.id ?? "", count: all.length };
   // (The stop that holds the current one, when that is a zoom-in: the page's style clears its words.)
   const host = cur?.dataset.in ? all.find((s) => s.id == cur.dataset.in) : null;
@@ -531,6 +512,14 @@ function mark(i) {
     s.classList.toggle("host", s == host);
     s.classList.toggle("out", out);
     if (s.dataset.n != number) s.dataset.n = number;
+    // (The builds that show, for the page's style: those of the stops before, and the current stop's first ones. The
+    // editor has no class on them: nothing of the talk's state is in the page's source.)
+    builds(s).forEach((b, j) => {
+      const on = !editing() && (k < at || (k == at && j < part));
+      if (b.classList.contains("built") == on) return;
+      b.classList.toggle("built", on);
+      if (!b.classList.length) b.removeAttribute("class");
+    });
   });
   dispatchEvent(new Event("ergastep"));
 }
@@ -573,9 +562,9 @@ function caretTo(el, first = false) {
   sel.collapseToEnd();
   return true;
 }
-/** Goes to stop i: the camera glides to it. */
-function show(i, animate = true) {
-  mark(i);
+/** Goes to stop i, with the first p of its builds (mark): the camera glides to it. */
+function show(i, animate = true, p) {
+  mark(i, p);
   over = false;
   free = onIt = false;
   if (editing()) caretTo(cur);
@@ -607,13 +596,16 @@ const away = () => over || (free && !onIt);
 function step(d) {
   const off = away(),
     all = stops();
+  // (The current stop's builds first: forward shows the next one, back hides the last.)
+  if (d > 0 ? part < built(cur) : !off && part > 0) return void show(at, true, part + d);
   let to = at;
   if (d > 0 || !off) {
     do to += d;
     while (all[to] && !given(all[to]));
   }
   if (!all[to]) to = at;
-  if (to != at || off) void show(to);
+  // (Back to the stop before: all of it.)
+  if (to != at || off) void show(to, true, to < at ? Infinity : undefined);
 }
 /** Whether a stop's middle is in the window, where the camera is or where its flight takes it. */
 function inSight(el) {
@@ -646,7 +638,7 @@ function note() {
     cam.place(to);
     view += `@${to.x},${to.y},${to.s}${to.r ? "," + to.r : ""}`;
   }
-  const hash = `#${cur ? nameOf(cur) : at + 1}${view}`;
+  const hash = `#${cur ? nameOf(cur) : at + 1}${part ? `.${part + 1}` : ""}${view}`;
   if (location.hash == hash) return;
   try {
     history.replaceState(history.state, "", hash);
@@ -664,14 +656,17 @@ function fromAddress(animate) {
   const m = /^#([^@]+)(@all)?(?:@(-?[\d.]+),(-?[\d.]+),([\d.]+)(?:,(-?[\d.]+))?)?$/.exec(location.hash),
     /** The stop that the address names: by its id, else by its number. */
     named = /^#([^@]+)/.exec(location.hash)?.[1] ?? "1",
-    byId = stops().findIndex((s) => s.id == named),
-    i = byId >= 0 ? byId : /^\d+$/.test(named) ? named - 1 : 0;
+    // (With some of its builds: "#s3.2" is s3 and its first build, the list's step 3.2. An id may have a dot of its own.)
+    [, name, n] = stops().some((s) => s.id == named) ? [0, named] : /^(.*?)(?:\.(\d+))?$/.exec(named),
+    byId = stops().findIndex((s) => s.id == name),
+    i = byId >= 0 ? byId : /^\d+$/.test(name) ? name - 1 : 0,
+    p = n ? n - 1 : 0;
   const c = m?.[5] ? { x: +m[3], y: +m[4], s: clamp(+m[5], 0.02, 20), r: +m[6] || 0 } : null,
     hand = !!c && Number.isFinite(c.x + c.y + c.s + c.r),
     all = !!m?.[2] && stops().length > 0;
   // (An address whose view does not read still names its stop.)
-  if (!hand && !all) return void show(i, animate);
-  mark(i);
+  if (!hand && !all) return void show(i, animate, p);
+  mark(i, p);
   over = all;
   free = hand;
   paint();
@@ -834,8 +829,8 @@ addEventListener("keydown", (e) => {
       " ": () => step(e.shiftKey ? -1 : 1),
       PageDown: () => step(1),
       PageUp: () => step(-1),
-      Home: () => void show(0),
-      End: () => void show(n - 1),
+      Home: () => void show(0, true, 0),
+      End: () => void show(n - 1, true, Infinity),
       o: () => overview(),
       O: () => overview(),
       Escape: () => (over || free) && void show(at),
@@ -845,76 +840,39 @@ addEventListener("keydown", (e) => {
   keys[e.key]();
 });
 
-/** A small picture of stop i, drawn from the page: its ground, and each block of text and image at its place and size. */
-function image(el, { width, height }, pictures = true) {
-  if (!el) return null;
-  const b = box(el),
-    k = Math.min(width / b.w, height / b.h),
-    c = document.createElement("canvas");
-  c.width = Math.max(1, Math.round(b.w * k));
-  c.height = Math.max(1, Math.round(b.h * k));
-  const g = c.getContext("2d");
-  if (!g) return null;
-  const ground = [el, document.body, document.documentElement]
-    .map((e) => getComputedStyle(e).backgroundColor)
-    .find((v) => !/^(transparent|rgba\(0, 0, 0, 0\))$/.test(v));
-  g.fillStyle = ground ?? "#fff";
-  g.fillRect(0, 0, c.width, c.height);
-  /** An element's place in the stop, as it is laid out (the camera does not count). */
-  const placeOf = (e) => {
-    let x = 0,
-      y = 0;
-    for (let n = e; n && n != el; n = n.offsetParent) {
-      x += n.offsetLeft;
-      y += n.offsetTop;
-    }
-    return { x: x * k, y: y * k };
-  };
-  for (const img of pictures ? el.querySelectorAll("img") : []) {
-    // (An image from another site would close the picture to the page: it stays out. One written in the page itself,
-    // a data: address, is the page's own.)
-    const from = new URL(img.currentSrc || img.src, location.href);
-    if (!img.complete || !img.naturalWidth || (from.protocol != "data:" && from.origin != location.origin)) continue;
-    const p = placeOf(img);
-    g.drawImage(img, p.x, p.y, img.offsetWidth * k, img.offsetHeight * k);
-  }
-  try {
-    g.getImageData(0, 0, 1, 1);
-  } catch {
-    // (A browser that closes the picture for an image all the same: the picture has the words alone.)
-    return image(el, { width, height }, false);
-  }
-  g.textBaseline = "top";
-  for (const t of el.querySelectorAll("h1, h2, h3, h4, p, li")) {
-    const cs = getComputedStyle(t),
-      size = Number.parseFloat(cs.fontSize),
-      line = (Number.parseFloat(cs.lineHeight) || size * 1.3) * k,
-      p = placeOf(t),
-      w = t.offsetWidth * k;
-    g.font = `${cs.fontStyle} ${cs.fontWeight} ${size * k}px ${cs.fontFamily}`;
-    g.fillStyle = cs.color;
-    let row = "",
-      y = p.y + (line - size * k) / 2;
-    for (const word of (t.textContent ?? "").trim().split(/\s+/)) {
-      const longer = row ? row + " " + word : word;
-      if (row && g.measureText(longer).width > w) {
-        g.fillText(row, p.x, y);
-        y += line;
-        row = word;
-      } else row = longer;
-    }
-    if (row) g.fillText(row, p.x, y);
-  }
-  return c;
-}
-/** The talk's steps: the stops that it gives, in their order. */
-const steps = () => stops().filter(given);
+/** The talk's steps: the stops that it gives, in their order, each one more time for each of its builds: [the stop, how many of its builds show]. */
+const steps = () =>
+  stops()
+    .filter(given)
+    .flatMap((el) => Array.from({ length: built(el) + 1 }, (_, p) => [el, p]));
+const stepAt = (i) => steps()[i] ?? [];
 window.ergaSteps = {
   count: () => steps().length,
-  current: () => Math.max(0, steps().indexOf(cur)),
-  go: (i) => void show(stops().indexOf(steps()[i])),
-  label: (i) => title(steps()[i], i),
-  image: (i, size) => image(steps()[i], size),
+  current: () =>
+    Math.max(
+      0,
+      steps().findIndex(([el, p]) => el == cur && p == part)
+    ),
+  go(i) {
+    const [el, p] = stepAt(i);
+    void show(stops().indexOf(el), true, p);
+  },
+  label(i) {
+    const [el] = stepAt(i);
+    // (A stop with no words is named by its number in the talk.)
+    return title(el, (el?.dataset.n || i + 1) - 1);
+  },
+  image(i, size) {
+    const [el, p] = stepAt(i);
+    // (Without the builds that come after the step. The editor shows them all.)
+    return picture(el, el && box(el), size, editing() ? [] : builds(el).slice(p));
+  },
+  // (The stop of step i, where some stop has builds: then the list counts 3.1, 3.2 and draws a line between the stops.)
+  get slide() {
+    const all = steps(),
+      of = stops().filter(given);
+    return all.length > of.length ? (i) => of.indexOf(all[i]?.[0]) : undefined;
+  },
   overview(on) {
     if (on != null && !!on != over) overview(!!on);
     return over;

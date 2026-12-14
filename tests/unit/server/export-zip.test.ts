@@ -65,7 +65,10 @@ describe("export-zip template discovery, edge rewriters, and offline stub", () =
       ["canvas", ["erga.css", "canvas/canvas.js", "stage.js", "local.js"]],
       ["design-board", ["erga.css", "board/board.js", "stage.js"]],
       ["spreadsheet", ["erga.css", "sheet.css", "sheet.js", "sheet/core.js", "sheet/formula.js", "sheet/api.js", "controls.js"]],
-      ["canvas-slides", ["erga.css", "talk/talk.css", "steps.js", "talk/talk.js", "stage.js"]],
+      [
+        "canvas-slides",
+        ["erga.css", "talk/talk.css", "steps.js", "talk/talk.js", "talk/flight.js", "talk/picture.js", "talk/edit.js", "stage.js"],
+      ],
     ] as const) {
       const html = readFileSync(join(TEMPLATES, tpl, "index.html"), "utf8");
       const deps = await collectSharedParts({ "index.html": html }, KNOWN_SHARED, readShared);
