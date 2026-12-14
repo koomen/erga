@@ -29,8 +29,9 @@
 // editor, a key there is no edit of the chapter's file, or the paper beside it does not show it.
 // (13.5 s until the journey on a plain server, 1.5 s, went to a file of its own, T10, as this file passed 48 KB, and
 // the steps for a paper's files came, about 1 s, with the step for a click on the bar on its way over Erga's card,
-// 0.3 s: 11 s alone, 2026-12-14. With the chapter's step, where the paper comes anew twice, 13 s; the paper's helpers
-// went to typst-paper.ts, as this file passed 48 KB again.)
+// 0.3 s: 11 s alone, 2026-12-14. With the chapter's step, where the paper comes anew twice, 13 s, and over 14 s at
+// three gates; the step went last in the zoom's test, where no step waits for the bar after it, and Fit's second
+// close of the panel went: 11.7 s. The paper's helpers went to typst-paper.ts, as this file passed 48 KB again.)
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { act, openCard } from "../documents/tree-rows";
@@ -459,32 +460,6 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     expect((await runTool(s.root, "read", { document: id, path: "main.typ" })).ok).toBe(true);
     expect((await runTool(s.root, "write", { document: id, path: "main.typ", content: short })).ok).toBe(true);
     await expect.poll(async () => [await card(), await marks()]).toEqual([[], []]);
-    // A chapter, an agent's, which the paper includes: a click on its file in Erga's file tree opens no tab of the
-    // file, and the paper's own editor has the chapter, beside the paper. A key there is an edit of the chapter's
-    // file, which the paper shows. A click on main.typ in the tree: the paper's own file again, line by line.
-    const chapter = async () => (await fetch(`${s.root}/d/${id}/doc/ch.typ`)).text();
-    const has = (path: string, content: string) => runTool(s.root, "write", { document: id, path, content });
-    expect([(await has("ch.typ", "Chapter one.\n")).ok, (await has("main.typ", `${short}\n#include "ch.typ"\n`)).ok]).toEqual([true, true]);
-    const editor = () =>
-      paper<string>(
-        `[r.querySelector(".fname").textContent, r.querySelector(".panes").dataset.mode, [...r.querySelectorAll(".piece .words")].map((e) => e.textContent).filter((t) => /Chapter/.test(t)) + ""].join("|")`
-      );
-    for (const [path, shows] of [
-      ["ch.typ", "ch.typ|side|Chapter one."],
-      ["main.typ", "main.typ|line|Chapter two."],
-    ]) {
-      await openCard(page);
-      await pressOn(page, `#pages .et-row[data-path="${path}"] .et-name`);
-      await expect.poll(editor).toBe(shows);
-      if (path != "ch.typ") break;
-      await click(".code.full .ta");
-      await page.keyboard.press("ControlOrMeta+a");
-      await page.keyboard.type("Chapter two.");
-      await expect.poll(async () => [await chapter(), await editor()]).toEqual(["Chapter two.", "ch.typ|side|Chapter two."]);
-    }
-    expect([page.context().pages().length, (await has("main.typ", short)).ok]).toEqual([1, true]);
-    // (The paper came anew: its bar has its count again, as the next step found it.)
-    await expect.poll(bar).toMatch(/Pages1 page · \d+ words$/);
     // (Source again, as the next step found it.)
     await click('.erga-choice[data-id="source"]');
     await expect.poll(() => paper<string>(`r.querySelector(".panes").dataset.mode`)).toBe("source");
@@ -497,7 +472,9 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     });
   });
 
-  test("zoomed, the paper is only magnified, as a document is: the keys and the level's menu, its bar at its own size, a key at 150% in the block that was clicked, and the agent's panel beside it", async () => {
+  test("zoomed, the paper is only magnified, as a document is: the keys and the level's menu, its bar at its own size, a key at 150% in the block that was clicked, and the agent's panel beside it", async ({
+    tab,
+  }) => {
     // (Line by line again: one column in the window.)
     await click('.erga-choice[data-id="line"]');
     await expect.poll(() => paper<boolean>(`r.querySelector(".panes").dataset.mode == "line" && !r.querySelector(".ts.split")`)).toBe(true);
@@ -594,7 +571,7 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     await zoomKey("Digit0");
     await magnified("100%", 1, beside);
     // Fit: the paper as wide as the part that the panel leaves clear, less its gutter at each side (28 px of 688, 44 of
-    // the window's 1100); again as the panel closes and opens; never typeset again. Then 100%.
+    // the window's 1100); again as the panel closes; never typeset again.
     await pressOn(page, "#btn-zoom");
     await pressOn(page, '#zoom-menu [data-level="fit"]');
     await expect.poll(level).toBe("Fit");
@@ -606,14 +583,10 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     await expect.poll(fitEdges, { message: "Fit beside the panel: the paper's edges" }).toEqual([part + 28, 1100 - 28]);
     await pressOn(page, "#agent-close");
     await expect.poll(fitEdges, { message: "Fit, the panel closed" }).toEqual([44, 1100 - 44]);
-    await pressOn(page, "#agent-fab");
-    await expect.poll(fitEdges, { message: "Fit, the panel open again" }).toEqual([part + 28, 1100 - 28]);
     expect(await laidOut(), "Fit: the paper is not laid out or typeset again").toEqual(wideLayout);
+    // The panel closed: the paper is in the window's middle again. (125%: for the reader's step.)
     await pressOn(page, "#btn-zoom");
     await pressOn(page, '#zoom-menu [data-level="1.25"]');
-    await magnified("125%", 1.25, beside);
-    // The panel closed: the paper is in the window's middle again. (125%: for the reader's step.)
-    await pressOn(page, "#agent-close");
     await magnified("125%", 1.25);
     // Side by side, two panes fill the window, with no one column: the window is magnified as it is, from its left
     // edge, as any page that is not one column.
@@ -632,6 +605,34 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
         { message: "side by side: split, the two panes the window's height, the source's beside the page's" }
       )
       .toEqual([true, true, true, true]);
+    // (Last, at 125% and side by side: the paper comes anew for each file, and no step after it waits for its bar.)
+    // A chapter, an agent's, which the paper includes: a click on its file in Erga's file tree opens no tab of the
+    // file, and the paper's own editor has the chapter, beside the paper. A key there is an edit of the chapter's
+    // file, which the paper shows. A click on main.typ in the tree: the paper's own file again, side by side as it was.
+    const [id, short] = [await idOf(address), await file()];
+    const chapter = async () => (await fetch(`${s.root}/d/${id}/doc/ch.typ`)).text();
+    const has = (path: string, content: string) => runTool(s.root, "write", { document: id, path, content });
+    expect([(await has("ch.typ", "Chapter one.\n")).ok, (await has("main.typ", `${short}\n#include "ch.typ"\n`)).ok]).toEqual([true, true]);
+    const editor = () =>
+      paper<string>(
+        `[r.querySelector(".fname").textContent, r.querySelector(".panes").dataset.mode, [...r.querySelectorAll(".piece .words")].map((e) => e.textContent).filter((t) => /Chapter/.test(t)) + ""].join("|")`
+      );
+    for (const [path, shows] of [
+      ["ch.typ", "ch.typ|side|Chapter one."],
+      ["main.typ", "main.typ|side|Chapter two."],
+    ]) {
+      await openCard(page);
+      await pressOn(page, `#pages .et-row[data-path="${path}"] .et-name`);
+      await expect.poll(editor).toBe(shows);
+      if (path != "ch.typ") break;
+      await clickDrawn(".code.full .ta");
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.type("Chapter two.");
+      await expect.poll(async () => [await chapter(), await editor()]).toEqual(["Chapter two.", "ch.typ|side|Chapter two."]);
+    }
+    expect([page.context().pages().length, (await has("main.typ", short)).ok]).toEqual([1, true]);
+    // (The paper's frame loaded twice: the browser says the old 404 again each time, as the reader's step has it.)
+    tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/status of 404/.test(e)));
   });
 
   test("a reader gets the typeset paper with no bottom bar (Export in the top bar and ⌘P download the Typst PDF), at the level it was left at; on a narrow window too it is only magnified", async ({
