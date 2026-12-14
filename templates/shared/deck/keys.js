@@ -5,7 +5,8 @@
 // slide: a box, its bar, the next box, then the deck's bar. In text the keys are the text's, but three: Escape leaves
 // it, Tab goes to the next box (in a list it moves the item, as the text has it), and Backspace at the start of a
 // box's first line, a heading, does nothing (in a document it would make the heading a paragraph, which looks the
-// same in a box and is no title any more). While one of Erga's own menus is open, every key is that menu's.
+// same in a box and is no title any more). Copy, cut and paste outside the text are of the box or the slide (clip.js).
+// While one of Erga's own menus is open, every key is that menu's.
 
 import { menuKey } from "../controls.js";
 import { isText, ROLE, roleOf } from "./bars.js";
@@ -78,6 +79,8 @@ export function onKey(e, c) {
     return;
   }
   const th = has?.classList.contains("pick") ? has.closest(".thumb") : null;
+  // The clipboard (clip.js): a selected box, or the slide of the list that has the focus.
+  if (mod && !e.altKey && !e.shiftKey && /^[cxv]$/i.test(k)) return void (c.clip(k.toLowerCase(), th ? +th.dataset.i : null) && take());
   if (th) {
     const i = +th.dataset.i,
       fwd = k == "ArrowDown" || k == "ArrowRight",

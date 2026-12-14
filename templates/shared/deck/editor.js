@@ -4,7 +4,7 @@
 //
 //   const editor = await (await import("/erga/deck/editor.js")).mount(deck);   // later: editor.unmount()
 //
-// Every Erga server gives this file out at that address, with the files beside it (acts.js, bars.js, film.js,
+// Every Erga server gives this file out at that address, with the files beside it (acts.js, bars.js, clip.js, film.js,
 // hands.js, keys.js, store.js, editor.css). A plain server does too, if it holds this folder as "erga/deck". It shows the slides at the side, the
 // deck's bar, and hands on the boxes of the slide that shows (select, type, move, set the width, snap, nudge,
 // duplicate, delete). On a phone the same tools sit in one bar (a row under the slide; on its side a column beside it:
@@ -29,6 +29,7 @@ import { clamp, flowTop, isLong, isOver, moveBox, panTo, placeIn, r1, resizeBox,
 import { makeActs } from "./acts.js";
 import { alignOf, bars, hintLook, isText, ROLE, roleOf, slideItems } from "./bars.js";
 import { makeFilm } from "./film.js";
+import { makeClip } from "./clip.js";
 import { onKey } from "./keys.js";
 import { layoutItems, themeItems } from "./looks.js";
 import { makeStore, pointAt } from "./store.js";
@@ -1014,6 +1015,7 @@ body > section > .box:focus { outline: none; }
       drag = d;
     },
   };
+  hands.clip = makeClip(hands, on);
   on(
     window,
     "keydown",

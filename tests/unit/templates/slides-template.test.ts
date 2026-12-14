@@ -26,6 +26,8 @@ import {
 // @ts-expect-error: the template's module is plain JavaScript, as a document has it.
 import api, { THEMES, themeStyle } from "../../../templates/shared/deck/api.js";
 // @ts-expect-error: the deck editor's module is plain JavaScript, as every Erga gives it out.
+import { sameWords } from "../../../templates/shared/deck/clip.js";
+// @ts-expect-error: the deck editor's module is plain JavaScript, as every Erga gives it out.
 import { drawing } from "../../../templates/shared/deck/looks.js";
 import { testSandbox } from "../../helpers/sandbox";
 
@@ -383,6 +385,11 @@ describe("the Slides template's edits", () => {
     expect(boxes(slides(html)[0]!).at(-1)).toContain(`style="left: 6%; top: 70%; width: 40%; color: red"`);
     html = edit(html, "add_box", { slide: 1, html: box, x: 6, y: 52 });
     expect(boxes(slides(html)[0]!).at(-1)).toContain(`style="left: 6%; top: 52%; width: 40%; color: red"`);
+    // A picture is a box as the others are.
+    const pic = `<img class="box" id="box-old3" src="images/a.png" alt="" style="left: 10%; top: 10%; width: 30%">`;
+    expect(edit(starter, "add_box", { slide: 1, html: pic })).toMatch(
+      /<img class="box" id="box-(?!old3)\w{4}" src="images\/a\.png" alt="" style="left: 10%; top: 10%; width: 30%">\s*<\/section>/
+    );
     const no = /^REFUSED: html is the whole box and nothing else, one element with class box/;
     expect(edit(starter, "add_box", { slide: 1, html: "<p>Words</p>" })).toMatch(no);
     expect(edit(starter, "add_box", { slide: 1, html: box + box })).toMatch(no);
@@ -400,6 +407,12 @@ describe("the Slides template's edits", () => {
     expect(edit(starter, "add_slide", { after: 1, html: slide + slide })).toMatch(none);
     expect(edit(starter, "add_slide", { after: 1, html: slide, title: "Why" })).toMatch(none);
     expect(edit(starter, "add_slide", { after: 9, html: slide })).toMatch(/^REFUSED: after is a slide's number/);
+  });
+
+  test("a paste is the deck's copy while the clipboard has the copy's words, or none: other words there, and it is not", () => {
+    expect(sameWords("Launch plan\r\n\r\nFor the team", "Launch plan\n\nFor the team")).toBe(true);
+    expect(sameWords("", "Launch plan")).toBe(true);
+    expect(sameWords("Another line", "Launch plan")).toBe(false);
   });
 
   test("an edit refuses what it would pass over: a key it does not take, and a text style for a picture", () => {

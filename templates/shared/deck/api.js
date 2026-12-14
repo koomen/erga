@@ -547,7 +547,10 @@ export default {
       const sec = input.html == null ? null : alone(input.html, (el) => el.tag == "section" && hasClass(el, "slide")),
         given = sec && { ...sec, boxes: kids(input.html, sec.from + sec.open.length, sec.end) };
       if (sec === false || (given && (input.layout != null || title || text)))
-        return { refused: 'html is the whole slide and nothing else, one <section class="slide"> with its boxes: leave layout, title and text out.' };
+        return {
+          refused:
+            'html is the whole slide and nothing else, one <section class="slide"> with its boxes: leave layout, title and text out.',
+        };
       if (!Object.hasOwn(LAYOUTS, layout)) return { refused: noLayout };
       if (typeof title != "string" || typeof text != "string") return { refused: "title and text are plain text." };
       // Words with no box to go in: a slide made without them is a change its caller thinks was made.
