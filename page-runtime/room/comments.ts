@@ -4,7 +4,8 @@
 // controls' look (controls.ts), and their events stay theirs. They keep their size on the screen at every zoom, and
 // stand by the room that shows (all measures on the screen, after the zoom): with room beside the text's column, in a
 // rail there, each beside its text; with less, a click on a highlight opens its thread under its text; on a phone
-// (a narrow place), in a sheet at the bottom, and the page scrolls its text over the sheet.
+// (a narrow place), in a sheet at the bottom of the part that shows, and the page scrolls its text over the sheet. The
+// sheet's box is the last thing in it, its note over it: a phone lifts the field that has the keys over its own bars.
 // In the rail, the card in use (the new comment's, or the open thread's) stands at its text, and the others make room
 // over and under it (comments-place.ts); the page scrolls its text into view as it opens, and has room to scroll to
 // the lowest card's end. Every card has its thread's ✓, and ✎ on each of the person's own comments.
@@ -24,7 +25,8 @@
 // edit's box is around its text, where the text was, and its card is as high as before.
 //
 // "@agent" typed in the page's text (agent-tag.ts, the editor's page alone) starts a new comment on its paragraph,
-// whose box starts with the tag. Sent, the typed tag goes out of the text; not sent, the text stays as typed.
+// whose box starts with the tag, and whose highlight leaves the tag out. Sent, the typed tag goes out of the text; not
+// sent, the text stays as typed.
 // A thread whose place has no text (the empty line that such a tag left) has a mark at its line's start, which opens it.
 //
 // The state and what moves it are comments-state.ts. This draws it, and does what its steps say: the edit op comment
@@ -500,7 +502,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     syncObserved(wantObserved);
     paint(
       placed.filter((p) => p.t.id != state.active).flatMap((p) => p.ranges),
-      [...(placed.find((p) => p.t.id == state.active)?.ranges ?? []), ...(draft?.ranges ?? [])]
+      [...(placed.find((p) => p.t.id == state.active)?.ranges ?? []), ...(draft ? (untagged() ?? draft.ranges) : [])]
     );
     // The rail: beside the widest column of the threads' texts, where the room that shows there takes a card.
     const column = Math.max(...[...placed, ...(draft ? [draft] : [])].flatMap((p) => (p.el ? [columnRight(p.el) * z] : [])));
@@ -571,7 +573,8 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
         if (id != open || lifted == id || !first || !last) continue;
         lifted = id;
         // (Down until its last line is over the sheet, but never past its first line's top.)
-        const by = first.top < 0 ? first.top * z - 8 : Math.min(last.bottom * z - (tall - el.offsetHeight - 8), first.top * z - 8);
+        const by =
+          first.top < 0 ? first.top * z - 8 : Math.min(last.bottom * z - (tall - view.under - el.offsetHeight - 8), first.top * z - 8);
         if (by > 0 || first.top < 0) win.scrollBy(0, by / z);
       }
     else if (rail && shown.length) {
@@ -586,7 +589,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       }));
       const used = shown.findIndex((c) => c.id == open);
       const stand = place(spots, used, tall, floor);
-      shown.forEach(({ el }, i) => Object.assign(el.style, { top: stand.tops[i] + "px", left: railLeft + "px", width: "" }));
+      shown.forEach(({ el }, i) => Object.assign(el.style, { top: stand.tops[i] + "px", left: railLeft + "px", width: "", bottom: "" }));
       end = stand.end;
       // Its text into view, once each time it opens: a card that stood far from its text goes to it, and stays in sight.
       const line = lifted == open ? null : shown[used]?.rects[0];
@@ -598,7 +601,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
         // Under the last line of its text, or over its first line when the place has no room below it.
         const first = rects[0],
           last = rects.at(-1);
-        el.style.width = "";
+        el.style.width = el.style.bottom = "";
         el.style.left = Math.max(view.left + 8, Math.min(view.right - UNDER - 8, (last?.left ?? 0) * z)) + "px";
         const h = el.offsetHeight,
           under = (last?.bottom ?? 0) * z + 8,
@@ -621,23 +624,38 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
 
   /**
    * The part of the page that shows, across, in the cards' px: the screen's (the host is drawn at 1 / z). No more than
-   * the page's own window.
+   * the page's own window. `under`: how much of the window's bottom is out of sight (a page drawn smaller than 100%).
    */
   function viewOf(z: number) {
     const s = o.shows(),
       left = Math.max(0, s.left),
-      right = Math.min(win.innerWidth, s.right);
-    return right > left ? { left: left * z, right: right * z } : { left: 0, right: win.innerWidth * z };
+      right = Math.min(win.innerWidth, s.right),
+      under = Math.max(0, win.innerHeight - s.bottom) * z;
+    return right > left ? { left: left * z, right: right * z, under } : { left: 0, right: win.innerWidth * z, under };
   }
 
-  /** A card as the sheet: across the part of the page that shows, at its bottom, at most half the place's height. */
-  function sheet(el: HTMLElement, view: { left: number; right: number }, tall: number) {
+  /** A card as the sheet: across the part of the page that shows, at its bottom, at most half of its height. */
+  function sheet(el: HTMLElement, view: { left: number; right: number; under: number }, tall: number) {
     Object.assign(el.style, {
       left: view.left + "px",
       width: view.right - view.left + "px",
       top: "",
-      maxHeight: Math.floor(tall / 2) + "px",
+      bottom: view.under + "px",
+      maxHeight: Math.floor((tall - view.under) / 2) + "px",
     });
+  }
+
+  /**
+   * The text of a new comment that a typed tag started, as its highlight shows it: without the tag, which goes as the
+   * comment is sent. Null: no tag started it.
+   */
+  function untagged(): Range[] | null {
+    const text = o.text(),
+      d = state.draft!,
+      a = text && resolveAnchor(text, anchorFromJSON(d.anchor)),
+      t = text && d.tag && resolveAnchor(text, anchorFromJSON(d.tag));
+    if (!a || a.kind != "found" || !t || t.kind != "found") return null;
+    return [...page.textRanges(a.from, t.from), ...page.textRanges(t.to, a.to)].filter((r) => visibleRects(r, win).length);
   }
 
   /** The "Comment" button under the end of the page's selection, while it has visible text and no comment is being written. */

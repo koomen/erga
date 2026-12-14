@@ -49,3 +49,10 @@ html.erga-zoomed body #frame {
   clip-path: var(--erga-clip, none);
 }
 html.erga-zoomed.erga-whole body #frame { width: calc(100% / var(--erga-lay-w)); }
+
+/* While a comment's box has the keys (client/common/comment-box.ts), the frame ends where the keyboard's top is with
+   nothing panned (--kb and --vv-top together: the keyboard's whole height), and stays there: a phone pans the window
+   until the box is clear of its own bars, which no page can measure, and a frame that followed the pan (--kb alone)
+   took the card, and its box, back under them. */
+html.erga-commenting :is(#frame, .erga-canvas) { height: calc(100% - var(--frame-t) - var(--kb, 0px) - var(--vv-top, 0px)); }
+html.erga-commenting.erga-zoomed body #frame { height: calc((100% - var(--frame-t) - var(--kb, 0px) - var(--vv-top, 0px)) / var(--erga-lay-h)); }

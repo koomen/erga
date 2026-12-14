@@ -1,16 +1,18 @@
 // Where the comments' cards stand, and what closes one (Pete's reports of 2026-12-13): on a short page with four long
 // threads, the page scrolls to the last card's end; a new comment's card stands at its text, on the screen, and the
 // others make room; every card has ✓ and ✎; a box that is emptied stays open, and words that are not sent go only
-// with Discard; a box of many lines shows one send button. Then the same on a phone, in the sheet.
+// with Discard; a box of many lines shows one send button. Then the same on a phone, in the sheet; and the sheet with
+// the phone's keyboard up (Pete's iPhone, 2026-12-14: comments.ts, phoneKeyboard).
 //
-// C5, budget 3 s (tests/e2e/budget.ts). The risk it covers: A new comment's card, or the open thread's, stands under
-// the others or off the screen; the page cannot scroll to the last card's end. A card shows without ✓ or ✎. A box
-// closes as its last letter goes, or a press loses words that are not sent with no question. A second send button shows
-// behind the box's.
+// C5, budget 3.5 s (tests/e2e/budget.ts; 3 until the phone's keyboard, 2026-12-14). The risk it covers: A new comment's
+// card, or the open thread's, stands under the others or off the screen; the page cannot scroll to the last card's
+// end. A card shows without ✓ or ✎. A box closes as its last letter goes, or a press loses words that are not sent
+// with no question. A second send button shows behind the box's. On a phone with its keyboard up, the box stands
+// apart from its sheet, or the sheet's box and note are under the phone's bars or the keyboard.
 import { expect, journey, servers, test, until } from "../helpers/fixtures";
 import { openEditor, type Editor } from "../helpers/editor";
 import { runTool } from "../helpers/tools";
-import { boxFocused, cards, clickBox, theBox, threadsOf } from "./comments";
+import { boxFocused, cards, clickBox, conversation, phoneKeyboard, theBox, threadsOf } from "./comments";
 
 const s = await servers.main();
 
@@ -268,5 +270,48 @@ journey("where the comments' cards stand, and what closes one", () => {
     await ed.press("Escape");
     await expect.poll(sheet).toBeNull();
     expect((await threadsOf(s.root, id)).length).toBe(4);
+  });
+
+  test("on a phone with its keyboard up, the box stays over its place in the sheet as the phone pans to it, clear of the phone's bars, with the note over it; sent, it is the thread's Reply box, in its place; a reply the same", async ({
+    tab,
+  }) => {
+    // Pete's iPhone: a loose box with his words stood over the page's text, far over the sheet; the sheet's own box
+    // and its note were under the phone's bars; and the typed "@agent" was marked with the line. (His page was
+    // drawn smaller than 100%.)
+    const right = { box: [0, 0], bars: 0, note: 0, sheet: 0, gap: 0 };
+    await ed.clickEnd("p:nth-of-type(5)");
+    await ed.idle();
+    await ed.press("ControlOrMeta+Minus");
+    const phone = await phoneKeyboard(ed, 300);
+    try {
+      await ed.type(" @agent");
+      await boxFocused(ed, "Comment");
+      await phone.show();
+      await expect.poll(phone.sees).toEqual(right);
+      expect(await ed.comments(`[...CSS.highlights.get("erga-comment-on")].map(String)`)).toEqual(["Echo is the last line."]);
+      // His words, sent (the scripted model's answer rides in them): one box, the thread's, empty, in its place.
+      await tab.page.keyboard.insertText(`what devbox? @script ${JSON.stringify([{ text: "None." }])}`);
+      await ed.press("Enter");
+      // (The keys are the page's again: the sheet is back at the keyboard, before the phone pans back.)
+      await expect.poll(async () => [(await theBox(ed))?.label, (await theBox(ed))?.focused]).toEqual(["Reply", false]);
+      await expect.poll(phone.sees).toEqual(right);
+      await phone.show();
+      await expect.poll(phone.sees).toEqual(right);
+      expect((await theBox(ed))!.value).toBe("");
+      // A reply, at 100%.
+      await ed.press("ControlOrMeta+Digit0");
+      await tab.page.locator("erga-comment-box #box").click({ position: { x: 2, y: 12 } });
+      await boxFocused(ed, "Reply");
+      await ed.type("Which one?");
+      await phone.show();
+      await expect.poll(phone.sees).toEqual(right);
+      await ed.press("Enter");
+      await expect.poll(async () => (await cards(ed))?.at(-1)).toContain("Which one?");
+      await expect.poll(phone.sees).toEqual(right);
+      expect((await theBox(ed))!.value).toBe("");
+    } finally {
+      await phone.off();
+    }
+    await until(async () => !(await conversation(s.root, id)).busy, 5_000, "the agent's turn ends");
   });
 });

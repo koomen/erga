@@ -13,6 +13,14 @@
 // blur comes), and its focus() alone does nothing: ✎ after a reply left the keys in the page, and they changed its
 // text. The window's focus before the box's, in that state only, takes them out of the frame. (No test: the suite
 // has no Firefox, and deploy/verify's Firefox checks the gate and that documents open.)
+//
+// Trap: Safari gives an element's place (getBoundingClientRect) from the part of the window in sight, and puts a fixed
+// element from the window's own corner. A phone's keyboard moves the first from the second (visualViewport.offsetTop),
+// so a box placed by the frame's rect alone stood that far over its card. Every place here is from the host's corner.
+//
+// While the box has the keys, <html> has the class erga-commenting: the frame's end then stays where the keyboard's
+// top was (viewer-band.css), however the phone pans to show the box. A frame that followed the pan went back under
+// the phone's bars each time, with the box.
 
 import { decodeFromPage } from "../../contracts/page/messages";
 import { messageHTML } from "../../shared/browser/mentions";
@@ -235,16 +243,25 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
     box.classList.toggle("any", !!area.value);
   }
 
-  /** The part of the window the frame's page shows in: its place, and of that what the frame covers. */
+  /**
+   * The part of the window the frame's page shows in, px from the host's corner (the host covers the window; the trap
+   * above): the frame's corner (`x`, `y`), of its place what the frame covers, and the window's size.
+   */
   function frameView() {
     const f = ergaFrames.frame,
-      r = f.getBoundingClientRect();
+      r = f.getBoundingClientRect(),
+      o = host.getBoundingClientRect(),
+      x = r.left - o.left,
+      y = r.top - o.top;
     return {
-      r,
-      left: Math.max(r.left, f.offsetLeft),
-      right: Math.min(r.right, f.offsetLeft + f.offsetWidth),
-      top: r.top,
-      bottom: r.bottom,
+      x,
+      y,
+      left: Math.max(x, f.offsetLeft),
+      right: Math.min(r.right - o.left, f.offsetLeft + f.offsetWidth),
+      top: y,
+      bottom: r.bottom - o.top,
+      wide: o.width,
+      tall: o.height,
     };
   }
 
@@ -256,6 +273,8 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
   function draw(frame = false) {
     const ask = state.ask;
     box.hidden = !ask || !place;
+    // (The trap above: the frame's end stays put while the box has the keys.)
+    document.documentElement.classList.toggle("erga-commenting", !box.hidden && root.activeElement == area);
     if (!ask || !place) return;
     area.placeholder = LABEL[ask.act];
     const says = hintOf(ask);
@@ -269,11 +288,11 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
     box.classList.toggle("sent", sent);
     const v = frameView(),
       z = ergaFrames.scale();
-    const left = v.r.left + place.x * z,
-      top = v.r.top + place.y * z;
+    const left = v.x + place.x * z,
+      top = v.y + place.y * z;
     Object.assign(box.style, { left: left + "px", top: top + "px", width: place.w * z + "px" });
     // Only over the frame's place: never over the window's bars, the agent's panel, or a page that is hidden.
-    host.style.clipPath = `inset(${v.top}px ${innerWidth - v.right}px ${innerHeight - v.bottom}px ${v.left}px)`;
+    host.style.clipPath = `inset(${v.top}px ${v.wide - v.right}px ${v.tall - v.bottom}px ${v.left}px)`;
     host.style.visibility = ergaFrames.frame.checkVisibility({ visibilityProperty: true }) ? "" : "hidden";
     if (marks.hasChildNodes()) marks.style.width = area.clientWidth + "px";
     const h = box.offsetHeight;
@@ -281,7 +300,7 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
       // The comment sheet on a phone sits just above the keyboard. Open into the larger visible space.
       const vv = window.visualViewport;
       const above = top - Math.max(v.top, vv?.offsetTop ?? 0) - 5;
-      const below = Math.min(v.bottom, vv ? vv.offsetTop + vv.height : innerHeight) - top - h - 5;
+      const below = Math.min(v.bottom, vv ? vv.offsetTop + vv.height : v.tall) - top - h - 5;
       menu.style.top = below >= above ? "calc(100% + 5px)" : "";
       menu.style.bottom = below < above ? "calc(100% + 5px)" : "";
       menu.style.maxHeight = Math.max(0, Math.min(230, Math.max(above, below))) + "px";

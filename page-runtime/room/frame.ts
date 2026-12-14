@@ -253,7 +253,8 @@ function send(e: FrameEvent) {
 /** The viewer's word on the zoom (client/viewer/zoom.ts): the level, and the part of the page in sight. */
 function setZoom(m: Zoomed) {
   const next = clampZoom(m.zoom);
-  if (next == zoom && m.shows.left == shows.left && m.shows.right == shows.right) return;
+  const s = m.shows;
+  if (next == zoom && s.left == shows.left && s.right == shows.right && s.top == shows.top && s.bottom == shows.bottom) return;
   // (The page keeps its place itself, as its frame gets its new height: page-runtime/reader/reader.ts.)
   zoom = next;
   shows = m.shows;

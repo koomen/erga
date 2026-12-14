@@ -212,6 +212,73 @@ export async function slotOnScreen(ed: Editor) {
   };
 }
 
+/** The phone's own bars over its keyboard, px (Pete's iPhone, 2026-12-14: the address pill and the keyboard's bar). */
+const BARS = 98;
+
+/**
+ * A phone's keyboard over the tab, `keys` px high, as an iPhone has it: the window keeps its size, and only the part
+ * in sight gets shorter (visualViewport) and pans; an element's rect is from the part in sight (Safari: WebKit bug
+ * 257375), so every place read in the tab is one on the phone's screen; and the phone's bars lie over the last BARS px
+ * above the keys.
+ * `show`: the phone pans until the field with the keys is clear of its bars, or back with none. `sees`: where the
+ * sheet's parts are on the screen, each 0 when right: how far the box is from its place in the sheet (across, down),
+ * how much of it is under the bars while it has the keys, how much of the card's note is not over the box, how much of the sheet is off the
+ * screen or under the keys, and how far its end is from where it belongs (the keys' top; with the keys in its box,
+ * as far over that as the phone has panned). `off`: the tab as it was.
+ */
+export async function phoneKeyboard(ed: Editor, keys: number) {
+  await ed.eval(`(() => {
+    const vv = visualViewport, rect = Element.prototype.getBoundingClientRect;
+    let tall = innerHeight - ${keys}, pan = 0;
+    Object.defineProperty(vv, "height", { get: () => tall, configurable: true });
+    Object.defineProperty(vv, "offsetTop", { get: () => pan, configurable: true });
+    Element.prototype.getBoundingClientRect = function () {
+      const r = rect.call(this);
+      return new DOMRect(r.x, r.y - pan, r.width, r.height);
+    };
+    const tell = () => ["resize", "scroll"].forEach((type) => vv.dispatchEvent(new Event(type)));
+    window.__phone = { pan: (to) => { pan = to; tell(); }, off: () => {
+      delete vv.height; delete vv.offsetTop; Element.prototype.getBoundingClientRect = rect; tell();
+    } };
+    tell();
+  })()`);
+  const sees = await ed.eval<number>("visualViewport.height");
+  return {
+    async show() {
+      // (Until it has nothing more to pan: the sheet may still be on its way as it looks.)
+      await expect
+        .poll(async () => {
+          const b = await theBox(ed),
+            pan = await ed.eval<number>("visualViewport.offsetTop");
+          const to = b?.focused ? Math.max(0, Math.min(keys, pan + b.rect.top + b.rect.height + 4 - (sees - BARS))) : 0;
+          await ed.eval(`window.__phone.pan(${to})`);
+          return to - pan;
+        })
+        .toBe(0);
+    },
+    async sees() {
+      const box = await theBox(ed),
+        b = box?.rect,
+        slot = await slotOnScreen(ed);
+      const r = await ed.comments<{ note: number; top: number; bottom: number; z: number }>(`(() => {
+        const c = C.querySelector(".card.sheet"), r = c.getBoundingClientRect();
+        return { note: c.querySelector(".hint").getBoundingClientRect().bottom, top: r.top, bottom: r.bottom, z: window.ergaFrame.zoom };
+      })()`);
+      const y = (await ed.frameAt()).y,
+        on = (v: number) => Math.round(y + v * r!.z);
+      if (!b) return null;
+      return {
+        box: [b.left - slot.left, b.top - slot.top],
+        bars: box!.focused ? Math.max(0, b.top + b.height - (sees - BARS)) : 0,
+        note: Math.max(0, on(r!.note) - slot.top),
+        sheet: Math.max(0, -on(r!.top)) + Math.max(0, on(r!.bottom) - sees),
+        gap: sees - on(r!.bottom) - (box!.focused ? await ed.eval<number>("visualViewport.offsetTop") : 0),
+      };
+    },
+    off: () => ed.eval("window.__phone.off()"),
+  };
+}
+
 /**
  * The open thread's scroll in its card: how far down it is, and whether its newest comment is whole in view. `ends`: at
  * each change of the cards between a call with `watch` "start" and one with "stop", before the page painted it, whether
