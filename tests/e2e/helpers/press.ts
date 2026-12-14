@@ -8,6 +8,12 @@
 // the page, as the press arrives, that it is on the element: a press that is not never reaches the page's own code,
 // and is made again where the element is then. (Not Playwright's locator.click: it waits first until the element has
 // stopped, 250 ms for each menu that comes in, and it refuses an element that says it is disabled.)
+// Trap: a press that the tab's document never heard did not land. The document's page is in a process of its own, and
+// the browser decides from its last picture which process gets a press: on a busy machine it sent the pointer's move
+// to a bar's button and, a moment later, the press to the page under the bar. The button did nothing, the press
+// counted as made, and the next step waited for a dialog until its limit (reader.e2e.ts, Connect an agent, in three
+// gates of 13 December). Such a press is made again. The page under the bar heard the first one: a step after it
+// must not count on that page being as it was.
 // The pointer goes to the element first, as a person's does: the editor's bars hide while someone types, and come
 // back as the pointer moves. Then the press, on an element that shows.
 // tests/rules/test-habits.test.ts counts the presses at a place (mouse.click, mouse.down): a new one needs a reason.
@@ -97,14 +103,16 @@ const aim = ([selector, events]: [string, string[]]) => {
 };
 
 /**
- * In the page: whether the press landed on the element (null: the page heard no press), and the check ends. With
- * `drawn`, after two frames: the tab has drawn what the press did (as `settle`).
+ * In the page: whether the press landed on the element, and the check ends. False too when this page heard no press:
+ * the browser sent it to another one (the trap above). Null: a new page, which has no press to ask of (the press
+ * left the old one). With `drawn`, after two frames: the tab has drawn what the press did (as `settle`).
  */
-const landed = (drawn: boolean) =>
+export const landed = (drawn: boolean) =>
   new Promise<boolean | null>((done) => {
-    const w = window as unknown as { __press?: Press };
-    w.__press?.stop();
-    const on = w.__press?.on ?? null;
+    const press = (window as unknown as { __press?: Press }).__press;
+    press?.stop();
+    if (press && press.on == null) press.said = "this page heard no press: the browser sent it to another page";
+    const on = press ? (press.on ?? false) : null;
     if (!drawn || on === false) return done(on);
     const t = setTimeout(() => done(on), 100);
     requestAnimationFrame(() =>
