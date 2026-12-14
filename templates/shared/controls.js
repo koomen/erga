@@ -73,10 +73,11 @@ export const icons = {
     '<rect x="4.5" y="5.5" width="6" height="5" rx="1.2"/><rect x="13.5" y="5.5" width="6" height="5" rx="1.2"/>' +
       '<rect x="4.5" y="13.5" width="6" height="5" rx="1.2"/><rect x="13.5" y="13.5" width="6" height="5" rx="1.2"/>'
   ),
-  // A page with a source: edit it line by line, as source, or side by side.
+  // A page with a source: edit it line by line, as source, or side by side; and its own pages.
   line: svg('<path d="M5 6.25h14M5 17.75h9"/><rect x="4.25" y="9.5" width="15.5" height="5" rx="1.75"/>'),
   source: svg('<path d="m8.25 8-4 4 4 4M15.75 8l4 4-4 4M13.5 6.25l-3 11.5"/>'),
   side: svg('<rect x="4.25" y="5.25" width="15.5" height="13.5" rx="2.5"/><path d="M12 5.25v13.5"/>'),
+  pages: svg('<rect x="5.75" y="3.75" width="12.5" height="16.5" rx="2"/><path d="M9 8.5h6M9 12h6M9 15.5h3.5"/>'),
 };
 
 const el = (html) => {

@@ -11,11 +11,13 @@
 // "erga".
 //
 // The page fetches the file and the engine typesets it for this screen: one column with no page breaks, in the ink of
-// the reader's theme. Someone who edits has three modes, in a glass bar at the bottom centre:
+// the reader's theme. Someone who edits has four modes, in a glass bar at the bottom centre:
 //   line    the typeset page; a click on a block opens that block's source under it
 //   source  the whole file as text, in the engine's colours
 //   side    the source and the page, side by side (a narrow window: the page over the source)
-// The bar also gives the paper as a true PDF with pages, made in the browser. The mode is in the address (#mode=side).
+//   pages   the paper's own pages, as its PDF has them (typeset/pages.js)
+// The bar counts the paper's pages and words, and gives the paper as a true PDF with pages, made in the browser. The
+// mode is in the address (#mode=side).
 //
 // Who edits: in Erga, whoever has Erga's pencil on (ergaEditor.editing): each key is then an edit of the file itself.
 // On any other server the page has a pencil of its own, and keeps the edits in the browser. Both: typeset/store.js.
@@ -26,8 +28,8 @@
 //   files, name, hint, keys, pairs      which files it typesets, and what the editor shows for it
 //   load(root, progress)                loads it one time
 //   split(src), next(text)              the source's blocks, and what Enter does at a block's end
-//   typeset(src, blocks, { w, ink })    the page for a screen: { svg, map, marked, problems, paged }, or { problems }
-//   check(src)                          alone when the file does not compile; and the problems of the file's PDF
+//   typeset(src, blocks, { w, ink })    the page for a screen: { svg, map, marked, problems, words }, or { problems }
+//   pages(src, picture)                 alone when the file does not compile; and the pages of the file's PDF
 //   place(…), end(src), leave(…),       only if it needs them: its own kind of picture (typeset/layout.js), where
 //   joins(up, text)                     the text ends (before the file's end), how Enter ends a list, and whether
 //                                       Backspace joins two blocks when one has several lines
@@ -40,8 +42,9 @@
 // says what its bars cover (--erga-inset-top…, shared/browser/top-room.ts): typeset.css keeps clear of that itself.
 
 import { button, chooser, icons, keyRow, quiet } from "./controls.js";
-import { boxKeys } from "./typeset/keys.js";
+import { blockKeys, boxKeys } from "./typeset/keys.js";
 import { partsOf, place } from "./typeset/layout.js";
+import { pagesFor } from "./typeset/pages.js";
 import { problemsFor, sentence, words } from "./typeset/problems.js";
 import { sightOf } from "./typeset/sight.js";
 import { download, openFile, pdfExporter, pdfName } from "./typeset/store.js";
@@ -63,9 +66,10 @@ const MODES = [
   { id: "line", label: "Line by line", icon: icons.line },
   { id: "source", label: "Source", icon: icons.source },
   { id: "side", label: "Side by side", icon: icons.side },
+  { id: "pages", label: "Pages", icon: icons.pages },
 ];
 /** Each mode's share of the window for the source's pane and the page's pane. */
-const SHARE = { line: [0, 1], source: [1, 0], side: [0.5, 0.5] };
+const SHARE = { line: [0, 1], source: [1, 0], side: [0.5, 0.5], pages: [0, 1] };
 /** How long the panes take to move (typeset.css), and a little more. */
 const MOVE_MS = 560;
 
@@ -102,7 +106,7 @@ async function mount(host) {
   root.hidden = true;
   root.innerHTML = `<div class="panes" data-mode="line">
   <section class="pane srcp off" aria-label="Source" inert><div class="scroll"><div class="col"><p class="fname">${esc(fileName)}</p><div class="code full"><pre class="hl" aria-hidden="true"></pre><textarea class="ta" ${TA} aria-label="${esc(fileName)}"></textarea></div></div></div></section>
-  <section class="pane pagep" aria-label="Page"><div class="scroll"><div class="paper plain wait"><div class="master"></div><div class="blocks"></div></div></div></section>
+  <section class="pane pagep" aria-label="Page"><div class="scroll"><div class="paper plain wait"><div class="master"></div><div class="blocks"></div></div><div class="sheets" hidden></div></div></section>
 </div>
 <div class="dock"><div class="news say erga-glass" role="status" aria-live="polite" hidden></div><div class="news draft erga-glass" hidden></div><div class="bar erga-glass erga-quiet" role="toolbar" aria-label="Paper" hidden></div></div>
 <div class="keys"></div><div class="measure" aria-hidden="true"></div>`;
@@ -147,7 +151,7 @@ async function mount(host) {
   /** The mode on the screen: someone who only reads has the page alone. */
   const mode = () => (st.editing ? st.mode : "line");
   /** Erga's zoom (typeset/zoom.js): the one column in the window, none side by side. */
-  const zoom = underZoom(root, () => (mode() == "side" ? null : mode() == "line" ? paper : q(".col")));
+  const zoom = underZoom(root, () => (mode() == "side" ? null : q({ line: ".paper", pages: ".sheets" }[mode()] || ".col")));
   /** The mode, and the page's own pencil, go in the address: a reload opens the same view. */
   function address() {
     const h = new URLSearchParams(location.hash.slice(1));
@@ -242,7 +246,8 @@ async function mount(host) {
     }
     if (picture.svg) layout = (engine.place ?? place)(measure, master, picture, job, titleOf(), layout) || layout;
     lastMs = performance.now() - t0;
-    problems.heard(res, res.paged && engine.check ? () => engine.check(j.src) : null, j.src);
+    if (res.svg) pages.words(res.words);
+    problems.heard(res, () => pages.proof(j.src), j.src);
     draw();
     if (res.svg) keepInView();
     void pump();
@@ -261,10 +266,23 @@ async function mount(host) {
     path: docPath,
     url,
     editing: () => st.editing,
-    show: (p) => go(lineStart(st.src, p.line)),
+    // (The pages have no source: its line shows in the paper.)
+    show: (p) => (mode() == "pages" && setMode("line"), go(lineStart(st.src, p.line))),
     changed: () => (draw(), keepInView()),
   });
   let wrong = new Map();
+  /** The window goes to where `y` of it is at the top of the part in sight: a link to a place in the paper. */
+  const glide = (y) => window.scrollBy({ top: y - sight(pageScroll).top - 12, behavior: reduced.matches ? "auto" : "smooth" });
+  /** The paper's own pages, and the bar's counts (typeset/pages.js). */
+  const count = Object.assign(document.createElement("span"), { className: "count" });
+  const pages = pagesFor({
+    el: q(".sheets"),
+    beside: paper,
+    count,
+    engine: () => engine,
+    whole: () => !split(),
+    glide,
+  });
 
   // ---- drawing
 
@@ -314,7 +332,9 @@ async function mount(host) {
     if (key == dressed) return;
     dressed = key;
     const sep = Object.assign(document.createElement("span"), { className: "erga-sep", ariaHidden: "true" });
-    bar.replaceChildren(...(st.editing ? [modes.el, ...(own ? [sep, pdfBtn.el, doneBtn.el] : [])] : own ? [editBtn.el, pdfBtn.el] : []));
+    bar.replaceChildren(
+      ...(st.editing ? [modes.el, count, ...(own ? [sep, pdfBtn.el, doneBtn.el] : [])] : own ? [editBtn.el, pdfBtn.el] : [])
+    );
     modes.compact(small);
     pdfBtn.label(small && st.editing ? "" : "PDF");
     doneBtn.label(small ? "" : "Done");
@@ -342,17 +362,18 @@ async function mount(host) {
     paper.classList.toggle("plain", !layout);
     if (panes.dataset.mode != m) doors(panes.dataset.mode, m);
     panes.dataset.mode = m;
+    pages.show(m == "pages", status == "ready" ? src : null);
     zoom.column();
-    srcPane.classList.toggle("off", m == "line");
-    pagePane.classList.toggle("off", m == "source");
-    srcPane.toggleAttribute("inert", m == "line");
-    pagePane.toggleAttribute("inert", m == "source");
+    [srcPane, pagePane].forEach((el, i) => {
+      el.classList.toggle("off", !SHARE[m][i]);
+      el.toggleAttribute("inert", !SHARE[m][i]);
+    });
     dress();
 
     const cls = classesOf(tokens, tokensOf, src),
       real = v.list.filter((b) => !b.empty);
     // The whole file, block by block, where it is in sight.
-    if (m != "line" || moving) {
+    if (SHARE[m][0] || moving) {
       const here = m == "line" ? -1 : blockAt(real, st.sel);
       let html = "",
         pos = 0,
@@ -475,7 +496,7 @@ async function mount(host) {
     for (const mm of m == "side" ? ["source", "line"] : [m]) {
       const scroller = scrollerOf(mm);
       const el = scroller.querySelector(`${mm == "source" ? ".sb" : ".blk"}[data-i="${i}"]`);
-      if (!el) continue;
+      if (!el?.offsetParent) continue;
       const by = el.getBoundingClientRect().top - sight(scroller).top;
       if (split()) scroller.scrollTop += by;
       else window.scrollBy(0, by);
@@ -503,7 +524,7 @@ async function mount(host) {
 
   /** What the caret is in stays in sight: the open block on the page, and the caret's line in the source. */
   function keepInView() {
-    if (st.sel < 0 || !st.editing) return;
+    if (st.sel < 0 || !st.editing || mode() == "pages") return;
     const m = mode(),
       // (At a key the page moves at once: a smooth move that each key starts again never arrives.)
       typing = performance.now() - lastKeyAt < 400;
@@ -666,6 +687,8 @@ async function mount(host) {
     leaveEmpty();
     const was = mode();
     st.mode = next;
+    // (The pages take no caret.)
+    if (next == "pages") activeTa()?.blur(), (st.sel = -1);
     modes.set(next);
     address();
     quietly.wake();
@@ -681,6 +704,8 @@ async function mount(host) {
       st.sel = -1;
     }
     st.editing = on;
+    // (The bar's count of pages: someone who only read had no use for it.)
+    if (on && status == "ready") void pages.proof(st.src);
     address();
     quietly.wake();
     shift(was);
@@ -849,10 +874,7 @@ async function mount(host) {
       const pic = master.querySelector("svg");
       if (!pic || !layout) return;
       const r = pic.getBoundingClientRect();
-      return window.scrollBy({
-        top: r.top + (Number(link.dataset.goY) / layout.H) * r.height - sight(pageScroll).top - 12,
-        behavior: reduced.matches ? "auto" : "smooth",
-      });
+      return glide(r.top + (Number(link.dataset.goY) / layout.H) * r.height);
     }
     if (!st.editing || t.closest(".dock, .keys, .strip, .srcp")) return;
     const blk = t.closest(".blk");
@@ -907,74 +929,7 @@ async function mount(host) {
     if (!ta || !b) return;
     commit(st.src.slice(0, b.from) + ta.value + st.src.slice(b.to), b.from + ta.selectionStart, !keys.own, true);
   });
-  // The Enter that starts a block never also breaks a line in it.
-  let entered = false;
-  blocksEl.addEventListener("keyup", () => (entered = false));
-  blocksEl.addEventListener("beforeinput", (e) => {
-    if (entered && (e.inputType == "insertLineBreak" || e.inputType == "insertParagraph")) e.preventDefault();
-  });
-  blocksEl.addEventListener("keydown", (e) => {
-    const ta = e.target.closest?.(".ta"),
-      b = shown.list[shown.open];
-    if (!ta || !b || e.isComposing || e.defaultPrevented) return;
-    const v = ta.value,
-      a = ta.selectionStart,
-      z = ta.selectionEnd,
-      list = shown.list,
-      i = shown.open,
-      src = st.src;
-    const put = (from, to, insert, sel) => commit(src.slice(0, from) + insert + src.slice(to), sel ?? from + insert.length, false);
-    if (e.key == "Enter" && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      // In a block of one line, Enter starts the next block; in a longer one (a table, a figure), it is a new line
-      // with the same indent. Shift+Enter is a new line always.
-      if (e.shiftKey || v.includes("\n")) {
-        const pad = indentAt(v, a);
-        if (!pad) return;
-        e.preventDefault();
-        return keys.retext(ta, `${v.slice(0, a)}\n${pad}${v.slice(z)}`, a + 1 + pad.length);
-      }
-      e.preventDefault();
-      entered = true;
-      // (At the start of a block, the new block is before it, and the caret goes there.)
-      if (a == 0 && z == 0 && v != "") return put(b.from, b.from, "\n\n", b.from);
-      const next = engine?.next(v, indentAt(src, b.from)) || { insert: "\n\n" };
-      if (next.leave) return put(...(engine.leave?.(src, list, i) || [b.from, b.to, "\n", b.from + 1]));
-      // (The spaces around the caret go: no block ends or starts with one.)
-      let x = a,
-        y = z;
-      while (x > b.item && v[x - 1] == " ") x--;
-      while (v[y] == " ") y++;
-      return put(b.from + x, b.from + y, next.insert);
-    }
-    if (e.key == "Backspace" && a == 0 && z == 0 && i > 0) {
-      const up = list[i - 1],
-        upText = src.slice(up.from, up.to);
-      if (v != "" && (v.includes("\n") || upText.includes("\n")) && !engine?.joins?.(upText, v)) return;
-      e.preventDefault();
-      // An empty block goes, with one of the two blank lines around it.
-      if (b.empty) {
-        const next = list[i + 1];
-        return put(up.to, next ? next.from : src.length, next ? "\n\n" : "\n", up.rule ? -1 : up.to);
-      }
-      // (A block never joins lines that only set something: they are not on the page.)
-      if (up.rule) return;
-      // (An item of a list joins the one before it without its marker.)
-      return put(up.to, b.from + (up.item ? b.item : 0), "", up.to);
-    }
-    // The arrows go from block to block, past the ones that have no place on the page.
-    const seen = (k, step) => {
-      while (list[k]?.rule) k += step;
-      return list[k];
-    };
-    if (e.key == "ArrowUp" && a == 0 && z == 0 && seen(i - 1, -1)) {
-      e.preventDefault();
-      return go(seen(i - 1, -1).to);
-    }
-    if (e.key == "ArrowDown" && a == v.length && z == a && seen(i + 1, 1)) {
-      e.preventDefault();
-      return go(seen(i + 1, 1).from);
-    }
-  });
+  blockKeys(blocksEl, { at: () => shown, src: () => st.src, engine: () => engine, commit, go, keys });
 
   // A phone: a row of the engine's characters over the keyboard, with undo, and a key that puts the keyboard down.
   const kbon = () => {
@@ -1010,6 +965,7 @@ async function mount(host) {
     const named = paths.filter((p) => p != docPath && p.startsWith(docDir)).map((p) => `/${p.slice(docDir.length)}`);
     if (named.length && engine?.changed) {
       engine.changed(named);
+      pages.stale();
       done = "";
       void pump();
     }

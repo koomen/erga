@@ -86,8 +86,9 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     // The page has an editor of its own, and says so (ergaEditor.register): Erga loads room sync, never its text editor.
     expect(await ergaScripts(page)).toEqual({ room: true, text: false, inline: 1 });
     await typeset();
-    // Erga's pencil is the paper's: its bar has the three modes only (Export in the top bar owns PDF inside Erga).
-    await expect.poll(bar).toBe("Line by lineSourceSide by side");
+    // Erga's pencil is the paper's: its bar has the four modes, and counts the paper's pages and words (Export in the
+    // top bar owns PDF inside Erga).
+    await expect.poll(bar).toBe("Line by lineSourceSide by sidePages1 page · 19 words");
     // The first block is the paper's title. Its file, the directory, the crumb and the tab all follow the edit.
     const name = async () => (await runTool(s.root, "ls", { document: id })).result.title;
     const titles = () => Promise.all([name(), page.locator("#doc-title-text").textContent(), page.title()]);
@@ -192,8 +193,10 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     const short = await file();
     // A name computed by Typst also goes through the frame for the file, even though prefetch cannot see it.
     expect((await runTool(s.root, "write", { document: id, path: "part.typ", content: "Included section" })).ok).toBe(true);
-    // The paper also has rules for its pages, a page of its own, a body in two columns and a figure that floats.
-    const long = `#set page(margin: 2cm, // one )\n  header: [Top words], numbering: "1")\n${short}\nWe set page(width: 10pt) here, see #link(<notes>)[the notes].\n\n#page[= Notes <notes>]\n\n#show: rest => columns(2, rest)\n\n#include ("part" + ".typ")\n\n#figure([A chart], caption: [It floats], placement: top)\n\n${Array.from({ length: 60 }, (_, i) => `== Part ${i}\n\n${"A line of words that the engine sets. ".repeat(5)}\n`).join("\n")}`;
+    // The paper also has rules for its pages (with a fill of its own), a page of its own, a body in two columns, a
+    // figure that floats, a file that it includes by its plain name, and an equation and a table wider than the page.
+    const wideParts = `$ ${Array.from({ length: 16 }, (_, i) => `x_${i} + y_${i}`).join(" + ")} $\n\n#table(columns: 9, ..range(27).map(i => [Cell #i words]))`;
+    const long = `#set page(margin: 2cm, // one )\n  fill: rgb("#f4ecd8"), header: [Top words], numbering: "1")\n${short}\nWe set page(width: 10pt) here, see #link(<notes>)[the notes].\n\n${wideParts}\n\n#page[= Notes <notes>]\n\n#show: rest => columns(2, rest)\n\n#include ("part" + ".typ")\n\n#include "part.typ"\n\n#figure([A chart], caption: [It floats], placement: top)\n\n${Array.from({ length: 60 }, (_, i) => `== Part ${i}\n\n${"A line of words that the engine sets. ".repeat(5)}\n`).join("\n")}`;
     expect((await runTool(s.root, "write", { document: id, path: "main.typ", content: long })).ok).toBe(true);
     await expect.poll(() => paper<boolean>(`r.querySelector(".master svg").textContent.includes("Included section")`)).toBe(true);
     // The screen takes the page rules off as Typst reads them: prose that only looks like a rule stays, and a bracket
@@ -206,12 +209,72 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     expect(shown.text).not.toMatch(/Top words|numbering/);
     expect(shown.bare, "blocks with no part of the picture").toBe(0);
     expect(shown.link, "the link's place is on the second page").toBeGreaterThan(shown.second);
-    expect((await runTool(s.root, "write", { document: id, path: "part.typ", content: "Revised section" })).ok).toBe(true);
+    // The paper's own fill is the screen's too, with Typst's ink on it, not the theme's. And a part wider than the
+    // page keeps its width: its piece is as wide and scrolls sideways in its block; for a reader a piece of it lies
+    // over its place in the picture, which is cut away there. What scrolls in past the page is on the page's fill.
+    expect(
+      await paper<object>(
+        `(() => { const m = r.querySelector(".master svg"), p = [...r.querySelectorAll(".blk .piece.wide")]; return { fill: !!m.querySelector('path[fill="#f4ecd8"]'), ink: m.querySelector(".typst-text").getAttribute("fill"), pieces: p.map((e) => parseFloat(e.querySelector("svg").style.width) > 100 && getComputedStyle(e).overflowX == "auto" && e.style.background), lidded: r.querySelectorAll(".master .lidded").length, lids: r.querySelectorAll(".lids .piece.wide").length, cut: m.style.clipPath.startsWith("polygon(") }; })()`
+      )
+    ).toEqual({ fill: true, ink: "#000", pieces: ["rgb(244, 236, 216)", "rgb(244, 236, 216)"], lidded: 2, lids: 2, cut: true });
+    // Pages: the paper's own pages as its PDF has them, with the header that the screen's page leaves out. Only the
+    // sheets in sight, and a screen from it, hold their part of the picture. The bar counts the pages, and the words of the paper with the
+    // file that it includes. A sheet is white in a dark theme too. The sheets take the paper's place, and are what the
+    // document's zoom magnifies.
+    await click('.erga-choice[data-id="pages"]');
+    const sheets = () =>
+      paper<{ n: number; held: number[]; top: boolean; count: string; ground: string; dark: boolean; paper: boolean; zoomed: string }>(
+        `(() => { const s = [...r.querySelectorAll(".sheet")]; return { n: s.length, held: s.flatMap((e, i) => (e.firstChild ? [i] : [])), top: !!s[0]?.textContent.includes("Top words"), count: r.querySelector(".count").textContent, ground: s[0] ? getComputedStyle(s[0]).backgroundColor : "", dark: r.querySelector(".ts").classList.contains("dark"), paper: r.querySelector(".paper").checkVisibility(), zoomed: window.ergaColumn().map((e) => e.className).join() }; })()`
+      );
+    await page.emulateMedia({ colorScheme: "dark" });
+    await expect.poll(sheets).toEqual({
+      n: 6,
+      held: [0, 1],
+      top: true,
+      count: "6 pages · 2,559 words",
+      ground: "rgb(255, 255, 255)",
+      dark: true,
+      paper: false,
+      zoomed: "sheets",
+    });
+    // Print from here is the flowing paper whole, as a reader's: no sheets, and no piece over a wide part.
+    await page.emulateMedia({ media: "print" });
+    expect(
+      await paper<string[]>(
+        `[".paper", ".sheets", ".lids"].map((q) => getComputedStyle(r.querySelector(q)).display).concat(getComputedStyle(r.querySelector(".master svg")).clipPath)`
+      )
+    ).toEqual(["block", "none", "none", "none"]);
+    await page.emulateMedia({ media: null, colorScheme: null, reducedMotion: "reduce" });
+    // A link to a place in the paper brings its page's sheet into sight (at once, for someone who wants no motion).
+    await click(".sheet [data-go-page]");
+    await expect
+      .poll(() =>
+        paper<boolean>(
+          `(() => { const s = r.querySelectorAll(".sheet")[1]; return !!s.firstChild && s.getBoundingClientRect().top < innerHeight / 2; })()`
+        )
+      )
+      .toBe(true);
+    await page.emulateMedia({ reducedMotion: null });
+    // (The file that the paper includes changes, and not the paper's own: its pages are counted again.)
+    expect(
+      (await runTool(s.root, "write", { document: id, path: "part.typ", content: "Revised section\n#colbreak()\n#colbreak()" })).ok
+    ).toBe(true);
     await expect.poll(() => paper<boolean>(`r.querySelector(".master svg").textContent.includes("Revised section")`)).toBe(true);
+    await expect.poll(() => paper<string>(`r.querySelector(".count").textContent`)).toBe("8 pages · 2,559 words");
     expect(
       (await runTool(s.root, "edit", { document: id, path: "main.typ", edits: [{ oldText: "== Part 59", newText: "== Last part" }] })).ok
     ).toBe(true);
     await expect.poll(() => paper<boolean>(`r.querySelector(".master svg").textContent.includes("Last part")`)).toBe(true);
+    // The agent's edit is on the last sheet, which holds its part of the picture when it is in sight: the first has none then.
+    await paper(`r.querySelector(".sheet:last-child").scrollIntoView()`);
+    await expect
+      .poll(() =>
+        paper<boolean[]>(
+          `(() => { const s = [...r.querySelectorAll(".sheet")]; return [!!s[0].firstChild, s.at(-1).textContent.includes("Last part")]; })()`
+        )
+      )
+      .toEqual([false, true]);
+    await click('.erga-choice[data-id="source"]');
     expect((await runTool(s.root, "write", { document: id, path: "main.typ", content: short })).ok).toBe(true);
     await expect.poll(() => paper<boolean>(`!r.querySelector(".master svg").textContent.includes("Last part")`)).toBe(true);
     // Export -> Download as PDF invokes window.ergaPdf() to download the real paginated Typst PDF; server-side
@@ -291,8 +354,10 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
       ["script", "main.typ", 1, "index.html"],
     ]);
     // Show, on the card: the block opens with its problem's words under its source, in sight over the paper's bar,
-    // which stays over the card.
+    // which stays over the card. From Pages too, which has no source: the paper is line by line again.
+    await click('.erga-choice[data-id="pages"]');
     await page.click('#alerts .alert:nth-child(2) [data-action="show"]');
+    await expect.poll(() => paper<string>(`r.querySelector(".panes").dataset.mode`)).toBe("line");
     await expect.poll(message).toBe(`File not found. "gone.png" is not in the paper's folder.`);
     expect(await paper<string>(`r.querySelector(".blk.at").dataset.i`)).toBe("18");
     const under = async () => {
@@ -374,7 +439,7 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     // s a step on a long paper ("zooming in and out of this doc is painfully slow": Pete, 2026-12-12).
     const dock = (z: string) =>
       `document.querySelector("[data-typeset]").shadowRoot.querySelector(".dock").style.getPropertyValue("--z") == "${z}"`;
-    await cost("a zoom step on a paper", pageFrame(page)!, () => zoomKey("Equal"), dock("1.1"), { styled: 39, laidOut: 8 });
+    await cost("a zoom step on a paper", pageFrame(page)!, () => zoomKey("Equal"), dock("1.1"), { styled: 46, laidOut: 8 });
     for (let i = 0; i < 2; i++) await zoomKey("Equal");
     await magnified("150%", 1.5);
     // A click on the second block's picture, where the tab draws it now, puts the caret at that block's end: a key
@@ -579,6 +644,8 @@ journey("the Typst template served as it is, on a plain server", () => {
     tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/status of 404|main\.typ:3: /.test(e)));
     expect(await paper<string>(`r.querySelector(".bar").textContent`)).toBe("EditPDF");
     await page.locator("[data-typeset] .erga-btn").first().click();
+    // (The pencil's bar counts the pages, which nobody asked for while the paper was only read.)
+    await expect.poll(() => paper<string>(`r.querySelector(".count").textContent`)).toMatch(/^1 page · \d+ words$/);
     await page.locator("[data-typeset] .blk").nth(1).click();
     await page.keyboard.type(" Kept.");
     await expect

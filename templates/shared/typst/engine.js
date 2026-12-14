@@ -245,13 +245,16 @@ export const engine = {
   /** joins(up, text): whether Backspace joins two blocks when one has several lines. */
   joins,
   /**
-   * typeset(src, blocks, { w, ink }): the page for a screen, { svg, map, marked, problems, paged }, or { problems }
-   * alone when the file does not compile. A problem: { bad, message, hint, file, line }.
+   * typeset(src, blocks, { w, ink }): the page for a screen, { svg, map, marked, problems, words }, or { problems }
+   * alone when the file does not compile. A problem: { bad, message, hint, file, line }. `words`: the paper's count.
    */
   typeset: (...args) =>
     ask("typeset", ...args).catch((e) => ({ problems: [{ bad: true, message: e.message, hint: "", file: "main.typ", line: 0 }] })),
-  /** check(src): the problems of the file as its PDF has them, with its own page rules (a paper `paged`). */
-  check: (src) => ask("check", src).catch(() => []),
+  /**
+   * pages(src, picture): the paper's pages as its PDF has them, with the file's own page rules: { problems, sheets,
+   * svg }, or { problems } alone. `sheets`: each page's size in points; `svg`: their picture, if `picture` asks for it.
+   */
+  pages: (src, picture) => ask("pages", src, picture).catch(() => ({ problems: [] })),
   /** pdf(src): the paper as a PDF's bytes; it throws an error with `message` and `line`. */
   pdf: (src) => ask("pdf", src),
   /** colours(src): [[from, to, classes], …]. */

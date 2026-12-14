@@ -9,9 +9,14 @@
 //   draw(el, y0, y1)   fills the element `el` with the part of the picture from y0 to y1: copies of the picture's
 //                      parts, and a moment later their words as text of the page (what Find sees)
 // An engine with another kind of picture gives a `place` of its own, with the same arguments and the same answer.
+//
+// A part can be wider than the page: an equation or a table that a narrow screen has no room for keeps a width of its
+// own (typst/worker.js, WIDE). Its piece is then as wide as the part, and scrolls sideways in the block (.wide).
+// Someone who reads has the picture whole, not in pieces: over each such part's place lies a piece of it that scrolls
+// (.lids), and the picture itself is cut away there, and at the page's edges.
 
 /** Links in a picture from an engine go only to the web, to mail, or to a place in the page. */
-function safeLinks(root) {
+export function safeLinks(root) {
   for (const a of root.querySelectorAll("a")) {
     for (const name of ["href", "xlink:href"]) {
       const to = a.getAttribute(name);
@@ -52,7 +57,8 @@ function write() {
   asked = false;
   const stop = performance.now() + 8;
   // (Which pieces are in sight is read before any is written. One that is not, a reader's, waits for its next draw.)
-  const todo = [...waiting].map(([el, make]) => [el, make, el.getClientRects().length > 0]);
+  // (A reader's piece over a wide part is drawn only with the page: it has its words also while it is out of sight.)
+  const todo = [...waiting].map(([el, make]) => [el, make, el.getClientRects().length > 0 || el.parentNode?.className == "lids"]);
   for (const [el, make, shown] of todo) {
     if (performance.now() > stop) return soon();
     waiting.delete(el);
@@ -117,7 +123,7 @@ export function place(measure, master, res, j, name, before) {
   doc.setAttribute("aria-label", name);
   const parts = (sheet) => [...(sheet.querySelector(":scope > g.typst-group") || sheet).children];
   doc.querySelectorAll("g.typst-page").forEach((sheet, s) => parts(sheet).forEach((el, k) => (el.id = `ts-k${s}-${k}`)));
-  const moved = (el) => /translate\(\s*[-\d.]+[ ,]+([-\d.]+)/.exec(el.getAttribute("transform") || "");
+  const moved = (el) => /translate\(\s*([-\d.]+)[ ,]+([-\d.]+)/.exec(el.getAttribute("transform") || "")?.slice(1);
   // (A screen has one page. A source that still makes more has them one under the other: each one's place.)
   const offsets = [...doc.querySelectorAll("g.typst-page")].map((g) => Number(moved(g)?.[1]) || 0);
   // A link to a place in the paper names its page and its height there: its height in the whole picture.
@@ -149,7 +155,13 @@ export function place(measure, master, res, j, name, before) {
       // (A flat part, as a rule across the page, counts with a point above and below it.)
       const y = offsets[s] + (at ? Number(at[1]) : 0) + box.y - (box.height > 0 ? 0 : 1),
         h = box.height > 0 ? box.height : 2;
-      kids.push({ el, dy: offsets[s], top: plain ? y : -Infinity, bottom: plain ? y + h : Infinity });
+      kids.push({
+        el,
+        dy: offsets[s],
+        top: plain ? y : -Infinity,
+        bottom: plain ? y + h : Infinity,
+        right: at ? Number(at[0]) + box.x + box.width : 0,
+      });
     })
   );
   const ys = [];
@@ -174,14 +186,25 @@ export function place(measure, master, res, j, name, before) {
   for (let i = 0; i <= Math.max(0, top); i++) cuts[i] = 0;
   if (box == measure) master.replaceChildren(doc);
   const number = (before?.n || 0) + 1;
+  /** The page's own fill (the first part of a page that has one is a shape of it), when it is a plain colour. */
+  const shape = res.filled && sheets[0]?.querySelector("path.typst-shape")?.getAttribute("fill"),
+    ground = /^#\w+$/.test(shape || "") ? shape : "";
   /** The part of the picture from y0 to y1, in `el`: only the top parts that are there, by their names. */
   const draw = (el, y0, y1) => {
     const range = `${number}|${y0}|${y1}`;
     if (el.dataset.range == range) return;
     el.dataset.range = range;
     const inside = kids.filter((c) => c.bottom > y0 + 0.01 && c.top < y1 - 0.01),
-      box = `viewBox="0 ${y0} ${W} ${y1 - y0}" aria-hidden="true"`,
+      // (A part wider than the page: the piece is as wide, with a little air after it. Not for an edge of a part
+      // that belongs to the piece above or below.)
+      right = Math.max(0, ...inside.map((c) => ((c.top + c.bottom) / 2 > y0 && (c.top + c.bottom) / 2 < y1 ? c.right : 0))),
+      over = right > W + 0.5,
+      X = over ? right + 3 : W,
+      box = `viewBox="0 ${y0} ${X} ${y1 - y0}"${over ? ` style="width: ${(X / W) * 100}%"` : ""} aria-hidden="true"`,
       at = (c) => (c.dy ? ` transform="translate(0 ${c.dy})"` : "");
+    el.classList.toggle("wide", over);
+    // (What comes into sight past the page's own fill is on that fill too.)
+    el.style.background = over ? ground : "";
     const html = `<svg ${box}>${inside.map((c) => `<use href="#${c.el.id}"${at(c)}/>`).join("")}</svg>`;
     if (el.picture != html) {
       el.innerHTML = el.picture = html;
@@ -190,6 +213,28 @@ export function place(measure, master, res, j, name, before) {
     waiting.set(el, () => `<svg class="words" ${box}>${inside.map((c) => `<g${at(c)}>${wordsOf(c.el)}</g>`).join("")}</svg>`);
     soon();
   };
+  // The reader's picture: a piece over each part that is wider than the page, and the picture cut away under it.
+  // (Its words there are the piece's alone: Find has each one time.)
+  const bands = [];
+  for (const c of kids) c.el.classList.toggle("lidded", c.right > W + 0.5);
+  for (const c of kids.filter((c) => c.right > W + 0.5).sort((a, b) => a.top - b.top)) {
+    const last = bands[bands.length - 1];
+    if (last && c.top <= last[1]) last[1] = Math.max(last[1], c.bottom);
+    else bands.push([c.top, c.bottom]);
+  }
+  const lids = master.querySelector(".lids") || master.appendChild(Object.assign(document.createElement("div"), { className: "lids" }));
+  while (lids.children.length > bands.length) lids.lastChild.remove();
+  const pc = (y) => `${(y / H) * 100}%`;
+  bands.forEach(([y0, y1], i) => {
+    const el = lids.children[i] || lids.appendChild(Object.assign(document.createElement("div"), { className: "piece" }));
+    // (Half a point over the cut at each side: no line of the page's ground shows between the two.)
+    el.style.cssText = `top: ${pc(y0 - 0.5)}; height: ${pc(y1 - y0 + 1)}`;
+    draw(el, y0 - 0.5, y1 + 0.5);
+  });
+  // (All of the picture but those parts: down its left edge, and across at each part's top and bottom.)
+  doc.style.clipPath = bands.length
+    ? `polygon(0 0, 100% 0, ${bands.map(([y0, y1]) => `100% ${pc(y0)}, 0 ${pc(y0)}, 0 ${pc(y1)}, 100% ${pc(y1)}`).join(", ")}, 100% 100%, 0 100%)`
+    : "";
   return { W, H, cuts, draw, n: number, w: j.o.w, ink: j.o.ink, src: j.src, texts: j.blocks.map((b) => j.src.slice(b.from, b.to)) };
 }
 

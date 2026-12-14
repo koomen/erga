@@ -30,7 +30,7 @@ const put = (t: string, d: { from: number; to: number; insert: string } | null) 
 test("the engine is a plug: it is in the window's list, with each part that the editor calls", () => {
   expect(win.ergaEngines).toContain(engine);
   expect(engine.files.test("main.typ")).toBe(true);
-  for (const part of ["load", "split", "next", "typeset", "pdf", "colours", "title", "changed"])
+  for (const part of ["load", "split", "next", "typeset", "pages", "pdf", "colours", "title", "changed"])
     expect(typeof engine[part]).toBe("function");
 });
 
@@ -85,10 +85,61 @@ test("the screen takes off a paper's page rules as Typst reads them: prose, a st
   const { src, tokens } = read(...rule, ...margin, ...header, ...string, ...other);
   expect(src.startsWith(`#set page(${args})\n#let tip`)).toBe(true);
   // The rule is empty, with each line where it was; nothing else changed.
-  expect(worker.withoutPageRules(src, tokens)).toBe(src.replace(args, args.replace(/[^\n]/g, " ")));
+  const blank = (t: string) => t.replace(/[^\n]/g, " ");
+  expect(worker.withoutPageRules(src, tokens)).toEqual({ src: src.replace(args, blank(args)), filled: false });
   // A rule that the file has not closed yet stays as it is: Typst says what is wrong with it.
   const open = read(...rule);
-  expect(worker.withoutPageRules(open.src, open.tokens)).toBe(open.src);
+  expect(worker.withoutPageRules(open.src, open.tokens).src).toBe(open.src);
+  // The paper's own fill stays, where it was: the screen shows it too. A rule that takes the fill off has none.
+  const fill = ["Nfill", "P:", "T ", "Frgb", "P(", 'S"#102030"', "P,", "T ", "D50%", "P)"];
+  const dark = read(
+    "K#",
+    "Kset",
+    "T ",
+    "Fpage",
+    "P(",
+    "Nflipped",
+    "P:",
+    "T ",
+    "Ntrue",
+    "P,",
+    "T ",
+    ...fill,
+    "P,",
+    "T\n  ",
+    "Nmargin",
+    "P:",
+    "T ",
+    "D1cm",
+    "P)"
+  );
+  expect(worker.withoutPageRules(dark.src, dark.tokens)).toEqual({
+    src: `#set page(${blank("flipped: true, ")}fill: rgb("#102030", 50%)${blank(",\n  margin: 1cm")})`,
+    filled: true,
+  });
+  const none = read("K#", "Kset", "T ", "Fpage", "P(", "Nfill", "P:", "T ", "Nnone", "P)");
+  expect(worker.withoutPageRules(none.src, none.tokens)).toEqual({ src: "#set page(          )", filled: false });
+});
+
+test("the paper's words are its prose as Typst reads it: no code, math, raw text or comment", () => {
+  const src = "= A *bold* head\nDon't count 1,240 marks // not these\n$ sum $\n```py\ncode words\n```\n東京 end.";
+  const at = (text: string) => [src.indexOf(text), src.indexOf(text) + text.length];
+  const tokens = [
+    [...at("= A *bold* head"), "heading", 0],
+    [...at("A"), "text", 0],
+    [...at("bold"), "text", 1],
+    [...at("head"), "text", 0],
+    [...at("Don't count 1,240 marks"), "text", 0],
+    [...at("// not these"), "comment", 0],
+    // (Math: text with the mark of it.)
+    [...at("sum"), "text", 4],
+    [...at("```py\ncode words\n```"), "raw", 0],
+    [...at("code words"), "text", 0],
+    [...at("東京"), "text", 0],
+    [...at("end."), "text", 0],
+  ];
+  // A, bold, head; Don't, count, 1,240, marks; two characters of Japanese; end.
+  expect(worker.wordsIn(src, tokens)).toBe(10);
 });
 
 test("a picture whose file is not in the folder has a stand-in, in the same place; one that is there, a name in prose and a computed name stay", () => {
@@ -257,6 +308,21 @@ test("a paper with page rules of its own: what its PDF would say comes after the
     jest.advanceTimersByTime(520);
     expect(asked).toBe(1);
     expect(state.changed).toBeGreaterThan(0);
+    // Someone who only reads: the PDF is asked only for a paper with page rules of its own. And for nobody when the
+    // source has no picture.
+    state.editing = false;
+    problems.heard({ problems: [], svg: "<svg/>" }, check);
+    jest.advanceTimersByTime(520);
+    expect(asked).toBe(1);
+    problems.heard({ problems: [], svg: "<svg/>", paged: true }, check);
+    jest.advanceTimersByTime(520);
+    expect(asked).toBe(2);
+    await Promise.resolve();
+    await Promise.resolve();
+    state.editing = true;
+    problems.heard({ problems: [size], paged: true }, check);
+    jest.advanceTimersByTime(520);
+    expect(asked).toBe(2);
   } finally {
     undo();
     jest.useRealTimers();

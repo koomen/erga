@@ -150,6 +150,8 @@ function folder(root, over) {
         if (![...missing].some((p) => files.get(p) instanceof Uint8Array)) return result;
       }
     },
+    /** The bytes of the folder's file at `path`, if it was read. */
+    bytes: (path) => (files.get(path) instanceof Uint8Array ? files.get(path) : null),
     /** Whether the folder has no file at `path`, as far as it was asked. */
     gone: (path) => typeof files.get(path) == "number",
     /** Files of the folder changed (their paths from the folder, "/figure.png"): they are read again. */
@@ -200,17 +202,21 @@ function after(src, tokens, i) {
 }
 
 /**
- * The source without its own rules for the paper's pages: each `set page(…)` is empty, with every other character
- * in its place (the screen has one page of its own width; the PDF keeps the rules). `tokens` is Typst's own reading
- * of the source (tokensOf): a rule is the keyword `set`, the function `page` and its brackets, as Typst reads them.
+ * The source without its own rules for the paper's pages: each `set page(…)` keeps only its `fill` (the paper's own
+ * colour, which the screen shows too), with every other character in its place (the screen has one page of its own
+ * width; the PDF keeps the rules). `tokens` is Typst's own reading of the source (tokensOf): a rule is the keyword
+ * `set`, the function `page` and its brackets, as Typst reads them. Answers { src, filled }: `filled`, a rule gives
+ * the paper a fill.
  * Trap: never find a rule by the text alone. The words "set page(" in prose, in a string or in a comment are no
  * rule, and a bracket in a comment closes nothing.
  */
 export function withoutPageRules(src, tokens) {
   const word = (t) => (t ? src.slice(t[0], t[1]) : "");
   const next = (i) => after(src, tokens, i);
+  const blank = (a, b) => src.slice(a, b).replace(/[^\n]/g, " ");
   let out = "",
-    at = 0;
+    at = 0,
+    filled = false;
   for (let i = 0; i < tokens.length; i++) {
     if (tokens[i][2] != "keyword" || word(tokens[i]) != "set") continue;
     const fn = next(i + 1),
@@ -218,18 +224,34 @@ export function withoutPageRules(src, tokens) {
     if (tokens[fn]?.[2] != "function" || word(tokens[fn]) != "page" || tokens[open]?.[2] != "punctuation" || word(tokens[open]) != "(")
       continue;
     let depth = 0,
-      k = open;
+      k = open,
+      // The rule's argument that starts at the token `arg`, and its `fill`'s place in the source.
+      arg = open + 1,
+      fill = null;
     for (; k < tokens.length; k++) {
       const c = tokens[k][2] == "punctuation" ? word(tokens[k]) : "";
       if (c && "([{".includes(c)) depth++;
-      else if (c && ")]}".includes(c) && !--depth) break;
+      else if (c && ")]}".includes(c)) depth--;
+      if (depth > 1 || (depth == 1 && c != ",")) continue;
+      const name = next(arg),
+        colon = next(name + 1);
+      if (
+        word(tokens[name]) == "fill" &&
+        word(tokens[colon]) == ":" &&
+        !/^(none|auto)$/.test(src.slice(tokens[colon][1], tokens[k][0]).trim())
+      )
+        fill = [tokens[name][0], tokens[k][0]];
+      arg = k + 1;
+      if (!depth) break;
     }
     if (k == tokens.length) break;
-    out += src.slice(at, tokens[open][1]) + src.slice(tokens[open][1], tokens[k][0]).replace(/[^\n]/g, " ");
-    at = tokens[k][0];
+    const [a, z] = [tokens[open][1], tokens[k][0]];
+    out += src.slice(at, a) + (fill ? blank(a, fill[0]) + src.slice(...fill) + blank(fill[1], z) : blank(a, z));
+    filled ||= !!fill;
+    at = z;
     i = k;
   }
-  return out + src.slice(at);
+  return { src: out + src.slice(at), filled };
 }
 
 /**
@@ -255,17 +277,35 @@ export function withoutMissing(src, tokens, gone) {
   return { src: out, missing };
 }
 
+/** `ergai`, the box for a picture whose file is not there (withoutMissing): the file's name, in the picture's place. */
+const STAND_IN = `#let ergai(path, ..a) = box(width: a.named().at("width", default: auto), height: a.named().at("height", default: auto), stroke: (paint: luma(50%), thickness: 0.6pt, dash: "dashed"), radius: 3pt, inset: 8pt, align(center + horizon, text(size: 0.8em, fill: luma(50%), [Missing: #text(font: "DejaVu Sans Mono", size: 0.9em, path)])));`;
+
 /**
- * The screen's shape, as one line before the file: its width, no page breaks, the ink of its theme. The screen has
- * one column: a body that the file sets in columns (it holds the blocks' marks) is that body alone, and a figure
+ * A block that the screen is too narrow for keeps a width of its own, from the page's left edge: the page's
+ * picture is then wider than the page there, and the page lets that part scroll sideways (typeset/layout.js). An
+ * equation of its own line keeps the width it has on one line (with room for its number); a table is never narrower
+ * than 56pt for each column, or than it needs with every cell on one line. (Typst would print the equation over both
+ * edges and its number, and a table's cells over each other.)
+ */
+const WIDE =
+  `#let erga-wide(w, it) = layout(s => if w(s.width) > s.width + 0.5pt { context { let a = align.alignment; block(width: 100%, align(left, block(width: w(s.width), align(a, it)))) } } else { it });` +
+  `#show math.equation.where(block: true): it => context { let n = measure(math.equation(math.display(it.body))).width + if it.numbering == none { 0pt } else { (6em).to-absolute() }; erga-wide(s => n, it) };` +
+  `#show table: it => context { let n = measure(it).width; erga-wide(s => calc.min(n, calc.max(s, it.columns.len() * 56pt)), it) };`;
+
+/**
+ * The screen's shape, as one line before the file: its width, no page breaks, the ink of its theme. A paper with a
+ * fill of its own (`filled`) keeps it, with Typst's own ink or the file's, and a margin inside the fill. The screen
+ * has one column: a body that the file sets in columns (it holds the blocks' marks) is that body alone, and a figure
  * that floats to a page's top or bottom stays where the file has it. So each block's part of the picture is under
  * the block before it. (Columns inside one block stay columns. `columns` stays Typst's own element, for the file's
- * own set and show rules.) `ergai` is the box for a picture whose file is not there (withoutMissing).
+ * own set and show rules.)
  */
-const SHAPE = (o) =>
-  `#set page(width: ${o.w}pt, height: auto, margin: (x: 3pt, y: 6pt), fill: none);#set text(fill: rgb("${o.ink}"));#set table(stroke: rgb("${o.ink}"));#set line(stroke: rgb("${o.ink}"));` +
+const SHAPE = (o, filled, wide) =>
+  `#set page(width: ${o.w}pt, height: auto, margin: ${filled ? "12pt" : "(x: 3pt, y: 6pt)"}, fill: none);` +
+  (filled ? "" : `#set text(fill: rgb("${o.ink}"));#set table(stroke: rgb("${o.ink}"));#set line(stroke: rgb("${o.ink}"));`) +
   `#let pagebreak(..args) = none;#let erga-mark(n) = [#metadata(n)<erga-b>];` +
-  `#let ergai(path, ..a) = box(width: a.named().at("width", default: auto), height: a.named().at("height", default: auto), stroke: (paint: luma(50%), thickness: 0.6pt, dash: "dashed"), radius: 3pt, inset: 8pt, align(center + horizon, text(size: 0.8em, fill: luma(50%), [Missing: #text(font: "DejaVu Sans Mono", size: 0.9em, path)])));` +
+  STAND_IN +
+  (wide ? WIDE : "") +
   `#let erga-marked(c) = if c.func() == metadata { c.at("label", default: none) == <erga-b> } else if c.has("children") { c.children.any(erga-marked) } else if c.has("child") { erga-marked(c.child) } else { false };` +
   `#show columns: it => if erga-marked(it.body) { it.body } else { it };` +
   `#show figure: it => if it.placement == none { it } else { block(width: 100%, align(center, context if it.caption != none and it.caption.at("position", default: figure.caption.position) == top { it.caption; v(it.gap, weak: true); it.body } else { it.body; if it.caption != none { v(it.gap, weak: true); it.caption } })) }\n`;
@@ -273,16 +313,17 @@ const SHAPE = (o) =>
 /**
  * What the engine typesets for a screen: the line for the screen's shape, then the file as it is, without its own
  * page rules (`tokens`: Typst's reading of the file). With `marks`, each block also carries a mark that says where
- * it lands on the page. None of it is saved. Answers { text, lineOf, paged }: `lineOf(n)` is the file's own line (1 is
- * the first) for Typst's line `n` of that text (0 is the first: the line for the screen's shape); `paged`: the file
- * has page rules of its own.
+ * it lands on the page, and a block that the screen is too narrow for keeps its width (WIDE). None of it is saved.
+ * Answers { text, lineOf, paged, filled }: `lineOf(n)` is the file's own line (1 is the first) for Typst's line `n`
+ * of that text (0 is the first: the line for the screen's shape); `paged`: the file has page rules of its own, which
+ * only its pages follow; `filled`: one of them gives the page a fill, which the screen has too.
  */
 function forScreen(text, blocks, o, tokens) {
-  const src = withoutPageRules(text, tokens);
+  const { src, filled } = withoutPageRules(text, tokens);
   const lines = (s) => s.split("\n").length - 1;
   /** Typst's lines that only hold a mark. */
   const extra = [];
-  let out = SHAPE(o),
+  let out = SHAPE(o, filled, o.marks),
     pos = 0,
     n = 1;
   if (o.marks)
@@ -298,6 +339,7 @@ function forScreen(text, blocks, o, tokens) {
     text: `${out}${src.slice(pos)}\n\n#context [#metadata(query(<erga-b>).map(m => (m.value, m.location().position().y.pt(), m.location().page())))<erga-map>]\n`,
     lineOf: (l) => l - extra.filter((x) => x <= l).length,
     paged: src != text,
+    filled,
   };
 }
 
@@ -387,12 +429,12 @@ const clean = (svg) =>
     .replace(/ on[a-z]+="[^"]*"/g, "");
 
 /**
- * The page for `src` on a screen: { svg, map, marked, problems, paged }, or { problems } alone when the file does not
+ * The page for `src` on a screen: { svg, map, marked, problems, words, paged, filled }, or { problems } alone when the file does not
  * compile. `o`: the width in points (`w`) and the ink's colour (`ink`). `map` is [[block, y in points, page], …]:
  * where each block starts (a source that still makes more pages than one has them one under the other in the
  * picture: g.typst-page). If the marks themselves are what fails, the page comes without them (`marked` false), as
  * one block. `problems`: Typst's errors and warnings (problemsOf), with each picture whose file is not there.
- * `paged`: the file has page rules of its own, which only its PDF follows (check).
+ * `words`: how many words of prose the paper has (wordsOf). `paged`, `filled`: as forScreen says them.
  */
 async function typeset(src, blocks, o) {
   try {
@@ -410,7 +452,7 @@ async function typeset(src, blocks, o) {
     let res = await compile(screen),
       marked = true;
     if (!res.vector) {
-      // The messages of the file as it is, without the marks.
+      // The messages of the file as it is, without the marks and the rules for wide blocks.
       const bare = await compile(forScreen(shown.src, blocks, { ...o, marks: false }, tokens));
       if (!bare.vector) return { problems: [...lost, ...bare.problems] };
       res = bare;
@@ -421,7 +463,9 @@ async function typeset(src, blocks, o) {
       map: res.map,
       marked,
       problems: [...lost, ...res.problems],
+      words: await wordsOf(src, tokens),
       paged: screen.paged,
+      filled: screen.filled,
     };
   } catch (e) {
     return { problems: [{ ...NONE, message: String(e?.message || e).split("\n")[0] }] };
@@ -432,14 +476,26 @@ async function typeset(src, blocks, o) {
 const own = (l) => l + 1;
 
 /**
- * The problems of the file as it is, with its own page rules: what its PDF would say. (The screen's page has not the
- * file's page rules: a paper size that Typst does not know shows only here.)
+ * The paper's pages as its PDF has them, from the file as it is, with its own page rules (only a picture whose file
+ * is not there has its stand-in, in a line before the file): { problems, sheets, svg }, or { problems } alone when
+ * the file does not compile. `problems`: what the PDF would say (the screen's page has not the file's page rules: a
+ * paper size that Typst does not know shows only here). `sheets`: each page's size in points, [[w, h], …]. `svg`:
+ * the pages' picture, one page under the other (g.typst-page), when `picture` asks for it.
  */
-async function check(src) {
+async function pages(src, picture) {
   await files.prefetch(src);
-  compiler.addSource(MAIN, src);
-  const c = await files.compile(() => compiler.runWithWorld({ mainFilePath: MAIN }, (world) => world.compile({ diagnostics: "full" })));
-  return problemsOf(c.diagnostics, src, own);
+  const shown = withoutMissing(src, await tokensOf(src), files.gone);
+  const res = await compile({ text: `${STAND_IN}\n${shown.src}`, lineOf: (l) => l });
+  if (!res.vector) return { problems: res.problems };
+  const renderer = await T.getRenderer();
+  return renderer.runWithSession(async (session) => {
+    renderer.manipulateData({ renderSession: session, action: "reset", data: res.vector });
+    return {
+      problems: res.problems,
+      sheets: session.retrievePagesInfo().map((p) => [p.width, p.height]),
+      svg: picture ? clean(await renderer.renderSvg({ renderSession: session })) : "",
+    };
+  });
 }
 
 /** The file as a true PDF with pages (bytes), as `typst compile` makes it: nothing of the screen's shape is in it. */
@@ -504,6 +560,41 @@ async function tokensOf(src) {
   return tokens;
 }
 
+/** A word: letters and digits, with a mark inside them ("don't", "1,240"); each character of Chinese or Japanese. */
+const WORD = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}]|[\p{L}\p{N}]+(?:['’.,-][\p{L}\p{N}]+)*/gu;
+
+/**
+ * How many words of prose `src` has, as Typst reads it (`tokens`): its text, with headings, captions and cells. No
+ * code, math, raw text or comment is a word, and no text that the file computes.
+ */
+export function wordsIn(src, tokens) {
+  let n = 0,
+    raw = 0;
+  for (const [from, to, kind, mods] of tokens) {
+    if (kind == "raw") raw = to;
+    else if (kind == "text" && !(mods & 4) && from >= raw) n += src.slice(from, to).match(WORD)?.length || 0;
+  }
+  return n;
+}
+
+/** Each file that the paper includes, as Typst read it last: { text, tokens }. */
+const counted = new Map();
+/** The words of the paper `src` (wordsIn), with those of each file of the folder that it includes (`#include "…"`). */
+async function wordsOf(src, tokens, dir = "/", depth = 0) {
+  let n = wordsIn(src, tokens);
+  for (let i = 0; i < tokens.length && depth < 4; i++) {
+    const name = tokens[after(src, tokens, i + 1)];
+    if (tokens[i][2] != "keyword" || src.slice(tokens[i][0], tokens[i][1]) != "include" || name?.[2] != "string") continue;
+    const path = new URL(src.slice(name[0] + 1, name[1] - 1), `http://x${dir}`).pathname,
+      bytes = files.bytes(path);
+    if (!bytes) continue;
+    const text = new TextDecoder().decode(bytes);
+    if (counted.get(path)?.text != text) counted.set(path, { text, tokens: await tokensOf(text) });
+    n += await wordsOf(text, counted.get(path).tokens, path.replace(/[^/]*$/, ""), depth + 1);
+  }
+  return n;
+}
+
 /** The colours of `src`, from Typst's own reading of it: [[from, to, classes], …], a heading's whole line first. */
 async function colours(src) {
   const list = [];
@@ -518,7 +609,7 @@ async function colours(src) {
   return list;
 }
 
-const jobs = { load, colours, typeset, check, pdf };
+const jobs = { load, colours, typeset, pages, pdf };
 let queue = Promise.resolve();
 self.onmessage = ({ data: { job, args } }) => {
   queue = queue.then(async () => {

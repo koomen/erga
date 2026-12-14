@@ -57,11 +57,12 @@
    under it. Before the engine has come, and when it cannot come, the editor shows the source's text plainly. Someone
    who reads never has the source for the paper: the paper says what it waits for (typeset.js: data-state), until
    they ask for the source (.raw). */
+.master { position: relative; }
 .master svg { display: block; width: 100%; height: auto; fill: none; overflow: visible; }
 .editing .master, .paper.plain .master { position: absolute; width: 0; height: 0; overflow: hidden; visibility: hidden; }
 .ts:not(.editing) .paper:not(.plain) .blocks, .ts:not(.editing, .raw) .paper.plain .blocks { display: none; }
 .ts:not(.editing, .raw) .paper.plain:not(.wait)::before { content: attr(data-state); display: block; padding: 22vh 0; text-align: center; color: var(--ts-soft); font-size: 15px; }
-.master .typst-text { pointer-events: bounding-box; }
+.master .typst-text, .sheet .typst-text { pointer-events: bounding-box; }
 /* The picture's text, to select, to copy and to find: it lies over the letters, and only its selection shows. (The
    rules name no place: some browsers style a piece's copy of a part by where the copy is. And the text is in the
    picture's own order, never over it: a link stays over its text.) */
@@ -80,7 +81,13 @@
 .piece svg { display: block; width: 100%; height: auto; fill: none; overflow: hidden; }
 .piece foreignObject { display: none; }
 /* A piece's words (typeset/layout.js): the page's text over the piece's copies, for Find while someone edits. */
-.piece .words { position: absolute; inset: 0; }
+.piece .words { position: absolute; left: 0; top: 0; }
+/* A part wider than the page (an equation, a table: typeset/layout.js) scrolls sideways in its piece. Someone who reads
+   has such a piece over the part's place in the whole picture. */
+.piece.wide { overflow: auto hidden; pointer-events: auto; overscroll-behavior-x: contain; }
+.master .lidded foreignObject { visibility: hidden; }
+.lids { position: absolute; inset: 0; pointer-events: none; }
+.lids .piece { position: absolute; left: 0; width: 100%; scrollbar-width: none; }
 .piece .words foreignObject { display: block; }
 .paper.plain .piece { display: none; }
 .plainb { display: none; padding: 5px 0; font: 400 16.5px/1.6 "Libertinus Serif", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -96,6 +103,14 @@
 .editing .blk[data-is="warn"]::after { background: var(--ts-warn); }
 .tail { height: 70px; }
 .editing .tail { cursor: text; }
+
+/* The paper's own pages (typeset/pages.js), in the paper's place: a sheet for each, as wide as the window lets the
+   widest be, and white also in a dark theme: they are the PDF's. A phone gives them nearly all its width. */
+.sheets { position: relative; display: grid; justify-items: center; gap: 18px; max-width: 820px; margin: 0 auto; }
+.sheets .shared { position: absolute; width: 0; height: 0; overflow: hidden; visibility: hidden; }
+.sheet { background: #fff; box-shadow: 0 0 0 0.5px rgba(15, 23, 42, 0.14), 0 4px 20px rgba(0, 0, 0, 0.08); }
+.sheet svg { display: block; width: 100%; height: 100%; fill: none; }
+.tall .panes[data-mode="pages"] .scroll { padding-left: 8px; padding-right: 8px; }
 
 /* The source: the open block's, under it, and the whole file's. The colours are the engine's own reading of it. A
    text box lies over the coloured text with the same letters in the same places: the box takes the typing, and only
@@ -128,6 +143,9 @@
   pointer-events: none; transition: bottom 200ms var(--erga-move); }
 .dock > * { pointer-events: auto; }
 .bar { display: flex; align-items: center; gap: 2px; height: 42px; padding: 0 3.5px; -webkit-user-select: none; user-select: none; transition: opacity var(--erga-show-ms) var(--erga-ease), transform 320ms var(--erga-move); }
+/* (The paper's pages and words, after the modes: not in a narrow window.) */
+.count { margin-left: 6px; padding: 0 10px; border-left: 1px solid var(--ts-line); font: 500 12.5px/18px var(--erga-ui); color: var(--ts-soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.count:empty, .tall .count { display: none; }
 .ts.kbon .dock .bar { display: none; }
 .kbon .dock { --up: 58px; }
 .news { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: center; gap: 2px 12px; max-width: min(560px, 100%); padding: 8px 12px; border-radius: 12px;
@@ -155,7 +173,9 @@
 @media (prefers-reduced-motion: reduce) { .pane, .blk::before, .pagep::before, .sb, .bar, .dock { transition: none !important; } }
 /* On paper: the paper alone, as a reader has it, also from the editor. Its ink is dark, also for a dark theme. */
 @media print {
-  .dock, .keys, .srcp, .blocks { display: none !important; }
+  .dock, .keys, .srcp, .blocks, .sheets, .lids { display: none !important; }
+  .paper[hidden] { display: block !important; }
+  .master svg { clip-path: none !important; }
   .panes { position: static !important; display: block !important; height: auto !important; }
   .pagep { display: block !important; opacity: 1 !important; overflow: visible !important; }
   .scroll { position: static !important; width: auto !important; padding: 0 !important; overflow: visible !important; }

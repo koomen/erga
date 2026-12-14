@@ -157,8 +157,10 @@ export function problemsFor({ name, path, url, editing, show, changed }) {
 
   return {
     /**
-     * The engine's answer for the newest source: { problems }, with `svg` when it has a picture. `check`: asks for
-     * the problems of the file's PDF, for a paper with page rules of its own; it is asked after the pause. `text`:
+     * The engine's answer for the newest source: { problems }, with `svg` when it has a picture and `paged` when the
+     * file has page rules of its own. `check`: asks for the problems of the file's PDF, which follows those rules
+     * (typeset/pages.js); it is asked after the pause, for a source that has a picture: of someone who edits (the bar
+     * counts the PDF's pages), or with such rules (for someone who only reads the PDF can add nothing else). `text`:
      * that source.
      */
     heard(res, check, text) {
@@ -168,9 +170,12 @@ export function problemsFor({ name, path, url, editing, show, changed }) {
       got = res.problems;
       failed = !res.svg;
       const n = ++run;
+      const ask = check && res.svg && (editing() || res.paged);
       clearTimeout(checkTimer);
-      if (!check) extra = [];
-      else
+      if (!ask) extra = [];
+      sort();
+      // (After the pause that `sort` waits for: what the PDF adds comes last, also when its answer is there at once.)
+      if (ask)
         checkTimer = setTimeout(async () => {
           const list = await check();
           if (n != run) return;
@@ -178,7 +183,6 @@ export function problemsFor({ name, path, url, editing, show, changed }) {
           sort();
           changed();
         }, PAUSE_MS);
-      sort();
     },
     /** The problems that show, by the block that each is in: `list`'s index, for the blocks of `src`. */
     by(src, list) {
