@@ -42,7 +42,7 @@ function memoryStore(init: Record<string, string>) {
 }
 
 /** Runs a test against a room on that storage, closed when the test ends. */
-const withRoom = (m: ReturnType<typeof memoryStore>, f: (room: Room) => Promise<void>, opts: { writeDelay?: number } = {}) =>
+const withRoom = (m: ReturnType<typeof memoryStore>, f: (room: Room) => Promise<void>, opts: Parameters<typeof Room.make>[0] = {}) =>
   Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
@@ -422,4 +422,25 @@ test("arbitrary edits (any text, any range, unicode) from many hands converge", 
     const late = await peer(room, person("Late"));
     expect(late.text().toString()).toBe(text());
   });
+});
+
+test("a push is told of the change that would bring back a word taken out; a file changed on disk, with a log alone, brings it back", async () => {
+  const m = memoryStore({ "index.html": "<p>one two</p>", "b.html": "<p>one two</p>" });
+  const logs: string[] = [];
+  await withRoom(
+    m,
+    async (room) => {
+      const ada = await peer(room, person("Ada"));
+      // Ada takes a word out of both pages, and the room has not written it. Then each page comes cut in two before that word.
+      for (const path of ["index.html", "b.html"]) ada.text(path).delete("<p>one".length, " two".length);
+      await tick();
+      const cut = "<p>one</p>\n<p>two</p>";
+      m.set("index.html", cut);
+      await Effect.runPromise(room.fileChanged("index.html"));
+      expect([room.text("index.html"), logs.filter((l) => l.includes("partial merge"))]).toEqual([cut, []]);
+      const pushed = (await Effect.runPromise(room.push("b.html", cut, "storage"))) as { partial?: boolean; unapplied?: unknown[] };
+      expect([pushed.partial, pushed.unapplied?.length, room.text("b.html")]).toEqual([true, 2, "<p>one</p>"]);
+    },
+    { log: (line) => logs.push(line), writeDelay: 60_000 }
+  );
 });

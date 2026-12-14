@@ -7,6 +7,7 @@ type Hunk = { from: number; to: number; insert: string };
 
 /** A letter of a word. */
 export const WORD = /[\p{L}\p{N}_]/u;
+const WORDS = /[\p{L}\p{N}_]+/gu;
 
 /**
  * `side` (changes of a base, that make `own`), with letters put in at a word's end, where `other` put a text in too and
@@ -84,7 +85,6 @@ export function apart(current: string, incoming: string, theirs: ChangeSet, ours
   const mine = marked(ours, current);
   const mapped = marked(theirs, incoming).changes.map(mine.changes);
   const merged = mapped.apply(mine.marks.apply(Text.of(current.split("\n")))).toString();
-  const WORDS = /[\p{L}\p{N}_]+/gu;
   let words: Set<string> | null = null;
   const known = (w: string) => (words ??= new Set([...current.matchAll(WORDS), ...incoming.matchAll(WORDS)].map((m) => m[0]))).has(w);
   const fix: Hunk[] = [];
@@ -103,4 +103,134 @@ export function apart(current: string, incoming: string, theirs: ChangeSet, ours
     at = merged.indexOf(END, end);
   }
   return spaced ? mine.marks.compose(mapped).compose(ChangeSet.of(fix, merged.length)) : plain;
+}
+
+/** The words of a text outside its tags. */
+const wordsOf = (t: string): string[] => t.replace(/<[^<>]*>/g, " ").match(WORDS) ?? [];
+
+/** How many times each of them is there. */
+export function tally(text: string): Map<string, number> {
+  const n = new Map<string, number>();
+  for (const w of wordsOf(text)) n.set(w, (n.get(w) ?? 0) + 1);
+  return n;
+}
+
+/**
+ * Whether a merge (`changes` of `current`) keeps the words of `current`: each word that `theirs` (changes of `base`,
+ * that make `incoming`) takes out somewhere is in the merged text no fewer times than in `current`, less the times
+ * that `incoming` has it fewer than `base`. (A move is a word out and the same word in: with the one left out of the
+ * merge and the other not, the word would be lost.)
+ */
+export function keepsWords(base: string, current: string, incoming: string, theirs: ChangeSet): (merged: string) => boolean {
+  const out = new Set<string>();
+  theirs.iterChanges((from, to) => void wordsOf(base.slice(from, to)).forEach((w) => out.add(w)));
+  if (!out.size) return () => true;
+  const [b, c, i] = [tally(base), tally(current), tally(incoming)];
+  return (merged) => {
+    const m = tally(merged);
+    let all: string[] | undefined;
+    for (const [w, n] of c) {
+      if (!out.has(w)) continue;
+      const least = n - Math.max(0, (b.get(w) ?? 0) - (i.get(w) ?? 0));
+      // (A word with letters that one typed on it, "threes", is there.)
+      if ((m.get(w) ?? 0) < least && (all ??= wordsOf(merged)).filter((x) => x.includes(w)).length < least) return false;
+    }
+    return true;
+  };
+}
+
+type Change = Hunk & { n: number };
+type Group = { hunks: Change[]; ins: Set<string> };
+
+/** A side's changes of `base` in groups, each change with its number: those with tags and spaces alone between them. */
+function groupsOf(base: string, tags: readonly { from: number; to: number }[], side: ChangeSet): Group[] {
+  const groups: Group[] = [];
+  let n = 0,
+    t = 0;
+  side.iterChanges((from, to, _fb, _tb, text) => {
+    const last = groups[groups.length - 1],
+      insert = text.toString();
+    // (A change inside a tag has no words, and the tag's own text is none between two changes.)
+    while (t < tags.length && tags[t].to <= from) t++;
+    const inTag = t < tags.length && tags[t].from < from;
+    const hunk = { from, to, insert: inTag ? "" : insert, n: n++ };
+    const near = last && !wordsOf(base.slice(last.hunks[last.hunks.length - 1].to, inTag ? tags[t].from : from)).length;
+    const g = near ? last : { hunks: [], ins: new Set<string>() };
+    if (!near) groups.push(g);
+    g.hunks.push(hunk);
+    for (const w of wordsOf(hunk.insert)) g.ins.add(w);
+  });
+  return groups;
+}
+
+/**
+ * Each change of one side's that takes out a word that the other side moved, there: a paragraph cut in two before its
+ * last word, two paragraphs joined, or two blocks that change places, are by words a word taken out in one place and
+ * put in at another. `found` gets whether the move is theirs, the move's group, the change that takes the word out,
+ * with its group, and whether that group moved the word too, to the same text.
+ */
+function taken(
+  base: string,
+  mine: Group[],
+  yours: Group[],
+  found: (theirMove: boolean, move: Group, x: Change, taker: Group, same: boolean) => void
+): void {
+  const put = (g: Group) => g.hunks.map((y) => y.insert).join("");
+  for (const theirMove of [true, false]) {
+    const other = (theirMove ? mine : yours).flatMap((g) => g.hunks.map((h) => ({ h, g })));
+    let first = 0;
+    for (const g of theirMove ? yours : mine)
+      for (const h of g.hunks) {
+        const moved = new Set(wordsOf(base.slice(h.from, h.to)).filter((w) => g.ins.has(w)));
+        // (The other side's changes that take one of the moved words out, there. Both in the order of the text.)
+        while (first < other.length && other[first].h.to <= h.from) first++;
+        for (let i = first; moved.size && i < other.length && other[i].h.from < h.to; i++) {
+          const { h: x, g: taker } = other[i];
+          const words = wordsOf(base.slice(Math.max(x.from, h.from), Math.min(x.to, h.to))).filter((w) => moved.has(w));
+          const same = words.every((w) => taker.ins.has(w)) && (put(g).includes(put(taker)) || put(taker).includes(put(g)));
+          if (words.length) found(theirMove, g, x, taker, same);
+        }
+      }
+  }
+}
+
+/** Where each tag of a text is. */
+export const tagsOf = (text: string) => [...text.matchAll(/<\/?[a-z][^<>]*>/gi)].map((m) => ({ from: m.index, to: m.index + m[0].length }));
+
+/**
+ * The changes of `theirs` (by number) that would bring back a word that one side took out, or have it two times,
+ * where the other moved it. So where `ours` took that word out, or moved it too, their move would put it in again;
+ * and where `ours` moved it, their change of it would do nothing, or leave the old word in its new place.
+ */
+export function stale(base: string, tags: readonly { from: number; to: number }[], theirs: ChangeSet, ours: ChangeSet): number[] {
+  const out = new Set<number>();
+  taken(base, groupsOf(base, tags, ours), groupsOf(base, tags, theirs), (theirMove, move, _x, taker) => {
+    for (const y of theirMove ? move.hunks : taker.hunks) out.add(y.n);
+  });
+  return [...out];
+}
+
+/**
+ * Whether a change of `base` (from..to) is of a move by one side of a word that the other took out, or is the
+ * change that took it out; but not of a move that both made, to the same text. The two
+ * removals of that word are not one change that both made (merge.ts, withShared): as one, the word that the move
+ * puts in comes back, or is there two times. And, with its `insert`, whether a change of theirs that puts no word in
+ * takes out a word that `current` has no fewer times than `base`: that change is not in `current`, however near it
+ * brings `base`. (A word changed to another may be in `current` beside a new line with the old word.)
+ */
+export function movedApart(
+  base: string,
+  current: string,
+  theirs: ChangeSet,
+  ours: ChangeSet
+): (from: number, to: number, insert?: string) => boolean {
+  const tags = tagsOf(base);
+  const apart = new Set<string>();
+  taken(base, groupsOf(base, tags, ours), groupsOf(base, tags, theirs), (_theirMove, move, x, _taker, same) => {
+    if (!same) for (const h of [...move.hunks, x]) apart.add(`${h.from} ${h.to}`);
+  });
+  const [was, now] = [tally(base), tally(current)];
+  return (from, to, insert) =>
+    apart.has(`${from} ${to}`) ||
+    (insert != null && !wordsOf(insert).length && wordsOf(base.slice(from, to)).some((w) => (now.get(w) ?? 0) >= was.get(w)!));
 }

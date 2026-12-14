@@ -701,9 +701,12 @@ export class Room {
     );
   }
 
-  /** Applies storage's change (from `base` to `incoming`) on top of the room's text; returns hunks dropped to keep HTML tags intact. */
-  private mergeText(t: Y.Text, base: string, incoming: string): DroppedChange[] {
-    const { changes, dropped } = rebaseWithDrops(base, t.toString(), incoming);
+  /**
+   * Applies storage's change (from `base` to `incoming`) on top of the room's text; returns hunks dropped to keep HTML
+   * tags intact and, where the sender is `told` of them, those that would bring back a word that was taken out.
+   */
+  private mergeText(t: Y.Text, base: string, incoming: string, told = false): DroppedChange[] {
+    const { changes, dropped } = rebaseWithDrops(base, t.toString(), incoming, told);
     if (!changes.empty) this.act(() => void applyChanges(t, changes));
     return dropped;
   }
@@ -713,7 +716,7 @@ export class Room {
    * ours, merge it in: the change from the last version both sides agreed on
    * is rebased over the room's edits since. Conflicting edits inside an HTML
    * tag (or unbalanced tag edits whose enclosing tag changed) are left
-   * unapplied so the room's tags stay intact, and logged.
+   * unapplied so the room's tags stay intact, and logged. (No more than those: a log tells no person, merge.ts, `told`.)
    */
   fileChanged(path: string, by: Participant | null = null): Effect.Effect<void, StoreError> {
     return this.inTurn(
@@ -761,7 +764,9 @@ export class Room {
         // The file was made from what storage holds: the room's edits since (not written yet) stay, merged with it.
         // (One made from the room's text has them already: they are in one time. withShared.)
         const base = from == "storage" ? before && self.asText(path, before) : from.text;
-        const dropped = self.takeText(path, text, base != null ? withShared(base, self.text(path) ?? base, text) : undefined);
+        // (The sender is told what stayed out, `unapplied`.)
+        const shared = base != null ? withShared(base, self.text(path) ?? base, text, true) : undefined;
+        const dropped = self.takeText(path, text, shared, true);
         yield* self.write(true);
         const written = self.text(path);
         return {
@@ -778,16 +783,16 @@ export class Room {
    * page, a moved file): merged in as storage's would be, and written with
    * the next write, in the same commit as the change to the history.
    */
-  private takeText(path: string, text: string, base?: string): DroppedChange[] {
+  private takeText(path: string, text: string, base?: string, told = false): DroppedChange[] {
     // (Text in place of a file kept whole, a blob: the file is text from now on, putText.)
-    const dropped = this.take(path, new TextEncoder().encode(text), base);
+    const dropped = this.take(path, new TextEncoder().encode(text), base, told);
     this.stored.delete(path);
     this.step({ on: "edited", paths: [path] });
     return dropped;
   }
 
   /** Takes storage's version of a file into the room (inside the queue). */
-  private take(path: string, bytes: Uint8Array | null, given?: string): DroppedChange[] {
+  private take(path: string, bytes: Uint8Array | null, given?: string, told = false): DroppedChange[] {
     const t = textAt(this.doc, path);
     if (!bytes) {
       // Deleted (or renamed away, on disk). Text the room has unsaved edits to stays.
@@ -814,7 +819,7 @@ export class Room {
     }
     const base = given ?? this.stored.base(path, t.toString());
     if (text == base) return [];
-    const dropped = this.mergeText(t, base, text);
+    const dropped = this.mergeText(t, base, text, told);
     this.stored.set(path, text, t.toString());
     this.log(`  changed on disk: ${path}`);
     // The room had edits storage didn't: write the merge back.

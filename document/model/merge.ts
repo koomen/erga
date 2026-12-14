@@ -7,7 +7,7 @@ import { ChangeSet, MapMode, Text } from "@codemirror/state";
 import { diffLists, diffWords } from "../../shared/diff.ts";
 import { vote } from "./agreed.ts";
 import { enclosingTagTouched, innermost, looseTags, VOID } from "./tags.ts";
-import { apart, WORD } from "./words.ts";
+import { apart, keepsWords, movedApart, stale, tagsOf, tally, WORD } from "./words.ts";
 
 /** The changes that turn `a` into `b`, line by line and then word by word (`byLine` false: word by word only). */
 export function changesBetween(a: string, b: string, byLine = true): ChangeSet {
@@ -197,12 +197,7 @@ const lines = (text: string) => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
 function pairs(was: string[], now: string[]): Map<string, string> {
   const out = new Map<string, string>();
   if (was.length > 100 || now.length > 100) return out;
-  const words = (s: string) => {
-    const m = new Map<string, number>();
-    for (const [w] of s.replace(/<[^<>]*>/g, " ").matchAll(/[\p{L}\p{N}_]+/gu)) m.set(w, (m.get(w) ?? 0) + 1);
-    return m;
-  };
-  const [ws, ns] = [was.map(words), now.map(words)];
+  const [ws, ns] = [was.map(tally), now.map(tally)];
   const like = (x: Map<string, number>, y: Map<string, number>) => {
     let nx = 0,
       ny = 0,
@@ -551,14 +546,22 @@ function tight(base: string, ours: ChangeSet, theirs: ChangeSet, only = (_from: 
  * kept; the incoming edit is mapped over them. Conflicting edits inside an HTML tag (or inside a tag `current`
  * deleted) keep `current`'s intact tag. Where the merged text would still have more loose tags than the two edits
  * make (tags.ts), more changes of `incoming` stay out, as few as make it fine: the two tags of a word made bold whose
- * word `current` took out, the new tag name, at both ends, of a paragraph that `current` cut in two.
+ * word `current` took out, the new tag name, at both ends, of a paragraph that `current` cut in two. And a change that
+ * would bring back a word that one of the two took out (words.ts, `stale`) stays out, where the caller tells its
+ * person what was dropped (`told`; a line in a log tells nobody): a word that only the word diff moved, in a paragraph
+ * that was cut, joined or moved. Not told, that change goes in: left out, it would take with it the words that the
+ * person typed beside it, with no notice, and a word that comes back is the smaller harm.
  */
-export function rebaseWithDrops(base: string, current: string, incoming: string): { changes: ChangeSet; dropped: DroppedChange[] } {
+export function rebaseWithDrops(
+  base: string,
+  current: string,
+  incoming: string,
+  told = false
+): { changes: ChangeSet; dropped: DroppedChange[] } {
   if (current == base) return { changes: changesBetween(base, incoming), dropped: [] };
   // Both sides word by word, so that they part the text alike: a paragraph that both took out is one removal.
   const theirWords = changesBetween(base, incoming, false);
-  const tags: { from: number; to: number }[] = [];
-  for (const m of base.matchAll(/<\/?[a-z][^<>]*>/gi)) tags.push({ from: m.index, to: m.index + m[0].length });
+  const tags = tagsOf(base);
   const words = changesBetween(base, current, false);
   const ours = tight(base, words, theirWords);
   const ourRanges: [number, number][] = [];
@@ -673,13 +676,17 @@ export function rebaseWithDrops(base: string, current: string, incoming: string)
   // (No more loose tags than `current` has, and those that `incoming` has more than `base`.)
   const bound = looseTags(current) + Math.max(0, looseTags(incoming) - looseTags(base)),
     mine = Text.of(current.split("\n"));
-  const fine = (m: { changes: ChangeSet }) => looseTags(m.changes.apply(mine).toString()) <= bound;
+  const keeps = told ? keepsWords(base, current, incoming, theirs) : () => true;
+  const fine = (m: { changes: ChangeSet }) => {
+    const text = m.changes.apply(mine).toString();
+    return looseTags(text) <= bound && keeps(text);
+  };
   // More of their changes stay out, by number, until the text is fine: the last that has to, found by halves, then
   // the last before it. Few merges, also of a long page. (Each time round the text is fine without the first `hi`
   // and `out`: without them all, it is `current`, and there the search ends in any case.)
   let count = 0;
   theirs.iterChanges(() => void count++);
-  const out: number[] = [];
+  const out: number[] = told ? stale(base, tags, theirs, ours) : [];
   for (let hi = count; ; ) {
     const merged = merge(new Set(out));
     if (fine(merged) || !hi) return merged;
@@ -706,13 +713,19 @@ function cost(a: string, b: string): number {
  * (workspace.write-merges). A change is there when, made, it brings `base` nearer to `current`, and the rest
  * of the way changes nothing between the tags around it.
  */
-function sharedWhole(base: string, current: string, incoming: string): string {
+function sharedWhole(
+  base: string,
+  current: string,
+  their: ChangeSet,
+  moved: (from: number, to: number, insert: string) => boolean
+): string {
   const hunks: Hunk[] = [];
-  changesBetween(base, incoming, false).iterChanges((from, to, _fb, _tb, text) => hunks.push({ from, to, insert: text.toString() }));
+  their.iterChanges((from, to, _fb, _tb, text) => hunks.push({ from, to, insert: text.toString() }));
   if (hunks.length > 16) return base;
   let b = base,
     far = cost(base, current);
   for (const h of hunks.reverse()) {
+    if (moved(h.from, h.to, h.insert)) continue;
     const next = b.slice(0, h.from) + h.insert + b.slice(h.to);
     // The text between the tags around it.
     const lo = next.lastIndexOf(">", h.from - 1) + 1,
@@ -744,15 +757,19 @@ function sharedWhole(base: string, current: string, incoming: string): string {
  * out, one time, not two. A writer that learned of a change by other means than a read writes it again (workspace.ts,
  * merge); so does a file made from the room's text while storage has not yet what a person typed (room.ts, push).
  */
-export function withShared(base: string, current: string, incoming: string): string {
+export function withShared(base: string, current: string, incoming: string, told = false): string {
   if (current == base || incoming == base) return base;
-  const whole = sharedWhole(base, current, incoming);
-  if (whole != base) return withShared(whole, current, incoming);
+  const their = changesBetween(base, incoming, false),
+    our = changesBetween(base, current, false);
+  // (A word that one moved and the other took out is not out by both: rebaseWithDrops reads the move, where `told`.)
+  const moved = told ? movedApart(base, current, their, our) : () => false;
+  const whole = sharedWhole(base, current, their, moved);
+  if (whole != base) return withShared(whole, current, incoming, told);
   const theirs: { from: number; to: number; insert: string }[] = [];
-  changesBetween(base, incoming, false).iterChanges((from, to, _fb, _tb, text) => theirs.push({ from, to, insert: text.toString() }));
+  their.iterChanges((from, to, _fb, _tb, text) => theirs.push({ from, to, insert: text.toString() }));
   let out = "",
     at = 0;
-  changesBetween(base, current, false).iterChanges((from, to, _fb, _tb, text) => {
+  our.iterChanges((from, to, _fb, _tb, text) => {
     const ours = text.toString();
     if (!ours) {
       // The same text taken out by both, which a diff may name a little to one side ("NEW " or " NEW"): a rebase of the
@@ -762,7 +779,7 @@ export function withShared(base: string, current: string, incoming: string): str
       const same = theirs.some(
         (t) => !t.insert && t.to - t.from == to - from && base.slice(lo(t), hi(t)) == base.slice(lo(t) + to - from, hi(t) + to - from)
       );
-      if (same) {
+      if (same && !moved(from, to)) {
         out += base.slice(at, from);
         at = to;
       }
@@ -780,13 +797,14 @@ export function withShared(base: string, current: string, incoming: string): str
       if (from != to || base[p] != s[0]) break;
       s = s.slice(1) + base[p++];
     }
-    if (!has) return;
+    if (!has || moved(from, to)) return;
     out += base.slice(at, from) + ours;
     at = to;
   });
   return out + base.slice(at);
 }
 
+/** The merge alone, for a caller with no way to tell its person what stayed out (rebaseOnce: a page that comes back). */
 export function rebase(base: string, current: string, incoming: string): ChangeSet {
   return rebaseWithDrops(base, current, incoming).changes;
 }

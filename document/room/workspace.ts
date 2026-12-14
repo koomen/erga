@@ -365,7 +365,7 @@ export class Workspace {
       const current = t.toString();
       const { changes, dropped } =
         base != null
-          ? rebaseWithDrops(withShared(base, current, content), current, content)
+          ? rebaseWithDrops(withShared(base, current, content, true), current, content, true)
           : { changes: changesBetween(current, content), dropped: [] as DroppedChange[] };
       let at = 0;
       changes.iterChanges((_fa, _ta, _fb, toB) => {

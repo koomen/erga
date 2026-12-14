@@ -195,3 +195,15 @@ test("agent write tells the model when rebase drops a hunk inside a concurrently
   expect(after).toContain('class="v2"');
   expect(after).not.toContain("⟦pub.456⟧");
 });
+
+test("agent write tells the model when its change would bring back a word that another took out", async () => {
+  const { tool, get, put } = await withTools();
+  await put("index.html", "<p>one two</p>");
+  expect((await tool("read", { path: "index.html" })).ok).toBe(true);
+  // Another takes the last word out. The agent, from what it read, cuts the paragraph in two before that word.
+  await put("index.html", "<p>one</p>");
+  const cut = await tool("write", { path: "index.html", content: "<p>one</p>\n<p>two</p>" });
+  expect(cut.text).toContain("not applied");
+  expect(cut.text).toContain("read index.html again and retry.");
+  expect(await (await get("/doc/index.html")).text()).toBe("<p>one</p>");
+});

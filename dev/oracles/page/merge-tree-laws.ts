@@ -40,6 +40,7 @@ import {
   toyTreeEntries,
 } from "./toy.ts";
 import "./agreed-vote.ts";
+import "./merge-moved.ts";
 import "./merge-histories-law.ts";
 import "./diff-shape.ts";
 import "./lines-stay.ts";
