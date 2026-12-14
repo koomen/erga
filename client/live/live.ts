@@ -454,7 +454,7 @@ export function mountLive(restore: () => Saved | null = restored): void {
     if (document.visibilityState == "hidden") return null;
     if (composing) return "composing";
     if (pointerHeld) return "pointer";
-    if (now() - lastActivity < QUIET_MS) return "active";
+    if (now() - lastActivity < ms(QUIET_MS)) return "active";
     for (const h of holds) {
       try {
         const why = h();

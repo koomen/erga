@@ -5,6 +5,7 @@
 
 import type { LogEvent, LogItem } from "../../contracts/http/agent-log";
 import type { AgentServiceKind } from "../../shared/agent-service";
+import { ms } from "../../shared/browser/timescale";
 import { quartermasterAdapter } from "./quartermaster";
 import {
   asPerson,
@@ -115,8 +116,7 @@ export function servicePanel(
   adapter: AgentServiceAdapter,
   doc: string | null,
   hooks: ServicePanelHooks,
-  { emails, connect }: { readonly emails: readonly string[]; readonly connect: string },
-  pollMs = CONNECT_POLL_MS
+  { emails, connect }: { readonly emails: readonly string[]; readonly connect: string }
 ): ServicePanel {
   let user: string | null = null;
   let threadRef: string | null = null;
@@ -265,7 +265,7 @@ export function servicePanel(
   /** Who the browser is at the service, for this pane: nobody, when it is not the Erga person. */
   const identity = async () => asPerson(viaConnect(await adapter.identify(), connect), emails, adapter.name, adapter.baseUrl);
 
-  const tick = () => new Promise((done) => setTimeout(done, pollMs));
+  const tick = () => new Promise((done) => setTimeout(done, ms(CONNECT_POLL_MS)));
 
   /** The Connect card's press: the sign-in window, until the service knows the person or the window is gone. */
   async function signIn() {

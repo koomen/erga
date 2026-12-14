@@ -3,11 +3,13 @@
 // content (tests/e2e/fixtures/page), a page of plain blocks (editing), two pages of blocks to join (join, join-cases), and
 // a deck, whose own keys work after Escape.
 //
-// E1, budget 15 s (tests/e2e/budget.ts). The risk it covers: Typed or dictated text is lost (a release reloads the tab
+// E1, budget 13.5 s (tests/e2e/budget.ts). The risk it covers: Typed or dictated text is lost (a release reloads the tab
 // mid-sentence), lands in the wrong place, or the page, the source and the file on disk differ. Undo does not give the
 // text back. After keys, the page is not the page that its file renders, in elements, boxes or pixels (one seed; many:
 // tests/e2e/live/keys.e2e.ts, by name). What a key styles and lays out in the page differs from the counts the journey
 // holds, or it sends the room more bytes (tests/e2e/helpers/cost.ts).
+// (13.5 s, from 15 s, on 2026-12-14 UTC: the quiet moment before a release's reload follows the tests' timescale, and the
+// dictation's step takes 1.4 s, not 4.8 s. One gate with it: 12 s, against 15.1 to 15.8 s in the eight before; plus 10%.)
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Request } from "playwright-core";
@@ -376,13 +378,14 @@ journey("everyday editing in a page of plain blocks", () => {
       await release();
       // Dictation: a word at a time, with no key.
       let said = "";
-      for (let i = 0, end = Date.now() + 1500; Date.now() < end; i++, await new Promise((r) => setTimeout(r, 150))) {
+      for (let i = 0, end = Date.now() + 600; Date.now() < end; i++, await new Promise((r) => setTimeout(r, 150))) {
         await page.keyboard.insertText(` w${i}`).catch(() => {});
         said += ` w${i}`;
       }
-      // The person is here, the tab is shown: past the quiet moment (2.5 s after the last word), it stays.
+      // The person is here, the tab is shown: past the quiet moment (2.5 s after the last word; 0.25 s at the tests'
+      // timescale), it stays.
       await expect.poll(() => ed.textOf("h1")).toContain(said.trim());
-      for (const end = Date.now() + 3000; Date.now() < end; await new Promise((r) => setTimeout(r, 100)))
+      for (const end = Date.now() + 600; Date.now() < end; await new Promise((r) => setTimeout(r, 100)))
         expect(reloadedAt, "a shown tab does not load again for a release its code can work with").toBe(0);
       // The server's code can no longer talk to the page's: it loads again at once, the person being quiet.
       wire = 1;

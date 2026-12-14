@@ -1,5 +1,6 @@
-// G1, budget 34.5 s (tests/e2e/budget.ts). The agent pane in the editor and on Documents. The risks it covers are
+// G1, budget 33 s (tests/e2e/budget.ts). The agent pane in the editor and on Documents. The risks it covers are
 // listed in tests/e2e/agent/panel.ts, its helpers' file.
+// (33 s, not 34.5: the service's poll at the tests' timescale.)
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Request } from "playwright-core";

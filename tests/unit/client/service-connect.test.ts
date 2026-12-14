@@ -2,7 +2,7 @@
 // shared/agent-service.ts): the connect address, the card that says what Connect gives, Reconnect, and the test's words.
 // (The pane's other tests: ./agent-service.test.ts.)
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import type { LogItem } from "../../../contracts/http/agent-log.ts";
 import { agentServiceConnect, validAgentServiceConnect } from "../../../shared/agent-service.ts";
 import type { AgentServiceAdapter } from "../../../client/agent/service-adapter.ts";
@@ -63,7 +63,11 @@ describe("first Connect gives access", () => {
     });
   });
 
+  afterEach(() => void delete (globalThis as { __ergaTimescale?: number }).__ergaTimescale);
+
   test("the panel's Connect opens the connect address, and a run that lost its access shows Reconnect", async () => {
+    // (The panel asks once a second: 1 ms at this test's timescale.)
+    (globalThis as { __ergaTimescale?: number }).__ergaTimescale = 0.001;
     const map = new Map<string, string>();
     (globalThis as Record<string, unknown>).localStorage = {
       getItem: (k: string) => map.get(k) ?? null,
@@ -108,8 +112,7 @@ describe("first Connect gives access", () => {
           return { closed: false, close() {} };
         },
       },
-      { emails: [], connect: CONNECT },
-      1
+      { emails: [], connect: CONNECT }
     );
     await panel.load();
     expect(items).toEqual([connectCard("Team Agent", true)]);

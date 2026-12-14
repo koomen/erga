@@ -7,7 +7,7 @@
 //     past runs list/switch, cancel, reset, approval replies);
 //   - client/agent/quartermaster.ts HTTP + SSE adapter wiring against a mocked fetch/EventSource.
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { emptyLog, planRoles, reduce, role, type LogEvent, type LogItem } from "../../../contracts/http/agent-log.ts";
 import {
   AGENT_SERVICE_KINDS,
@@ -47,6 +47,14 @@ import {
   type ConnectEvent,
   type ConnectState,
 } from "../../../client/agent/service-connect.ts";
+
+// The panel asks the service once a second while a window is open: 1 ms at these tests' timescale.
+const timer = globalThis.setTimeout;
+beforeEach(() => void ((globalThis as { __ergaTimescale?: number }).__ergaTimescale = 0.001));
+afterEach(() => {
+  delete (globalThis as { __ergaTimescale?: number }).__ergaTimescale;
+  globalThis.setTimeout = timer;
+});
 
 describe("shared/agent-service validators", () => {
   test("accepts valid origins, names, and logos and rejects invalid or unsafe inputs", () => {
@@ -502,8 +510,7 @@ describe("the Connect card and its sign-in window", () => {
           return win;
         },
       },
-      { emails: [], connect: "" },
-      1
+      { emails: [], connect: "" }
     );
     await panel.load();
     expect(items).toEqual([connectCard("Team Agent", false)]);
@@ -511,10 +518,14 @@ describe("the Connect card and its sign-in window", () => {
     expect(off).toBe(signedOut.reason);
 
     // The person closes the window without signing in: the card stays, and Connect opens the window again.
+    const waits: number[] = [];
+    globalThis.setTimeout = ((f: () => void, t: number) => (waits.push(t), timer(f, t))) as typeof setTimeout;
     const first = panel.answer(CONNECT_CARD, true);
     expect(opened).toEqual([signedOut.signInUrl]);
     win.closed = true;
     expect(await first).toBe("");
+    globalThis.setTimeout = timer;
+    expect(waits).toEqual([1]);
     expect(items).toEqual([connectCard("Team Agent", false)]);
 
     // They sign in in the window, after the panel asked twice in vain: it closes the window and shows their conversation.
@@ -685,8 +696,7 @@ describe("connection cards: a run that needs a connection", () => {
           return win;
         },
       },
-      { emails: [], connect: "" },
-      1
+      { emails: [], connect: "" }
     );
     // The thread's history ends on a connection: its card, after the answer.
     thread = { ...thread, connections: [google] };
@@ -827,8 +837,7 @@ describe("one person on both sides", () => {
           return win;
         },
       },
-      { emails: MINE, connect: "" },
-      1
+      { emails: MINE, connect: "" }
     );
     await panel.load();
     const card = switchCard("Team Agent", "carol@example.com", "ada@example.com");
@@ -894,8 +903,7 @@ describe("one person on both sides", () => {
         activeRun: () => {},
         open: () => win,
       },
-      { emails: MINE, connect: "" },
-      1
+      { emails: MINE, connect: "" }
     );
     await panel.load();
     expect(items).toEqual([connectCard("Team Agent", false)]);

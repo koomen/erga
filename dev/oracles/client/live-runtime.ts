@@ -11,6 +11,8 @@
 // fields and scroll (kept); a panel scrolled only sideways came back at the start when its content came late (kept),
 // and when it had the room but took no scroll yet (kept); the note went on with the words of a connection that was
 // back while a newer one was down (said).
+// And one thing of the tests' own: the quiet moment follows their timescale (shared/browser/timescale.ts), as the
+// other waits do. A journey that sat through its 2.5 s cost the suite 3 s of its 60, and no journey fails without it.
 // Imported by dev/oracles/client/machines-laws.ts.
 //
 // Survivors: 626 of the 707 faults that gaps.ts plants in client/live/live.ts are caught (88.5%, 2026-12-11).
@@ -458,6 +460,26 @@ defineOracle({
 
               // Force quota error on >50_000 bytes so keepAll prunes "huge" (>200_000) and saves "small"!
               env.storageRejectAbove = 50_000;
+              let scaledQuietOk = true;
+              if (h.flag) {
+                // The tests' timescale shortens the quiet moment as it does the other waits (shared/browser/timescale.ts):
+                // at 0.1 the person is quiet 250 ms after their last key, and the page loads again then.
+                const g = globalThis as { __ergaTimescale?: number };
+                g.__ergaTimescale = 0.1;
+                try {
+                  await env.advance(2500);
+                  api.activity();
+                  flushPass = true;
+                  await env.advance(200);
+                  await env.runIdle();
+                  const held = env.reloaded == 0;
+                  await env.advance(700);
+                  await env.runIdle();
+                  scaledQuietOk = held && env.reloaded == 1;
+                } finally {
+                  delete g.__ergaTimescale;
+                }
+              }
               flushPass = true;
               await env.advance(10_000);
               await env.runIdle();
@@ -468,6 +490,7 @@ defineOracle({
               const reloadHistory = JSON.parse(env.storage.get("erga:live:reloads") ?? "[]") as number[];
               const reloadKeepOk =
                 pagehideBeforeOk &&
+                scaledQuietOk &&
                 env.reloaded == 1 &&
                 savedAfter !== null &&
                 savedAfter.hand === undefined &&
