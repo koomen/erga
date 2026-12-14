@@ -109,7 +109,17 @@ const realAlignTarget: OracleTarget<AlignPlan> = {
     const entityExp = aligned("a &amp; b", [{ from: 3, to: 5, insert: "x" }]);
     const nonEntity = aligned("a & b", [{ from: 3, to: 4, insert: "x" }]);
     const nonTagLt = aligned("a < 5", [{ from: 3, to: 4, insert: "6" }]);
+    // (A text put in where a stretch starts that the change before takes out, as a page's edit that takes an element
+    // out and puts another after the one before it: the stretch goes all the same. Seen 2026-12-13: it stayed.)
+    const putAtStart = aligned("<p>a</p><p>b</p>", [
+      { from: 0, to: 8, insert: "" },
+      { from: 0, to: 0, insert: "<h1>c</h1>" },
+    ]);
     const minimalOk =
+      putAtStart.length === 1 &&
+      putAtStart[0]!.from === 0 &&
+      putAtStart[0]!.to === 8 &&
+      putAtStart[0]!.insert === "<h1>c</h1>" &&
       trimmed.length === 1 &&
       trimmed[0]!.from === 9 &&
       trimmed[0]!.to === 14 &&

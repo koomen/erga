@@ -3,7 +3,8 @@
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import { type BlobBody, BlobMismatch, type BlobStore } from "../../document/store/blobs.ts";
-import type { Storage } from "../../document/store/storage.ts";
+import * as Layer from "effect/Layer";
+import { FileStore, type Storage } from "../../document/store/storage.ts";
 import { sha256Hex } from "../../shared/bytes.ts";
 
 /** Blobs in memory, for tests. */
@@ -94,3 +95,11 @@ export class MemoryStorage implements Storage {
     this.alarm = null;
   }
 }
+
+/** A document's files in memory, as a room reads and writes them. */
+export const memoryFiles = (data: Map<string, Uint8Array>) =>
+  Layer.succeed(FileStore, {
+    list: Effect.sync(() => [...data.keys()]),
+    read: (path: string) => Effect.sync(() => data.get(path) ?? null),
+    write: (path: string, s: string) => Effect.sync(() => void data.set(path, new TextEncoder().encode(s))),
+  } as never);

@@ -19,6 +19,7 @@ const ALLOWED = new Set([
   "document/model/pages.ts",
   "document/model/changes.ts",
   "document/model/merge.ts",
+  "document/model/moves.ts",
   "document/model/agreed.ts",
   "document/model/tags.ts",
   "document/model/words.ts",

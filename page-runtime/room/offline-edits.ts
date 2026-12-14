@@ -3,16 +3,20 @@
 import * as Y from "yjs";
 import { pathsById, textsById } from "../../document/model/content";
 import { changesBetween } from "../../document/model/changes";
+import { goesAlong, movesComing, type Move } from "../../document/model/moves";
 
 export type Draft = (path: string, source: string) => void;
 
 /** Sync within a history. Remove the new runs from the local replica before computing the answer to
- * the room's state vector. Yjs then sends only their clocks and tombstones, never the private words. */
+ * the room's state vector. Yjs then sends only their clocks and tombstones, never the private words.
+ * Words typed in an element that moved since (`moves`: document/model/moves.ts) have a place, the moved element: they stay.
+ * (A tab that opens again from what the browser kept gives no moves: its words there are drafts.) */
 export function separateDrafts(
   doc: Y.Doc,
   known: Map<number, number>,
   gone: ReturnType<typeof Y.createDeleteSetFromStructStore>,
-  keep: Draft
+  keep: Draft,
+  moves: Move[]
 ) {
   if (!gone.clients.size) return;
   for (const [id, t] of textsById(doc)) {
@@ -30,17 +34,35 @@ export function separateDrafts(
       else spans.push({ from, to: pos });
     }
     if (!spans.length) continue;
+    const idAt = (at: number) => Y.createRelativePositionFromTypeIndex(t, at).item;
     const lost = (at: number) => {
-      const id = Y.createRelativePositionFromTypeIndex(t, at).item;
+      const id = idAt(at);
       return !!id && Y.isDeleted(gone, id);
     };
     const removed = !!t._item && Y.isDeleted(gone, t._item.id);
-    const conflicts = spans.filter(({ from, to }) => removed || (from > 0 && to < t.length && lost(from - 1) && lost(to)));
+    const conflicts = spans.filter(
+      ({ from, to }) => removed || (from > 0 && to < t.length && lost(from - 1) && lost(to) && !goesAlong(moves, idAt(from - 1)!, gone))
+    );
     if (!conflicts.length) continue;
     const source = t.toString();
     for (const { from, to } of conflicts) keep(path, source.slice(from, to));
     for (const { from, to } of conflicts.reverse()) t.delete(from, to - from);
   }
+}
+
+/**
+ * The room's answer to a tab that is back on the network (its changes since: sync step 2) into the tab's doc, after
+ * what the tab typed meanwhile where the room took the place out is out of it (separateDrafts). `known`: what the
+ * room has of the tab's.
+ */
+export function takeAnswer(doc: Y.Doc, known: Map<number, number>, update: Uint8Array, keep: Draft, origin: unknown): void {
+  doc.transact(() => {
+    if ([...doc.store.clients.keys()].some((client) => Y.getState(doc.store, client) > (known.get(client) ?? 0))) {
+      const got = Y.decodeUpdate(update);
+      separateDrafts(doc, known, got.ds, keep, movesComing(got.structs));
+    }
+    Y.applyUpdate(doc, update, origin);
+  }, origin);
 }
 
 /** After a history reset the room has new clocks. Compare both edits with the last saved text. */

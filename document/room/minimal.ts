@@ -32,7 +32,11 @@ export function aligned(text: string, changes: Change[]): Change[] {
     const a = align(text, c);
     if (prev && a.from <= prev.to) {
       // Joined from the original changes, which don't overlap.
-      const first = { from: prev.first.from, to: c.to, insert: prev.first.insert + text.slice(prev.first.to, c.from) + c.insert };
+      const first = {
+        from: prev.first.from,
+        to: Math.max(prev.first.to, c.to),
+        insert: prev.first.insert + text.slice(prev.first.to, c.from) + c.insert,
+      };
       out[out.length - 1] = { ...align(text, first), first };
     } else out.push({ ...a, first: c });
   }

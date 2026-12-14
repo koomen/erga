@@ -24,6 +24,7 @@ import { ChangeSet, Text } from "@codemirror/state";
 import { changesBetween } from "../model/changes";
 import { describeUnapplied, rebaseWithDrops, withShared, type DroppedChange } from "../model/merge";
 import { applyChanges, assetAt, filePaths, folders, idAt, putText, textAt } from "../model/content";
+import { movesIn } from "../model/moves";
 import { cleanPath } from "../model/pages";
 import { aligned, type Change } from "./minimal";
 import { diffLists } from "../../shared/diff";
@@ -270,14 +271,16 @@ export class Workspace {
    * Applies changes in one transaction (all in the current text's positions), and puts the participant's caret where
    * the last one ends; returns that place.
    */
-  private apply(path: string, t: Y.Text, changes: Change[]): number {
+  private apply(path: string, t: Y.Text, changes: Change[], asGiven = false): number {
     // As the diff of the texts, by lines and words: the text that the changes keep keeps its characters, and what is
     // anchored to them (a comment, a caret) stays on them. (A change as given may take out a paragraph and put it in again.)
+    // `asGiven`: the changes themselves (a page's edit that moves lines: change).
     const text = t.toString(),
-      after = ChangeSet.of(changes, text.length)
-        .apply(Text.of(text.split("\n")))
-        .toString();
-    this.room.as(this.p, () => void applyChanges(t, changesBetween(text, after)));
+      given = ChangeSet.of(changes, text.length);
+    this.room.as(
+      this.p,
+      () => void applyChanges(t, asGiven ? given : changesBetween(text, given.apply(Text.of(text.split("\n"))).toString()))
+    );
     const last = changes[changes.length - 1];
     const shift = changes.slice(0, -1).reduce((n, c) => n + c.insert.length - (c.to - c.from), 0);
     const end = last.from + shift + last.insert.length;
@@ -298,12 +301,26 @@ export class Workspace {
       const t = yield* self.text(path);
       const current = t.toString();
       if (current != was) return yield* fail("changed", `${path} changed while the edit was made (someone typed there): call it again.`);
-      const minimal = aligned(
-        current,
-        [...changes].sort((a, b) => a.from - b.from)
-      );
+      const sorted = [...changes].sort((a, b) => a.from - b.from);
+      // An edit that takes lines out at one place and puts them in at another is made as the page gave it, as a tab
+      // makes it: the doc then says the move, and what another person types in the element at that moment goes with
+      // it (model/moves.ts). Its smallest form and the diff would write the element beside it as the one that moved,
+      // word by word, and that typing would be in the wrong element. (Lines that one change takes out and puts in
+      // again where they were have not moved: the diff keeps their characters, and what is anchored to them.) The
+      // edit's other changes go with it in their smallest form, so a block that it changes elsewhere keeps the
+      // characters of its other words; not one right beside the lines that go or come, which is one change with them.
+      const given = ChangeSet.of(sorted, current.length),
+        whole: Change[] = [];
+      given.iterChanges((from, to, _fromB, _toB, ins) => void whole.push({ from, to, insert: ins.toString() }));
+      const moves = movesIn(current, given).filter((m) => m.to <= whole[m.change].from || m.from >= whole[m.change].to);
+      /** A move's own changes: the one that puts its lines in, and each that takes some of them out. */
+      const moved = (c: Change) => moves.some((m) => whole[m.change] == c || (c.from < m.to && c.to > m.from));
+      const others = whole.filter((c) => !moved(c));
+      const minimal = moves.length
+        ? [...whole.filter(moved), ...aligned(current, others)].sort((a, b) => a.from - b.from)
+        : aligned(current, sorted);
       if (!minimal.length) return { path, at: 0, summary: `No change to ${path}.` };
-      const at = self.apply(path, t, minimal);
+      const at = self.apply(path, t, minimal, moves.length > 0);
       self.believe(path, current, minimal);
       return {
         path,

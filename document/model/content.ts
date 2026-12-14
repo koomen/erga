@@ -33,6 +33,7 @@ import * as Y from "yjs";
 import { ChangeSet, type ChangeSpec } from "@codemirror/state";
 import { sameAuthor, type Author } from "../../shared/author.ts";
 import { base64, fromBase64, randomToken } from "../../shared/bytes.ts";
+import { moving } from "./moves.ts";
 import { extAt } from "./pages.ts";
 
 /** Each text file's text, by the file's id. */
@@ -305,9 +306,14 @@ export function stamp(doc: Y.Doc, me: Author): void {
   authors(doc).set(String(doc.clientID), me);
 }
 
-/** Applies a CodeMirror change set to a Y.Text (inside the caller's transaction). */
+/**
+ * Applies a CodeMirror change set to a Y.Text (inside the caller's transaction). A change that moves an element says
+ * so in the doc (moves.ts), for what another person types in the element at that moment.
+ */
 export function applyChanges(text: Y.Text, changes: ChangeSet): { inserted: boolean; deleted: boolean } {
+  const moved = moving(text, changes);
   let adj = 0,
+    n = 0,
     inserted = false,
     deleted = false;
   changes.iterChanges((fromA, toA, _fromB, _toB, ins) => {
@@ -317,11 +323,14 @@ export function applyChanges(text: Y.Text, changes: ChangeSet): { inserted: bool
       deleted = true;
     }
     if (insert) {
+      moved?.came(n);
       text.insert(fromA + adj, insert);
       inserted = true;
     }
     adj += insert.length - (toA - fromA);
+    n++;
   });
+  moved?.done();
   return { inserted, deleted };
 }
 

@@ -17,9 +17,10 @@ import * as Y from "yjs";
 import { Awareness } from "../../../contracts/room/yjs.ts";
 import { textAt } from "../../../document/model/content.ts";
 import { Room } from "../../../document/room/room.ts";
-import { FileStore, StateStore } from "../../../document/store/storage.ts";
+import { StateStore } from "../../../document/store/storage.ts";
 import { looseRuns } from "../../../shared/syntax-check.ts";
 import { joinLocal, participant } from "../../../tests/helpers/join-local.ts";
+import { memoryFiles } from "../../../tests/helpers/memory-store.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 
 const Plan = Schema.Struct({
@@ -74,11 +75,7 @@ function texts(p: Plan) {
 async function drive(p: Plan) {
   const t = texts(p);
   const data = new Map([["index.html", new TextEncoder().encode(t.base)]]);
-  const store = Layer.succeed(FileStore, {
-    list: Effect.sync(() => [...data.keys()]),
-    read: (path: string) => Effect.sync(() => data.get(path) ?? null),
-    write: (path: string, s: string) => Effect.sync(() => void data.set(path, new TextEncoder().encode(s))),
-  } as never);
+  const store = memoryFiles(data);
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {

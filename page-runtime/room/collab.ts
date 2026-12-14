@@ -71,7 +71,7 @@ import { applyStart, decodeStart, MERGE_FELL_BACK, PING, PONG } from "../../cont
 import { base64, fromBase64 } from "../../shared/bytes";
 import { sleep } from "../../shared/time";
 import { claimKept, keepReplica, readKept, textHash, type Keeper, type Kept } from "./kept";
-import { separateDrafts, survivingEdits, type Draft } from "./offline-edits";
+import { separateDrafts, survivingEdits, takeAnswer, type Draft } from "./offline-edits";
 import { afterPause } from "./pause";
 import type { RoomClose } from "./port-socket";
 import { SIGNED_OUT, socketStep, type PhaseEffect, type PhaseEvent, type SocketPhase } from "../../shared/socket-phase";
@@ -330,7 +330,7 @@ export class Collab {
     try {
       Y.applyUpdate(local, update);
       const vector = Y.encodeStateVector(this.doc);
-      separateDrafts(local, Y.decodeStateVector(vector), Y.createDeleteSetFromStructStore(this.doc.store), keep);
+      separateDrafts(local, Y.decodeStateVector(vector), Y.createDeleteSetFromStructStore(this.doc.store), keep, []);
       Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(local, vector), origin);
     } finally {
       local.destroy();
@@ -727,12 +727,7 @@ export class Collab {
         if (vector && draft && kind === SYNC_STEP2) {
           decoder.readUint();
           const update = decoder.readBytes();
-          this.doc.transact(() => {
-            const known = Y.decodeStateVector(vector);
-            if ([...this.doc.store.clients.keys()].some((client) => Y.getState(this.doc.store, client) > (known.get(client) ?? 0)))
-              separateDrafts(this.doc, known, Y.decodeUpdate(update).ds, draft);
-            Y.applyUpdate(this.doc, update, this);
-          }, this);
+          takeAnswer(this.doc, Y.decodeStateVector(vector), update, draft, this);
           this.answerAfterSync = null;
           reply.writeUint(SYNC_STEP2);
           reply.writeBytes(Y.encodeStateAsUpdate(this.doc, vector));

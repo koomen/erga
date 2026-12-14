@@ -99,6 +99,7 @@ import {
   texts,
   textsById,
 } from "../model/content";
+import { follow } from "../model/moves";
 import type { Author } from "../../shared/author.ts";
 import { type BlobRef } from "../store/blobs";
 import { FileStore, StateStore, StoreError } from "../store/storage";
@@ -483,7 +484,9 @@ export class Room {
    */
   private tidy(tr: Y.Transaction, author: Author): void {
     for (const [path, text] of texts(this.doc)) {
-      if (!/\.html?$/i.test(path) || !tr.changed.has(text as Y.AbstractType<any>)) continue;
+      if (!tr.changed.has(text as Y.AbstractType<any>)) continue;
+      this.transact(author, this, () => follow(text));
+      if (!/\.html?$/i.test(path)) continue;
       const src = text.toString(),
         runs = looseLeft(text, this.blocksOut);
       this.transact(author, this, () => {
