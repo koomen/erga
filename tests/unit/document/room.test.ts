@@ -4,7 +4,9 @@
 // to whoever made it, from where it came in.
 
 import { expect, test } from "bun:test";
+import { ChangeSet } from "@codemirror/state";
 import * as Y from "yjs";
+import { planPageOps } from "../../../contracts/page/ops";
 import { Awareness } from "../../../contracts/room/yjs";
 import * as Layer from "effect/Layer";
 import { Room, type Participant } from "../../../document/room/room";
@@ -13,7 +15,8 @@ import { joinLocal } from "../../helpers/join-local";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import { Workspace, type Cursor, type WorkspaceError } from "../../../document/room/workspace";
-import { assetAt, authorOf, introduce, pathsById, textAt, textsById } from "../../../document/model/content";
+import { applyChanges, assetAt, authorOf, introduce, pathsById, textAt, textsById } from "../../../document/model/content";
+import { takeAnswer } from "../../../page-runtime/room/offline-edits";
 import type { Author } from "../../../shared/author";
 import { virtualClock } from "../../helpers/clock";
 import { until } from "../../helpers/until";
@@ -443,4 +446,39 @@ test("a push is told of the change that would bring back a word taken out; a fil
     },
     { log: (line) => logs.push(line), writeDelay: 60_000 }
   );
+});
+
+// Reported 2026-12-13: a move takes an element's characters out and puts a copy in, and Yjs kept a word typed in it
+// at that moment among the characters taken out, loose where the element had been (document/model/moves.ts).
+test("a word typed in a block while someone else moves it is in the block at its new place: two tabs, an agent's move, a tab that was off the network", async () => {
+  const block = (n: number, text: string) => `  <div id="b${n}">\n    <p>${text}</p>\n  </div>\n`;
+  const page = `<main>\n${block(0, "first words")}${block(1, "second")}${block(2, "third")}</main>\n`;
+  const want = `<main>\n${block(1, "second")}${block(2, "third")}${block(0, "first words NEW")}</main>\n`;
+  const move = planPageOps(page, [{ op: "move", el: "#b0", after: "#b2" }]);
+  if ("error" in move) throw new Error(move.error);
+  const settle = async () => {
+    for (let i = 0; i < 6; i++) await tick();
+  };
+  for (const who of ["tabs", "agent", "away"] as const) {
+    await withRoom(memoryStore({ "index.html": page }), async (room) => {
+      const a = await peer(room, person("Ada")),
+        b = await peer(room, person("Bo"));
+      if (who == "away") b.joined.leave();
+      await settle();
+      b.text().insert(page.indexOf("first words") + 11, " NEW");
+      if (who == "agent") Effect.runSync(new Workspace(room, agentOf("ada", "Ada’s agent")).change("index.html", page, move.changes));
+      else a.doc.transact(() => void applyChanges(a.text(), ChangeSet.of(move.changes, page.length)));
+      await settle();
+      if (who == "away") {
+        // As a tab does when it is back (page-runtime/room/collab.ts, receive): the word is no draft, and is sent.
+        const drafts: string[] = [];
+        const update = Y.encodeStateAsUpdate(room.doc, Y.encodeStateVector(b.doc));
+        takeAnswer(b.doc, Y.decodeStateVector(Y.encodeStateVector(room.doc)), update, (_path, text) => void drafts.push(text), null);
+        joinLocal(room, b.doc, b.aw, b.participant);
+        await settle();
+        expect(drafts).toEqual([]);
+      }
+      expect([who, room.text("index.html"), a.text().toString(), b.text().toString()]).toEqual([who, want, want, want]);
+    });
+  }
 });

@@ -17,7 +17,6 @@ import type { Author } from "../../../shared/author.ts";
 import { MemoryBlobs, MemoryStorage } from "../../../tests/helpers/memory-store.ts";
 import { defineOracle, differs, pass, violation, type Observation, type OracleTarget } from "../index.ts";
 import "./room-loose.ts";
-import "./room-moves.ts";
 import { PUSH_CASES, PUSH_CASE_NAMES, drivePush, type PushCase } from "./push-shared.ts";
 import { checkLazyWriteTiming, runRoomCoreBoundaryChecks } from "./room-core-checks.ts";
 import { RoomHistorySchema, realRoomTarget, toyRoomTarget, type RoomHistory } from "./room-driver.ts";

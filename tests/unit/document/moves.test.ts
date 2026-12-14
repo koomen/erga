@@ -1,7 +1,6 @@
-// Which lines of a change move (document/model/moves.ts, movesIn), where the room's law has no such page
-// (dev/oracles/room/room-moves.ts: its blocks have no two lines the same but their closing tags). And what the law's
-// page cannot hold: text after a moved line's first character (in a page, inside a tag), and records of moves that
-// no change wrote, which must not stop the room or move text. And an agent's edit that moves one block and changes
+// Which lines of a change move (document/model/moves.ts, movesIn): elements with the same lines. Text after a moved
+// line's first character, and records of moves that no change wrote, which must not stop the room or move text.
+// (The word typed in a block that moves, in a room: tests/unit/document/room.test.ts.) And an agent's edit that moves one block and changes
 // another (document/room/workspace.ts, change): a comment on the other's words stays on them.
 
 import { expect, test } from "bun:test";
