@@ -1,6 +1,16 @@
 // Dual-target Erga Oracles for System 7 (Storage & Data): SQLite directory & access rules.
-// Survivors: model.ts roleMay, `role != null &&` taken out: RANK[null] is undefined, and the comparison false, so the
-// answer is the same.
+// Survivors: faults that change no answer today. Their guards stay: access and sharing code keeps a guard that only a
+// later mistake elsewhere would need.
+// - model.ts roleMay, `role != null &&` taken out: RANK[null] is undefined, and the comparison false, so the answer is
+//   the same.
+// - access.ts set, `before[0].kind == kind &&` taken out of "the same group as before": a Workspace's domain has a dot
+//   and a GitHub organization's login has none (ruleValue), so the same value is the same kind.
+// - sharee.ts sharee, `add = false` made true, and `add && who` made `add`: the one caller that gives no `who`
+//   (whyNoShare) gives no `add`, and the one that gives `add` (share) has a `who`. Each guard covers the other's fault.
+// - sharee.ts sharee, `user ? null :` taken out before the search for a sign-in that adds people by email: with an
+//   account, `by` is read nowhere.
+// - sharee.ts accountOf, `?? null` taken out of `logins[0] ?? null`: every reader asks `login ?? t` or `login ?`, where
+//   undefined is as null. It stays: the answer's type says null for no account.
 import * as Effect from "effect/Effect";
 import { Database } from "bun:sqlite";
 import { readdirSync, readFileSync } from "node:fs";
@@ -36,7 +46,7 @@ import {
 
 defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
   id: "data.directory-access",
-  owns: ["server/directory/directory.ts", "server/directory/access.ts", "server/directory/people.ts"],
+  owns: ["server/directory/directory.ts", "server/directory/access.ts", "server/directory/people.ts", "server/directory/sharee.ts"],
   law: {
     id: "DATA.DIRECTORY_ACCESS_CONSISTENCY",
     statement:

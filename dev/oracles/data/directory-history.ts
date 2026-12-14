@@ -120,7 +120,7 @@ export type DirHistory = typeof DirHistorySchema.Type;
 export const whyOf = (message: string) =>
   message.includes("isn't a username or an email")
     ? "invalid"
-    : message.includes("More than one account")
+    : /More than one account .*\([a-z0-9-]+, [a-z0-9-]+\)/.test(message)
       ? "ambiguous"
       : message.includes("There's no user")
         ? "no-user"
@@ -451,6 +451,8 @@ export const DIR_CONSTRUCTED: { name: string; enters: string[]; build: () => Dir
         { t: "add", id: "doc00001", owner: "alice", title: "Alpha" },
         { t: "share", caller: "alice", id: "doc00001", target: "Dee@Example.com", role: "editor" },
         { t: "group", kind: "workspace", value: "example.com" },
+        // (Still the listed people who sign in: the group's domain lets no address in.)
+        { t: "share", caller: "alice", id: "doc00001", target: "Dee@Example.com", role: "editor" },
         { t: "signIn", rule: "group" },
         { t: "share", caller: "alice", id: "doc00001", target: "carol@example.com", role: "viewer" },
         { t: "share", caller: "alice", id: "doc00001", target: "Dee@Example.com", role: "editor" },
