@@ -18,7 +18,8 @@
 // size it, or sizes it past the edit's least width, a press off it keeps it selected, or Delete does not take the image
 // out; the image's bar gives it no shape, or a shape takes it from its layout's place, an image dropped on an image
 // lands beside it, or Zoom in makes no stop in the stop; the talk's keys pressed in the viewer do not reach it; a stop
-// with more text than it holds says nothing, or a split leaves it too full; on a phone, where no text has the caret
+// with more text than it holds says nothing, to a person or to an agent that asks the page, or a split leaves it too
+// full; on a phone, where no text has the caret
 // yet, undo of a stop's tone takes the talk to the first stop; there the steps' bar lies under the text tools' row
 // while a finger types, a phone on its side leaves the stop less room than the strip, or one finger on a stop that two
 // brought closer goes to the next stop; a person who may comment cannot select a stop's text; Start blank leaves more
@@ -488,7 +489,8 @@ journey("the Canvas Slides template: a talk of five stops", () => {
       .toBe("zoom");
     // An agent writes twelve lines into stop 5: its text is smaller, and still more than it holds. Split makes a stop
     // after it of the lines with no room, under the same heading. The same edit picks the palette "sand": stop 5's
-    // paper, which has the tone "accent", takes that palette's accent.
+    // paper, which has the tone "accent", takes that palette's accent. And it makes stop 1's one line too long for its
+    // stop: that has nothing to split, and its mark only says so.
     const paper = () => inPage<string>(page, `getComputedStyle(document.querySelector("#s5"), "::after").backgroundColor`);
     expect(await paper()).not.toBe("rgb(180, 83, 42)");
     const lines = Array.from({ length: 12 }, (_, i) => `<p>Line ${i + 1}.</p>`).join("");
@@ -500,6 +502,7 @@ journey("the Canvas Slides template: a talk of five stops", () => {
           edits: [
             { oldText: '<html lang="en">', newText: '<html lang="en" data-palette="sand">' },
             { oldText: "<p>It adds 20¢ to a ride for two years. Then it pays for itself.</p>", newText: lines },
+            { oldText: "What one bus ride pays for, and what to fix first.", newText: "word ".repeat(400) },
           ],
         })
       ).ok
@@ -510,25 +513,24 @@ journey("the Canvas Slides template: a talk of five stops", () => {
         page,
         `[...${TOOLS}.querySelectorAll(".over")].map((b) => b.textContent + (b.disabled ? " off" : "")).join() + " fit " + document.querySelector("#s5").dataset.fit`
       );
-    await expect.poll(marks).toBe("Split fit 2");
+    await expect.poll(marks).toBe("Too long off,Split fit 2");
     expect(await paper()).toBe("rgb(180, 83, 42)");
-    await inPage(page, `(${TOOLS}.querySelector(".over").click(), true)`);
+    // An agent has no eyes on the stops: the page tells it the two that hold too much (its manual's talkOverflow, which
+    // it asks by eval_in_page), and for stop 5 the block where split_stop cuts it: the mark's.
+    const cut = +(await inPage<string>(page, `${TOOLS}.querySelector(".over[data-from]").dataset.from`));
+    expect([cut > 2, await inPage<unknown>(page, "talkOverflow()")]).toEqual([
+      true,
+      [
+        { stop: 1, id: "s1" },
+        { stop: 5, id: "s5", from: cut },
+      ],
+    ]);
+    await inPage(page, `(${TOOLS}.querySelector(".over[data-from]").click(), true)`);
     await expect.poll(titles).toEqual([...EXAMPLE, EXAMPLE[4], "Fresh"]);
     await atStep(page, 5, 7);
-    await expect.poll(marks).toBe(" fit 2");
+    await expect.poll(marks).toBe("Too long off fit 2");
     const src = await (await fetch(`${s.root}/d/${id}/doc/index.html`)).text();
     expect(Array.from({ length: 12 }, (_, i) => src.split(`<p>Line ${i + 1}.</p>`).length - 1)).toEqual(Array(12).fill(1));
-    // One line too long for its stop has nothing to split: the mark only says so.
-    expect(
-      (
-        await runTool(s.root, "edit", {
-          document: id,
-          path: "index.html",
-          edits: [{ oldText: "What one bus ride pays for, and what to fix first.", newText: "word ".repeat(400) }],
-        })
-      ).ok
-    ).toBe(true);
-    await expect.poll(marks).toBe("Too long off fit 2");
     // Canvas Slides PDF: locked 16:9 (960 × 540 pt), one page per stop (7 stops).
     const pdf = await exportPdfCheck(s, id);
     expect([pdf.status, pdf.contentType, pdf.header, pdf.eof, pdf.pages]).toEqual([200, "application/pdf", "%PDF-", true, 7]);
@@ -669,6 +671,8 @@ test("served as it is, with no viewer: the bar shows the stops; → goes to the 
       hash: location.hash,
     }));
   await expect.poll(talk).toEqual({ at: "1 / 5", current: 0, over: false, hash: "#s1" });
+  // (An agent's question, which stops hold too much text, has its answer with no editor on the page: none here.)
+  expect(await page.evaluate(() => (window as unknown as { talkOverflow(): Promise<unknown[]> }).talkOverflow())).toEqual([]);
   await rawKey(page, "ArrowRight");
   await expect.poll(talk).toEqual({ at: "2 / 5", current: 1, over: false, hash: "#s2" });
   /** How far apart the ground's dots are on the canvas, and how far stop 1's corner (the canvas's 0, 0) is from one, in px of the canvas. */

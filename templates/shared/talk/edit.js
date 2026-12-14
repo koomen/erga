@@ -82,6 +82,30 @@ const STYLE = `
 @media (prefers-reduced-motion: reduce) { .strip.live { transition: none; } }
 `;
 
+/** The first block of a stop that goes to a new stop: its number among the stop's children (from 1); 0 for none. */
+function splitAt(el, air) {
+  const all = [...el.children].filter((c) => !c.localName.startsWith("erga-")),
+    text = (c) => c.localName != "img",
+    flow = (c) => text(c) && getComputedStyle(c).position != "absolute",
+    // (Text that starts at the stop's edge is in its middle once it fits.)
+    top = all.find(flow)?.offsetTop ?? 0,
+    limit = el.clientHeight - air - (top < air ? air - top : 0),
+    off = all.findIndex((c) => flow(c) && c.offsetTop + c.offsetHeight > limit),
+    head = all.findIndex((c) => /^h[1-6]$/.test(c.localName)),
+    from = Math.max(off, head >= 0 ? head + 2 : all.findIndex(text) + 1);
+  return off >= 0 && from < all.length && all.slice(from).some(text) ? from + 1 : 0;
+}
+/**
+ * For an agent, which cannot see a stop (window.talkOverflow, talk.js): the stops whose text still runs off them, in the
+ * talk's order: each one's number and id, and `from` as split_stop takes it (none: no block can go to a new stop, the
+ * text is to be shorter).
+ */
+export const over = (talk) =>
+  talk.stops().flatMap((el, i) => {
+    const from = el.hasAttribute("data-over") ? splitAt(el, talk.air(el)) : -1;
+    return from < 0 ? [] : [{ stop: i + 1, ...(el.id && { id: el.id }), ...(from && { from }) }];
+  });
+
 /** The editor's tools: the strip, the corners, and (on a plain server) the page's own edits. `talk`: what talk.js gives them. */
 export async function makeTools(talk) {
   const { stageEl, canvas, cam, erga, TEXT, stops, box, title, show, select, edit } = talk;
@@ -196,27 +220,13 @@ export async function makeTools(talk) {
   // heading and a block under it: where no other block could go, there is nothing to split, and the mark only says so.
   const marks = layer.appendChild(document.createElement("div"));
   let marked = "";
-  /** The first block of a stop that goes to a new stop: its number among the stop's children (from 1); 0 for none. */
-  function splitAt(el) {
-    const all = [...el.children].filter((c) => !c.localName.startsWith("erga-")),
-      text = (c) => c.localName != "img",
-      flow = (c) => text(c) && getComputedStyle(c).position != "absolute",
-      // (Text that starts at the stop's edge is in its middle once it fits.)
-      air = talk.air(el),
-      top = all.find(flow)?.offsetTop ?? 0,
-      limit = el.clientHeight - air - (top < air ? air - top : 0),
-      off = all.findIndex((c) => flow(c) && c.offsetTop + c.offsetHeight > limit),
-      head = all.findIndex((c) => /^h[1-6]$/.test(c.localName)),
-      from = Math.max(off, head >= 0 ? head + 2 : all.findIndex(text) + 1);
-    return off >= 0 && from < all.length && all.slice(from).some(text) ? from + 1 : 0;
-  }
   function paintMarks() {
     const html = !talk.editing()
       ? ""
       : stops()
           .map((el, i) => {
             if (!el.hasAttribute("data-over")) return "";
-            const from = splitAt(el);
+            const from = splitAt(el, talk.air(el));
             return from
               ? `<button type="button" class="erga-btn erga-glass over" data-stop="${i}" data-from="${from}" title="This stop has more text than it holds. Split it: what has no room goes to a new stop after it."><i></i><span>Split</span></button>`
               : `<button type="button" class="erga-btn erga-glass over" data-stop="${i}" disabled title="This stop has more text than it holds."><i></i><span>Too long</span></button>`;

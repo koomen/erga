@@ -1047,6 +1047,10 @@ const talk = {
   },
 };
 
+// For an agent, which cannot see a stop (by eval_in_page): the stops whose text runs off them (edit.js, over), after
+// the page's typefaces.
+window.talkOverflow = async () => (await document.fonts.ready, (await import("./edit.js")).over(talk));
+
 /** The editor went on or off: the tools show or go, and the camera makes room for the strip. */
 let making = null;
 async function onMode() {
