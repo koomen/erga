@@ -109,6 +109,10 @@ export const SPLITS = /^(p|div|h[1-6]|blockquote|section|article|aside|header|fo
 export const norm = (s: string) => s.replace(/\u00a0/g, " ");
 export const same = (a: string, b: string) => a == b || norm(a) == norm(b);
 
+/** The offset of a selection's end, no further than its node's end (WebKit: the trap at the top of page-runtime/room/core.ts). */
+export const offsetIn = (node: { nodeValue: string | null; childNodes: { length: number } }, offset: number) =>
+  Math.min(offset, node.nodeValue?.length ?? node.childNodes.length);
+
 /**
  * How a line of a unit's text (up to a <br> or the unit's end) is written
  * into the DOM. Every space someone can type shows, so the caret can stop

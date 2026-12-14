@@ -30,6 +30,7 @@ import {
   type Timers,
   until,
 } from "./room-frame-page.ts";
+import { sizeOf } from "./input-sim.ts";
 import { flushMicrotasks } from "./room-timers.ts";
 
 const TEXT_HTML = `<!doctype html><html><head></head><body><h1>Title</h1><p id="a">Hello</p><p id="b">World</p></body></html>`;
@@ -40,6 +41,7 @@ const MOD = isMac ? { meta: true } : { ctrl: true };
 export const MORE_MODES = [
   "text-tag-before-comments",
   "text-comment-asked-before-comments",
+  "text-a-selection-past-its-nodes-end",
   "text-an-agent-writes-as-typing",
   "text-the-tab-goes-with-the-readers-place",
   "text-a-page-takes-an-editor-of-its-own",
@@ -61,6 +63,14 @@ export const MORE_EXPECTED: Record<MoreMode, Record<string, unknown>> = {
       [true, 1, null, null],
       [true, 1, null, null],
     ],
+  },
+  "text-a-selection-past-its-nodes-end": {
+    steps: [
+      [true, true, null, false, 29, 0],
+      [true, true, [0, 15], true, 15, 0],
+      [true, true, [3, 0], true, 0, 0],
+    ],
+    reload: [{ type: "erga-reload", reason: "render" }],
   },
   "text-an-agent-writes-as-typing": {
     person: [true, []],
@@ -233,6 +243,65 @@ async function play(mode: MoreMode, timers: Timers): Promise<Record<string, unkn
         await s.word({ mode: "standby" });
       }
       return { asks };
+    }
+
+    if (mode === "text-a-selection-past-its-nodes-end") {
+      // WebKit: the selection's end is at a list's end (where it leaves the caret of an item that a change from the
+      // room took out), and the list's last item goes: WebKit keeps the offset, now past the list's end, where a Range
+      // throws, and says nothing of it (no selectionchange). The change is still the page's whole: the page shows it,
+      // what draws after it draws, the editor reads that end as the list's end, nothing is logged, and the page loads
+      // again for a script. Each step: the selection is past its node's end, the page shows the room's text, what the
+      // editor reads, and after a key: still past, the editor's caret, the errors logged. As a caret (a key puts it
+      // in the text before, as a caret between blocks), as a selection's focus and as its anchor; the keys are in the
+      // window's comment box. (Live, 2026-12-14: each change from the room failed in the tab from then on, and it did
+      // not load again for one that it could not show.)
+      const room = makeServerDoc("ep-past", { [PAGE]: TEXT_HTML });
+      const port = await s.boot(room, "ep-past");
+      const list = "<ul><li>One</li><li>Two</li><li>Three</li><li>Four</li></ul>";
+      remote(port, room, () => textAt(room, PAGE)!.insert(at("</body>", textOf(room)), list));
+      await flushMicrotasks(20);
+      h().layout();
+      h().doc.setFocused(false);
+      const errors: string[] = [];
+      const say = console.error;
+      console.error = (...a) => void errors.push(String(a[0]));
+      const steps = [];
+      try {
+        for (const [item, shape] of [
+          ["Four", "caret"],
+          ["Three", "focus"],
+          ["Two", "anchor"],
+        ]) {
+          const ul = h().doc.querySelector("ul")!,
+            end = ul.childNodes.length,
+            one = ul.firstChild!.firstChild!,
+            sel = h().doc.getSelection();
+          if (shape === "caret") sel.collapse(ul, end);
+          else if (shape === "focus") sel.setBaseAndExtent(one, 0, ul, end);
+          else sel.setBaseAndExtent(ul, end, one, 0);
+          remote(port, room, () => textAt(room, PAGE)!.delete(at(`<li>${item}</li>`, textOf(room)), item.length + 9));
+          await flushMicrotasks(20);
+          const past = () => sel.anchorOffset > sizeOf(sel.anchorNode!) || sel.focusOffset > sizeOf(sel.focusNode!);
+          const step: unknown[] = [past(), h().shown() === textOf(room)];
+          try {
+            h().flushRafs();
+            const read = h().frame()!.page!.readSelection()?.main;
+            step.push(read ? [read.anchor - at("One"), read.head - at("One")] : null);
+            // (A key that moves nothing: the editor looks at the caret after it.)
+            h().fireDoc("keydown", { key: "Shift" });
+            h().flushRafs();
+            step.push(past(), h().frame()!.page!.state.selection.main.head - at("One"));
+          } catch (e) {
+            step.push(String(e));
+          }
+          steps.push([...step, errors.length]);
+        }
+        remote(port, room, () => textAt(room, PAGE)!.insert(at("</body>", textOf(room)), "<script>1</script>"));
+        for (let i = 0; i < 4; i++) await s.elapse(300);
+      } finally {
+        console.error = say;
+      }
+      return { steps, reload: told("erga-reload") };
     }
 
     if (mode === "text-an-agent-writes-as-typing") {

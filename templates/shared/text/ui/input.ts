@@ -7,7 +7,7 @@ import { escapeAttr, escapeHtmlText } from "../../../../shared/html";
 import { TEXT_ATTR } from "../../../../shared/page-html";
 import { followMod, heldKey, historyKey, isMac, listKey } from "../../../../shared/browser/app-keys";
 import type { EditorHost, HeldInput, ImageSpot, TextHalf } from "../../../../contracts/page/editor";
-import { contentIn, exitAnchorEnd, findDiff, norm, placeholderBr, same, setChecked } from "../../../../contracts/page/source";
+import { contentIn, exitAnchorEnd, findDiff, norm, offsetIn, placeholderBr, same, setChecked } from "../../../../contracts/page/source";
 import * as MD from "../api/markdown";
 import { clickBelow, documentEnd, leaveCode } from "../api/blocks";
 import { blockRange, editableAt, placeholderDrops, rules } from "../api/rules";
@@ -308,16 +308,18 @@ function snapCaret(ts: TextState, click: boolean): void {
   const h = ts.host;
   const sel = h.doc?.getSelection?.();
   if (!sel?.focusNode || !sel.isCollapsed || !h.inText() || h.composing || h.rendering) return;
-  if (h.posFromDOM(sel.focusNode, sel.focusOffset) != null) return;
-  const at = sel.focusNode.nodeType == 1 ? (sel.focusNode as Element) : sel.focusNode.parentElement;
+  const node = sel.focusNode,
+    offset = offsetIn(node, sel.focusOffset);
+  if (h.posFromDOM(node, offset) != null) return;
+  const at = node.nodeType == 1 ? (node as Element) : node.parentElement;
   if (click && at && inIsland(ts, at)) return;
   // Forward, unless the caret that was is after this one. (It has no place on the page when the page's script took
   // its block out: then forward.)
   const was = h.domAtPos(h.state.selection.main.head);
   const r = h.doc!.createRange();
-  r.setStart(sel.focusNode, sel.focusOffset);
+  r.setStart(node, offset);
   const forward = ((was && h.pointIn(r, was.node, was.offset)) ?? 0) <= 0;
-  const pos = h.posNear(sel.focusNode, sel.focusOffset, forward) ?? h.posNear(sel.focusNode, sel.focusOffset, !forward);
+  const pos = h.posNear(node, offset, forward) ?? h.posNear(node, offset, !forward);
   if (pos == null) return;
   h.dispatch({ selection: { anchor: pos }, userEvent: "select" });
 }

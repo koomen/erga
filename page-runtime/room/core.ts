@@ -1,6 +1,14 @@
 // The page editor's core state and DOM/source position helpers (templates/shared/text/ui/editor.ts assembles the whole of it):
 // the shared EditorCore state bag, the page's units and their elements, the single <body> editing host and its
 // islands, and positions between the source and the page's DOM, both ways, for the caret and the selection.
+//
+// Trap: WebKit keeps the offset of a selection in an element as it was when a child before it goes: past the element's
+// end, where a Range throws IndexSizeError (the other browsers count it down). A change from the room that takes out
+// the caret's block leaves the caret at its parent, after the blocks before it; the next block that goes there leaves
+// it so. The offset stays so until the person puts the caret elsewhere: readSelection reads it as the element's end,
+// and so does the text's snapCaret, which puts a caret back into the text at the next key. (frame.ts's caretAcross
+// refuses such a caret: a zoomed page does not go to it.)
+// (Live, 2026-12-14: each change from the room failed in the tab from then on, after the text was in the page.)
 
 import * as M from "../../shared/manuscript";
 import {
@@ -13,7 +21,7 @@ import {
 } from "@codemirror/state";
 import { TEXT_ATTR } from "../../shared/page-html";
 import type { EditorHost, PageEditorConfig, PageUpdate, Peer, TextHalf, TypingAgent } from "../../contracts/page/editor";
-import { placeholderBr, same, textIn, type TypedSpan } from "../../contracts/page/source";
+import { offsetIn, placeholderBr, same, textIn, type TypedSpan } from "../../contracts/page/source";
 import type { Mirror } from "./mirror";
 import type { Ownership } from "./check";
 
@@ -529,16 +537,19 @@ export function readSelection(ed: EditorCore): EditorSelection | null {
   if (!sel || !sel.anchorNode || !sel.focusNode || ed.doc?.activeElement?.hasAttribute("data-erga-phrase")) return null;
   const noA = noEditRoot(sel.anchorNode);
   if (noA && noA == noEditRoot(sel.focusNode)) return null;
-  let anchor = posFromDOM(ed, sel.anchorNode, sel.anchorOffset);
-  let head = posFromDOM(ed, sel.focusNode, sel.focusOffset);
+  // (WebKit's offset may be past its node's end: the trap at this file's top.)
+  const anchorOffset = offsetIn(sel.anchorNode, sel.anchorOffset),
+    focusOffset = offsetIn(sel.focusNode, sel.focusOffset);
+  let anchor = posFromDOM(ed, sel.anchorNode, anchorOffset);
+  let head = posFromDOM(ed, sel.focusNode, focusOffset);
   if (anchor == null || head == null) {
     const r = ed.doc!.createRange();
-    r.setStart(sel.anchorNode, sel.anchorOffset);
-    const side = pointIn(r, sel.focusNode, sel.focusOffset);
+    r.setStart(sel.anchorNode, anchorOffset);
+    const side = pointIn(r, sel.focusNode, focusOffset);
     if (side == null) return null;
     const forward = side >= 0;
-    anchor ??= posNear(ed, sel.anchorNode, sel.anchorOffset, forward);
-    head ??= posNear(ed, sel.focusNode, sel.focusOffset, !forward);
+    anchor ??= posNear(ed, sel.anchorNode, anchorOffset, forward);
+    head ??= posNear(ed, sel.focusNode, focusOffset, !forward);
     if (anchor != null && head != null && forward != anchor <= head) return null;
   }
   if (anchor == null || head == null) return null;

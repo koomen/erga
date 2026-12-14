@@ -385,6 +385,12 @@ export class SimElement extends SimNode {
     if (i >= 0) {
       this.childNodes.splice(i, 1);
       node.parentNode = null;
+      // The selection in a node that goes is at its parent from then on, where the node was (every browser). An
+      // offset in the parent after that place stays as it was, as in WebKit: past the parent's end, if it was at the
+      // end. (The other browsers count it down.)
+      const sel = this.ownerDocument.getSelection();
+      if (sel.anchorNode && node.contains(sel.anchorNode)) (sel.anchorNode = this), (sel.anchorOffset = i);
+      if (sel.focusNode && node.contains(sel.focusNode)) (sel.focusNode = this), (sel.focusOffset = i);
     }
     return node;
   }
@@ -392,7 +398,7 @@ export class SimElement extends SimNode {
     this.parentNode?.removeChild(this);
   }
   replaceChildren(...nodes: (SimNode | string)[]): void {
-    for (const c of this.childNodes.splice(0)) c.parentNode = null;
+    for (const c of [...this.childNodes]) this.removeChild(c);
     this.append(...nodes);
   }
   override get textContent(): string {
@@ -531,33 +537,29 @@ function normalizeText(el: SimElement): void {
   el.childNodes = out;
 }
 
-function nodeOrder(root: SimNode): Map<SimNode, number> {
-  const m = new Map<SimNode, number>();
-  let idx = 0;
-  const walk = (n: SimNode) => {
-    m.set(n, idx++);
-    for (const c of n.childNodes) walk(c);
+/**
+ * Which of two points is first in the document, as the DOM orders them: -1, 0 or 1. (A point after an element's last
+ * child is after each point in that child: the end of a list is after the end of its last item's text.)
+ */
+function comparePoints(nA: SimNode, oA: number, nB: SimNode, oB: number): number {
+  const path = (n: SimNode, o: number) => {
+    const p = [o];
+    for (let c = n; c.parentNode; c = c.parentNode) p.unshift(c.parentNode.childNodes.indexOf(c));
+    return p;
   };
-  walk(root);
-  return m;
+  const a = path(nA, oA),
+    b = path(nB, oB);
+  for (let k = 0; k < a.length && k < b.length; k++) if (a[k] !== b[k]) return a[k]! < b[k]! ? -1 : 1;
+  // (One is in the child that the other is before.)
+  return a.length === b.length ? 0 : a.length < b.length ? -1 : 1;
 }
 
-function comparePoints(root: SimNode, nA: SimNode, oA: number, nB: SimNode, oB: number): number {
-  if (nA === nB) return oA < oB ? -1 : oA > oB ? 1 : 0;
-  const ord = nodeOrder(root);
-  const posOf = (n: SimNode, o: number): [number, number] => {
-    if (n.nodeType === 3) return [ord.get(n) ?? -1, o];
-    const child = n.childNodes[o];
-    if (child) return [ord.get(child) ?? -1, -1];
-    // After last child of n
-    let last: SimNode = n;
-    while (last.childNodes.length) last = last.childNodes[last.childNodes.length - 1]!;
-    return [(ord.get(last) ?? -1) + 0.5, 0];
-  };
-  const [a0, a1] = posOf(nA, oA);
-  const [b0, b1] = posOf(nB, oB);
-  if (a0 !== b0) return a0 < b0 ? -1 : 1;
-  return a1 < b1 ? -1 : a1 > b1 ? 1 : 0;
+/** A node's length, as a point in it counts: a text's characters, an element's children. */
+export const sizeOf = (n: SimNode) => (n instanceof SimText ? n.length : n.childNodes.length);
+
+/** A range refuses a point past its node's end, as every browser does (WebKit's words). */
+function inNode(node: SimNode, offset: number): void {
+  if (offset > sizeOf(node)) throw new DOMException("The index is not in the allowed range.", "IndexSizeError");
 }
 
 export class SimRange {
@@ -573,22 +575,23 @@ export class SimRange {
     return this.startContainer === this.endContainer && this.startOffset === this.endOffset;
   }
   setStart(node: SimNode, offset: number): void {
+    inNode(node, offset);
     this.startContainer = node;
     this.startOffset = offset;
   }
   setEnd(node: SimNode, offset: number): void {
+    inNode(node, offset);
     this.endContainer = node;
     this.endOffset = offset;
   }
   comparePoint(node: SimNode, offset: number): number {
     if (!this.startContainer.isConnected || !node.isConnected) throw new Error("WrongDocumentError");
-    const root = this.doc.documentElement;
-    if (comparePoints(root, node, offset, this.startContainer, this.startOffset) < 0) return -1;
-    return comparePoints(root, node, offset, this.endContainer, this.endOffset) > 0 ? 1 : 0;
+    if (comparePoints(node, offset, this.startContainer, this.startOffset) < 0) return -1;
+    return comparePoints(node, offset, this.endContainer, this.endOffset) > 0 ? 1 : 0;
   }
   selectNodeContents(n: SimNode): void {
     this.setStart(n, 0);
-    this.setEnd(n, n instanceof SimText ? n.length : n.childNodes.length);
+    this.setEnd(n, sizeOf(n));
   }
   setEndBefore(n: SimNode): void {
     this.setEnd(n.parentNode!, n.parentNode!.childNodes.indexOf(n));
@@ -597,12 +600,8 @@ export class SimRange {
   intersectsNode(n: SimNode): boolean {
     const p = n.parentNode;
     if (!p) return true;
-    const i = p.childNodes.indexOf(n),
-      root = this.doc.documentElement;
-    return (
-      comparePoints(root, p, i, this.endContainer, this.endOffset) < 0 &&
-      comparePoints(root, p, i + 1, this.startContainer, this.startOffset) > 0
-    );
+    const i = p.childNodes.indexOf(n);
+    return comparePoints(p, i, this.endContainer, this.endOffset) < 0 && comparePoints(p, i + 1, this.startContainer, this.startOffset) > 0;
   }
   /** A copy of what is in the range: the nodes in it, cloned, with the text cut at its ends. */
   cloneContents(): SimElement {
@@ -641,8 +640,8 @@ export class SimRange {
     walk(this.doc.documentElement);
     let out = "";
     for (const t of texts) {
-      const startCmp = comparePoints(this.doc.documentElement, t, t.nodeValue.length, this.startContainer, this.startOffset);
-      const endCmp = comparePoints(this.doc.documentElement, t, 0, this.endContainer, this.endOffset);
+      const startCmp = comparePoints(t, t.nodeValue.length, this.startContainer, this.startOffset);
+      const endCmp = comparePoints(t, 0, this.endContainer, this.endOffset);
       if (startCmp <= 0 || endCmp >= 0) continue;
       const s = t === this.startContainer ? this.startOffset : 0;
       const e = t === this.endContainer ? this.endOffset : t.nodeValue.length;
@@ -687,7 +686,21 @@ export class SimSelection {
   getRangeAt(i: number): SimRange {
     if (i !== 0 || !this.anchorNode || !this.focusNode) throw new Error("No range");
     const r = this.doc.createRange();
-    const cmp = comparePoints(this.doc.documentElement, this.anchorNode, this.anchorOffset, this.focusNode, this.focusOffset);
+    // An end past its node's end (removeChild, above): WebKit's range is empty then, at the other end, or at the
+    // document's start when both are.
+    const past = (n: SimNode, o: number) => o > sizeOf(n);
+    const [a, f] = [past(this.anchorNode, this.anchorOffset), past(this.focusNode, this.focusOffset)];
+    if (a || f) {
+      const [node, offset] = !a
+        ? [this.anchorNode, this.anchorOffset]
+        : !f
+          ? [this.focusNode, this.focusOffset]
+          : [this.doc.documentElement, 0];
+      r.setStart(node, offset);
+      r.setEnd(node, offset);
+      return r;
+    }
+    const cmp = comparePoints(this.anchorNode, this.anchorOffset, this.focusNode, this.focusOffset);
     if (cmp <= 0) {
       r.setStart(this.anchorNode, this.anchorOffset);
       r.setEnd(this.focusNode, this.focusOffset);

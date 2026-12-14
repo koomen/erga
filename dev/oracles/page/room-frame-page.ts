@@ -130,6 +130,7 @@ export type Handle = {
     undo(): boolean;
     redo(): boolean;
     domAtPos(pos: number): { node: SimNode; offset: number } | null;
+    readSelection(): { main: { head: number; anchor: number } } | null;
   } | null;
   collab: { current(): string; doc: Y.Doc } | null;
   zoom: number;
