@@ -82,18 +82,13 @@ test("the starter is an example of five stops, each with its id, one a zoom-in o
   ]);
 });
 
-test("add_stop: after a stop, with the next free id, empty for the editor's prompts; in a free place, on no other stop, nearest the stop after", () => {
+// (Which free place a new stop takes, with stops in the way: the oracle's histories, dev/oracles/page/talk-edits-steps.ts.)
+test("add_stop: after a stop, with the next free id, empty for the editor's prompts, in a free place; at the start with its words and its place", () => {
   const after = made(page, "add_stop", { after: "s4" });
   expect(stops(after)).toEqual([...START, " #s5 {left: 2160px; top: 900px; width: 960px}"]);
   expect(after).toContain(
     `    </section>\n    <section class="stop" id="s5" style="left: 2160px; top: 900px; width: 960px">\n      <h2></h2>\n      <p></p>\n    </section>\n  </div>`
   );
-  // (Beside stop 1, stop 2 leaves no room on the right and stop 4 none below: above it, which is nearer stop 2 than its left.)
-  expect(stops(made(page, "add_stop", { after: 1 }))[1]).toBe(" #s5 {left: 0px; top: -780px; width: 960px}");
-  // A small stop is in the way like any other: with one above stop 1, the new stop goes elsewhere. (It lay on the
-  // small stop, and the two then moved as one.)
-  const small = made(page, "add_stop", { after: "s4", x: 300, y: -600, width: 200 });
-  expect(stops(made(small, "add_stop", { after: "s1" }))[1]).toBe(" #s6 {left: -1260px; top: 0px; width: 960px}");
   const first = made(page, "add_stop", { after: 0, title: 'A <b> & "you"', text: "Line", x: 10.4, y: 20, width: 500 });
   expect(stops(first)[0]).toBe("A &lt;b&gt; &amp; &quot;you&quot; #s5 in s1 {left: 10px; top: 20px; width: 500px}");
   expect(made(page, "add_stop", { after: 9 })).toBe(

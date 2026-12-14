@@ -84,9 +84,11 @@ function read(html) {
     // (A script or a style in the canvas is a child like any other; a comment is none.)
     if (!m[3] && !(m[1] && found && !closed)) continue;
     const tag = (m[3] ?? m[1]).toLowerCase(),
+      // (Attribute by attribute: a name in another one's value is no attribute.)
       attr = (name) => {
-        const a = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, "i").exec(m[4] ?? "");
-        return a ? (a[1] ?? a[2] ?? a[3]).replace(/&quot;/g, '"').replace(/&amp;/g, "&") : "";
+        for (const a of (m[4] ?? "").matchAll(/([^\s=>/"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g))
+          if (a[1].toLowerCase() == name) return (a[2] ?? a[3] ?? a[4] ?? "").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
+        return "";
       };
     if (m[2]) {
       const at = open.lastIndexOf(tag);
