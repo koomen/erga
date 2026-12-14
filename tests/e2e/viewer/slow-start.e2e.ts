@@ -1,5 +1,9 @@
 // An editor slow to start, beside the reader's history (reader-history.e2e.ts, which ended the gate's browser step
 // alone: the suite's time): no cover over the page the reader reads, but a note by the pencil until the editor runs.
+//
+// V6, budget 3.5 s (tests/e2e/budget.ts). The risk it covers: An editor slow to start covers the page that the reader
+// reads, or says nothing by the pencil; a quick start shows the note for a moment; the pencil pressed again and again
+// shows it early.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { devices, webkit } from "playwright-core";

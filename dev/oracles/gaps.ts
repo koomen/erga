@@ -30,8 +30,9 @@ import { activeLock, activeSlots, gapsDefaultJobs, machineActive, type Turn, tak
 import { recordLoadSpike, recordTelemetry } from "../workflow/telemetry.ts";
 import { getRegisteredOracles, type ReproCase } from "./core.ts";
 
-/** A run of at most this many faults goes before the long runs that wait for the slot. */
-const SMALL_GAPS = 30;
+/** A run of at most this many faults goes before the long runs that wait for the slot, and beside a long one that holds
+ * it. (2026-12-12 to 14: of 65 finished runs of 200 faults or fewer, 9 in 10 were awake 65 s or less; some waited 6 to 8 h.) */
+const SMALL_GAPS = 200;
 
 export interface MutantSite {
   readonly id: number;

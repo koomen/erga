@@ -6,6 +6,9 @@
 // The page of the document says which draft it is ("Draft A", "Draft B"...): each check reads the draft that it
 // expects. Only two versions wait for a person's edits to pause (SHORT.idle), and one for the pause in an agent's
 // turn: restores make the others, with no wait.
+//
+// R1, budget 8 s (tests/e2e/budget.ts). The risk it covers: A version is not cut; Restore gives the wrong text; a
+// document publishes by itself.
 import { expect, journey, servers, SHORT, test, until, type Page, type Tab } from "../helpers/fixtures";
 import { hold, type Hold } from "../helpers/hold";
 import { runTool } from "../helpers/tools";

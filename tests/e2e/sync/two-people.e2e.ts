@@ -3,6 +3,10 @@
 // with a third person who has no browser: typing at once, a list that arrives above the line you type in, a
 // paragraph that the other person joins or indents under your caret, and who is here on a phone. Then two tests with
 // no page: random edits from four people, and people who join in the middle of a burst.
+//
+// Y1, budget 10 s (tests/e2e/budget.ts). The risk it covers: Two people lose or double text; they end with different
+// documents; undo takes the other person's text. A block that someone else adds before another one shows wrong in an
+// open tab, or not at all.
 import { expect, journey, servers, test, until } from "../helpers/fixtures";
 import { DISK_MS, F, W, openEditor, type Editor } from "../helpers/editor";
 import { converged, crowd, peerCaretIn, peerNames, random, roomOf, secondPage, SEED, type Person, type Room } from "./room";

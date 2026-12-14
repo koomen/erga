@@ -1,6 +1,9 @@
 // A reader opens a document: the page shows whole with its stylesheets, Erga's two bars sit in their places on a desktop
 // and on a phone, and links stay in the viewer. The pencil goes into the editor and back on the same page. (The bars of
 // a reader and of someone signed out, the grip and the crumbs: bars.e2e.ts.)
+//
+// V1, budget 7 s (tests/e2e/budget.ts). The risk it covers: A reader gets a blank or wrong page, links leave the
+// viewer. Connect an agent copies no prompt, or its token reaches more than the document open.
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { editor, F, type Editor } from "../helpers/editor";

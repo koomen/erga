@@ -1,3 +1,7 @@
+// E6, budget 11.5 s (tests/e2e/budget.ts). The risk it covers: Keys are lost while the page renders again; a browser
+// extension, broken HTML or an edit on disk corrupts the document; a key typed in a page that waits for an agent's turn
+// to end goes into the file away from the caret. In the editor, Esc at the question before a new conversation fades the
+// controls and leaves the question.
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, journey, servers, test, until } from "../helpers/fixtures";

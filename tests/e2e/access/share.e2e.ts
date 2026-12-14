@@ -6,6 +6,10 @@
 // viewer. The rules of access are checked with requests (`?user=`), the dialogs on the page.
 // The admins' side of sharing (the Access page's switches, the share with everyone, the share link) is
 // access-page.e2e.ts, on a server of its own.
+//
+// A2, budget 6 s (tests/e2e/budget.ts). The risk it covers: A person without access reads or edits; access taken away
+// stays; a share does not arrive. An editor by name cannot share while the owner lets editors, or still has the list
+// once the owner does not.
 import { framed, pagesFetch } from "../helpers/pages-fetch";
 import { agentClosed, expect, journey, servers, test, until, type Page } from "../helpers/fixtures";
 import { joinRoom } from "../helpers/room";

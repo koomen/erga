@@ -15,6 +15,11 @@
 // stops; each check reads the file on disk first. Trap: a room writes all that it holds a write delay after its
 // first change since its last write, not after its last one. With a delay of 1.5 s, a step's edit was stored
 // whenever the step came more than 1.5 s after an earlier change (a person who joined, a page back in the room).
+//
+// Y2, budget 10 s (tests/e2e/budget.ts). The risk it covers: A deploy or a crash loses edits, doubles the document, or
+// loses pages; in a document that nobody has open, it loses a folder or an agent's edit that the server answered for. A
+// tab that loads again while the server is down fails, though the browser has a copy of its page; or it opens, and
+// loads again by itself after the server is back.
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { expect, journey, servers, test, until, withoutOutage, type Tab } from "../helpers/fixtures";

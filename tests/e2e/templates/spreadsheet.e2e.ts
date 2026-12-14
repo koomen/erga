@@ -2,6 +2,10 @@
 // an agent's edit, then a new load as a reader; and the same page on a plain server. The grid is the shared part
 // /erga/sheet.js (templates/shared/sheet.js); its formulas and its page API have unit tests
 // (tests/unit/templates/template-spreadsheet.test.ts).
+//
+// T7, budget 4 s (tests/e2e/budget.ts). The risk it covers: A spreadsheet shows a wrong result, saves a result or loses
+// a typed cell, misses an agent's edit, lets a reader edit, does not run on a plain server, loads Erga's text editor,
+// or sorts a column without its rows, hides rows in the file, or finds only the cells in view.
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { clickInPage, pressOn } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";

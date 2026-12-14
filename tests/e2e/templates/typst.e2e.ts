@@ -1,6 +1,31 @@
 // The Typst template: a paper that Typst typesets in the browser from the file beside its page (main.typ). In the
 // editor a key in a block is an edit of that file, an agent's edit shows at once, and the PDF is a download. A reader
 // gets the typeset paper. And the same page runs on a plain server, with a pencil of its own.
+//
+// T4, budget 13.5 s (tests/e2e/budget.ts). The risk it covers: A Typst paper is not typeset or its document title fails
+// to follow the heading before or after a manual override; a key in it does not reach its file, or an agent's edit does
+// not show; its PDF does not download, or Export calls it print; a reader gets the pencil; the paper does not run on a
+// plain server; the paper loads Erga's text editor. The document's zoom lays a paper out or typesets it again, scales
+// its bar, or puts a key at a level in the wrong block; a level is not kept over a load. Zoomed, the paper is under the
+// agent's panel or not in the middle of the part beside it, a key out of sight does not bring the paper across, or Side
+// by side is cut to one pane. What a zoom step styles and lays out in the paper differs from the counts the journey
+// holds (its root got the level: each element styled again), or Source comes in moving instead of at once where it
+// ends. Fit does not fill the part beside the panel as it opens and closes. Undo or redo does not reach the file, or
+// Backspace does not join a paragraph of two lines. The screen changes prose that looks like a page rule, shows a
+// rule's text after a bracket in a comment, leaves a block without its part of the picture under columns or a floating
+// figure, or sends a link to another page's place; Find's match is not in its block while someone edits, or print has
+// no picture. What Typst says is wrong is not on its block and under the block's source, with its line and hint, or not
+// in Erga's card with a way to each; a picture that is not in the folder stops the paper instead of a stand-in; the
+// document does not hear an error for the agent that wrote it; a card comes up over someone's typing, or stays after
+// the fix. Someone who reads has the source's markup for the paper while the engine is slow to come, when it does not
+// come or when the source does not compile, with no word of what the paper waits for, no way to the source or to
+// another try. An error that went to the agent with "Fix with agent" is not on the card again when the agent's work
+// leaves it. The screen drops a paper's own fill or puts the theme's ink on it; an equation or a table wider than the
+// page is cut or squeezed instead of scrolling in its place. Pages does not show the paper's pages as its PDF has them
+// (the header, white in a dark theme), holds the picture of sheets far out of sight, misses an agent's edit or a
+// changed file that the paper includes, or stays beside the paper; a link in a sheet goes nowhere, print from Pages has
+// the sheets, or a problem's Show from Pages shows nothing; the bar's count of pages and words is wrong, or is not
+// there when the pencil is taken up.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { act, openCard } from "../documents/tree-rows";

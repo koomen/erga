@@ -8,6 +8,9 @@
 //
 // The admin's settings and the day's use are the whole server's, and other files use the server before this one. So
 // the spend limit's step reads the day's use first, and each journey puts the settings back at its end.
+//
+// P1, budget 5 s (tests/e2e/budget.ts). The risk it covers: A page spends the owner's model budget for a visitor who
+// may not, or past the limit.
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import {
   ask,

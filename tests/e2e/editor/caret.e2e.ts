@@ -3,6 +3,9 @@
 // each a journey: a narrow page of every kind of block, a page whose paragraph ends before a heading, a board that
 // pans, a page with spaces at the ends of its blocks, and a page with a widget between its blocks. The checks need
 // the real layout: they read where the page draws the text.
+//
+// E3, budget 16 s (tests/e2e/budget.ts). The risk it covers: The caret is drawn in the wrong place or skips text; a
+// selection by keys or mouse takes the wrong range.
 import { expect, journey, servers, settle, test, until } from "../helpers/fixtures";
 import { F, openEditor, type Editor } from "../helpers/editor";
 import { pointerOnPage } from "../helpers/press";

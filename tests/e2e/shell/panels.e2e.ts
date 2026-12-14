@@ -1,6 +1,11 @@
 // The editor's panels and bars over one page: the Share card and Connect an agent, the zoom of the page (the bars
 // keep their size), the agent pane's colours on a dark page, a reload at a phone's width, and the bars on a phone. And
 // a canvas, which has the whole window under them.
+//
+// S2, budget 13 s (tests/e2e/budget.ts). The risk it covers: A panel or a bar covers the text, or a control is out of
+// reach on a phone or at a zoom. A pinch moves the page from under the pointer; a zoomed page has an edge out of reach;
+// the browser's own zoom of the window has no way back. A page with no editor of its own does not get the text editor,
+// or gets it twice when it names it itself; Erga's inline scripts in a page are more than one.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright-core";

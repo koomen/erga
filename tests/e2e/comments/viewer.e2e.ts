@@ -1,5 +1,8 @@
 // Comments from the viewer: a person who "Can view" gets none; a person who "Can comment" sees the threads, comments
 // on a selection, asks their agent with @agent, and can change no text.
+//
+// C4, budget 1.7 s (tests/e2e/budget.ts). The risk it covers: A viewer gets the comments; a commenter does not see
+// them, cannot comment, or changes the text.
 import { agentClosed, expect, journey, servers, test, until } from "../helpers/fixtures";
 import { editor, type Editor } from "../helpers/editor";
 import { runTool } from "../helpers/tools";

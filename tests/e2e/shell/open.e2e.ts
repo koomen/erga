@@ -1,6 +1,6 @@
-// Into the editor and back. A document that is slow to open, a short network drop, the bars over a scrolling page, the
-// page's own place in its address (a hash) in the viewer and the editor, the pencil with Back and an agent's
-// open_page on a document of several pages, and a deck: a refused edit key, full screen, a reload.
+// S1, budget 20 s (tests/e2e/budget.ts). Into the editor and back. The risk it covers: The editor does not open, opens
+// twice, flashes, loads again by itself, or loses its place after a reload, a page switch, the pencil or a slow start.
+// The pencil waits for the room again; a person who views shows in the room.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Frame, Page } from "playwright-core";

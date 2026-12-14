@@ -1,6 +1,12 @@
 // A new deck from the Slides template (templates/slides, and its editor at /erga/deck/): it opens with one empty
 // slide; in the editor a person types in its boxes, adds a slide, presents over all of the window, and steps; the list
 // of slides follows; and an image dropped on a slide is a box there.
+//
+// T3, budget 4.5 s (tests/e2e/budget.ts). The risk it covers: A new deck does not open in its editor with boxes to type
+// in; a slide cannot be added; the editor that the pencil turns on does not take Erga's zoom for the slide; Present
+// does not take the window, does not come back, or leaves the zoom with the editor that is away; the list of slides
+// shows old words; an image dropped on a slide lands away from the pointer; the deck does not get Erga's text editor
+// beside its own.
 import { dragTo, onDisk } from "../helpers/drops";
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { idOf } from "../helpers/tools";

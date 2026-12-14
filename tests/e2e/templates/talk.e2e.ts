@@ -9,6 +9,23 @@
 // selects a stop's text. The same files run as a talk on a plain server,
 // with no viewer: there Tidy lays the stops in rows, a skipped stop is no step of a reader's talk, and a pill brings
 // the stop back after a drag on the ground.
+//
+// T5, budget 8.5 s (tests/e2e/budget.ts). The risk it covers: A talk on a canvas does not move its camera to a stop, or
+// leaves it away from one; the strip, the stop's bar, a drag or an agent's edit changes the wrong stop, or the source
+// keeps no trace of it; a layout or a tone changes the stop's words, the bar's menus take no keys or stay open over
+// another stop, or neither Alt+← nor a finger's button moves a stop; undo does nothing after a drag; a drag on an image
+// moves its stop, or moves nothing in the page's own editor on a plain server, its bar lies on it, its corner does not
+// size it, or sizes it past the edit's least width, a press off it keeps it selected, or Delete does not take the image
+// out; the image's bar gives it no shape, or a shape takes it from its layout's place, an image dropped on an image
+// lands beside it, or Zoom in makes no stop in the stop; the talk's keys pressed in the viewer do not reach it; a stop
+// with more text than it holds says nothing, or a split leaves it too full; on a phone, where no text has the caret
+// yet, undo of a stop's tone takes the talk to the first stop; there the steps' bar lies under the text tools' row
+// while a finger types, a phone on its side leaves the stop less room than the strip, or one finger on a stop that two
+// brought closer goes to the next stop; a person who may comment cannot select a stop's text; Start blank leaves more
+// than one empty stop, or undo does not bring the example back; the ground's dots leave the canvas, a move has no
+// arrowhead, a zoom-in shows the words of the stop around it, or a palette does not colour the paper; Tidy leaves the
+// stops where they are, a skipped stop is a step of a reader's talk, on its path or in sight, or the pill does not
+// bring the stop back; the talk does not get Erga's text editor beside its own.
 import { selectText } from "../comments/comments";
 import { dragTo as dragFiles, onDisk } from "../helpers/drops";
 import { editor } from "../helpers/editor";

@@ -2,6 +2,10 @@
 // file on its way shows as a box of its size; a dropped picture's description changes in its box (split from steady.e2e.ts, beside it).
 //
 // One journey, one page in a folder.
+//
+// E7, budget 6 s (tests/e2e/budget.ts). The risk it covers: A dropped or pasted file shows late, moves the text, or
+// fails with no fix; an agent's file on its way shows no box of its size; a picture's description box saves on Esc, or
+// loses the Enter.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { expect, journey, servers, test, type Tab } from "../helpers/fixtures";

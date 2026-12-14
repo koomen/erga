@@ -4,6 +4,9 @@
 // messages go nowhere. Then the site's own addresses: the security headers of each kind of page, another site that
 // frames /documents, a document's file at the editor's own address, and the server's own browser, which reaches no private
 // address. Each check is literal: the header's exact value, the exact refusal.
+//
+// X1, budget 8 s (tests/e2e/budget.ts). The risk it covers: A page's script reaches the editor, the cookies or a token;
+// another site frames Erga; a hostile page takes the tab.
 import { editor } from "../helpers/editor";
 import { agentClosed, expect, journey, servers, test, until, type Page } from "../helpers/fixtures";
 import { framed } from "../helpers/pages-fetch";

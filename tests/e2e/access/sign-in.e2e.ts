@@ -7,6 +7,9 @@
 // second is one new person on the shared server: the username step, the account corner, the editor's Share card and pencil, sign out and sign in.
 // Sign-ins go through local development's pretend provider (/auth/dev), which takes the same steps as GitHub's and
 // Google's answers. The admin is DEV_LOGIN ("tester").
+//
+// A1, budget 11 s (tests/e2e/budget.ts). The risk it covers: A person cannot sign in, or a person who may not, can. A
+// new server's setup page does not open its rows, or does not take its GitHub app.
 import { agentClosed, expect, journey, servers, test, until, type Page } from "../helpers/fixtures";
 import { runTool } from "../helpers/tools";
 import { corner, editorUp, getter, inFrames, inPage, newDoc, plain, servePictures, signedOutCookie, soon, unique, where } from "./access";

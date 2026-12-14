@@ -2,6 +2,17 @@
 // gate's run took as long as it did): the grip folds them; a reader and someone signed out have the buttons that apply
 // to them in the owner's places; the breadcrumbs name a deck and a page that isn't the document's own; every app page
 // has Connect an agent in its bar; a control's label reads over the agent's messages and the document's text.
+//
+// V4, budget 9.5 s (tests/e2e/budget.ts). The risk it covers: The grip folds more than one document, or hover and tap
+// show more than the quick actions. A reader or someone signed out lacks Erga's bars, or has a button that doesn't
+// apply to them, or one out of the owner's place. A deck's breadcrumb or a page's last crumb has the wrong name, or
+// loses it on a link or Back. An app page has no Connect an agent, or its token reaches more than the person's
+// documents. A control's label can't be read over the agent's messages or a document's text, in light or dark, or
+// crosses the side of its pane. A page's CSS, or a bar that another release made and a reload kept, changes the
+// breadcrumbs. On a phone, upright or on its side, the title is cut instead of the bar's buttons going under More, More
+// lacks Find, a row of More or a menu it opens is not under it, a button or Find's is less than a finger's 44 px, a
+// role's whole name does not fit Share's menu, or Export shows a key. With a mouse on a wider window a long title takes
+// Share or another button into More.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, journey, servers, test, until, type Page } from "../helpers/fixtures";

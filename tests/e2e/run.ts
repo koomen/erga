@@ -2,7 +2,7 @@
 // Runs the tests.
 //
 //   bun run test               the suite, all at once: the format check and lint, the typecheck, the unit tests (a process
-//                              for each file, dev/unit.ts) and the browser tests (tests/e2e/COVERAGE.md has the map). One run
+//                              for each file, dev/unit.ts) and the browser tests (each journey file has its budget). One run
 //                              at a time on this machine (dev/turn.ts): a second run waits for its turn. A change
 //                              runs it one time: the gate's run, on its merge onto main (dev/workflow/test-run.ts).
 //                              The unit tests have the gate model's check among them, in every run (dev/unit.ts,
@@ -11,7 +11,7 @@
 //                              --workers 2, --headed, --trace on ...; with no files, the suite's
 //
 // The suite has a time limit (LIMIT_S, on a machine with 16 cores or more): a run that takes longer fails, and says
-// which journeys are over their budget (tests/e2e/COVERAGE.md). The wait for the turn does not count. Each step prints
+// which journeys are over their budget (tests/e2e/budget.ts). The wait for the turn does not count. Each step prints
 // "== <step>" and "== <step>: passed (n s)"; the steps that failed print last. `.e2e/run.json` keeps the times.
 // Everything a test starts carries ERGA_TEST_RUN in its environment: what's left of it at the end is killed.
 // Everything a test writes into the temp folder goes into the run's own (TMPDIR), which goes at the end: before, the
@@ -30,7 +30,7 @@ import { ownTemp } from "../../dev/own-temp";
 import { noteRun, pauseHeavyJobs, type PauseGuard, takeTurn, type Turn } from "../../dev/turn";
 import { fastGitEnv, markErgaNoIndex, scratchRoot } from "../../deploy/root";
 import { MODEL, oracles, runUnit } from "../../dev/unit";
-import { budgets, overBudget } from "./budget";
+import { overBudget, suiteBudgets } from "./budget";
 import { busyCores, suiteLimit, timeFactor } from "./helpers/cores";
 import { buildWorkerAsync } from "./helpers/worker-build";
 // A gate that paused this run: it says so as it goes on (a browser test timed out in the pause).
@@ -264,7 +264,7 @@ if (left.length) {
   console.log("Remove each where it is made (afterAll, finally), also when the test fails.\n== temp folders: FAILED");
 }
 const run = seconds(t0);
-// Each journey's time, from e2e's report, against its budget in the map.
+// Each journey's time, from e2e's report, against the budget in its opening comment.
 const report = skipE2e
   ? null
   : (() => {
@@ -274,7 +274,7 @@ const report = skipE2e
         return null;
       }
     })();
-const over = named.length ? [] : overBudget(report, budgets(readFileSync(join(ROOT, "tests/e2e/COVERAGE.md"), "utf8")));
+const over = named.length ? [] : overBudget(report, suiteBudgets(ROOT));
 const overText = over.map((o) => `${o.file}: ${o.seconds} s of ${o.budget} s`);
 console.log(
   `\nthe run: ${Math.round(run)} s${turn.waitedMs > 1000 ? `, after ${Math.round(turn.waitedMs / 1000)} s of wait for its turn` : ""}`
@@ -285,11 +285,11 @@ if (!e2eOnly && ok && LIMIT_S && run > LIMIT_S) {
   console.log(`\n== time limit\nThe suite took ${Math.round(run)} s: its limit is ${LIMIT_S} s on this machine${scaled}.`);
   console.log(
     over.length
-      ? `Over their budget (tests/e2e/COVERAGE.md):\n  ${overText.join("\n  ")}`
+      ? `Over their budget (tests/e2e/budget.ts):\n  ${overText.join("\n  ")}`
       : "No journey is over its budget: the machine was busy, or the common setup got slow."
   );
   console.log(`== time limit: FAILED (${Math.round(run)} s)`);
-} else if (over.length) console.log(`over their budget (tests/e2e/COVERAGE.md): ${overText.join(", ")}`);
+} else if (over.length) console.log(`over their budget (tests/e2e/budget.ts): ${overText.join(", ")}`);
 if (!e2eOnly)
   try {
     mkdirSync(join(ROOT, ".e2e"), { recursive: true });

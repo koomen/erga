@@ -5,6 +5,14 @@
 // (the bridge), that agent gets the comment. A tag at a line's start: its comment is on the words after it. A tag alone
 // on its line: its comment is on the empty line that it leaves, which has a mark that opens the thread. An undo brings
 // a deleted line's mark back.
+//
+// C3, budget 3 s (tests/e2e/budget.ts). The risk it covers: "@agent" typed in a page's text opens no comment box, or
+// one with other words than the tag, or with the note about the tag in the box. Its comment goes with other words, or
+// leaves the typed tag in the text; a comment not sent changes the text. An address opens a box. With the person's own
+// agent connected to the document, the tag's comment goes elsewhere than to that agent. A tag at a line's start: its
+// comment is not on the words after it. A tag alone on its line: its comment has no mark at the empty line, or one that
+// doesn't open the thread, or that is lost with an edit before it, a reload, Enter on the line or words on it; or the
+// thread is lost with its line, or its mark is not back when an undo puts the line back.
 import { ErgaBridgeClient } from "../../../bridge/core/bridge-client";
 import type { ToBridge } from "../../../contracts/bridge/protocol";
 import { expect, journey, servers, test, until } from "../helpers/fixtures";

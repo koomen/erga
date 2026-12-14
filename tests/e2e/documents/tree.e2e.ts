@@ -1,9 +1,8 @@
-// A project's tree of pages: in the editor (the card under the title), a person opens it, moves in it with the keys,
-// makes, renames, moves and deletes pages and folders, and the tree follows what an agent, another tab or the disk
-// changes. On Documents and in the viewer the same tree shows, and a document becomes a project and back.
-//
-// The documents are DEV_LOGIN's, whose list on Documents holds every file's fixtures: the steps find their own rows
-// by the document's id.
+// D2, budget 13.5 s (tests/e2e/budget.ts). A project's tree of pages, in the editor's card under the title, on
+// Documents and in the viewer; a document becomes a project and back. The risk it covers: A page or folder cannot be
+// made, renamed, moved or deleted; the tree shows old rows or a breadcrumb rename leaves editor and reader tabs stale;
+// files dragged onto the tree go nowhere. The documents are DEV_LOGIN's: the steps find their rows by the document's
+// id.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Frame } from "playwright-core";

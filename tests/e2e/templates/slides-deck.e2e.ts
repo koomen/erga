@@ -1,6 +1,18 @@
 // A deck in its editor (tests/e2e/fixtures/slides, the slides template with a text of its own): the editor's buttons
 // and menus, the keys, the list of slides, the deck's Undo and Redo, layouts and themes, and an agent's edits of the
 // deck. A journey of its own, so that the agents' tools (tests/e2e/agent/tools.e2e.ts) keep their time.
+//
+// T9, budget 4.5 s (tests/e2e/budget.ts). The risk it covers: In a deck's editor, Undo of a moved slide shows another
+// slide; a bar's button takes the caret from the text; a click on the empty slide, a key or a drag leaves a box's text
+// wrong; text over the slide's edge has no mark, or Fit and Split do not mend it. A small slide dragged in the list
+// lands elsewhere. On a phone the tools leave the window or the small slides are not two wide; on its side the slide is
+// not at full height beside a column of tools. Typing there by touch, the deck's tools lie with Erga's row of keys, or
+// the slide goes under that row; the link bar ends the typing or brings the deck's tools back. Erga's zoom makes the
+// bars or the list larger or moves them, or its key, the wheel or two fingers do not zoom and move the slide alone. A
+// deck's layout makes no slide with its boxes, another layout loses a slide's words, a theme does not change the deck's
+// colours, Undo leaves one of them, or a deck whose own edits have no layouts or themes has a button for them. An
+// agent's edit of a deck adds no slide, or moves the person's view. An agent that asks what runs off a slide gets no
+// box or another, or not Fit's size and Split's line.
 import { DISK_MS, F, openEditor, type Editor } from "../helpers/editor";
 import { expect, journey, servers, test } from "../helpers/fixtures";
 import { idOf } from "../helpers/tools";

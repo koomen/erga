@@ -3,6 +3,10 @@
 // The admin's switch "Users can share via link", on a server of this file's own: it changes the whole server. A
 // share with everyone on the server is apart from it: it opens for whoever is signed in, with the switch on or off,
 // and there is none where anyone may sign in. One owner sharing with one reader is share.e2e.ts.
+//
+// A5, budget 10.5 s (tests/e2e/budget.ts). The risk it covers: Someone who is not signed in reads by a share link while
+// the admins have that off, or after its reset. A share with everyone on the server opens for someone who is not signed
+// in, or stays offered where anyone may sign in.
 import { agentClosed, expect, journey, servers, test, until, type Page } from "../helpers/fixtures";
 import { deployHome } from "../helpers/server";
 import { runTool } from "../helpers/tools";

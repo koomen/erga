@@ -1,6 +1,10 @@
 // The Canvas template: a white canvas for block diagrams and images. A person draws boxes, pulls arrows out of them
 // and moves them by hand; a dropped image lands where the pointer is; an agent makes the same edits; a reader moves
 // only the camera. And the same page runs on a plain server, with a pencil of its own.
+//
+// T2, budget 4.5 s (tests/e2e/budget.ts). The risk it covers: A canvas loses a box, an arrow or a move made by hand or
+// by an agent; a dropped image lands away from the pointer; a reader gets the tools, or cannot move the camera; the
+// canvas does not run on a plain server; the canvas loads Erga's text editor.
 import { dragTo, onDisk } from "../helpers/drops";
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { pointerOnPage } from "../helpers/press";

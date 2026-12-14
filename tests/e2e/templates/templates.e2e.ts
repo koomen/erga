@@ -2,6 +2,12 @@
 // person made a template. An admin's list of standard templates (Admin › Documents) is the dialog's top for everyone. A deck of slides steps by its buttons, the arrow keys and its list, viewing and editing; it goes full screen
 // and comes back at the same step. A presentation keeps working served as it is,
 // with no viewer. (The canvas template: canvas.e2e.ts. A Typst paper: typst.e2e.ts.)
+//
+// T1, budget 11 s (tests/e2e/budget.ts). The risk it covers: A template makes a broken document; a new Document is not
+// empty with the caret in its title, or has another look on a plain server; a deck does not step or leaves full screen
+// in a bad state; an image dropped on a deck lands away from the pointer, or covers the text; a presentation does not
+// run on a plain server; New does not show the standard templates as the admins' list has them, or a document joins
+// them without the question.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { F, openEditor, type Editor } from "../helpers/editor";

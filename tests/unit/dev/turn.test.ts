@@ -158,7 +158,7 @@ test("takeSlot never hands a live holder's slot to a waiter: it takes over only 
   t.free();
 });
 
-test("a short gaps run waits only for the holder and the short runs before it, never for a long run's place", async () => {
+test("a short gaps run waits only for a short holder and the short runs before it, never for a long run's place", async () => {
   // 2026-12-13: a run of a few faults waited 2 hours at place 4 behind whole-file runs of 5 hours each.
   const d = dir();
   const folder = join(d, "jobs", "gaps.slots");
@@ -167,7 +167,7 @@ test("a short gaps run waits only for the holder and the short runs before it, n
   const running = new Set([holder, long]);
   const entry = (name: string, pid: number, more: object) =>
     writeFileSync(join(folder, name), JSON.stringify({ pid, pidStart: "x", command: name, started: "2026-01-01T00:00:00Z", ...more }));
-  entry("000000000000001-holder.json", holder, { active: false, held: true });
+  entry("000000000000001-holder.json", holder, { active: false, held: true, small: true });
   entry("000000000000002-long.json", long, { active: false, held: false });
   const isAlive = (pid: number) => pid == process.pid || running.has(pid);
   const said: string[] = [];
@@ -205,7 +205,7 @@ test("of two gaps runs that find the slot free at once, one gives it back; a hal
   const file = join(folder, "000000000000001-long.json");
   const entry = (more: object) =>
     writeFileSync(file, JSON.stringify({ pid: long, pidStart: "x", command: "long", started: "2026-01-01T00:00:00Z", ...more }));
-  entry({ active: false, held: false });
+  entry({ active: false, held: false, small: true });
   // (A write that a killed process left: not counted, and not a broken holder to remove.)
   writeFileSync(join(folder, "000000000000002-gone.json.tmp"), '{"pid": 4');
   // The long run takes its slot just after the short one looked at it, as a waiter.
@@ -214,7 +214,7 @@ test("of two gaps runs that find the slot free at once, one gives it back; a hal
     // (Once the short one waits: its own file is there.)
     if (pid == long && !claimed && readdirSync(folder).filter((n) => n.endsWith(".json")).length == 2) {
       claimed = true;
-      entry({ active: true, held: true });
+      entry({ active: true, held: true, small: true });
     }
     return pid == process.pid || (pid == long && running);
   };
@@ -243,6 +243,30 @@ test("of two gaps runs that find the slot free at once, one gives it back; a hal
   expect(activeSlots(d, "gaps", isAlive).map((h) => h.command)).toEqual(["short"]);
   expect(readdirSync(folder)).toContain("000000000000002-gone.json.tmp");
   t.free();
+});
+
+test("a short run goes beside a long one that holds the slot, and a long run waits for both", async () => {
+  // 2026-12-14: one run of 10,866 faults held the slot for 3 hours, its workers idle, and short runs waited behind it.
+  const d = dir();
+  const folder = join(d, "jobs", "gaps.slots");
+  mkdirSync(folder, { recursive: true });
+  const long = 4_000_061;
+  let running = true;
+  // (Yielded to a gate, and of the code before the marks: no held mark, no small mark.)
+  writeFileSync(
+    join(folder, "000000000000001-long.json"),
+    JSON.stringify({ pid: long, pidStart: "x", command: "long", started: "2026-01-01T00:00:00Z", yields: true, active: true })
+  );
+  const isAlive = (pid: number) => pid == process.pid || (pid == long && running);
+  const t = await takeSlot({ dir: d, kind: "gaps", limit: 1, small: true, what: "short", log: () => {}, pollMs: 5, parents: [], isAlive });
+  expect(activeSlots(d, "gaps", isAlive).map((h) => h.command)).toEqual(["long", "short"]);
+  const said: string[] = [];
+  const next = takeSlot({ dir: d, kind: "gaps", limit: 1, what: "next long", log: (l) => said.push(l), pollMs: 5, parents: [], isAlive });
+  while (!said.length) await Bun.sleep(1);
+  expect(said[0]).toContain("place 2 in queue");
+  running = false;
+  t.free();
+  (await next).free();
 });
 
 test("a short run goes before an older long one that waits with no held mark: the older code ranks it first", async () => {

@@ -2,6 +2,9 @@
 // One page, typed from empty: a bold word, Markdown in a line, the bar's type menu, a link (its bar, its ends, its text), a link made with
 // the bar, the clear key, Markdown blocks, the slash menu, the shortcuts' dialog. Then the same page as a reader has it:
 // where its links open.
+//
+// E5, budget 9.5 s (tests/e2e/budget.ts). The risk it covers: The format bar, the link bar, a Markdown shortcut or the
+// slash menu changes the wrong text.
 import { expect, journey, servers, test } from "../helpers/fixtures";
 import { F, openEmpty, type Editor } from "../helpers/editor";
 import { clickOn, pointerOnPage } from "../helpers/press";

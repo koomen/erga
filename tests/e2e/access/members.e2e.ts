@@ -1,6 +1,10 @@
 // A members-only server (the setting SSO: the gate signs people in at the organization's sign-in, here the pretend one,
 // tests/mocks/sso-mock.ts): a new member's first sign-in is named by their address's prefix, with no username step; a
 // prefix that an account holds goes to the username step. (The setting's value there: dev/oracles/gate/identity-laws.ts.)
+//
+// A6, budget 0.5 s (tests/e2e/budget.ts). The risk it covers: On a members-only server (SSO), a new member whose
+// address's prefix is free is asked to choose a username, or is not named by the prefix; one whose prefix an account
+// holds is not asked, or is not offered the next free name.
 import { MOCK_SSO, MOCK_SSO_SETTING } from "../../mocks/sso-mock";
 import { expect, journey, servers, test, until, type Page } from "../helpers/fixtures";
 import { corner, soon, unique } from "./access";

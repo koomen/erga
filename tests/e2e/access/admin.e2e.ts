@@ -8,6 +8,13 @@
 // and its job shows as it runs. Analytics shows the day's counts. Then the
 // editor (the admin pages' bars look as its bars, Send feedback works from a document, and the agent's feedback has the
 // page's context while the setting feedback_context is on), and the pages in dark mode.
+//
+// A4, budget 8.5 s (tests/e2e/budget.ts). The risk it covers: An admin page does not save a setting, or shows old
+// values; a setting is not on the page of what it governs; the Deploy page does not ask the deployer, or does not show
+// its job, or says two things of a deployer with no token, or does not say the deployer's state, its code and its last
+// update of it, or says "no release yet" of a commit whose release runs at GitHub. A feedback from the agent lacks the
+// page, the keys or the HTML at the caret. An admin page draws a line between things (a rule, a row divider, a table
+// line), wide or on a phone.
 import * as Effect from "effect/Effect";
 import { readControl, startOf, takeAsk, writeLook } from "../../../deploy/deployer/control";
 import { openJob, writeSpec } from "../../../deploy/deployer/instance";

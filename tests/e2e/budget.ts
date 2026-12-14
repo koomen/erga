@@ -1,16 +1,30 @@
-// The suite's budgets: tests/e2e/COVERAGE.md gives each journey file a budget, in seconds of test time. tests/e2e/run.ts reads
-// each file's time from e2e's report and names the files that are over; tests/unit/dev/suite.test.ts holds the map to the files.
+// The suite's budgets: each journey file says its own in its opening comment ("// E1, budget 15 s (tests/e2e/budget.ts).
+// The risk it covers: …"), so that a branch that changes a journey changes no file that others change too (one map of
+// them all, tests/e2e/COVERAGE.md's table, was edited by nearly every branch). tests/e2e/run.ts reads each file's time
+// from e2e's report and names the files that are over; tests/unit/dev/suite.test.ts holds every file to a budget.
+
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { Glob } from "bun";
 
 /** The suite's whole budget of test time, in seconds: the sum of the journeys' budgets may not pass it. */
 export const TOTAL_S = 410;
 
-/** Each journey file's budget, from the map's table rows: "| `tests/e2e/<area>/<file>.e2e.ts` | ... | <seconds> |". */
-export function budgets(map: string): Map<string, number> {
+/** A journey file's budget, in seconds, from its opening comment's "// <Id>, budget <seconds> s" (0: it has none). */
+export function budgetOf(text: string): number {
+  return Number(/^(?:\/\/.*\n)*?\/\/ [A-Z]\d+, budget ([\d.]+) s\b/.exec(text)?.[1] ?? 0);
+}
+
+/** The suite's files: every e2e file but the live checks, which run by name only. */
+export const suiteFiles = (root: string) =>
+  [...new Glob("tests/e2e/**/*.e2e.ts").scanSync(root)].filter((f) => !f.startsWith("tests/e2e/live/")).sort();
+
+/** The budget of each of the suite's files that has one. */
+export function suiteBudgets(root: string): Map<string, number> {
   const out = new Map<string, number>();
-  for (const line of map.split("\n")) {
-    const file = /^\|.*`(tests\/e2e\/[^`]+\.e2e\.ts)`/.exec(line)?.[1];
-    const seconds = Number(/\|\s*([\d.]+)\s*\|\s*$/.exec(line)?.[1]);
-    if (file && seconds > 0) out.set(file, seconds);
+  for (const f of suiteFiles(root)) {
+    const s = budgetOf(readFileSync(join(root, f), "utf8"));
+    if (s > 0) out.set(f, s);
   }
   return out;
 }

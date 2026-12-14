@@ -1,5 +1,8 @@
 // Comments on elements that a page hides and shows (hidden, display, visibility, :has(:checked), details, tabs): a
 // thread's card and highlight follow what the page shows now, and the comments' data never changes with it.
+//
+// C2, budget 1.8 s (tests/e2e/budget.ts). The risk it covers: A comment on an element that the page hides stays on the
+// screen, or one on an element that it shows again does not come back; hiding changes the comments' data.
 import { agentClosed, expect, goto, journey, servers, settle, test } from "../helpers/fixtures";
 import { editor } from "../helpers/editor";
 import { runTool } from "../helpers/tools";

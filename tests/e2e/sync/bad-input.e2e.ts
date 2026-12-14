@@ -3,6 +3,9 @@
 // was, and a megabyte pasted at once reaches everyone and storage. These four have no page: the clients are hostile
 // or clumsy programs. After each, the server still answers, and an edit still goes from one newcomer to another.
 // The last test has a page: markup that breaks a paragraph locks it, and the page offers a fix by the agent.
+//
+// Y3, budget 3.5 s (tests/e2e/budget.ts). The risk it covers: Bad bytes, a storm of sockets or a huge paste stops the
+// server or reaches other files.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { dirname, join } from "node:path";

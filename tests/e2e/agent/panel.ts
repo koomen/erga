@@ -1,6 +1,27 @@
 // Helpers for the agent's journeys (turn.e2e.ts, tools.e2e.ts): the person's agent panel on a page (a message sent,
 // the answers, the turn's line), and a person who runs tools with a token.
 //
+// The risks that G1 (turn.e2e.ts, which has no room for them under the size limit) covers: The agent's turn is not
+// shown, cannot be undone, or acts without the person's Approve. The agent's steps do not show as they come, do not
+// fold behind their line when the reply lands, or cannot be opened; a line has no time. A sent message shows nothing
+// until the model's first word. A file attached comes back twice when the tab loads again. An answer's Markdown shows
+// as written, a heading is larger than the text, or an address that is no web page is a link. A document's panel shows
+// another page's thread, or opens or closes because of another page. The + (or the service menu's New conversation)
+// ends a conversation with messages without asking, the question is not a dialog in the middle of the dimmed pane, the
+// pane behind it takes a click or Tab leaves the dialog, Cancel, Esc or a click on the dimmed pane ends the
+// conversation or closes the pane, an empty one asks, or the question says wrongly whether the old one can be opened
+// again. A message half typed for one session (a document's thread, a connected agent's) shows in another one's box, or
+// is not there in a second tab of its own. A reader's page loaded again shows the pane at its thread's first line, not
+// at its end or where the person read back to; a long thread (a connected agent's too) comes back after a reload, or
+// after its bridge comes back, near its top or at its end, not at the row read back to. A connected local agent bridge
+// fails to enable the panel, route prompts and approvals, or sync edits. The panel's menu cannot disconnect a connected
+// agent, or the agent comes back by itself; Connect an agent does not open from the panel, or stays open when the agent
+// connects. An agent service that can't be reached leaves the pane with no way to try again but a reload; a person it
+// does not know gets no Connect button, or a sign-in window whose page can send the Erga tab to another address, or
+// that leaves the pane as it was. A run that needs a connection shows only an address to open, with no card, or the
+// pane does not go on when the service does. The admin's test of the connection says nothing, or not what this browser
+// got from the service.
+//
 // The agent runs on the scripted model (agents/models.ts): a message with `@script [steps]` plays the tool calls and
 // the answers that it lists. No model is in the loop.
 import type { Frame } from "playwright-core";

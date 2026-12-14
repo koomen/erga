@@ -2,6 +2,12 @@
 // and off in the tab's history (one Back leaves the page, however often the pencil was pressed), and the band over a
 // page whose text starts at its top edge. And a page that comes made from the text before an edit the room has. (An
 // editor slow to start, and the document's zoom: slow-start.e2e.ts and zoom.e2e.ts.)
+//
+// V3, budget 5 s (tests/e2e/budget.ts). The risk it covers: The pencil or ⌘⇧E adds an entry to the tab's history, so
+// one Back does not leave the page, or Forward does not come back to it. The bars hide a page's text, or the band over
+// it has another colour; a closed connection to the pages origin does not recover. A page made from the text before an
+// edit that the room has loads again in a new frame, and the reader's place goes. On a phone, a page opened shows its
+// name in the breadcrumbs twice, a few letters in and then at their start.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, journey, servers, test, until, type Page } from "../helpers/fixtures";

@@ -2,6 +2,11 @@
 // threads, the page scrolls to the last card's end; a new comment's card stands at its text, on the screen, and the
 // others make room; every card has ✓ and ✎; a box that is emptied stays open, and words that are not sent go only
 // with Discard; a box of many lines shows one send button. Then the same on a phone, in the sheet.
+//
+// C5, budget 3 s (tests/e2e/budget.ts). The risk it covers: A new comment's card, or the open thread's, stands under
+// the others or off the screen; the page cannot scroll to the last card's end. A card shows without ✓ or ✎. A box
+// closes as its last letter goes, or a press loses words that are not sent with no question. A second send button shows
+// behind the box's.
 import { expect, journey, servers, test, until } from "../helpers/fixtures";
 import { openEditor, type Editor } from "../helpers/editor";
 import { runTool } from "../helpers/tools";

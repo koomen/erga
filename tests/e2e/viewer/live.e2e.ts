@@ -2,6 +2,10 @@
 // cut; only people who can edit read the versions. And a document's page loads one time: its scripts run one time
 // and its media load one time, in the viewer, in the editor, after a reload and through the pencil; in the editor
 // the document is where it stays from the first frame.
+//
+// V2, budget 8.5 s (tests/e2e/budget.ts). The risk it covers: A reader sees an old page; the page's scripts run twice;
+// a page that loads again shows its start, or loses its view. Viewing, the agent pane has no grip, or the bars come
+// behind it; its width is not kept.
 import { readFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";

@@ -2,6 +2,12 @@
 // disk agree, no key is lost, and undo gives the text back. Five journeys, each on one page: a page of every kind of
 // content (tests/e2e/fixtures/page), a page of plain blocks (editing), two pages of blocks to join (join, join-cases), and
 // a deck, whose own keys work after Escape.
+//
+// E1, budget 15 s (tests/e2e/budget.ts). The risk it covers: Typed or dictated text is lost (a release reloads the tab
+// mid-sentence), lands in the wrong place, or the page, the source and the file on disk differ. Undo does not give the
+// text back. After keys, the page is not the page that its file renders, in elements, boxes or pixels (one seed; many:
+// tests/e2e/live/keys.e2e.ts, by name). What a key styles and lays out in the page differs from the counts the journey
+// holds, or it sends the room more bytes (tests/e2e/helpers/cost.ts).
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Request } from "playwright-core";

@@ -1,3 +1,5 @@
+// H1, budget 7.5 s (tests/e2e/budget.ts). The risk it covers: A domain shows the wrong document, or a site that was
+// unpublished; a publish breaks the site; a new server has no homepage; someone who is not an admin publishes.
 import { agentClosed, expect, journey, servers, test, until } from "../helpers/fixtures";
 import { pressOn } from "../helpers/press";
 import { deployHome } from "../helpers/server";

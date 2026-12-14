@@ -2,6 +2,10 @@
 // agent): read, edit, the files, the pages, a page's own edits, and view_page and eval_in_page (the server's browser
 // renders the page). A page is open only where a person must see the result. And no tool works on a document that
 // the agent's person may not open.
+//
+// G2, budget 15 s (tests/e2e/budget.ts). The risk it covers: An agent tool edits the wrong file, shows a wrong picture,
+// or works on a document it may not open. A broken code save is not checked, a flicker fixed within the hold alarms the
+// person or agent, or a persistent runtime problem does not reach the agent that caused it.
 import { expect, journey, servers, test, until } from "../helpers/fixtures";
 import { DISK_MS, F, openEditor, type Editor } from "../helpers/editor";
 import { newToken } from "../helpers/new-token";

@@ -1,6 +1,9 @@
 // The clipboard: a paste from another app keeps the basic formatting and drops the styles and scripts; a copy or a cut
 // writes clean HTML without quotes, and the text alone as its plain text, with links and pictures that work outside Erga
 // (contracts/page/clipboard.ts). Two pages: the document in the editor, and the document as a reader has it.
+//
+// E4, budget 3.5 s (tests/e2e/budget.ts). The risk it covers: A paste brings styles or scripts in, or loses the
+// formatting (a spreadsheet's cells come as loose lines); a copy leaves Erga broken outside.
 import type { Frame } from "playwright-core";
 import { expect, journey, type Page, servers, test, until } from "../helpers/fixtures";
 import { F, openEditor, type Editor } from "../helpers/editor";

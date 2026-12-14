@@ -1,5 +1,10 @@
 // Comments on a document: a person comments on a selection in the editor (the box, reply, resolve, undo, edit, a
 // phone's sheet), asks their agent with @agent, which runs at once (the viewer's comments: viewer.e2e.ts). The page shows a comment's highlight as "{...}" in the visible snapshot: a CSS highlight, never in its HTML.
+//
+// C1, budget 8 s (tests/e2e/budget.ts). The risk it covers: A comment is lost or lands on the wrong text. A sent or
+// edited comment shows late, in parts, or moves its card; an edit's box opens empty. The first key after a comment is
+// sent takes its text, and the comment with it. A thread's card and highlight are not back when an undo puts its text
+// back, deleted with the space before it. A card covers its text, or leaves the screen at a zoom or on a phone.
 import { ErgaBridgeClient } from "../../../bridge/core/bridge-client";
 import { localChoice } from "../../../contracts/bridge/protocol";
 import { expect, journey, servers, settle, test, until } from "../helpers/fixtures";

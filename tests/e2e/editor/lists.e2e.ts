@@ -2,6 +2,9 @@
 // the focus never leaves the editor. Two journeys, each on one page: lists made on an empty page, with keys only and
 // checked by what the page shows; Tab in a page that has lists already (tests/e2e/fixtures/list-tab). Then one test with a
 // page of its own: Tab in a long page.
+//
+// E2, budget 5 s (tests/e2e/budget.ts). The risk it covers: A list breaks under Enter, Tab, Shift+Tab or Backspace; the
+// focus leaves the editor on Tab. On a phone, which has no Tab and no ⌘Z, an item cannot be nested or an edit undone.
 import { expect, journey, servers, test } from "../helpers/fixtures";
 import { openEditor, openEmpty, type Editor } from "../helpers/editor";
 import { caret, checked, extension, focused, lastList, lines, nested, textNow } from "./lists-helpers";

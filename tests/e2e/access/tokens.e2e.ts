@@ -8,6 +8,9 @@
 // on /admin/agents (they are the whole server's).
 // The feedback watch of `bun erga` (deploy/cli/feedback.ts) signs in with OAuth PKCE, and the person gives it Admin power.
 // A test never makes a token by itself: it asks as the Settings dialog does (POST /tokens/new), or as an agent does.
+//
+// A3, budget 10 s (tests/e2e/budget.ts). The risk it covers: A token gives more than its scope; an agent cannot sign
+// in; a key shows in a page. The feedback watch reads with no admin power, or keeps a sign-in that its person revoked.
 import { mkdtempSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";

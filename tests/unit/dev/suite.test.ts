@@ -1,6 +1,6 @@
-// The one suite keeps its design (tests/e2e/COVERAGE.md): each browser test file of the suite has a row with a budget, the
-// budgets sum to no more than the suite's whole budget, and every file runs on the one kind of server, so that a
-// worker starts one server and keeps it. tests/e2e/budget.ts reads the map; tests/e2e/run.ts holds each run to it.
+// The one suite keeps its design (tests/e2e/COVERAGE.md): each browser test file of the suite says its budget in its opening
+// comment, the budgets sum to no more than the suite's whole budget, and every file runs on the one kind of server, so
+// that a worker starts one server and keeps it. tests/e2e/budget.ts reads the budgets; tests/e2e/run.ts holds each run to them.
 
 import { expect, test } from "bun:test";
 import { Glob } from "bun";
@@ -8,15 +8,13 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fastGitEnv, GIT_BIN, sh } from "../../../deploy/root";
 import { MODEL, oracles, planUnitJobs, runUnit } from "../../../dev/unit";
-import { budgets, overBudget, TOTAL_S } from "../../e2e/budget";
+import { budgetOf, overBudget, suiteBudgets, suiteFiles, TOTAL_S } from "../../e2e/budget";
 
 const ROOT = resolve(import.meta.dir, "../../..");
-/** The suite's files: every e2e file but the live checks, which run by name only. */
-const suite = [...new Glob("tests/e2e/**/*.e2e.ts").scanSync(ROOT)].filter((f) => !f.startsWith("tests/e2e/live/")).sort();
-const map = budgets(readFileSync(join(ROOT, "tests/e2e/COVERAGE.md"), "utf8"));
+const map = suiteBudgets(ROOT);
 
-test("the map names each file of the suite, with a budget, and no file that is gone", () => {
-  expect([...map.keys()].sort()).toEqual(suite);
+test("each file of the suite says its budget in its opening comment", () => {
+  expect(suiteFiles(ROOT).filter((f) => !map.has(f))).toEqual([]);
 });
 
 // The unit tests are the files under tests/, the gate model's check (MODEL), and dev/oracles/ (oracles), in every run.
@@ -30,11 +28,10 @@ test(`the budgets sum to at most ${TOTAL_S} s of test time`, () => {
   expect([...map.values()].reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(TOTAL_S);
 });
 
-test("the map's rows are read, and a file over its budget is named, the worst first", () => {
-  const rows = budgets(
-    "| Id | File | Risk | Budget (s) |\n|---|---|---|---|\n| E1 | `tests/e2e/editor/typing.e2e.ts` | Typed text is lost. | 12 |\n| V1 | `tests/e2e/viewer/open.e2e.ts` | A blank page. | 2.5 |\n"
-  );
-  expect([...rows]).toEqual([
+test("a file's budget is read from its opening comment, and a file over its budget is named, the worst first", () => {
+  expect(budgetOf("// Typing.\n//\n// E1, budget 12 s (tests/e2e/budget.ts). The risk it covers: x\nconst budget = 9;\n")).toBe(12);
+  expect(budgetOf('import { a } from "b";\n// E1, budget 1 s (tests/e2e/budget.ts).\n')).toBe(0);
+  const rows = new Map([
     ["tests/e2e/editor/typing.e2e.ts", 12],
     ["tests/e2e/viewer/open.e2e.ts", 2.5],
   ]);

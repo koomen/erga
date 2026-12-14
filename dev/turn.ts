@@ -45,7 +45,7 @@ export interface SlotHolder {
   yields?: boolean;
   /** True once it has its slot, yielded or not; false while it waits. */
   held?: boolean;
-  /** A short run: it waits only for the holders and the short runs before it. */
+  /** A short run: it waits only for the short holders and the short runs before it. */
   small?: boolean;
   /** The folder it runs in: whose run it is. */
   cwd?: string;
@@ -219,7 +219,7 @@ export async function takeSlot(o: {
   pollMs?: number;
   parents?: number[];
   yields?: boolean;
-  /** A short run (gaps.ts: SMALL_GAPS faults at most): it goes before the long runs that wait. */
+  /** A short run (gaps.ts: SMALL_GAPS faults at most): it goes before the long runs that wait, and beside a long one that holds. */
   small?: boolean;
   isAlive?: (pid: number, start: unknown) => boolean;
 }): Promise<Turn> {
@@ -289,7 +289,11 @@ export async function takeSlot(o: {
           // older code does, which this one's rank keeps: counted as a holder, the two would wait for each other, as
           // a queue of 10 did on 2026-12-13. The cost: a holder of the code before any mark looks like a waiter while it
           // yields to a gate, and a run may start beside it. Worktrees on an older commit share this folder until each rebases.)
-          if ((h.held ?? h.active !== false) || (!holders && ((h.small && !o.small) || (!h.small == !o.small && name < mine)))) n++;
+          const holds = h.held ?? h.active !== false;
+          // (A short run has a lane of its own beside a long one that holds: 2026-12-14, one run of 10,866 faults held
+          // the slot for 3 hours while 12 short runs waited behind it, a few minutes of work in all.)
+          if (holds && o.small && !h.small) continue;
+          if (holds || (!holders && ((h.small && !o.small) || (!h.small == !o.small && name < mine)))) n++;
           continue;
         }
       } catch {}

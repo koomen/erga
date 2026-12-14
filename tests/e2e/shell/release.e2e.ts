@@ -1,6 +1,14 @@
 // A release while a tab is open, and the editor's files that the page names (client/live/live.ts, `missed`): gone with
 // the release before, the tab loads again instead of an alert; offline, the tab stays as it is; with the server on the
 // tab's own release, nothing shows, and the tab loads again once the file comes.
+//
+// S4, budget 14.5 s (tests/e2e/budget.ts). The risk it covers: A release while a tab is open shows an alert for the
+// editor's files of the release before instead of loading the tab again; offline, a file the browser didn't keep loads
+// the tab again and again; a chunk of the editor's that doesn't load on the server's own release (a release rolling
+// out) is the page's problem with "Fix with agent", and the editor stays dead until the tab loads again by hand; the
+// agent panel's script that doesn't load leaves the panel dead, silently; live.js that doesn't load (a chunk it shares
+// with the viewer's) leaves nothing to load the tab again. The editor's scripts before it takes typing pass the size
+// the journey holds (16 KB above main's), or are 1 KB or more under that room and the limit stays.
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { ConsoleMessage, Page, Request } from "playwright-core";

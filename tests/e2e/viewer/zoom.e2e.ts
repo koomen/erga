@@ -1,6 +1,12 @@
 // The document's zoom and Export menu in the viewer, beside the reader's history (reader-history.e2e.ts, which ended the
 // gate's browser step alone: the suite's time): the keys, a pinch, the level's menu with Fit, two fingers on a touch
 // screen, and Export (Print / Save as PDF + offline ZIP download).
+//
+// V5, budget 4.5 s (tests/e2e/budget.ts). The risk it covers: The zoom's level is not in the bar at 100%, its menu has
+// no Fit, or Fit does not fill the place again as the window or the agent's panel changes, or leaves the text less than
+// the place's gutter at a side. A key, a pinch or two fingers zoom more than the page. Export in the top bar does not
+// download a ZIP whose pages, styles, assets, and links open offline over file://, or its print row lacks the key with
+// a mouse.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";

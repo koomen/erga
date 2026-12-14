@@ -6,6 +6,20 @@
 // no words of two frames. A mock that is longer than its frame is cut: the board says so, scrolls nothing, and fits
 // the frame to it. An agent gives a frame a whole mock, built from the page's kit. A row's menu moves it. Loaded again on a phone, the words are there, the board opens on its first
 // frame, and a drag moves the camera.
+//
+// T8, budget 7 s (tests/e2e/budget.ts). The risk it covers: A design board's mocks overlap, or keep no even gaps after
+// a frame is added or resized; words typed in a mock are lost at a reload; the board does not get Erga's text editor
+// beside its own tools; Enter in a frame's name makes a second name; the frame's bar covers its name; a drag selects
+// words of two frames; a mock longer than its frame is cut without a word, Fit height moves the caret, a Delete stands
+// under the pointer for the next frame, or leaves a caret in it, or a key in the cut part scrolls the page from under
+// the tools; a click on a frame's ground does not select it, or leaves a caret; a handle does not resize it, shows no
+// size, or keeps no shape with Shift; Escape does not leave a drag, or the size menu from its field; the size menu sets
+// no size; ⌘D, ⌘C and ⌘V, an arrow or Backspace types in a mock, or does not copy, move or delete the selected frame; a
+// drag does not move it to the mark; Undo in the note does not bring a deleted frame back; Shift and the wheel moves
+// the board down, not sideways; a whole mock that an agent gives a frame does not show, or its sheet and switch from
+// the page's kit are not drawn; a row's menu does not move it; a row with no frame is gone or takes no frame; with a
+// finger for a pointer the bar is no dock of 44 px targets, the caret goes under Erga's strip of keys, or a caret in a
+// cut part moves the board away; on a phone it does not open on a frame, or a drag does not move it.
 import { expect, goto, journey, servers, settle, test, type Page } from "../helpers/fixtures";
 import { clickInPage, pointerOnPage } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";

@@ -153,8 +153,8 @@ export async function testRun(o: {
       o.log(`PASS  The tests passed on ${o.what}.`);
       // Journeys over their budget (tests/e2e/run.ts says so in the log): growth that a READY report names.
       const over =
-        existsSync(r.log ?? "") && /^over their budget \(tests\/e2e\/COVERAGE\.md\): (.+)$/m.exec(readFileSync(r.log!, "utf8"))?.[1];
-      if (over) o.log(`WARN  Over their budget (tests/e2e/COVERAGE.md; say so in the READY report): ${over}`);
+        existsSync(r.log ?? "") && /^over their budget \(tests\/e2e\/budget\.ts\): (.+)$/m.exec(readFileSync(r.log!, "utf8"))?.[1];
+      if (over) o.log(`WARN  Over their budget (tests/e2e/budget.ts; say so in the READY report): ${over}`);
     } else o.log(`FAIL  ${(gateRefusal(r, o.what) ?? "").split("\n")[0]} The log: ${r.log}`);
     return r;
   };

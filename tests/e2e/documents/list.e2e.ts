@@ -5,6 +5,9 @@
 //
 // The first journey is a fresh person's, so the list holds only its own rows. The second is DEV_LOGIN's (the admin),
 // whose list holds every file's fixtures: it never counts rows.
+//
+// D1, budget 10.5 s (tests/e2e/budget.ts). The risk it covers: A person cannot make, find, archive or delete a
+// document, or find and save a scratch one; the list shows old rows.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { editor, type Editor } from "../helpers/editor";

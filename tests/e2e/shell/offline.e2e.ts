@@ -1,6 +1,10 @@
 // Offline editing, on one page. The connection goes while you edit: you set a new title, type on, reload, type more;
 // back online, every edit reaches the server, merged with what changed there. Then sign-out: it deletes what this browser kept, in the
 // app's origin and in each document's pages origin, and a tab that is still open keeps nothing more.
+//
+// S3, budget 11 s (tests/e2e/budget.ts). The risk it covers: Edits made offline (a new title too) are lost or doubled,
+// or the save mark does not say that they are not saved; a signed-out tab keeps writing, or asks the server on with no
+// word; a kept page with a refused pass stays blank; a page's files are refused while its tab is busy.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright-core";
