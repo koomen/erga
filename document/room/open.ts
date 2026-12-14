@@ -12,7 +12,7 @@ import type * as Y from "yjs";
 import { byLine, SYSTEM, type Act } from "../../shared/attribution.ts";
 import type { Open } from "../history/history.ts";
 import type { DocumentDeps, DocumentInfo } from "../life/document.ts";
-import { fileIds, filePaths, folders, idAt, pathOf, pathsTouched } from "../model/content.ts";
+import { fileIds, filePaths, folders, idAt, pathOf, pathsTouched, textAt } from "../model/content.ts";
 import type { BlobRef } from "../store/blobs.ts";
 import { fileStoreOf, FileStore, RefIndex, StateStore, stateStoreOf, TimeIndex } from "../store/storage.ts";
 import type { Participants } from "./participants.ts";
@@ -25,6 +25,8 @@ export interface Opened extends Open {
   participants: Participants;
   /** Its files' store (refs, blobs). */
   files: FileStore["Service"];
+  /** Every file as it is now, with each blob as its ref: what a copy takes. */
+  entries(): Promise<Map<string, Uint8Array | BlobRef>>;
   /** Back in touch with disk: every file there, and every one the room holds, is looked at again. */
   catchUp(): Promise<void>;
   /** The participants' work stops (their sockets wait for the next open), and the room writes what is left. */
@@ -80,6 +82,20 @@ export async function openRoom(h: RoomHost): Promise<Opened> {
     const by = room.madeBy(tr.origin);
     h.edited(by ? byLine(by.login, by.via) : by === null ? (info.disk ? "on disk" : "files uploaded") : byLine(SYSTEM), paths, by ?? null);
   });
+  // Each text's hash at the last version, while it has not changed since (`forVersion`); a change forgets it.
+  const versioned = new WeakMap<Y.AbstractType<any>, string>();
+  // A text read for a cut under way; a change forgets it too.
+  const reading = new WeakSet<Y.AbstractType<any>>();
+  room.doc.on("afterTransaction", (tr: Y.Transaction) => {
+    for (const t of [...tr.changed.keys(), ...tr.changedParentTypes.keys()]) {
+      versioned.delete(t);
+      reading.delete(t);
+    }
+  });
+  /** A file that the room holds no text of, from storage: a blob as its ref (no bytes read). */
+  const fileOf = async (path: string) =>
+    (files.ref ? await Effect.runPromise(Effect.orElseSucceed(files.ref(path), () => null)) : null) ??
+    (await Effect.runPromise(Effect.orElseSucceed(files.read(path), () => null)));
   /** The participant that a call of the server's own names: it checked that they may edit. */
   const who = (by: Act) => participants.of({ id: by.login, name: by.login }, by.via, true, by.grant);
   const paths = () => filePaths(room.doc);
@@ -109,11 +125,36 @@ export async function openRoom(h: RoomHost): Promise<Opened> {
           out.set(path, encoder.encode(text));
           continue;
         }
-        const ref = files.ref ? await Effect.runPromise(Effect.orElseSucceed(files.ref(path), () => null)) : null;
-        const data = ref ?? (await Effect.runPromise(Effect.orElseSucceed(files.read(path), () => null)));
+        const data = await fileOf(path);
         if (data) out.set(path, data);
       }
       return out;
+    },
+    // The same for a version: a text that has not changed since the last one goes as its hash there, with no bytes
+    // made (a large document's text is tens of MB, and its object has 128 MB).
+    forVersion: async () => {
+      const out = new Map<string, Uint8Array | Pick<BlobRef, "hash">>();
+      const read: [Y.Text, string][] = [];
+      const encoder = new TextEncoder();
+      for (const path of paths()) {
+        const text = textAt(room.doc, path);
+        const hash = text && versioned.get(text);
+        if (hash) out.set(path, { hash });
+        else if (text) {
+          out.set(path, encoder.encode(text.toString()));
+          reading.add(text);
+          read.push([text, path]);
+        } else {
+          const data = await fileOf(path);
+          if (data) out.set(path, data);
+        }
+      }
+      return {
+        files: out,
+        stored: (manifest) => {
+          for (const [text, path] of read) if (reading.has(text) && manifest[path]) versioned.set(text, manifest[path]);
+        },
+      };
     },
     ids: () => fileIds(room.doc),
     place: (ids, by) =>

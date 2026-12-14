@@ -459,9 +459,11 @@ export async function checkHistoryBoundaries(): Promise<void> {
     const folderSet = new Set<string>();
     let info: DocumentInfo | null = { id: "doc1", owner: "ada", index: "index.html", created: 1 };
     let isOpened = true;
+    // What each cut told the room a version holds (its files' hashes): the room hands out those hashes for its texts.
+    const stored: Record<string, string>[] = [];
     const openedObj: HistoryOpen = {
       current: async () => new Map(fileMap),
-      entries: async () => new Map(fileMap),
+      forVersion: async () => ({ files: new Map(fileMap), stored: (files) => void stored.push(files) }),
       folders: () => [...folderSet].sort(),
       isFolder: (p) => folderSet.has(p) || [...fileMap.keys()].some((k) => k.startsWith(`${p}/`)),
       removeFolder: (p) =>
@@ -498,6 +500,7 @@ export async function checkHistoryBoundaries(): Promise<void> {
       isOpened = true;
       const v1 = (await h.history.cutSoon("first"))!;
       check(v1.n === 1 && v1.description === "First version", "v1 gets First version");
+      check(stored.length === 1 && stored[0] === v1.files, "a cut tells the room the files of the version it cut");
       // Cut when already clean -> markUncut(false) sees !!info.uncut === false and returns exact same info ref!
       check(h.updateInfoSameRef.includes(true), "markUncut no-op returns exact same info ref");
 
@@ -508,6 +511,12 @@ export async function checkHistoryBoundaries(): Promise<void> {
       const v2 = (await h.history.cutSoon("idle"))!;
       check(v2.n === 2 && v2.description === null, "v2 description is null before background describe");
       check(v2.grantIds?.join(",") === "grant-a,grant-b", "noteEdit grants flow into cut version grantIds");
+      check(stored.at(-1) === v2.files, "each cut tells the room the files of its own version");
+      const told = stored.length;
+      check(
+        (await h.history.cutSoon("same")) === null && stored.length === told + 1 && stored.at(-1) === v2.files,
+        "a cut that finds nothing new tells the room the latest version's files"
+      );
       await h.drainBg();
 
       // cutSoon with explicit as.grantIds overrides takenGrants
@@ -571,7 +580,7 @@ export async function checkHistoryBoundaries(): Promise<void> {
     const madeFolders: string[] = [];
     const openedObj: HistoryOpen = {
       current: async () => new Map(fileMap),
-      entries: async () => new Map(fileMap),
+      forVersion: async () => ({ files: new Map(fileMap), stored: () => {} }),
       folders: () => [...folderSet].sort(),
       isFolder: (p) => folderSet.has(p) || [...fileMap.keys()].some((k) => k.startsWith(`${p}/`)),
       removeFolder: (p) =>
@@ -676,7 +685,7 @@ export async function checkHistoryBoundaries(): Promise<void> {
     let info: DocumentInfo | null = { id: "doc1", owner: "ada", index: "index.html", created: 1 };
     const openedObj: HistoryOpen = {
       current: async () => new Map(fileMap),
-      entries: async () => new Map(fileMap),
+      forVersion: async () => ({ files: new Map(fileMap), stored: () => {} }),
       folders: () => [],
       isFolder: () => false,
       removeFolder: () => Effect.void,
@@ -713,7 +722,7 @@ export async function checkHistoryBoundaries(): Promise<void> {
     let info: DocumentInfo | null = { id: "doc1", owner: "ada", index: "index.html", created: 1 };
     const openedObj: HistoryOpen = {
       current: async () => new Map(fileMap),
-      entries: async () => new Map(fileMap),
+      forVersion: async () => ({ files: new Map(fileMap), stored: () => {} }),
       folders: () => [],
       isFolder: () => false,
       removeFolder: () => Effect.void,

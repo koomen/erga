@@ -7,7 +7,7 @@ import * as Y from "yjs";
 import { applyStart, nextStart, startParts, START_ANSWER, STATE_PAGE, wholeStart } from "../../../contracts/room/socket.ts";
 import { putText, texts } from "../../../document/model/content.ts";
 
-test("a 21 MB start comes in answers of about 4 MB, in parts of about a page, and the reader gets every file", async () => {
+test("a 21 MB start comes in answers of about 1 MB, in parts of about a page, and the reader gets every file", async () => {
   const doc = new Y.Doc();
   const line = "Ω a line of a report, with words in it — ".repeat(30);
   doc.transact(() => {
@@ -30,7 +30,7 @@ test("a 21 MB start comes in answers of about 4 MB, in parts of about a page, an
   };
   const { parts } = await wholeStart(ask(new Uint8Array()), async (next) => ask(next));
   expect(answers.reduce((a, b) => a + b)).toBeGreaterThan(20_000_000);
-  expect(answers.length).toBeGreaterThan(4);
+  expect(answers.length).toBeGreaterThan(16);
   // At most one struct (a file's text here, about 12 KB) past each budget.
   expect(Math.max(...answers)).toBeLessThan(START_ANSWER + (64 << 10));
   expect(largest).toBeLessThan(STATE_PAGE + (64 << 10));

@@ -107,10 +107,12 @@ export function applyStart(doc: Y.Doc, parts: readonly Uint8Array[], origin?: un
 /** A part of an answer of /api/start: about this many bytes of state. */
 export const STATE_PAGE = 1 << 20;
 /**
- * About the most state one answer of /api/start holds. An agent's view of a page takes an answer of at most 8 MiB
- * (worker/render.ts, MAX_ANSWER), and the room holds one part of it at a time.
+ * About the most state one answer of /api/start holds: one page. An agent's view of a page takes an answer of at
+ * most 8 MiB (worker/render.ts, MAX_ANSWER), and holds each answer several times over (bytes, base64, the message)
+ * in the document's object while it hands it to the page; a large document's object is already near its 128 MB, so
+ * an answer of 4 MB ran it out.
  */
-export const START_ANSWER = 4 * STATE_PAGE;
+export const START_ANSWER = STATE_PAGE;
 
 /** About the bytes of `s` in an update from `offset`, before it is written: a text's in UTF-8, any other's few. */
 function bytesOf(s: Y.Item | Y.GC | Y.Skip, offset: number): number {

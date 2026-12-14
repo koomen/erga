@@ -28,9 +28,13 @@ import {
 
 /** The open document, as its history needs it (document/room/open.ts opens one). */
 export interface Open {
-  /** Every file it holds as it is now; `entries`: the same, with each blob as its ref. */
+  /** Every file it holds as it is now. */
   current(): Promise<Map<string, Uint8Array>>;
-  entries(): Promise<Map<string, Uint8Array | BlobRef>>;
+  /**
+   * The same for a version: each blob as its ref, and a file that has not changed since the last version (`stored`)
+   * may be one too, by its hash there. `stored`: the files of the version that holds them now, cut or found the same.
+   */
+  forVersion(): Promise<{ files: Map<string, Uint8Array | Pick<BlobRef, "hash">>; stored(files: Record<string, string>): void }>;
   /** The folders made as such (empty ones too), and whether one is at a path. */
   folders(): string[];
   isFolder(path: string): boolean;
@@ -191,10 +195,14 @@ export class History {
       const grantIds = as?.grantIds ?? [...(c.takenGrants ?? [])];
       // Its edits stay pending until the version is stored: a cut that fails gives them back.
       const r = yield* Effect.gen(function* () {
-        const entries = yield* io(() => opened.entries());
+        const read = yield* io(() => opened.forVersion());
         const first = (yield* self.versions.head) == 0;
         const description = as?.description ?? (first ? "First version" : null);
-        return yield* self.versions.cut(entries, info.index, authors, description, opened.folders(), grantIds, opened.ids());
+        const cut = yield* self.versions.cut(read.files, info.index, authors, description, opened.folders(), grantIds, opened.ids());
+        // Cut, or the same as the latest: that version holds these files now.
+        const holds = cut?.version ?? (yield* self.versions.latest);
+        if (holds) read.stored(holds.files);
+        return cut;
       }).pipe(Effect.onExit((exit) => Effect.promise(() => self.step({ on: "cut-ended", ok: Exit.isSuccess(exit) }))));
       // At a version, a long log becomes a snapshot: the next open reads less.
       yield* opened.settle();

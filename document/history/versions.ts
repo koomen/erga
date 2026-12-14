@@ -125,7 +125,7 @@ export class Versions {
    * Only blobs storage doesn't have yet are written.
    */
   cut(
-    files: Map<string, Uint8Array | BlobRef>,
+    files: Map<string, Uint8Array | Pick<BlobRef, "hash">>,
     index: string,
     authors: string[],
     description: string | null = null,

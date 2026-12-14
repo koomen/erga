@@ -760,7 +760,7 @@ const realHistoryRestoreTarget: OracleTarget<RestorePlan> = {
 
     const openedObj: HistoryOpen = {
       current: async () => new Map(fileMap),
-      entries: async () => new Map(fileMap),
+      forVersion: async () => ({ files: new Map(fileMap), stored: () => {} }),
       folders: () => [...folderSet].sort(),
       isFolder: (p) => folderSet.has(p) || [...fileMap.keys()].some((k) => k.startsWith(`${p}/`)),
       removeFolder: (p) =>
