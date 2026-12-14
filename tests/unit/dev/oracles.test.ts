@@ -762,6 +762,90 @@ describe("dev/oracles/gaps AST instrumentation and CLI", () => {
     }
   }, 60_000);
 
+  test.concurrent("gaps.ts stopped part way goes on from its answers when it runs again on the same code, and tries only the rest", async () => {
+    // 2026-12-14: a gate's pause killed whole gaps runs, which started again from the first fault.
+    const dir = mkdtempSync(join(tmpdir(), "erga-gaps-resume-"));
+    try {
+      const targetFile = join(dir, "slow.ts");
+      const oracleFile = join(dir, "slow.oracle.test.ts");
+      const tried = join(dir, "tried");
+      writeFileSync(
+        targetFile,
+        [
+          "export function next(x: number): number {",
+          "  Bun.sleepSync(150);",
+          "  const a = x + 1, b = a * 2, c = b - 2;",
+          "  return c > 0 ? c / 2 : a;",
+          "}",
+        ].join("\n"),
+        "utf8"
+      );
+      const indexUrl = resolve(import.meta.dir, "../../../dev/oracles/index.ts");
+      writeFileSync(
+        oracleFile,
+        [
+          `import { defineOracle, differs, pass } from ${JSON.stringify(indexUrl)};`,
+          `import { next } from ${JSON.stringify(targetFile)};`,
+          'import { appendFileSync } from "node:fs";',
+          "defineOracle({",
+          '  id: "selftest:resume",',
+          '  law: { id: "resume", statement: "returns x", authority: "self-test" },',
+          '  histories: { fixed: [{ name: "one", history: 3 }] },',
+          "  model: (n: number) => n,",
+          '  targets: [{ name: "real", kind: "real", drive(n, observe) {',
+          `    appendFileSync(${JSON.stringify(tried)}, String(globalThis.__ergaMutantId ?? "base") + "\\n");`,
+          '    observe("out", next(n));',
+          "  } }],",
+          '  check: (_n, t, exp) => differs("resume", "out", t[0]?.value, exp) ?? pass,',
+          "});",
+        ].join("\n"),
+        "utf8"
+      );
+      const gapsScript = resolve(import.meta.dir, "../../../dev/oracles/gaps.ts");
+      const run = () =>
+        Bun.spawn(["bun", gapsScript, targetFile, "--oracle", oracleFile, "--jobs", "1", "--json"], { stdout: "pipe", stderr: "pipe" });
+      // The first run: stopped (as a kill) once it has two answers.
+      const first = run();
+      let err = "";
+      void (async () => {
+        for await (const chunk of first.stderr as ReadableStream<Uint8Array>) err += new TextDecoder().decode(chunk);
+      })();
+      let answers = "";
+      const look = () => {
+        answers ||= /each fault's answer as it ends: (\S+)/.exec(err)?.[1] ?? "";
+        let n = 0;
+        try {
+          n = answers ? readFileSync(answers, "utf8").split("\n").filter(Boolean).length : 0;
+        } catch {}
+        return n >= 2 || first.exitCode != null;
+      };
+      while (!look()) await Bun.sleep(20);
+      first.kill("SIGKILL");
+      await first.exited;
+      const kept = readFileSync(answers, "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((l) => JSON.parse(l).id as number);
+      expect(kept.length).toBeGreaterThanOrEqual(2);
+      // The second run goes on: it tries none of the faults the first answered, and ends with every fault's answer.
+      writeFileSync(tried, "");
+      const second = run();
+      const [out, err2, code] = await Promise.all([new Response(second.stdout).text(), new Response(second.stderr).text(), second.exited]);
+      expect(code, err2).toBe(0);
+      expect(err2).toContain(`goes on from ${kept.length} answers of a run before`);
+      const triedIds = readFileSync(tried, "utf8")
+        .split("\n")
+        .filter((l) => l && l != "base")
+        .map(Number)
+        .filter((id) => id >= 0); // (-1: a worker with no fault in place)
+      expect(triedIds.filter((id) => kept.includes(id))).toEqual([]);
+      const parsed = JSON.parse(out) as { total: number; counts: Record<string, number> };
+      expect(new Set([...kept, ...triedIds]).size).toBe(parsed.total - parsed.counts.uncovered!);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   // Was a wrong count (10 December 2026): `a && b` had one fault, `a || b`, which a law catches wherever it lets `a`
   // alone pass. So a line showed as caught while one of its conditions could go and no law failed.
   test.concurrent("gaps.ts takes each condition of an && out by itself: one that no law needs shows as a survivor", async () => {

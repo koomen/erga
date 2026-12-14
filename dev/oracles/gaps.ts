@@ -363,6 +363,29 @@ export async function instrumentFile(
 
 type SiteStatus = "killed" | "survived" | "random-only" | "uncovered" | "timeout";
 
+/** A run's key: the code as it is in the worktree (git's tree and the changes on it), the instrumented targets and the
+ * run's choices. The same key, the same faults and the same answers: a run that stopped goes on. */
+function runKey(targets: Record<string, string>, oracle: string, choices: unknown): string {
+  const git = (...a: string[]) => Bun.spawnSync(["git", ...a], { cwd: ROOT }).stdout.toString();
+  const h = new Bun.CryptoHasher("sha256");
+  h.update(JSON.stringify([ROOT, targets, oracle, choices]));
+  h.update(git("rev-parse", "HEAD^{tree}"));
+  h.update(git("diff", "HEAD"));
+  // A new file is in no diff: its text, and the oracle's own (it may lie outside the worktree).
+  for (const f of [
+    ...git("ls-files", "-z", "--others", "--exclude-standard")
+      .split("\0")
+      .filter(Boolean)
+      .map((f) => join(ROOT, f)),
+    oracle,
+  ])
+    try {
+      h.update(f);
+      h.update(readFileSync(f));
+    } catch {}
+  return h.digest("hex").slice(0, 16);
+}
+
 interface SiteResult {
   readonly id: number;
   readonly status: SiteStatus;
@@ -755,11 +778,33 @@ async function runCoordinator(): Promise<void> {
     await yieldIfBusy();
     const tBase = performance.now();
     const results = new Map<number, SiteResult>();
-    // Each fault's answer as it ends, in the file the note names: a run stopped before its end keeps what it found.
-    const answers = join(scratchRoot(), `erga-gaps-${process.pid}.jsonl`);
-    writeFileSync(answers, "");
-    console.error(`NOTE  each fault's answer as it ends: ${answers}`);
+    // Each fault's answer as it ends, in the file the note names: a run stopped before its end keeps what it found,
+    // and the next run of the same faults on the same code goes on from there. (2026-12-14: gate pauses killed whole
+    // runs that started again from the first fault; one of 54 minutes did 38 minutes of work.)
+    const answers = join(
+      scratchRoot(),
+      `erga-gaps-${runKey(targetsMap, oraclePath, { lineRanges, targetFilter, idEnv, timeoutMs, all: !!process.env.ERGA_GAPS_ALL })}.jsonl`
+    );
     const site = new Map(allSites.map((s) => [s.id, s]));
+    const before = (() => {
+      try {
+        return readFileSync(answers, "utf8").split("\n").filter(Boolean);
+      } catch {
+        return [];
+      }
+    })();
+    for (const r of before.flatMap((l) => {
+      try {
+        return [JSON.parse(l) as SiteResult];
+      } catch {
+        return []; // a line cut off as the run stopped
+      }
+    }))
+      if (site.has(r.id) && r.status != "uncovered") results.set(r.id, r);
+    const resumed = results.size;
+    if (resumed) console.error(`NOTE  goes on from ${resumed} answers of a run before (${answers})`);
+    else writeFileSync(answers, "");
+    console.error(`NOTE  each fault's answer as it ends: ${answers}`);
     const record = (id: number, r: SiteResult) => {
       appendFileSync(answers, `${JSON.stringify({ ...site.get(id), ...r })}\n`);
       results.set(id, r);
@@ -786,19 +831,19 @@ async function runCoordinator(): Promise<void> {
 
       // Schedule full-repro and highest-fanout sites first so slower/timeout mutants overlap with fast tail kills.
       const hitIds = allSites
-        .filter((s) => hitSet.has(s.id))
+        .filter((s) => hitSet.has(s.id) && !results.has(s.id))
         .map((s) => s.id)
         .sort(
           (a, b) =>
             Number(fullSet.has(b)) - Number(fullSet.has(a)) || (siteToCases[b]?.length ?? 0) - (siteToCases[a]?.length ?? 0) || a - b
         );
       const known = new Set(allSites.map((s) => s.id));
-      const loadIds = ((baseline.json.loadSites ?? []) as number[]).filter((id) => known.has(id) && !hitSet.has(id));
+      const loadIds = ((baseline.json.loadSites ?? []) as number[]).filter((id) => known.has(id) && !hitSet.has(id) && !results.has(id));
       // A long run says how far it is, each minute (stderr, the file `progress` in its folder, and its slot file).
       const tRun = performance.now();
       const said = () => {
         const done = [...results.values()].filter((r) => r.status != "uncovered").length;
-        const n = [done, hitIds.length + loadIds.length, performance.now() - tRun] as const;
+        const n = [done, resumed + hitIds.length + loadIds.length, performance.now() - tRun] as const;
         const line = progressLine(...n);
         slot.progress?.(...n);
         writeFileSync(join(tmpDir, "progress"), `${line}\n`);
