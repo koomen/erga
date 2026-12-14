@@ -395,7 +395,7 @@ function opsFor(s) {
 // ------------------------------------------------------------------ references in formulas
 
 const CELL = "\\$?[A-Za-z]{1,2}\\$?[1-9]\\d{0,5}";
-const AREA = `${CELL}(?::${CELL})?|\\$?[A-Za-z]{1,2}:\\$?[A-Za-z]{1,2}|\\$?[1-9]\\d{0,5}:\\$?[1-9]\\d{0,5}`;
+const AREA = `${CELL}:\\$?[A-Za-z]{1,2}|${CELL}(?::${CELL})?|\\$?[A-Za-z]{1,2}:\\$?[A-Za-z]{1,2}|\\$?[1-9]\\d{0,5}:\\$?[1-9]\\d{0,5}`;
 const SHEET = "'(?:[^']|'')+'!|[A-Za-z_][A-Za-z0-9_.]*!";
 /** Splits a formula: a text in quotes, a reference (groups 1 and 2), a name, a number, or one other character. */
 const scan = () =>
@@ -451,7 +451,8 @@ function moved(p, k, at, n) {
     x >= max || (y != null && y >= max) ? null : { sheet: p.sheet, a: { ...p.a, [k]: x }, b: p.b ? { ...p.b, [k]: y } : null };
   if (n > 0) return put(a >= at ? a + n : a, b == null ? null : b >= at ? b + n : b);
   const end = at - n;
-  if (b == null) return a < at ? undefined : a >= end ? put(a + n, null) : null;
+  // (A range with no end, B2:B, whose first rows went starts at the first row that stays.)
+  if (b == null) return a < at ? undefined : a >= end ? put(a + n, null) : p.b ? put(at, null) : null;
   const lo = Math.min(a, b),
     hi = Math.max(a, b);
   const lo2 = lo < at ? lo : lo >= end ? lo + n : at,
@@ -640,7 +641,7 @@ const EDITS = {
     for (const [where, v] of list) {
       const format = formatOf(v);
       const m = typeof where == "string" && new RegExp(`^(?:${AREA})$`).exec(where.trim());
-      if (!m) refuse(`"${where}" is no range, as "B2:D9", "B:C" (columns) or "2:4" (rows).`);
+      if (!m) refuse(`"${where}" is no range, as "B2:D9", "B2:B" (down to the last row), "B:C" (columns) or "2:4" (rows).`);
       const [a, b = a] = where.trim().split(":").map(partOf);
       const c1 = Math.min(a.c ?? 0, b.c ?? 0),
         c2 = Math.max(a.c ?? -1, b.c ?? -1);
@@ -651,8 +652,9 @@ const EDITS = {
           for (let c = c1; c <= Math.min(c2, row.cells.length - 1); c++) row.cells[c].attrs = withFormat(row.cells[c].attrs, null);
         continue;
       }
-      const r1 = Math.min(a.r, b.r),
-        r2 = Math.max(a.r, b.r);
+      // ("B2:B": down to the last row with a text.)
+      const r1 = Math.min(a.r, b.r ?? a.r),
+        r2 = Math.max(a.r, b.r ?? s.rows.findLastIndex((row) => row.cells.some((c) => c.text)));
       // (Whole rows: as far as the sheet's widest row.)
       const last = a.c == null ? Math.max(0, ...s.rows.map((row) => row.cells.length)) - 1 : c2;
       cells += (r2 - r1 + 1) * (last - c1 + 1);
@@ -888,7 +890,7 @@ export default {
           range: {
             type: "string",
             description:
-              'The cells: "B2:D9", "B2", rows "2:4", or whole columns "B:C" (then the format is the columns\' own, and each cell there loses its own).',
+              'The cells: "B2:D9", "B2", "B2:B" (down to the last row), rows "2:4", or whole columns "B:C" (then the format is the columns\' own, and each cell there loses its own).',
           },
           format: { type: ["string", "null"], description: FORMAT_NOTE },
           formats: { type: "object", description: 'Or a format for each range: { "B:B": "$#,##0.00", "D2:D9": "0%", "A1": null }.' },

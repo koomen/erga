@@ -31,7 +31,7 @@ import {
   rowOf,
   text,
 } from "./core.js";
-import { FN, LOOK } from "./builtins.js";
+import { COLUMNS_OF, FN, LOOK } from "./builtins.js";
 
 const ERRORS = "#REF!|#N/A|#DIV/0!|#VALUE!|#NAME\\?|#NUM!|#ERROR!|#CYCLE!|#SPILL!";
 const NUMBER = "\\d+\\.?\\d*(?:[eE][-+]?\\d+)?|\\.\\d+(?:[eE][-+]?\\d+)?";
@@ -235,7 +235,7 @@ export function calcOf(book, fns = {}, cache = { names: new Set(), answers: new 
         if (!i && !j) continue;
         const k = keys[n++],
           v = m[i][j] ?? null;
-        spill[si].set(k, { v, from, i, j });
+        spill[si].set(k, { v, from, i, j, cols });
         // (A formula that read this cell before has an old answer only if it read another value.)
         if (reads[si].has(k) && reads[si].get(k) !== v && !(isErr(v) && isErr(reads[si].get(k)))) stale = true;
       }
@@ -453,6 +453,9 @@ export function calcOf(book, fns = {}, cache = { names: new Set(), answers: new 
         c = t.c1 + n.args[2].v - 1;
       return lookNode({ ...t, c1: c, c2: c }, si, depth);
     }
+    // (A table with an argument's columns: its own cell shows the first of them.)
+    const table = fns[n.name] ? null : n.args[COLUMNS_OF[n.name]];
+    if (table?.k == "range") return lookNode({ ...table, c2: table.c1 }, si, depth);
     const from = fns[n.name] ? "*" : LOOK[n.name];
     if (!from) return null;
     if (!Array.isArray(from) && from != "*") return from;
@@ -489,7 +492,12 @@ export function calcOf(book, fns = {}, cache = { names: new Set(), answers: new 
     const from = spill[si].get(K(r, c));
     const ast = from && parse(rawAt(si, rowOf(from.from), colOf(from.from)).slice(1));
     const sj = ast?.k == "range" ? sheetOf(ast.sheet, si) : -1;
-    return sj < 0 ? null : lookOf(sj, ast.r1 + from.i, ast.c1 + from.j);
+    if (sj >= 0) return lookOf(sj, ast.r1 + from.i, ast.c1 + from.j);
+    // A spilled cell of a sorted or filtered table has the look of its column there (not where the table lost
+    // columns: FILTER by columns).
+    const table = ast?.k == "call" && !fns[ast.name] ? ast.args[COLUMNS_OF[ast.name]] : null;
+    if (table?.k != "range" || (!table.open && table.c2 - table.c1 + 1 != from.cols)) return null;
+    return lookNode({ ...table, c1: table.c1 + from.j, c2: table.c1 + from.j }, si, 1);
   }
 
   return {
@@ -523,6 +531,14 @@ export function calcOf(book, fns = {}, cache = { names: new Set(), answers: new 
     why(si, r, c) {
       const v = value(si, r, c);
       return isErr(v) ? (v.why ?? "") : "";
+    },
+    /** The address that a cell opens: one typed there alone (https://…, mailto:…), or HYPERLINK's; "" if it has none. */
+    link(si, r, c) {
+      const s = rawAt(si, r, c),
+        ast = isFormula(s) ? parse(s.slice(1)) : null;
+      if (isFormula(s) && !(ast?.k == "call" && ast.name == "HYPERLINK" && !fns.HYPERLINK && ast.args[0])) return "";
+      const url = ast ? text(one(ev(ast.args[0], si))) : s.trim();
+      return /^(https?:\/\/|mailto:)\S+$/i.test(url) ? url : "";
     },
     /** Whether a cell with nothing typed in it shows a spilled value. */
     spilled: (si, r, c) => spill[si].has(K(r, c)),

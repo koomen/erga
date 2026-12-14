@@ -5,7 +5,7 @@
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { clickInPage, pressOn } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
-import { editorReady, ergaScripts, exportPdfCheck, inPage, newDoc, openTab, servedAsItIs } from "./templates";
+import { editorReady, ergaScripts, exportPdfCheck, inPage, newDoc, openTab, servedAsItIs, touch } from "./templates";
 
 const s = await servers.main();
 
@@ -135,7 +135,7 @@ journey("the Spreadsheet template: a grid with formulas", () => {
     expect(format.ok).toBe(true);
     await expect.poll(() => shown("C2")).toEqual(["108.8"]);
     expect(await (await fetch(`${s.root}/d/${id}/doc/index.html`)).text()).toContain(' data-formats="C:0.0"');
-    expect((await agent({ C6: "A text that the next cell cuts", D6: "x" })).ok).toBe(true);
+    expect((await agent({ C6: "A text that the next cell cuts", D6: "https://example.com/x" })).ok).toBe(true);
     // An agent keeps the first row in place (the page's own API): the grid draws that row's head in its frozen layer.
     const freeze = await runTool(s.root, "call_edit", { document: id, path: "index.html", edit: "set_freeze", input: { rows: 1 } });
     expect(freeze.ok).toBe(true);
@@ -210,6 +210,10 @@ journey("the Spreadsheet template: a grid with formulas", () => {
     await expect
       .poll(() => inPage<string>(page, `document.querySelector(".sg-tip:not([hidden])")?.textContent ?? ""`))
       .toBe("A text that the next cell cuts");
+    // A reader's click on a cell that holds an address opens it.
+    await inPage(page, `window.open = (url) => ((window.opened = url), null)`);
+    await clickInPage(page, frame.locator(".sg-c.sg-link"));
+    expect(await inPage<string>(page, `window.opened`)).toBe("https://example.com/x");
     // Spreadsheet PDF: landscape sheet; beforeprint builds plain table with evaluated formula values.
     const pdf = await exportPdfCheck(s, id);
     expect([pdf.status, pdf.contentType, pdf.header, pdf.eof]).toEqual([200, "application/pdf", "%PDF-", true]);
@@ -310,6 +314,17 @@ journey("the Spreadsheet template served as it is, on a plain server", () => {
     await paste("C2", "F1");
     await paste("D1", "F2");
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(SITE).origin });
+    // The paste with Shift takes the values alone: what D1 shows, not its formula. (A headless Chromium makes no paste
+    // for that key: the paste comes from here, with the clipboard's own text and table.)
+    await goTo("F4");
+    await page.keyboard.press("ControlOrMeta+Shift+v");
+    await page.evaluate(async () => {
+      const [item] = await navigator.clipboard.read(),
+        data = new DataTransfer();
+      for (const type of item.types) data.setData(type, await (await item.getType(type)).text());
+      document.activeElement!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    await expect.poll(() => typed("F4")).toEqual(["8"]);
     await page.evaluate(() => navigator.clipboard.writeText("=A1*2"));
     await paste(null, "F3");
     await expect.poll(() => typed("F1", "F2", "F3")).toEqual(["5", "=C2*2", "=A1*2"]);
@@ -490,6 +505,32 @@ journey("the Spreadsheet template served as it is, on a plain server", () => {
     await enter("F1", "=1/0");
     await goTo("F1");
     await expect.poll(() => page.evaluate(() => document.querySelector(".sg-tip:not([hidden])")?.textContent)).toBe("Division by zero.");
+    // A cell that opens an address says how under it, and a click with ⌘ (Ctrl) opens it.
+    await enter("G2", '=HYPERLINK("https://example.com/shop","Shop")');
+    await goTo("G2");
+    const tip = () => page.evaluate(() => document.querySelector(".sg-tip:not([hidden])")?.textContent);
+    await expect.poll(tip).toMatch(/^https:\/\/example\.com\/shop \((⌘|Ctrl)-click opens it\)$/);
+    await page.evaluate(() => (window.open = (url) => (((window as any).opened = url), null)));
+    // (A plain click with the pencil selects the cell, as any click does.)
+    for (const [modifiers, opened] of [
+      [[], undefined],
+      [["ControlOrMeta"], "https://example.com/shop"],
+    ] as const) {
+      await page.locator(".sg-c.sg-link").click({ modifiers: [...modifiers] });
+      expect(await page.evaluate(() => (window as any).opened)).toBe(opened);
+    }
+    // A finger has no ⌘: its tap on the cell shows the address under it as a link to tap.
+    await goTo("G4");
+    const at = (await page.locator(".sg-c.sg-link").boundingBox())!;
+    await touch(page, [{ x: at.x + 8, y: at.y + at.height / 2 }]);
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const tip = document.querySelector<HTMLElement>(".sg-tip:not([hidden])");
+          return tip && [tip.querySelector("a")?.getAttribute("href"), getComputedStyle(tip).pointerEvents];
+        })
+      )
+      .toEqual(["https://example.com/shop", "auto"]);
     // A phone's width: the bar is under the grid, and nothing is wider than the window.
     const size = page.viewportSize()!;
     await page.setViewportSize({ width: 390, height: 844 });

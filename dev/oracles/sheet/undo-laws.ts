@@ -132,6 +132,17 @@ defineOracle<History, History, Seen>({
         },
       },
       {
+        // (A range with no last row, =SUM(A5:B), whose first row went with rows 3 to 5: it comes back as it was.)
+        name: "deleted-rows-come-back-under-a-range-with-no-end",
+        history: {
+          cells: [{ r: 0, c: 0, pick: 12, fr: 4, fc: 0, bold: false }],
+          other: [],
+          width: { c: 0, px: 20 },
+          step: { kind: "rows", at: 2, n: 3, out: true },
+          later: [],
+        },
+      },
+      {
         // (Fable's: a row deleted, then a cell changed on another sheet.)
         name: "a-deleted-row-comes-back-after-a-change-elsewhere",
         history: {

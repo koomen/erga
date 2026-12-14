@@ -252,6 +252,22 @@ defineOracle<History, History, Shown>({
         },
       },
       {
+        // (A range with no last row, =SUM(A3:B): rows that go over its first row leave it at the first row that
+        // stays; rows that come above move it down; a column that goes takes its part; a sort moves it with its row.)
+        name: "a-range-with-no-end-through-rows-columns-and-a-sort",
+        history: {
+          ops: [
+            ...START,
+            op("set", { cells: [cell(0, 3, 12, 2, 0), cell(6, 3, 12, 6, 1)] }),
+            op("rows", { at: 1, n: 3, out: true }),
+            op("rows", { at: 0, n: 2 }),
+            op("cols", { at: 0, out: true }),
+            op("sort", { at: 2, n: 2, px: 0 }),
+            op("cols", { at: 0, out: true }),
+          ],
+        },
+      },
+      {
         name: "a-width-for-columns-and-back",
         history: { ops: [op("width", { at: 1, px: 90, out: true }), op("width", { at: 1, px: 0 }), op("width", { at: 3, px: 44 })] },
       },

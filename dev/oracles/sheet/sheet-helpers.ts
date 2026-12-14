@@ -113,7 +113,7 @@ export function shownOf(html: string): Shown {
 /**
  * A cell of the model: a text, or a formula with one reference: `pre` + the reference + `post` ("=SUM(" "B2:B4" ")").
  * The reference: a cell, or a block of cells (r2, c2), in the formula's own sheet or in the one named; null when its
- * cells went (#REF!).
+ * cells went (#REF!). A block with no last row (r2 is Infinity) is written "B2:C": from its first row down.
  */
 export type Ref = { sheet: string | null; r: number; c: number; r2: number; c2: number; block: boolean; abs: boolean };
 export type MCell = { text: string; style: string; format: string; f?: { pre: string; ref: Ref | null; post: string } };
@@ -124,7 +124,9 @@ export type Model = MSheet[];
 const at = (r: number, c: number) => `${r},${c}`;
 const refText = (x: Ref) => {
   const one = (r: number, c: number) => (x.abs ? `$${colName(c)}$${r + 1}` : a1(r, c));
-  return (x.sheet == null ? "" : `${x.sheet}!`) + one(x.r, x.c) + (x.block ? ":" + one(x.r2, x.c2) : "");
+  return (
+    (x.sheet == null ? "" : `${x.sheet}!`) + one(x.r, x.c) + (!x.block ? "" : ":" + (x.r2 == Infinity ? colName(x.c2) : one(x.r2, x.c2)))
+  );
 };
 const textOf = (cell: MCell) => (cell.f ? cell.f.pre + (cell.f.ref ? refText(cell.f.ref) : "#REF!") + cell.f.post : cell.text);
 
@@ -255,12 +257,13 @@ export const TEXTS = ["a", "7", "$4.50", "two words", "<b> & co", "15%", ""] as 
 /** A cell's value from a history's numbers: a text (pick under 7), or a formula with a reference to (r, c), a block from there, or the same in another sheet. */
 export function valueOf(m: Model, pick: number, r: number, c: number, other: number): { text: string; f?: MCell["f"] } {
   if (pick < TEXTS.length) return { text: TEXTS[pick] };
-  const kind = pick - TEXTS.length; // 0: cell, 1: block, 2: $cell, 3: cell of another sheet, 4: block of another sheet
-  const block = kind == 1 || kind == 4,
-    sheet = kind >= 3 ? m[other % m.length].name : null;
-  const ref: Ref = { sheet, r, c, r2: r + (block ? 2 : 0), c2: c + (block ? 1 : 0), block, abs: kind == 2 };
+  // 0: cell, 1: block, 2: $cell, 3: cell of another sheet, 4: block of another sheet, 5: block with no last row
+  const kind = pick - TEXTS.length;
+  const block = kind == 1 || kind >= 4,
+    sheet = kind == 3 || kind == 4 ? m[other % m.length].name : null;
+  const ref: Ref = { sheet, r, c, r2: kind == 5 ? Infinity : r + (block ? 2 : 0), c2: c + (block ? 1 : 0), block, abs: kind == 2 };
   return { text: "", f: block ? { pre: "=SUM(", ref, post: ")" } : { pre: "=", ref, post: "*2" } };
 }
-export const PICKS = TEXTS.length + 5;
+export const PICKS = TEXTS.length + 6;
 /** A value as the page's API takes it. */
 export const inputOf = (v: { text: string; f?: MCell["f"] }) => (v.f ? textOf({ text: "", style: "", format: "", f: v.f }) : v.text);

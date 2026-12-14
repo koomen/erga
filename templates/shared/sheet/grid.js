@@ -303,7 +303,7 @@ export function installGrid(app) {
           over: c2 > c,
           shown: text,
           style,
-          cls: "sg-c" + (kind ? " sg-" + kind : "") + (th ? " sg-th" : ""),
+          cls: "sg-c" + (kind ? " sg-" + kind : "") + (th ? " sg-th" : "") + (calc.link(si, r, c) ? " sg-link" : ""),
           why: kind == "err" ? calc.why(si, r, c) : text != shown ? shown : "",
           arrow: r == hr && shown ? (filtered?.has(c) ? 2 : 1) : 0,
         });
@@ -430,22 +430,31 @@ export function installGrid(app) {
   }
 
   /**
-   * A note under the active cell: why it shows an error; for a reader, who has no formula bar, all of a text or a
+   * A note under the active cell: why it shows an error; else, for a person who may edit, the address that it opens
+   * and how (a reader's click on the cell opens it); else for a reader, who has no formula bar, all of a text or a
    * number that its cell cuts short.
    */
   function drawTip(act) {
     const { r, c } = app.sel,
       si = app.si;
     let text = app.edit || app.drag ? "" : app.calc.why(si, r, c);
-    if (!text && !app.edit && !app.canEdit(true)) {
+    const link = text || app.edit || app.drag || !app.canEdit(true) ? "" : app.calc.link(si, r, c);
+    if (!text && !link && !app.edit && !app.canEdit(true)) {
       const shown = app.calc.show(si, r, c),
         e = cellEls.get(K(r, c));
       if (shown && e && (e.textContent != shown || e.scrollWidth > e.clientWidth + 1)) text = shown;
     }
     const tip = el.tip;
-    tip.hidden = !text;
-    if (!text) return;
-    if (tip.textContent != text) tip.textContent = text;
+    tip.hidden = !text && !link;
+    if (tip.hidden) return;
+    // (A finger has no ⌘: its tap on the address here opens it.)
+    if (link && !app.touch) text = `${link} (${app.modClick} opens it)`;
+    tip.classList.toggle("sg-go", !!link && app.touch);
+    if (text) tip.textContent != text && (tip.textContent = text);
+    else if (tip.firstElementChild?.getAttribute("href") != link)
+      tip.replaceChildren(
+        Object.assign(document.createElement("a"), { href: link, target: "_blank", rel: "noopener noreferrer", textContent: link })
+      );
     tip.classList.toggle("sg-bad", !!app.calc.why(si, r, c));
     // (At the cell's left edge, or as far left as keeps it in the window.)
     tip.style.left = Math.max(0, Math.min(act.x, el.scroll.scrollLeft + el.scroll.clientWidth - m.hw - tip.offsetWidth - 4)) + "px";

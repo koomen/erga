@@ -488,6 +488,15 @@ table.sheet th {
   overflow-wrap: anywhere;
   pointer-events: none;
 }
+/* A cell that opens an address, and the link under it when it is the active cell. */
+.sg-c.sg-link,
+.sg-tip a {
+  color: var(--sg-accent-ink);
+  text-decoration: underline;
+}
+.sg-tip.sg-go {
+  pointer-events: auto;
+}
 .sg-tip.sg-bad {
   color: var(--sg-err);
 }

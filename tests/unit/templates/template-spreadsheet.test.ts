@@ -11,6 +11,7 @@ type Calc = {
   show(si: number, r: number, c: number): string;
   why(si: number, r: number, c: number): string;
   shorter(si: number, r: number, c: number): Iterable<string>;
+  link(si: number, r: number, c: number): string;
 };
 const core = await import("../../../templates/shared/sheet/core.js" as string);
 const { calcOf } = (await import("../../../templates/shared/sheet/formula.js" as string)) as {
@@ -209,6 +210,105 @@ test("the built-in functions, references and errors", () => {
   ]);
 });
 
+test("tables from a formula: sorted, filtered and unique rows keep their columns' looks; a lookup answers a whole row", () => {
+  const data = { ...DATA, A5: "Coffee", B5: "2", C5: "$4.50" };
+  /** What a formula in E1 fills, as rows of shown texts. */
+  const filled = (formula: string, rows: number, cols: number) => {
+    const calc = calcOf({ sheets: [sheet("S", { ...data, E1: formula })] });
+    return Array.from({ length: rows }, (_, i) => Array.from({ length: cols }, (_, j) => calc.show(0, i, 4 + j)).join(" | "));
+  };
+  expect(filled("=SORT(A2:C4,3,FALSE)", 4, 3)).toEqual(["Coffee | 2 | $4.50", "Juice | 3 | $3.00", "Bagels | 6 | $1.25", " |  | "]);
+  expect(filled("=SORT(A2:A4)", 3, 1)).toEqual(["Bagels", "Coffee", "Juice"]);
+  // (Empty cells come last both ways: a range with no end takes the rows without a price too.)
+  expect(filled("=SORT(A2:C,3,FALSE)", 4, 1)).toEqual(["Coffee", "Coffee", "Juice", "Bagels"]);
+  expect(calcOf({ sheets: [sheet("S", { A1: "b", A3: "TRUE", A4: "2", A5: "a", C1: "=SORT(A1:A5,1,-1)" })] }).show(0, 4, 2)).toBe("");
+  // FILTER with a test for each column keeps columns: a kept column has no look from another.
+  expect(filled('=FILTER(A2:C4,A1:C1<>"Qty")', 3, 2)).toEqual(["Coffee | 4.5", "Bagels | 1.25", "Juice | 3"]);
+  expect(filled("=FILTER(A2:C4,B2:B4>2)", 3, 3)).toEqual(["Bagels | 6 | $1.25", "Juice | 3 | $3.00", " |  | "]);
+  expect(filled("=UNIQUE(A2:C5)", 4, 3)).toEqual(["Coffee | 2 | $4.50", "Bagels | 6 | $1.25", "Juice | 3 | $3.00", " |  | "]);
+  expect(filled('=XLOOKUP("juice",A2:A4,B2:C4)', 1, 2)).toEqual(["3 | $3.00"]);
+  expect(
+    shown(data, [
+      "=SUMPRODUCT(B2:B4,C2:C4)",
+      '=SUMPRODUCT((A2:A5="Coffee")*B2:B5)',
+      "=SUMPRODUCT(B2:B4,C2:C3)",
+      '=IFNA(VLOOKUP("Tea",A2:C4,3,FALSE),"none")',
+      '=IFNA(1/0,"none")',
+      "=IFNA(C2,0)",
+      '=FILTER(A2:A4,B2:B4>9,"nobody")',
+      "=FILTER(A2:A4,B2:B4>9)",
+      "=SORT(A2:C4,4)",
+      '=TEXT(1234.5,"$#,##0.00")&TEXT(0.25,"0%")&TEXT(DATE(2027,3,14),"mmm d, yyyy")',
+      '=TEXT(5,"nope")',
+      "=EOMONTH(DATE(2028,1,31),1)",
+      '=HYPERLINK("https://example.com","Example")&HYPERLINK("https://example.com")',
+      "=AND(RAND()>=0,RAND()<1)",
+      "=INT(NOW())=TODAY()",
+      '=LEN(TEXT(NOW(),"general"))>5',
+    ])
+  ).toEqual([
+    "$25.50",
+    "4",
+    "#VALUE!",
+    "none",
+    "#DIV/0!",
+    "$4.50",
+    "nobody",
+    "#N/A",
+    "#VALUE!",
+    "$1,234.5025%Mar 14, 2027",
+    "#VALUE!",
+    "2028-02-29",
+    "Examplehttps://example.com",
+    "TRUE",
+    "TRUE",
+    "TRUE",
+  ]);
+  // NOW shows its day and its time; in a cell too narrow for both, its day.
+  const now = calcOf({ sheets: [sheet("S", { A1: "=NOW()" })] });
+  expect(now.show(0, 0, 0)).toMatch(/^\d{4}-\d\d-\d\d \d{1,2}:\d\d$/);
+  expect([...now.shorter(0, 0, 0)]).toEqual([now.show(0, 0, 0).slice(0, 10)]);
+});
+
+test("a range with no last row (B2:B) reads down to the sheet's last cell, and moves with its formula", () => {
+  expect(shown(DATA, ["=SUM(B2:B)", "=COUNTA(A3:C)", "=SUM($B$3:B)", "=SUM(B2:B4)+SUM(B2:C)"])).toEqual(["11", "6", "9", "30.75"]);
+  // (It ends at the sheet's last row with a cell, not at the sheet's last row.)
+  const calc = calcOf({ sheets: [sheet("S", { B2: "1", B4: "3", D1: "=ROWS(B2:B)", D2: "=ROWS(B2:C)+COLUMNS(B2:C)" })] });
+  expect([calc.show(0, 0, 3), calc.show(0, 1, 3)]).toEqual(["3", "5"]);
+  // (Its first row moves as a cell's does; its column too.)
+  expect(core.shifted("=SUM(B2:B)+SUM($B$2:$B)", 2, 1)).toBe("=SUM(C4:C)+SUM($B$2:$B)");
+  expect(core.shifted("=SUM(B2:B)", -2, 0)).toBe("=SUM(#REF!)");
+});
+
+test("a cell opens an address that is typed alone in it, or HYPERLINK's: a web or a mail address, and no other kind", () => {
+  const cells = {
+    A1: "https://example.com/a b",
+    A2: " https://example.com/a ",
+    A3: '=HYPERLINK("mailto:ann@example.com","Ann")',
+    A4: '=HYPERLINK(B1&"/shop")',
+    A5: "javascript:alert(1)",
+    A6: '=HYPERLINK("javascript:alert(1)","x")',
+    A7: "see https://example.com",
+    A8: '="https://example.com"',
+    A9: '=HYPERLINK(1/0,"x")',
+    B1: "https://example.com",
+  };
+  const calc = calcOf({ sheets: [sheet("S", cells)] });
+  expect(Array.from({ length: 9 }, (_, r) => calc.link(0, r, 0))).toEqual([
+    "",
+    "https://example.com/a",
+    "mailto:ann@example.com",
+    "https://example.com/shop",
+    "",
+    "",
+    "",
+    "",
+    "",
+  ]);
+  // (A document's own HYPERLINK is its own: the cell is no link of the grid's.)
+  expect(calcOf({ sheets: [sheet("S", cells)] }, { HYPERLINK: () => "x" }).link(0, 2, 0)).toBe("");
+});
+
 test("a whole column's sum is the same on both sides of a block that spills into it", () => {
   // (It was 0 to the left of the block and 9 to its right: the left one was worked out before the block had spilled.)
   const book = {
@@ -310,6 +410,7 @@ test("references move with a formula, and a typed formula is tidied", () => {
   expect(core.shifted("=A1", -1, 0)).toBe("=#REF!");
   expect(core.tidy('=sum(a1:b2,"x')).toBe('=SUM(A1:B2,"x")');
   expect(core.tidy("=sum(Prices!a1:Prices!a2")).toBe("=SUM(Prices!A1:A2)");
+  expect(core.tidy("=sum(h1:h")).toBe("=SUM(H1:H)");
   expect(core.cycleAbs("=A1+B2", 3).text).toBe("=$A$1+B2");
 });
 
@@ -677,6 +778,21 @@ test("rows, columns and sheets: formulas follow", () => {
   expect(tables(html)).toContain("\n<td></td> | <td></td> | <td>=B1*2</td>\n");
 });
 
+test("a format for a range with no last row goes down to the last row with a text", () => {
+  const start: [string, unknown] = ["set_cells", { values: [["Item", "Price", "=SUM(B2:B)"], ["Tea", 3], ["Milk", 2], ["Jam"]] }];
+  const html = edited(PAGE, start, ["set_format", { range: "B2:B", format: "$0.00" }]);
+  expect(tables(html)).toContain(
+    [
+      "<td>Item</td> | <td>Price</td> | <td>=SUM(B2:B)</td>",
+      '<td>Tea</td> | <td data-format="$0.00">3</td>',
+      '<td>Milk</td> | <td data-format="$0.00">2</td>',
+      '<td>Jam</td> | <td data-format="$0.00"></td>',
+    ].join("\n")
+  );
+  // (No cell under the last row with a text has the format.)
+  expect(html.split('data-format="$0.00"').length - 1).toBe(3);
+});
+
 test("undo of new rows gives back a formula that they pushed off the sheet", () => {
   const before = edited(PAGE, ["set_cells", { cells: { A1: "=A100000+B1", B2: "=SUM(A99999:A100000)" } }]);
   const step: [string, unknown] = ["insert_rows", { sheet: "Sheet1", before: 1, count: 2 }];
@@ -729,7 +845,9 @@ test("the page API refuses what it cannot do, and says why", () => {
   expect(refused("rename_sheet", { sheet: "Sheet1", name: "a!b" })).toBe("A sheet's name is 1 to 31 letters, digits, spaces, and _ . -");
   expect(refused("fly", {})).toBe('The spreadsheet has no edit "fly".');
   expect(refused("set_format", { range: "B2", format: "0.0.0" })).toStartWith('"0.0.0" is no format. A format: "0.00", "#,##0"');
-  expect(refused("set_format", { range: "B", format: "0%" })).toBe('"B" is no range, as "B2:D9", "B:C" (columns) or "2:4" (rows).');
+  expect(refused("set_format", { range: "B", format: "0%" })).toBe(
+    '"B" is no range, as "B2:D9", "B2:B" (down to the last row), "B:C" (columns) or "2:4" (rows).'
+  );
   expect(refused("set_format", { range: "A1:Z9999", format: "0%" })).toBe(
     'More than 20000 cells: give whole columns their format, as "B:C".'
   );

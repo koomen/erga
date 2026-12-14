@@ -2,7 +2,7 @@
 // list of values. A function answers a value, or an error. IF, IFS and IFERROR are in formula.js: they work out only
 // the branch that they take. A document adds its own functions in its functions.js; a name there wins over one here.
 
-import { E, isErr, literal, num, serial, dateOf, text } from "./core.js";
+import { E, isErr, literal, lookFrom, format, num, serial, dateOf, text } from "./core.js";
 
 const isRange = Array.isArray;
 /** Every value of the arguments, ranges opened. */
@@ -166,6 +166,15 @@ const today = () => {
   const d = new Date();
   return serial(d.getFullYear(), d.getMonth() + 1, d.getDate());
 };
+/** A table or nothing: a function's rows as its answer (formula.js puts them in the cells to the right and below). */
+const table = (rows) => (rows.length ? rows : null);
+const rowsOf = (v) => (isRange(v) ? v : [[v]]);
+/** The order of two values in a sorted table: numbers, then texts, then true and false (`way` -1: each kind from its end); empty cells come last, both ways. */
+const sortOrder = (a, b, way) => {
+  const rank = (v) => (v == null || v === "" ? 3 : typeof v == "number" ? 0 : typeof v == "string" ? 1 : 2);
+  if (rank(a) == 3 || rank(b) == 3) return rank(a) - rank(b);
+  return way * (rank(a) - rank(b) || (typeof a == "boolean" ? +a - +b : order(a, b)));
+};
 /** A function of a date's parts. */
 const date = (f) => math((n) => f(dateOf(Math.floor(n))));
 
@@ -207,6 +216,9 @@ export const FN = {
 
   AND: (...a) => logic(a, (v) => v.every(Boolean)),
   OR: (...a) => logic(a, (v) => v.some(Boolean)),
+  // (IFNA takes only "no match": another error stays, as a wrong reference should.)
+  IFNA: (v, other = "") =>
+    isRange(v) ? v.map((row) => row.map((x) => (x?.err == "#N/A" ? one(other) : x))) : v?.err == "#N/A" ? one(other) : v,
   NOT: (v) => (isErr(one(v)) ? one(v) : !one(v)),
   ISBLANK: (v) => one(v) == null || one(v) === "",
   ISNUMBER: (v) => typeof one(v) == "number",
@@ -243,8 +255,11 @@ export const FN = {
   XLOOKUP(key, keys, values, missing) {
     const i = find(one(key), line(keys), 0);
     if (i < 0) return missing === undefined ? NA() : one(missing);
-    const out = line(values);
-    return out[i] ?? null;
+    if (!isRange(values)) return values;
+    // (Keys in a column: the values' row at that place, all its columns. Keys in a row: the values' column.)
+    const across = isRange(keys) && keys.length == 1 && keys[0].length > 1;
+    const out = across ? values.map((row) => [row[i] ?? null]) : [values[i] ?? []];
+    return out.length == 1 && out[0].length <= 1 ? (out[0][0] ?? null) : out;
   },
   MATCH(key, range, how = 1) {
     const i = find(one(key), line(range), Math.sign(num(one(how)) || 0));
@@ -261,6 +276,54 @@ export const FN = {
     return r < 1 || c < 1 || r > range.length || c > (range[0]?.length ?? 0)
       ? E("#REF!", "The place is outside the range.")
       : (range[r - 1][c - 1] ?? null);
+  },
+  UNIQUE(range) {
+    const seen = [];
+    for (const row of rowsOf(range))
+      if (!seen.some((had) => had.length == row.length && had.every((v, j) => same(v, row[j])))) seen.push(row);
+    return table(seen);
+  },
+  SORT(range, col = 1, up = true) {
+    const c = num(one(col)),
+      rows = rowsOf(range);
+    if (isErr(c) || c < 1 || c > (rows[0]?.length ?? 0)) return E("#VALUE!", "SORT's column is a number from 1, inside the range.");
+    const way = [false, 0, -1].includes(one(up)) ? -1 : 1;
+    // (Rows with the same value keep their order.)
+    return table(
+      rows
+        .map((row, i) => [row, i])
+        .sort((a, b) => sortOrder(a[0][c - 1], b[0][c - 1], way) || a[1] - b[1])
+        .map((x) => x[0])
+    );
+  },
+  FILTER(range, keep, none) {
+    const rows = rowsOf(range),
+      tests = line(keep);
+    const bad = tests.find(isErr);
+    if (bad) return bad;
+    // (A column of tests, one for each row: the rows that pass. A row of tests, one for each column: the columns.)
+    const across = isRange(keep) && keep.length == 1 && keep[0].length > 1;
+    const out =
+      !across && tests.length == rows.length
+        ? rows.filter((_, i) => tests[i])
+        : across && tests.length == (rows[0]?.length ?? 0)
+          ? rows.map((row) => row.filter((_, j) => tests[j]))
+          : E("#VALUE!", "FILTER's tests are a column with a test for each row of the range, or a row with one for each column.");
+    if (isErr(out)) return out;
+    return out.length && out[0].length ? out : none === undefined ? E("#N/A", "Nothing passes FILTER's tests.") : none;
+  },
+  SUMPRODUCT(...a) {
+    const lists = a.map(rowsOf);
+    if (a.some((v) => !isRange(v) && isErr(v))) return a.find((v) => !isRange(v) && isErr(v));
+    if (lists.some((l) => !sameSize(l, lists[0]))) return E("#VALUE!", "The ranges are not the same size.");
+    const all = lists.map((l) => l.flat());
+    let total = 0;
+    for (let k = 0; k < (all[0]?.length ?? 0); k++) {
+      const bad = all.map((l) => l[k]).find(isErr);
+      if (bad) return bad;
+      total += all.reduce((p, l) => p * (typeof l[k] == "number" ? l[k] : l[k] === true ? 1 : 0), 1);
+    }
+    return total;
   },
   ROWS: (range) => (isRange(range) ? range.length : 1),
   COLUMNS: (range) => (isRange(range) ? (range[0]?.length ?? 0) : 1),
@@ -290,8 +353,21 @@ export const FN = {
   }),
   SUBSTITUTE: str((v, old, by) => (text(old) ? text(v).split(text(old)).join(text(by)) : text(v))),
   VALUE: str((v) => num(v)),
+  TEXT: str((v, pattern) => {
+    const look = lookFrom(text(pattern)),
+      n = num(v);
+    if (!look)
+      return E("#VALUE!", `TEXT has no format "${text(pattern)}". It has those of a cell: "0.00", "$#,##0.00", "0%", "mmm d, yyyy".`);
+    return isErr(n) ? n : format(n, look);
+  }),
+  HYPERLINK: str((url, label) => (label == null || label === "" ? text(url) : label)),
 
   TODAY: today,
+  NOW: () => {
+    const d = new Date();
+    return today() + (d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds()) / 86400;
+  },
+  RAND: () => Math.random(),
   DATE: math((y, m, d) => serial(Math.trunc(y), Math.trunc(m), Math.trunc(d))),
   YEAR: date((d) => d.getUTCFullYear()),
   MONTH: date((d) => d.getUTCMonth() + 1),
@@ -303,6 +379,10 @@ export const FN = {
       m = d.getUTCMonth() + Math.trunc(months);
     const last = new Date(Date.UTC(d.getUTCFullYear(), m + 1, 0)).getUTCDate();
     return serial(d.getUTCFullYear(), m + 1, Math.min(d.getUTCDate(), last));
+  }),
+  EOMONTH: math((start, months) => {
+    const d = dateOf(Math.floor(start));
+    return serial(d.getUTCFullYear(), d.getUTCMonth() + Math.trunc(months) + 2, 0);
   }),
 };
 FN.CONCATENATE = FN.CONCAT;
@@ -339,6 +419,7 @@ export const SIG = {
   ISNUMBER: "ISNUMBER(value)",
   ISTEXT: "ISTEXT(value)",
   ISERROR: "ISERROR(value)",
+  IFNA: "IFNA(value, if_no_match)",
   SUMIF: "SUMIF(range, condition, sum_range)",
   COUNTIF: "COUNTIF(range, condition)",
   AVERAGEIF: "AVERAGEIF(range, condition, average_range)",
@@ -349,6 +430,10 @@ export const SIG = {
   XLOOKUP: "XLOOKUP(key, keys, values, if_missing)",
   MATCH: "MATCH(key, range, type)",
   INDEX: "INDEX(range, row, column)",
+  UNIQUE: "UNIQUE(range)",
+  SORT: "SORT(range, column, ascending)",
+  FILTER: "FILTER(range, tests, if_none)",
+  SUMPRODUCT: "SUMPRODUCT(range, range, …)",
   ROWS: "ROWS(range)",
   COLUMNS: "COLUMNS(range)",
   CONCAT: "CONCAT(text, …)",
@@ -365,7 +450,11 @@ export const SIG = {
   FIND: "FIND(part, text, start)",
   SUBSTITUTE: "SUBSTITUTE(text, old, new)",
   VALUE: "VALUE(text)",
+  TEXT: "TEXT(value, format)",
+  HYPERLINK: "HYPERLINK(address, label)",
   TODAY: "TODAY()",
+  NOW: "NOW()",
+  RAND: "RAND()",
   DATE: "DATE(year, month, day)",
   YEAR: "YEAR(date)",
   MONTH: "MONTH(date)",
@@ -373,6 +462,7 @@ export const SIG = {
   WEEKDAY: "WEEKDAY(date)",
   DAYS: "DAYS(end, start)",
   EDATE: "EDATE(start, months)",
+  EOMONTH: "EOMONTH(start, months)",
 };
 
 const DATE_LOOK = { k: "date", style: "iso" };
@@ -400,9 +490,18 @@ export const LOOK = {
   SUMIF: [2, 0],
   AVERAGEIF: [2, 0],
   SUMIFS: [0],
+  IFNA: [0, 1],
   XLOOKUP: [2],
   INDEX: [0],
+  SUMPRODUCT: "*",
   TODAY: DATE_LOOK,
+  NOW: { k: "date", style: "isot" },
   DATE: DATE_LOOK,
   EDATE: [0],
+  EOMONTH: [0],
 };
+/**
+ * The functions that answer a table with the columns of one of their arguments (which one): each column of the
+ * answer has the look of that column (a sorted Price is still money).
+ */
+export const COLUMNS_OF = { SORT: 0, FILTER: 0, UNIQUE: 0, XLOOKUP: 2 };

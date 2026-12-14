@@ -31,7 +31,8 @@ function moved(p, k, at, n) {
     x >= max || (y != null && y >= max) ? null : { sheet: p.sheet, a: { ...p.a, [k]: x }, b: p.b ? { ...p.b, [k]: y } : null };
   if (n > 0) return put(a >= at ? a + n : a, b == null ? null : b >= at ? b + n : b);
   const end = at - n;
-  if (b == null) return a < at ? undefined : a >= end ? put(a + n, null) : null;
+  // (A range with no end, B2:B, whose first rows went starts at the first row that stays.)
+  if (b == null) return a < at ? undefined : a >= end ? put(a + n, null) : p.b ? put(at, null) : null;
   const lo = Math.min(a, b),
     hi = Math.max(a, b);
   const lo2 = lo < at ? lo : lo >= end ? lo + n : at,

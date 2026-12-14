@@ -271,7 +271,8 @@ export function installInput(app) {
   const area = Object.assign(document.createElement("textarea"), { className: "sg-live", readOnly: true, tabIndex: -1 });
   area.setAttribute("aria-hidden", "true");
   app.root.append(area);
-  let menuCopy = null;
+  let menuCopy = null,
+    plain = false;
   function onCopy(e, cut) {
     const data = e.target == area ? menuCopy : gridHas(e.target) ? copyData(cut) : null;
     if (!data) return;
@@ -289,7 +290,8 @@ export function installInput(app) {
   onClipboard("paste", (e) => {
     if (!gridHas(e.target)) return;
     e.preventDefault();
-    pasteText(e.clipboardData.getData("text/plain"), e.clipboardData.getData("text/html"));
+    pasteText(e.clipboardData.getData("text/plain"), plain ? "" : e.clipboardData.getData("text/html"));
+    plain = false;
   });
   /**
    * Copy from the menu. A script may not write the clipboard in every page (a page in a frame), but the browser's own
@@ -478,6 +480,8 @@ export function installInput(app) {
       if (key == "d" && !e.shiftKey) return (app.canEdit() && fillDown(), true);
       // (⌘H is the Mac's own: there ⌘⇧H opens the replace.)
       if (key == "f" || key == "h") return (app.openFind(key == "h"), true);
+      // (With Shift, the paste that comes with this key takes the values alone: no formula, no look.)
+      if (key == "v") plain = e.shiftKey;
       return false;
     }
     // A key that types, while the focus is on the grid and not in the hidden editor: the text starts, and the key goes in it.
@@ -498,6 +502,8 @@ export function installInput(app) {
   );
   app.root.addEventListener("keydown", (e) => {
     const t = e.target;
+    // (A browser that makes no paste for ⌘⇧V: the next key ends the wait for it.)
+    plain = false;
     if (e.defaultPrevented || t == el.name || el.menu.contains(t) || t.closest(".sg-foot")) return;
     if (e.isComposing || e.keyCode == 229) return e.stopPropagation();
     const inGrid = t == el.ed || t == el.scroll || t == el.input;
@@ -613,7 +619,8 @@ export function installInput(app) {
     );
   el.scroll.addEventListener("pointerdown", (e) => {
     // (A header's arrow is a button: its click opens the column's filter, sheet/table.js.)
-    if ((e.target == el.ed && app.edit) || e.target.classList.contains("sg-arrow")) return;
+    // (So is the link under a cell that opens an address: the click follows it.)
+    if ((e.target == el.ed && app.edit) || e.target.classList.contains("sg-arrow") || el.tip.contains(e.target)) return;
     const at = app.cellAt(e.clientX, e.clientY);
     if (!at.inside) return; // (a scroll bar)
     tabCol = null;
@@ -715,9 +722,18 @@ export function installInput(app) {
   el.scroll.addEventListener("pointerup", endDrag);
   el.scroll.addEventListener("pointercancel", endDrag);
 
+  // A cell that opens an address: a reader's click or tap on it opens it; with the pencil, a click with ⌘ (Ctrl).
+  app.modClick = isMac ? "⌘-click" : "Ctrl-click";
+  el.scroll.addEventListener("click", (e) => {
+    if (app.edit || press?.long || press?.drag || e.target.closest(".sg-arrow, .sg-tip")) return;
+    if (app.canEdit(true) && (app.touch || !(isMac ? e.metaKey : e.ctrlKey))) return;
+    const at = app.cellAt(e.clientX, e.clientY);
+    const link = at.inside && !at.head ? app.calc.link(app.si, at.r, at.c) : "";
+    if (link) open(link, "_blank", "noopener,noreferrer");
+  });
   // A tap of a finger.
   el.scroll.addEventListener("click", (e) => {
-    if (!app.touch || (e.target == el.ed && app.edit) || e.target == el.handle) return;
+    if (!app.touch || (e.target == el.ed && app.edit) || e.target == el.handle || el.tip.contains(e.target)) return;
     // (Not the click that ends a long press or a drag of the handle.)
     if (press?.long || press?.drag) return;
     const at = app.cellAt(e.clientX, e.clientY);

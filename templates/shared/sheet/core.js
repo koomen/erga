@@ -36,6 +36,8 @@ export const serial = (y, m, d) => Math.round(Date.UTC(y, m - 1, d) / DAY) + 255
 export const dateOf = (n) => new Date(Math.round((n - 25569) * DAY));
 const two = (n) => String(n).padStart(2, "0");
 export function dateText(n, style) {
+  // ("isot": a moment, NOW's: its day, then its time.)
+  if (style == "isot") return `${dateText(Math.floor(n), "iso")} ${timeText(Math.floor((n - Math.floor(n)) * 1440) / 1440)}`;
   const d = dateOf(Math.round(n));
   if (Number.isNaN(d.getTime())) return String(n);
   const y = d.getUTCFullYear(),
@@ -152,7 +154,8 @@ export function num(v) {
 export function format(v, f) {
   if (typeof v != "number" || !f || f.k == "plain") return text(v);
   if (!Number.isFinite(v)) return "#NUM!";
-  if (f.k == "date") return Math.abs(v - Math.round(v)) < 1e-9 && v > -657435 && v < 2958466 ? dateText(v, f.style) : plain(v);
+  if (f.k == "date")
+    return (f.style == "isot" || Math.abs(v - Math.round(v)) < 1e-9) && v > -657435 && v < 2958466 ? dateText(v, f.style) : plain(v);
   if (f.k == "time") return timeText(v);
   const n = f.k == "pct" ? v * 100 : v;
   const whole = Math.abs(n - Math.round(n)) < 1e-9;
@@ -198,6 +201,8 @@ export function patternOf(f, dec = f?.dec ?? 0) {
  * first, then the digits that count (1.23e+8).
  */
 export function* shorter(v, f) {
+  // (A moment, NOW's, too wide for its cell shows its day.)
+  if (typeof v == "number" && f?.k == "date" && f.style == "isot") yield dateText(Math.floor(v), "iso");
   if (typeof v != "number" || !Number.isFinite(v) || f?.k == "date" || f?.k == "time") return;
   if (f && f.k != "plain") {
     const n = f.k == "pct" ? v * 100 : v;
@@ -227,7 +232,8 @@ export function* shorter(v, f) {
 
 // (Columns go to ZZ: a longer name, as AMK1, is no cell.)
 const CELL = "\\$?[A-Za-z]{1,2}\\$?[1-9]\\d{0,5}";
-const AREA = `${CELL}(?::${CELL})?|\\$?[A-Za-z]{1,2}:\\$?[A-Za-z]{1,2}|\\$?[1-9]\\d{0,5}:\\$?[1-9]\\d{0,5}`;
+// (B2:B is a range with no end: from B2 down, as far as the sheet's content goes. It is first: B2 alone reads before it.)
+const AREA = `${CELL}:\\$?[A-Za-z]{1,2}|${CELL}(?::${CELL})?|\\$?[A-Za-z]{1,2}:\\$?[A-Za-z]{1,2}|\\$?[1-9]\\d{0,5}:\\$?[1-9]\\d{0,5}`;
 const SHEET = "'(?:[^']|'')+'!|[A-Za-z_][A-Za-z0-9_.]*!";
 /** A reference in a formula's text: an optional sheet ("Prices!", "'My sheet'!"), then a cell, a range, columns or rows. */
 export const REF_SRC = `(${SHEET})?(${AREA})(?![A-Za-z0-9_.(!$])`;
@@ -254,10 +260,10 @@ export function parseArea(sheetText, area) {
 const partText = (p) => (p.ac ? "$" : "") + (p.c == null ? "" : colName(p.c)) + (p.ar ? "$" : "") + (p.r == null ? "" : p.r + 1);
 export const areaText = (p) => (p.sheet == null ? "" : sheetRef(p.sheet)) + partText(p.a) + (p.b ? ":" + partText(p.b) : "");
 
-/** The cells a reference names: { r1, c1, r2, c2 }, open (whole columns or rows: it ends where the sheet's content ends). */
+/** The cells a reference names: { r1, c1, r2, c2 }, open (whole columns or rows, or B2:B: it ends where the sheet's content ends). */
 export function boxOf(p) {
   const b = p.b ?? p.a;
-  const open = p.a.r == null || p.a.c == null;
+  const open = p.a.r == null || p.a.c == null || b.r == null;
   const r1 = p.a.r ?? 0,
     r2 = b.r ?? MAX_ROWS - 1,
     c1 = p.a.c ?? 0,
