@@ -105,6 +105,54 @@ const CASES: readonly [name: string, base: string, a: string, b: string, want: s
     "<h2>one</h2>\n\n<h2>two three</h2>",
     "<h2><br> one</h2>\n\n<h2>two three</h2>",
   ],
+  // (A join that comes in where `current` changed the first block's tag stays out, and is reported; the other way
+  // round it stays, and a new tag name is reported, both tags.)
+  [
+    "items-joined-and-a-class-and-a-letter-in-the-first",
+    "<li>one</li>\n<li>two</li>",
+    "<li>one two</li>",
+    '<li class="a">ones</li>\n<li>two</li>',
+    '<li class="a">ones two</li>',
+    [
+      '<li class="a">ones two</li>',
+      0,
+      '<li class="a">ones two</li>',
+      '<li class="a">ones</li>\n<li>two</li>',
+      1,
+      '<li class="a">ones</li>\n<li>two</li>',
+    ],
+  ],
+  [
+    "paragraphs-joined-and-the-first-made-a-heading-with-a-word-more",
+    "<p>one</p><p>two</p>",
+    "<p>one two</p>",
+    "<h2>one more</h2><p>two</p>",
+    "<p>one more two</p>",
+    ["<p>one more two</p>", 2, "<p>one more two</p>", "<h2>one more</h2><p>two</p>", 1, "<h2>one more</h2><p>two</p>"],
+  ],
+  // (A word whole as one changed it, where the other took letters of it out, and a space between two words that the
+  // merge would make one: each was a fault in words.ts that no law saw.)
+  ["words-made-one-and-a-letter-before-the-first", "<p>cat dog</p>", "<p>xcat dog</p>", "<p>catdog</p>", "<p>xcatdog</p>"],
+  ["words-made-one-and-a-letter-after-the-second", "<p>cat dog</p>", "<p>cat dogs</p>", "<p>catdog</p>", "<p>catdogs</p>"],
+  ["words-made-one-and-a-word-between-them", "<p>one two</p>", "<p>onetwo</p>", "<p>one more two</p>", "<p>one more two</p>"],
+  ["words-made-one-by-both-one-with-the-comma", "<p>cat, dog</p>", "<p>cat,dog</p>", "<p>catdog</p>", "<p>catdog</p>"],
+  ["letter-before-a-word-and-the-next-word-made-its-end", "<p>cat dog</p>", "<p>scat dog</p>", "<p>caty</p>", "<p>scaty</p>"],
+  [
+    "letter-after-a-word-taken-out-and-a-word-in-later",
+    "<p>one cat two</p>",
+    "<p>one cats two three</p>",
+    "<p>one two</p>",
+    "<p>one cats two three</p>",
+  ],
+  [
+    "letter-before-a-word-taken-out-and-a-word-in-earlier",
+    "<p>one cat two</p>",
+    "<p>zero one xcat two</p>",
+    "<p>one two</p>",
+    "<p>zero one xcat two</p>",
+  ],
+  ["letter-after-the-first-word-of-a-text-with-no-tags-taken-out", "cat one two", "cats one two", "one two", "cats one two"],
+  ["letter-before-the-last-word-of-a-text-with-no-tags-taken-out", "one two cat", "one two xcat", "one two", "one two xcat"],
 ];
 
 const WORDS = ["cat", "dog", "bird", "fish", "tree", "leaf", "root", "seed", "rain", "wind", "snow", "hail"] as const;

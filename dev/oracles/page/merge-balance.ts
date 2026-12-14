@@ -9,10 +9,9 @@
 // is behind both: a plain rebase then makes a shared change two times, and rebaseOnce is for that). Imported by
 // merge-tree-laws.ts.
 //
-// Survivors: 16 of the 18 faults that gaps.ts plants in looseTags (tags.ts) are caught.
-//   - A bracket that is part of no tag, and in no open tag, not counted (1): no merge of whole pages makes one.
+// Survivors: 17 of the 18 faults that gaps.ts plants in looseTags (tags.ts) are caught.
 //   - A tag that ends "/>" counted as one that opens (1): it counts the same in each text that the merge compares.
-//   tests/unit/document/merge.test.ts holds both counts.
+//   tests/unit/document/merge.test.ts holds that count.
 
 import { Arbitrary, Schema } from "effect";
 import { rebaseOnce, rebaseWithDrops } from "../../../document/model/merge.ts";
@@ -132,6 +131,22 @@ const CASES: readonly [name: string, base: string, a: string, b: string, want?: 
     "<h2>four three eight aab six</h2>\n\n<p>review.</p>",
     "<h2>four three eight aab six</h2>\n\n<p><b>review.</b></p>",
     ["<h2>four three eight aab six</h2>\n\n<p>review.</p>", 2, "<h2>four three eight aab six</h2>\n\n<p><b>review.</b></p>", 0],
+  ],
+  // (Each keeps their page, and the other's changes are reported: with a fault in tags.ts the first gave "<ul>h2 h2></ul>"
+  // in a list, and the second a bold in a bold.)
+  [
+    "heading-made-with-the-next-paragraph-out-and-the-first-out",
+    "<p>one</p>\n<p>two</p>",
+    "<h2>one</h2>",
+    "<p>two</p>",
+    ["<h2>one</h2>", 1, "<p>two</p>", 2],
+  ],
+  [
+    "id-and-bold-and-heading-with-the-same-bold",
+    "<p>one</p>",
+    '<p id="b"><b>one</b></p>',
+    "<h2><b>one</b></h2>",
+    ['<p id="b"><b>one</b></p>', 3, "<h2><b>one</b></h2>", 2],
   ],
 ];
 

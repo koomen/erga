@@ -44,6 +44,7 @@ import "./merge-histories-law.ts";
 import "./diff-shape.ts";
 import "./lines-stay.ts";
 import "./merge-balance.ts";
+import "./merge-cases.ts";
 import "./merge-words.ts";
 import "./rewrite-keeps.ts";
 
@@ -1164,13 +1165,15 @@ function driveRebaseDrops(plan: RebaseDrop, observe: (checkpoint: string, value:
     { path: "a.html", line: 1, tag: "<p>" },
     { path: "b.html", line: 2 },
   ]);
-  const many = describeUnapplied(Array.from({ length: 6 }, (_, i) => ({ path: "a.html", line: i + 1, tag: "<p>" })));
+  const some = (n: number) => describeUnapplied(Array.from({ length: n }, (_, i) => ({ path: "a.html", line: i + 1, tag: "<p>" })));
+  const many = some(6);
   const describeOk =
     one ===
       "Part of your change to index.html line 3 (</figure>) was not applied because the room changed the same HTML tag concurrently; read index.html again and retry." &&
     multi.includes("a.html line 1 (<p>), b.html line 2") &&
+    some(5).includes("a.html line 5 (<p>) was") &&
     multi.endsWith("read the affected files again and retry.") &&
-    many.includes(" and 1 more") &&
+    many.includes("a.html line 5 (<p>) and 1 more") &&
     many.endsWith("read a.html again and retry.");
   const first = dropped[0];
   observe("out", {
