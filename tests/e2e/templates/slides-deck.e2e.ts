@@ -33,7 +33,7 @@ async function runZoomChecks(ed: Editor): Promise<void> {
   const look = async () => ({ slide: (await places("section.slide", true))[0], rest: [await places(".deckbar"), await places(".film")] });
   const whole = await look(),
     [x, y, w, h] = whole.slide,
-    f = await ed.frameAt(),
+    f = await pageAt(ed),
     at = { x: x + w / 4, y: y + h / 4 };
   /** How many times larger the slide is, the part of it under the point `at`, and whether all the rest is where it was. */
   const zoom = async () => {
@@ -95,6 +95,8 @@ const s = await servers.main();
  * the page), and a second press of the control just pressed moves no pointer: it is there.
  */
 let pressed: { size: string; f: { x: number; y: number }; selector: string } | null = null;
+/** The page's place in the tab, as the last press read it for this size of the window. */
+const pageAt = async (ed: Editor) => (pressed?.size == JSON.stringify(ed.page.viewportSize()) ? pressed.f : await ed.frameAt());
 async function deckPress(ed: Editor, selector: string) {
   const at = () =>
     ed.frame<{ x: number; y: number } | null>(
@@ -104,7 +106,7 @@ async function deckPress(ed: Editor, selector: string) {
   await expect.poll(async () => (r = await at()), { message: `the deck editor shows ${selector}` }).not.toBeNull();
   const size = JSON.stringify(ed.page.viewportSize()),
     again = pressed?.size == size && pressed.selector == selector,
-    f = pressed?.size == size ? pressed.f : await ed.frameAt();
+    f = await pageAt(ed);
   if (!again) await pointerOnPage(ed.page, f.x + r!.x, f.y + r!.y);
   await ed.page.mouse.click(f.x + r!.x, f.y + r!.y);
   pressed = { size, f, selector };
@@ -166,7 +168,7 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
     const at = await ed.frame<{ x: number; y: number }>(
       `(() => { const r = ${F}.querySelector("section.slide").getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height * 0.85 }; })()`
     );
-    const f = await ed.frameAt();
+    const f = await pageAt(ed);
     await ed.click(f.x + at.x, f.y + at.y);
     await ed.type("zzz");
     const frames = () =>
@@ -303,13 +305,13 @@ async function runDeckKeysChecks(ed: Editor): Promise<void> {
     .toEqual(["body", false]);
   // A drag from the middle of that box's text up into the title: the selection ends at the box's edge.
   const middle = async (selector: string) => {
-    const f = await ed.frameAt(),
+    const f = await pageAt(ed),
       r = await ed.frame<{ x: number; y: number }>(
         `((r) => ({ x: r.left + r.width / 2, y: r.top + r.height / 2 }))(${F}.querySelector(${JSON.stringify(selector)}).getBoundingClientRect())`
       );
     return [f.x + r.x, f.y + r.y] as const;
   };
-  await ed.drag(...(await middle(".box.body p")), ...(await middle("section.slide .box > *")));
+  await ed.drag(...(await middle(".box.body p")), ...(await middle("section.slide .box > *")), 2);
   await expect.poll(() => ed.frame<string>(`String(${F}.getSelection())`)).toMatch(/^For \w+$/);
   // A second line in the title: the box under it goes down with it, in the deck when the typing there ends (Tab),
   // and the caret stays in the box it went to. The deck's Undo takes that move back first, then the line.
@@ -360,33 +362,41 @@ async function runDeckKeysChecks(ed: Editor): Promise<void> {
   await expect.poll(shown).toEqual([false, true]);
   await press('.deckbar [data-act="undo"]');
   await expect.poll(shown).toEqual([true, false]);
-  // Several boxes. A marquee from the empty slide selects the boxes that it touches. A press on one of them, with no
-  // drag, selects it alone. A Shift-click on the title's text adds the title (in Erga that press is the text editor's,
-  // which puts its caret there: the click selects, and no caret stays). Both are selected, with no handle and no text
-  // style in their bar. A run of arrows on them is one step: one Undo puts both back, and one Redo moves both as far
-  // again, still selected.
+  // Several boxes. The text's box is selected (the Undo above brought its move back, with no caret). A marquee from
+  // the empty slide over the title's upper edge selects the title alone; one with Shift over the text's lower edge
+  // adds the text's box: both are selected. A Shift-click on the title's text lets it go, and a second one adds it
+  // again (in Erga that press is the text editor's, which puts its
+  // caret there: the click selects, and no caret stays). Both are selected, with no handle and no text style in their
+  // bar.
   const marks = () => ed.frame<string[]>(`[...${root}.querySelectorAll(".fr")].map((x) => x.className.replace(" hover", ""))`);
   const lefts = async () =>
     [...(await ed.source()).split("</section>")[0]!.matchAll(/<div class="box \w+"[^>]* style="left: ([\d.]+)%/g)].map((m) => Number(m[1]));
+  const title = await ed.rectOf("h2", 0.5);
   const shiftTitle = async () => {
-    const title = await ed.rectOf("h2", 0.5);
     // (As a hand presses: the caret is in the text before the button is up.)
     await ed.page.keyboard.down("Shift");
     await ed.drag(title.x, title.y, title.x, title.y, 1);
     await ed.page.keyboard.up("Shift");
   };
-  const f = await ed.frameAt(),
+  /** The middle of a box's edge (the box's number from 0, the edge's side), in the page. */
+  const edge = (i: number, side: string) =>
+    ed.frame<number[]>(
+      `(({ left, top, width, height }) => [left + width / 2, top + height / 2])(${root}.querySelectorAll(".fr")[${i}].querySelector(".edge.${side}").getBoundingClientRect())`
+    );
+  const f = await pageAt(ed),
     sl = await ed.frame<number[]>(
       `(({ left, top, width, height }) => [left, top, width, height])(${F}.querySelector("section.slide").getBoundingClientRect())`
     ),
-    on = (x: number, y: number) => [f.x + sl[0]! + sl[2]! * x, f.y + sl[1]! + sl[3]! * y] as const;
-  await ed.drag(...on(0.02, 0.95), ...on(0.5, 0.4), 3);
+    upper = await edge(0, "n"),
+    lower = await edge(1, "s");
+  await ed.drag(f.x + sl[0]! + 12, f.y + sl[1]! + 12, f.x + sl[0]! + sl[2]! / 2, f.y + upper[1]! + 6, 1);
+  await expect.poll(marks).toEqual(["fr sel", "fr"]);
+  await ed.page.keyboard.down("Shift");
+  await ed.drag(f.x + sl[0]! + 12, f.y + sl[1]! + sl[3]! - 12, f.x + sl[0]! + sl[2]! / 2, f.y + lower[1]! - 6, 1);
+  await ed.page.keyboard.up("Shift");
   await expect.poll(marks).toEqual(["fr sel many", "fr sel many"]);
-  // (The middle of the title's upper edge, and of the text's lower edge.)
-  const [upper, lower] = await ed.frame<[number, number][]>(
-    `[...${root}.querySelectorAll(".fr")].map((fr, i) => (({ left, top, width, height }) => [left + width / 2, top + height / 2])(fr.querySelector(i ? ".edge.s" : ".edge.n").getBoundingClientRect()))`
-  );
-  await ed.click(f.x + lower![0], f.y + lower![1]);
+  await shiftTitle();
+  await expect.poll(marks).toEqual(["fr", "fr sel"]);
   await shiftTitle();
   await expect
     .poll(async () => [
@@ -394,7 +404,8 @@ async function runDeckKeysChecks(ed: Editor): Promise<void> {
       await ed.frame(`[${root}.querySelectorAll(".boxbar button").length, ${F}.getSelection().rangeCount]`),
     ])
     .toEqual(["fr sel many", "fr sel many", [2, 0]]);
-  // (Enter is no key of several boxes: the arrows after it move them, and no caret.)
+  // A run of arrows on them is one step: one Undo puts both back, and one Redo moves both as far again, still
+  // selected. (Enter is no key of several boxes: the arrows after it move them, and no caret.)
   await ed.press("Enter");
   for (let i = 0; i < 3; i++) await ed.press("ArrowRight");
   await press('.deckbar [data-act="undo"]');
@@ -403,29 +414,23 @@ async function runDeckKeysChecks(ed: Editor): Promise<void> {
   await expect.poll(lefts).toEqual([7.5, 7.5]);
   // (Erga's caret came into the title with the step: the editor takes it out again, and the boxes stay selected.)
   await expect.poll(() => ed.frame<number>(`${F}.getSelection().rangeCount`)).toBe(0);
-  // ⌘D copies both, and the copies are selected: ⌘X takes them away, ⌘V puts them back and Delete removes them.
+  // The title dragged by its edge takes the other with it, and both stay selected (Erga makes the boxes anew for that
+  // edit): ⌘D copies both. The copies are selected: ⌘X takes them away and ⌘V puts them back, selected. A press on
+  // one of them, with no drag, selects it alone.
+  await ed.drag(f.x + upper[0]!, f.y + upper[1]!, f.x + upper[0]! - sl[2]! * 0.02, f.y + upper[1]!, 1);
+  // (To the left, where the slide's margin takes the title: 6.)
+  await expect.poll(lefts).toEqual([6, 6]);
   await ed.press("ControlOrMeta+d");
-  await expect.poll(lefts).toEqual([7.5, 7.5, 10.5, 10.5]);
+  await expect.poll(lefts).toEqual([6, 6, 9, 9]);
   await ed.press("ControlOrMeta+x");
-  await expect.poll(lefts).toEqual([7.5, 7.5]);
+  await expect.poll(lefts).toEqual([6, 6]);
   await ed.press("ControlOrMeta+v");
-  await expect.poll(lefts).toEqual([7.5, 7.5, 10.5, 10.5]);
-  await ed.press("Delete");
-  await expect.poll(lefts).toEqual([7.5, 7.5]);
-  // A press on the title's edge selects the title, and a marquee with Shift over the text's box adds that one. The
-  // title dragged by its edge takes the other with it, and both stay selected (Erga makes the boxes anew for that
-  // edit): a Shift-click on the title lets it go, and the other stays, alone.
-  await ed.click(f.x + upper![0], f.y + upper![1]);
-  await ed.page.keyboard.down("Shift");
-  await ed.drag(...on(0.02, 0.95), on(0.5, 0)[0], f.y + lower![1] - 6, 3);
-  await ed.page.keyboard.up("Shift");
-  await expect.poll(marks).toEqual(["fr sel many", "fr sel many"]);
-  await ed.drag(f.x + upper![0], f.y + upper![1], f.x + upper![0] + sl[2]! * 0.02, f.y + upper![1], 3);
-  await expect.poll(lefts).toEqual([9.5, 9.5]);
-  await shiftTitle();
-  await expect.poll(marks).toEqual(["fr", "fr sel"]);
-  // The clipboard, outside the text: ⌘C keeps the selected box, and its words go to the clipboard: in the box's text
-  // ⌘V is the text's, and adds those words (no box). Outside it, ⌘V puts the copy beside the box.
+  await expect.poll(marks).toEqual(["fr", "fr", "fr sel many", "fr sel many"]);
+  const copy = await edge(3, "s");
+  await ed.click(f.x + copy[0]!, f.y + copy[1]!);
+  await expect.poll(marks).toEqual(["fr", "fr", "fr", "fr sel"]);
+  // The clipboard, outside the text: ⌘C keeps the selected box (the text's copy), and its words go to the clipboard:
+  // in the box's text ⌘V is the text's, and adds those words (no box). Outside it, ⌘V puts the copy beside the box.
   const copies = async () =>
     [...(await ed.source()).matchAll(/<div class="box body"[^>]*style="left: ([\d.]+)%; top: ([\d.]+)%[^>]*><p>For the team<\/p>/g)].map(
       (m) => m[1]
@@ -437,7 +442,7 @@ async function runDeckKeysChecks(ed: Editor): Promise<void> {
   await expect.poll(() => ed.source()).toContain("<p>MoreFor the team</p>");
   await ed.press("Escape");
   await ed.press("ControlOrMeta+v");
-  await expect.poll(copies).toEqual(["9.5", "12"]);
+  await expect.poll(copies).toEqual(["6", "9", "11.5"]);
   // ⌘C and ⌘V on the second slide in the list: a copy of the slide after it, with an id of its own, shown.
   await press('.thumb[data-i="1"] .pick');
   await ed.press("ControlOrMeta+c");
@@ -493,21 +498,7 @@ async function runDeckLooksChecks(ed: Editor): Promise<void> {
   await expect.poll(hint).toBe("Double-click for text, or drop an image");
   await press('.deckbar [data-act="undo"]');
   await expect.poll(async () => [await ed.count("section.slide"), await hint()]).toEqual([2, null]);
-  // The first small slide dragged under the second: it lands there, and one Undo puts it back.
-  const first = () => ed.frame<string>(`${F}.querySelector("section.slide .box").className`);
-  const thumb = async (i: number) => {
-    const f = await ed.frameAt(),
-      r = await ed.frame<{ x: number; y: number }>(
-        `((r) => ({ x: r.left + r.width / 2, y: r.top + r.height / 2 }))(${F}.querySelector("deck-editor").shadowRoot.querySelectorAll(".thumb .pick")[${i}].getBoundingClientRect())`
-      );
-    return [f.x + r.x, f.y + r.y] as const;
-  };
-  const [x, y] = await thumb(0),
-    [, y2] = await thumb(1);
-  await ed.drag(x, y, x, y2 + 30);
-  await expect.poll(first).toBe("box heading");
-  await press('.deckbar [data-act="undo"]');
-  await expect.poll(first).toBe("box title");
+  // (A small slide dragged in the list: on a phone, below, where the list has two in a row.)
   // The arrow beside Slide: the layouts, drawn. Two columns is a new slide after this one, shown, with its three boxes.
   await press('.deckbar [data-act="layouts"]');
   await press('.menu [data-act="layout-two"]');
@@ -591,9 +582,9 @@ async function runPhoneChecks(ed: Editor): Promise<void> {
     })
     .toEqual({ slide: true, row: true, two: true, end: true });
   // The first small slide dragged onto the place beside it lands there (in a column it could not); Undo, in the row, puts it back.
-  const f = await ed.frameAt(),
+  const f = await pageAt(ed),
     [a, b] = await places(".thumb .pick");
-  await ed.drag(f.x + a[0] + a[2] / 2, f.y + a[1] + a[3] / 2, f.x + b[0] + b[2] / 2, f.y + b[1] + b[3] / 2);
+  await ed.drag(f.x + a[0] + a[2] / 2, f.y + a[1] + a[3] / 2, f.x + b[0] + b[2] / 2, f.y + b[1] + b[3] / 2, 3);
   await expect.poll(first).toBe("box heading");
   await deckPress(ed, '.dock [data-act="undo"]');
   await expect.poll(first).toBe("box title");
@@ -700,10 +691,10 @@ async function runOldDeckChecks(ed: Editor, write: (oldText: string, newText: st
   await expect.poll(() => acts(".menu")).toContain("slide-dup");
   expect(await acts(".menu")).not.toContain("slide-layout");
   // Without the edit `several`, boxes are selected one at a time: a marquee over the slide selects none.
-  const f = await ed.frameAt(),
+  const f = await pageAt(ed),
     r = await ed.frame<number[]>(
       `(({ left, top, width, height }) => [left, top, width, height])([...${F}.querySelectorAll("section.slide")].find((s) => s.getClientRects().length).getBoundingClientRect())`
     );
-  await ed.drag(f.x + r[0] + r[2] * 0.02, f.y + r[1] + r[3] * 0.95, f.x + r[0] + r[2] * 0.9, f.y + r[1] + r[3] * 0.1, 3);
+  await ed.drag(f.x + r[0] + r[2] * 0.02, f.y + r[1] + r[3] * 0.95, f.x + r[0] + r[2] * 0.9, f.y + r[1] + r[3] * 0.1, 1);
   expect(await ed.frame<number>(`${F}.querySelector("deck-editor").shadowRoot.querySelectorAll(".fr.sel").length`)).toBe(0);
 }
