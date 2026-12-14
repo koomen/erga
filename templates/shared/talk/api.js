@@ -364,7 +364,8 @@ export default {
           ),
           shape: {
             enum: Object.keys(SHAPES),
-            description: "whole: the image's own shape. square, wide (16:9), tall (3:4), round: the middle of the image fills that shape.",
+            description:
+              "whole: the image's own shape. square, wide (16:9), tall (3:4), round: the middle of the image fills that shape. For another part of it, write object-position (20% 80%: near its left, low) in the image's style: the edits keep it.",
           },
         },
         required: ["stop", "item"],

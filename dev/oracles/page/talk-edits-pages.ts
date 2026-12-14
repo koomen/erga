@@ -19,7 +19,7 @@ const SEEDS = [
  * with stop 1's id (in single quotes, with no end tag), a style, a comment and a section that is no stop (its ID, in
  * capitals and with no quotes, counts for a new one), stop 1 has a section in it (with ids of its own, and a title that reads like an id), stop 3 a line break in a line,
  * and stop 5 a layout, a class of its own, a tone and a rule; after the canvas comes a section of class stop. "twins": stop 5 has stop 2's id. "open": a line
- * of stop 1 has no end tag. "pics": the canvas has an image, stop 1 two: one in its flow, one with a place; and
+ * of stop 1 has no end tag. "pics": the canvas has an image, stop 1 two: one in its flow, one with a place and a part that shows; and
  * stop 5 four, each with a part of a place.
  * "none": no canvas. "empty": a canvas with no stops. "styles": stop 1 is turned, and its style and stop 2's have
  * more: a ";" in a text, of either quote, and in brackets. In "foreign" stop 4's heading is its second block.
@@ -33,7 +33,7 @@ export function pageOf(kind: Page): string {
     if (kind == "pics" && n == 1)
       blocks.push(
         `<img src="flow.png" alt="">`,
-        `<img src="a.png" width="640" height="480" alt="" style="position: absolute; left: 10%; top: 20%; width: 25%; height: auto; border-radius: 6px">`
+        `<img src="a.png" width="640" height="480" alt="" style="position: absolute; left: 10%; top: 20%; width: 25%; height: auto; border-radius: 6px; object-position: 20% 80%">`
       );
     if (f && n == 1) blocks.push(`<section class="stop" id="n1"><p title="x id=s77" id='n2'>W1n</p></section>`);
     if (f && n == 4) blocks.splice(0, 2, blocks[1]!, "<h3>T4</h3>");
@@ -72,14 +72,14 @@ export type Box = { x: number; y: number; w: number; r: number };
 export type Seen = Box & { id: string; in: string; cls: string; tone: string; keeps: string; blocks: string[]; outer: string };
 /**
  * `canvas`: the images in no stop. An image is "IMG", its address, its left, top and width, its shape (the style's
- * aspect-ratio, object-fit and border-radius), its alt, its size in px and the style's position ("-": none).
+ * aspect-ratio, object-fit and border-radius), its alt, its size in px, the style's position and the part of it that shows (object-position; "-": none).
  * `ids`: every id of the page; `otherIds`: those of no stop, and of nothing in one.
  */
 export type Talk = { stops: Seen[]; rest: string; canvas: string[]; ids: string[]; otherIds: string[] };
 const pic = (tag: string) => {
   const of = (name: string) => (new RegExp(`(?:"|; )${name}: ([^;"]*)`).exec(tag)?.[1] ?? "-").replace(/ /g, ""),
     attr = (name: string) => new RegExp(` ${name}="([^"]*)"`).exec(tag)?.[1] || "-";
-  return `IMG ${attr("src").replace(/&amp;/g, "&")} ${of("left")} ${of("top")} ${of("width")} ${of("aspect-ratio")} ${of("object-fit")} ${of("border-radius")} ${attr("alt")} ${attr("width")}x${attr("height")} ${of("position")}`;
+  return `IMG ${attr("src").replace(/&amp;/g, "&")} ${of("left")} ${of("top")} ${of("width")} ${of("aspect-ratio")} ${of("object-fit")} ${of("border-radius")} ${attr("alt")} ${attr("width")}x${attr("height")} ${of("position")} ${of("object-position")}`;
 };
 /** The page's stops, read with no code of the edits': the sections of class stop that are children of the canvas. */
 export function see(html: string): Talk {

@@ -161,15 +161,16 @@ const RATIOS = { whole: "-", square: "1", wide: "16/9", tall: "3/4", round: "1" 
  * place to one decimal, in % in a stop and in px on the canvas), and an image with no place takes all three, or a
  * shape alone, which leaves it where its layout puts it; a shape is its ratio, which the image covers, and round
  * corners are the round shape's alone (after them an image with a place has 6px, and one with none its layout's).
- * Refused: nothing given, a width out of range, a shape that is none, no change. replace_item: the file's address,
- * name and size; refused with no address, or with the image's own (an address with & in it too).
+ * The part of it that its style shows (object-position) stays. Refused: nothing given, a width out of range, a shape
+ * that is none, no change. replace_item: the file's address, name and size; refused with no address, or with the
+ * image's own (an address with & in it too).
  */
 function itemAfter(image: string, s: Step, unit: "%" | "px"): string | null {
   if (s.edit == "delete_item") return "";
-  const [, src, x, y, w, ratio, fit, radius, alt, size, pos] = image.split(" ") as [string, ...string[]] & { length: 11 };
+  const [, src, x, y, w, ratio, fit, radius, alt, size, pos, part] = image.split(" ") as [string, ...string[]] & { length: 12 };
   if (s.edit == "replace_item") {
     const f = shown(fileOf(s));
-    return !f || f.src == src ? null : `IMG ${f.src} ${x} ${y} ${w} ${ratio} ${fit} ${radius} ${f.name} ${f.size} ${pos}`;
+    return !f || f.src == src ? null : `IMG ${f.src} ${x} ${y} ${w} ${ratio} ${fit} ${radius} ${f.name} ${f.size} ${pos} ${part}`;
   }
   const given = [s.x, s.y, s.width],
     was = [x, y, w],
@@ -182,7 +183,7 @@ function itemAfter(image: string, s: Step, unit: "%" | "px"): string | null {
       s.shape == null
         ? `${ratio} ${fit} ${radius}`
         : `${RATIOS[s.shape]} ${s.shape == "whole" ? "-" : "cover"} ${s.shape == "round" ? "50%" : radius == "50%" ? (pos != "-" || given.some((v) => v != null) ? "6px" : "-") : radius}`,
-    now = `IMG ${src} ${place} ${shape} ${alt} ${size} ${given.some((v) => v != null) ? "absolute" : pos}`;
+    now = `IMG ${src} ${place} ${shape} ${alt} ${size} ${given.some((v) => v != null) ? "absolute" : pos} ${part}`;
   return now == image ? null : now;
 }
 /**
@@ -197,7 +198,7 @@ function imageOf(s: Step, unit: "%" | "px"): string | null {
     at = (v: number) => `${Math.round((v + by) * 10) / 10}${unit}`;
   return !f || s.odd == "x" || s.odd == "y"
     ? null
-    : `IMG ${f.src} ${at(s.x ?? 10)} ${at(s.y ?? 20)} ${Math.round(w * 10) / 10}${unit} - - 6px ${f.name} ${f.size} absolute`;
+    : `IMG ${f.src} ${at(s.x ?? 10)} ${at(s.y ?? 20)} ${Math.round(w * 10) / 10}${unit} - - 6px ${f.name} ${f.size} absolute -`;
 }
 /** The canvas's images after an edit that is not refused. */
 function canvasAfter(talk: Talk, s: Step): string[] {
@@ -588,7 +589,7 @@ defineOracle<History>({
   law: {
     id: LAW,
     statement:
-      "An edit of the talk changes the stop it names and the stops in it, and no other: the other stops' source, their order and the page around them stay; an id that is one stop's names that stop wherever it is; a deleted stop takes its zoom-ins and nothing else; a split keeps every block once; a new stop takes the free place beside the stop before it, and a zoom-in's copy a place in the same stop where it has room; what a stop's style has more than its place stays; a new id is no id of the page; an input that is no number, no file or no stop is refused, and a refused edit changes nothing; the manual names what each edit takes.",
+      "An edit of the talk changes the stop it names and the stops in it, and no other: the other stops' source, their order and the page around them stay; an id that is one stop's names that stop wherever it is; a deleted stop takes its zoom-ins and nothing else; a split keeps every block once; a new stop takes the free place beside the stop before it, and a zoom-in's copy a place in the same stop where it has room; what a stop's style has more than its place stays, and the part of an image that its style shows (object-position); a new id is no id of the page; an input that is no number, no file or no stop is refused, and a refused edit changes nothing; the manual names what each edit takes.",
     authority: "templates/shared/talk/api.js",
   },
   arbitrary: Arbitrary.schema(historySchema),
