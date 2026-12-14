@@ -120,6 +120,23 @@ export function makeActs(h) {
       const copy = boxes().at(-1);
       if (copy) objectMode(copy);
     },
+    /** A copied box (its HTML), on the slide that shows: at its place, or beside a box that is there. */
+    async pasteBox(html) {
+      if (!slide()) return;
+      setSel(null);
+      if (!(await edit("add_box", { slide: deck.at + 1, html }))) return;
+      const el = boxes().at(-1);
+      if (el) objectMode(el);
+      say("Box pasted");
+    },
+    /** A copied slide (its HTML), after slide i (from 0): it shows. */
+    async pasteSlide(i, html) {
+      setSel(null);
+      deck.showNext(i + 1);
+      if (!(await edit("add_slide", { after: i + 1, html }))) return deck.showNext(null);
+      settle();
+      say(`Slide ${i + 2} pasted`);
+    },
     async delBox() {
       const el = h.sel?.el;
       if (!el?.isConnected) return;
@@ -217,15 +234,15 @@ export function makeActs(h) {
     undo: () => act.history("undo"),
     redo: () => act.history("redo"),
     /**
-     * Undo or redo. In Erga, outside the text: the box that the step brought back or changed is selected, with no
-     * caret. (The slide of the step shows by Erga's caret, which goes to the text that changed. A phone keeps its row
-     * of tools the deck's: Undo stays under the finger.)
+     * Undo or redo. In Erga, outside the text: the slide that the step changed shows, and the box that it brought back
+     * or changed is selected, with no caret. (A step in text shows its slide by Erga's caret, which goes to the text
+     * that changed. A phone keeps its row of tools the deck's: Undo stays under the finger.)
      */
     async history(way) {
       await endRun();
       await h.flowing;
       const sign = (b) => deck.clean(b).outerHTML,
-        was = store.erga && !inText() ? boxes().map(sign) : null,
+        was = store.erga && !inText() ? deck.slides().map((s) => [...s.children].map(sign)) : null,
         mine = ++h.acted;
       store[way]();
       say(way == "undo" ? "Undo" : "Redo");
@@ -235,7 +252,11 @@ export function makeActs(h) {
         if (h.stopped) return;
         flush();
         if (!was || h.acted != mine) return;
-        const el = boxes().find((b) => !was.includes(sign(b)));
+        const now = deck.slides(),
+          same = (s, i) => s.children.length == was[i]?.length && [...s.children].every((b, k) => sign(b) == was[i][k]),
+          to = now.length == was.length && same(now[deck.at], deck.at) ? now.findIndex((s, i) => !same(s, i)) : -1;
+        if (to >= 0) deck.show(to);
+        const el = boxes().find((b) => !was[deck.at]?.includes(sign(b)));
         if (h.phone) clearSel();
         else el ? objectMode(el) : h.sel?.el.isConnected ? objectMode(h.sel.el) : clearSel();
       });

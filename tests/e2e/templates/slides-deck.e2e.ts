@@ -13,6 +13,8 @@
 // colours, Undo leaves one of them, or a deck whose own edits have no layouts or themes has a button for them. An
 // agent's edit of a deck adds no slide, or moves the person's view. An agent that asks what runs off a slide gets no
 // box or another, or not Fit's size and Split's line.
+// The copy, cut and paste keys do not copy a selected box or a slide of the list, or make a box of a paste in a box's
+// text; Undo of a step on a box of another slide does not show that slide; a word that is no tone is taken in the page.
 import { DISK_MS, F, openEditor, type Editor } from "../helpers/editor";
 import { expect, journey, servers, test } from "../helpers/fixtures";
 import { idOf } from "../helpers/tools";
@@ -240,9 +242,13 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
     expect((await t.ok("call_edit", { edit: "add_slide", input: { after: 3, title: "Why", text: "Fast\nA & B" } })).text).toMatch(
       /^Made slides's add_slide\./
     );
-    expect((await t.ok("call_edit", { edit: "set_box", input: { slide: 4, box: 2, x: 62, w: 40, align: "center" } })).text).toMatch(
-      /^Made slides's set_box\./
-    );
+    const styled = { slide: 4, box: 2, x: 62, w: 40, align: "center", tone: "muted" };
+    expect((await t.ok("call_edit", { edit: "set_box", input: styled })).text).toMatch(/^Made slides's set_box\./);
+    // A word that is no tone is refused in the page too (ergaEditor.call checks no schema): the box keeps its colour.
+    expect(await ed.frame<unknown>(`${F}.defaultView.ergaEditor.call("set_box", { slide: 4, box: 2, tone: "red" })`)).toEqual({
+      ok: false,
+      error: "A box's tone is one of ink, muted, accent, paper.",
+    });
     // The box now reaches past the slide's right edge. The agent asks the page, drawn in the editor, what runs off:
     // that box, by its id and its place. It is not text that is too long: no size and no line mend it.
     const said = (await t.ok("eval_in_page", { editor: true, expression: "return await deckOverflow()" })).text;
@@ -250,7 +256,7 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
       { slide: 4, box: 2, id: expect.stringMatching(/^box-\w+$/), x: 62, y: 30, w: 40, h: expect.any(Number) },
     ]);
     expect((await t.ok("read", { path: "index.html" })).text).toMatch(
-      /<h2>Why<\/h2><\/div>\s*<div class="box body" id="box-\w+" data-hint="Text" style="left: 62%; top: 30%; width: 40%; text-align: center"><p>Fast<\/p><p>A &amp; B<\/p><\/div>/
+      /<h2>Why<\/h2><\/div>\s*<div class="box body" id="box-\w+" data-hint="Text" style="left: 62%; top: 30%; width: 40%; text-align: center; color: var\(--muted\)"><p>Fast<\/p><p>A &amp; B<\/p><\/div>/
     );
     expect(await t.fails("call_edit", { path: "index.html", edit: "delete_slide", input: { slide: 9 } })).toMatch(
       /no slide 9: the deck has slides 1 to 4/
@@ -356,15 +362,49 @@ async function runDeckKeysChecks(ed: Editor): Promise<void> {
   await expect.poll(async () => (await place())[0]).toBe(6);
   await press('.deckbar [data-act="redo"]');
   await expect.poll(async () => (await place())[0]).toBe(7.5);
+  // The clipboard, outside the text: ⌘C keeps the selected box, and its words go to the clipboard: in the box's text
+  // ⌘V is the text's, and adds those words (no box). Outside it, ⌘V puts the copy beside the box, selected; ⌘X takes
+  // that away.
+  const copies = async () =>
+    [...(await ed.source()).matchAll(/<div class="box body"[^>]*style="left: ([\d.]+)%; top: ([\d.]+)%[^>]*><p>For the team<\/p>/g)].map(
+      (m) => m[1]
+    );
+  await ed.press("ControlOrMeta+c");
+  await ed.press("Enter");
+  await ed.press("ArrowRight");
+  await ed.press("ControlOrMeta+v");
+  await expect.poll(() => ed.source()).toContain("<p>MoreFor the team</p>");
+  await ed.press("Escape");
+  await ed.press("ControlOrMeta+v");
+  await expect.poll(copies).toEqual(["7.5", "10"]);
+  await ed.press("ControlOrMeta+x");
+  await expect.poll(copies).toEqual(["7.5"]);
+  // ⌘C and ⌘V on the second slide in the list: a copy of the slide after it, with an id of its own, shown.
+  await press('.thumb[data-i="1"] .pick');
+  await ed.press("ControlOrMeta+c");
+  await ed.press("ControlOrMeta+v");
+  await expect.poll(shown).toEqual([false, false, true]);
+  expect(await ed.source()).toMatch(/<h2>Steps<\/h2>[^]*<section class="slide" id="slide-\w+">[^]*<h2>Steps<\/h2>/);
   // Undo, until no step is left: the deck is as it was opened, Undo is off and Redo is on; a typed letter turns Redo off.
   for (let i = 0; i < 40 && (await can())[0]; i++) await press('.deckbar [data-act="undo"]');
   await expect.poll(can).toEqual([false, true]);
+  // The first slide shows again: Undo shows the slide of a step on a box (the cut one came back there).
+  await expect.poll(shown).toEqual([true, false]);
   expect(await ed.source()).toContain(
     `<h1>Launch plan</h1></div>\n    <div class="box body" data-hint="Subtitle" style="left: 6%; top: 52%; width: 88%; text-align: center"><p>For the team</p></div>`
   );
   await ed.clickEnd("h1");
   await ed.type("!");
   await expect.poll(can).toEqual([true, false]);
+  // In the text ⌘C is the text's: the clipboard has other words now ("!"), so ⌘V outside the text is not the copied
+  // slide any more, nor a copy of this box. The box stays selected: a letter goes to its text.
+  await ed.press("Shift+ArrowLeft");
+  await ed.press("ControlOrMeta+c");
+  await ed.press("Escape");
+  await ed.press("ControlOrMeta+v");
+  await ed.page.keyboard.type("?");
+  await expect.poll(() => ed.source()).toContain("<h1>Launch plan!?</h1>");
+  expect((await ed.source()).match(/<h1>/g)).toHaveLength(1);
 }
 
 /** The deck's looks: a layout for a new slide, another for a slide that has words, a theme; Undo takes each back. */

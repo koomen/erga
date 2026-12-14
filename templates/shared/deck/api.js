@@ -151,6 +151,14 @@ function read(html) {
     .map((s) => ({ ...s, boxes: kids(html, s.from + s.open.length, s.end) }));
 }
 
+/** The one element that a piece of HTML is, when `ok` says it is the right one (false: it is not that, or not alone). */
+function alone(piece, ok) {
+  if (typeof piece != "string") return false;
+  const [el] = kids(piece, 0, piece.length);
+  return el && ok(el) && !piece.slice(0, el.from).trim() && !piece.slice(el.to).trim() ? el : false;
+}
+const hasClass = (el, name) => !el.aside && new RegExp(`(^|\\s)${name}(\\s|$)`).test(attrOf(el.open, "class") ?? "");
+
 /** An attribute of an open tag, as written (null: it has none). */
 function attrOf(open, name) {
   const m = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i").exec(open);
@@ -266,7 +274,7 @@ const FILL = {
 const EDITS = [
   {
     name: "add_slide",
-    description: "Adds a slide after another, in a layout.",
+    description: "Adds a slide after another: in a layout, or a whole slide from its HTML.",
     input: {
       type: "object",
       properties: {
@@ -277,6 +285,11 @@ const EDITS = [
         layout: { ...LAYOUT, description: `Default content. ${LAYOUT.description}` },
         title: { type: "string", description: "The words of its first box, plain text (else an empty box with a hint)." },
         text: { type: "string", description: "The words of its first box of text, plain; each line is a paragraph." },
+        html: {
+          type: "string",
+          description:
+            'In place of a layout and words: the whole slide as HTML, one <section class="slide"> with its boxes (a copy of a slide). It and its boxes get new ids.',
+        },
       },
       required: ["after"],
     },
@@ -322,7 +335,7 @@ const EDITS = [
   },
   {
     name: "add_box",
-    description: "Adds a text box to a slide. It becomes the slide's last box.",
+    description: "Adds a box to a slide: a text box, or a whole box from its HTML. It becomes the slide's last box.",
     input: {
       type: "object",
       properties: {
@@ -333,6 +346,11 @@ const EDITS = [
         x: X,
         y: Y,
         w: W,
+        html: {
+          type: "string",
+          description:
+            "In place of text, role, align and w: the whole box as HTML, one element with class box and its place in its style (a copy of a box, a table, a drawing). It gets a new id. Without x and y it keeps its place, a little lower and to the right where a box is there already.",
+        },
       },
       required: ["slide"],
     },
@@ -489,18 +507,18 @@ export default {
       return b.aside ? `Element ${k} of slide ${n} is a <${b.tag}>, not a box.` : null;
     };
     /** A copy of a slide with ids of its own, the slide and each box. `inner`: what box `swap` holds in it, in place of its content. */
-    const copyOf = (s, swap, inner) => {
+    const copyOf = (s, swap, inner, src = html) => {
       let out = "",
         at = s.from + s.open.length;
       for (const b of s.boxes) {
-        out += html.slice(at, b.from);
-        if (b.aside) out += html.slice(b.from, b.to);
+        out += src.slice(at, b.from);
+        if (b.aside) out += src.slice(b.from, b.to);
         else
           out +=
-            withAttr(b.open, "id", ids("box")) + (b == swap ? inner + html.slice(b.end, b.to) : html.slice(b.from + b.open.length, b.to));
+            withAttr(b.open, "id", ids("box")) + (b == swap ? inner + src.slice(b.end, b.to) : src.slice(b.from + b.open.length, b.to));
         at = b.to;
       }
-      return withAttr(s.open, "id", ids("slide")) + out + html.slice(at, s.to);
+      return withAttr(s.open, "id", ids("slide")) + out + src.slice(at, s.to);
     };
     const noLayout = `A slide's layout is one of ${Object.keys(LAYOUTS).join(", ")}.`;
     /** What gives box k of slide n a text style: its class, and its first line (a title's is an h1, a heading's an h2, a body's a p). */
@@ -525,6 +543,14 @@ export default {
 
     if (edit == "add_slide") {
       const { after, layout = "content", title = "", text = "" } = input;
+      // A whole slide, from its HTML: one <section class="slide">, with its boxes as read() gives a slide's.
+      const sec = input.html == null ? null : alone(input.html, (el) => el.tag == "section" && hasClass(el, "slide")),
+        given = sec && { ...sec, boxes: kids(input.html, sec.from + sec.open.length, sec.end) };
+      if (sec === false || (given && (input.layout != null || title || text)))
+        return {
+          refused:
+            'html is the whole slide and nothing else, one <section class="slide"> with its boxes: leave layout, title and text out.',
+        };
       if (!Object.hasOwn(LAYOUTS, layout)) return { refused: noLayout };
       if (typeof title != "string" || typeof text != "string") return { refused: "title and text are plain text." };
       // Words with no box to go in: a slide made without them is a change its caller thinks was made.
@@ -535,7 +561,7 @@ export default {
       if (!count) return { refused: 'The page has no slides to put one beside: add a <section class="slide"> to its <body> with edit.' };
       if (!Number.isInteger(after) || after < 0 || after > count)
         return { refused: `after is a slide's number, 1 to ${count}, or 0 for the start.` };
-      const slide = slideHtml(ids, layout, title.replace(/\n/g, " "), text);
+      const slide = given ? copyOf(given, null, null, input.html) : slideHtml(ids, layout, title.replace(/\n/g, " "), text);
       return [after == 0 ? { op: "insert", html: slide, before: slideSel(1) } : { op: "insert", html: slide, after: slideSel(after) }];
     }
     if (edit == "duplicate_slide") {
@@ -610,18 +636,35 @@ export default {
       const n = input.slide,
         { role = "body", align = "left", text = "" } = input;
       if (noSlide(n)) return { refused: noSlide(n) };
+      // A whole box, from its HTML: one element with class box.
+      const given = input.html == null ? null : alone(input.html, (el) => hasClass(el, "box"));
+      if (given === false || (given && ["text", "role", "align", "w"].some((key) => input[key] != null)))
+        return {
+          refused:
+            'html is the whole box and nothing else, one element with class box and its place in its style (<div class="box body" style="left: 6%; top: 30%; width: 40%"><p>Words</p></div>): leave text, role, align and w out.',
+        };
       if (!ROLES.includes(role)) return { refused: `A box's text style is one of ${ROLES.join(", ")}.` };
       if (!ALIGNS.includes(align)) return { refused: `A box's text lines up ${ALIGNS.join(", ")}.` };
       if (typeof text != "string") return { refused: "text is plain text." };
-      const w = place("w", 8, 100) ?? 30;
-      let x = place("x", 4 - w, 96) ?? (100 - w) / 2,
-        y = place("y", -50, 96) ?? 44;
+      const style = styleOf(given && attrOf(given.open, "style")),
+        // (Its own place, where its style has one as a number.)
+        was = (name) => (given && !Number.isNaN(Number.parseFloat(style.get(name))) ? Number.parseFloat(style.get(name)) : null);
+      const w = place("w", 8, 100) ?? was("width") ?? 30;
+      let x = place("x", 4 - w, 96) ?? was("left") ?? (100 - w) / 2,
+        y = place("y", -50, 96) ?? was("top") ?? 44;
       if ([w, x, y].some(Number.isNaN)) return { refused: "x, y and w are numbers: percent of the slide." };
       // With no place given: in the middle, and a little lower and to the right of a box that is there already.
       const at = slides[n - 1].boxes.map((b) => styleOf(attrOf(b.open, "style")));
       const taken = () =>
         at.some((st) => Math.abs(Number.parseFloat(st.get("left")) - x) < 1 && Math.abs(Number.parseFloat(st.get("top")) - y) < 1);
       if (input.x == null && input.y == null) while (taken() && y < 86) (x += 2.5), (y += 4.5);
+      if (given) {
+        style.set("left", pct(x));
+        style.set("top", pct(y));
+        if (was("width") == null) style.set("width", pct(w));
+        const open = withAttr(withAttr(given.open, "style", styleText(style)), "id", ids("box"));
+        return [{ op: "insert", html: open + input.html.slice(given.from + given.open.length, given.to), into: slideSel(n) }];
+      }
       return [{ op: "insert", html: textBox({ id: ids("box"), role, x, y, w, align, text }), into: slideSel(n) }];
     }
     if (edit == "set_box") {

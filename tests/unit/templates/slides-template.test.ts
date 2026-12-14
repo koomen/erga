@@ -26,6 +26,8 @@ import {
 // @ts-expect-error: the template's module is plain JavaScript, as a document has it.
 import api, { THEMES, themeStyle } from "../../../templates/shared/deck/api.js";
 // @ts-expect-error: the deck editor's module is plain JavaScript, as every Erga gives it out.
+import { sameWords } from "../../../templates/shared/deck/clip.js";
+// @ts-expect-error: the deck editor's module is plain JavaScript, as every Erga gives it out.
 import { drawing } from "../../../templates/shared/deck/looks.js";
 import { testSandbox } from "../../helpers/sandbox";
 
@@ -369,6 +371,55 @@ describe("the Slides template's edits", () => {
     html = edit(html, "add_image", { slide: 1, file: { src: "images/a.png" } });
     expect(edit(html, "set_box", { slide: 1, box: 3, tone: "accent" })).toMatch(/^REFUSED: Box 3 of slide 1 is a picture/);
     expect(style(edit(html, "set_box", { slide: 1, box: 3, fill: "ink" }), 2)).toContain("background: var(--ink); border-radius: 1.2cqw");
+  });
+
+  test("a whole box or a whole slide from its HTML, as a paste gives it: new ids; the box at its place, or beside the box that is there", () => {
+    const box = `<div class="box body" id="box-old1" style="left: 6%; top: 52%; width: 40%; color: red"><p>Copy <b>me</b></p></div>`;
+    // (The starter's second box is at 6, 52: the copy goes a little lower and to the right.)
+    let html = edit(starter, "add_box", { slide: 1, html: box });
+    expect(html).toMatch(
+      /<div class="box body" id="box-(?!old1)\w{4}" style="left: 8\.5%; top: 56\.5%; width: 40%; color: red"><p>Copy <b>me<\/b><\/p><\/div>\s*<\/section>/
+    );
+    // Where no box is, it keeps its place; and it goes to a place that is given, a box there or not.
+    html = edit(html, "add_box", { slide: 1, html: box.replace("top: 52%", "top: 70%") });
+    expect(boxes(slides(html)[0]!).at(-1)).toContain(`style="left: 6%; top: 70%; width: 40%; color: red"`);
+    html = edit(html, "add_box", { slide: 1, html: box, x: 6, y: 52 });
+    expect(boxes(slides(html)[0]!).at(-1)).toContain(`style="left: 6%; top: 52%; width: 40%; color: red"`);
+    // (A strip of it stays on the slide, by its own width.)
+    html = edit(html, "add_box", { slide: 1, html: box, x: -30, y: 10 });
+    expect(boxes(slides(html)[0]!).at(-1)).toContain(`style="left: -30%; top: 10%; width: 40%; color: red"`);
+    expect(boxes(slides(edit(html, "add_box", { slide: 1, html: box, x: -60 }))[0]!).at(-1)).toContain(`style="left: -36%; top: 52%`);
+    // A box with no place in its style gets one, as a new text box does: the middle, 30 wide.
+    expect(
+      boxes(slides(edit(starter, "add_box", { slide: 1, html: `<div class="box body" style="color: red"><p>Bare</p></div>` }))[0]!).at(-1)
+    ).toContain(`style="color: red; left: 35%; top: 44%; width: 30%"`);
+    // A picture is a box as the others are.
+    const pic = `<img class="box" id="box-old3" src="images/a.png" alt="" style="left: 10%; top: 10%; width: 30%">`;
+    expect(edit(starter, "add_box", { slide: 1, html: pic })).toMatch(
+      /<img class="box" id="box-(?!old3)\w{4}" src="images\/a\.png" alt="" style="left: 10%; top: 10%; width: 30%">\s*<\/section>/
+    );
+    const no = /^REFUSED: html is the whole box and nothing else, one element with class box/;
+    expect(edit(starter, "add_box", { slide: 1, html: "<p>Words</p>" })).toMatch(no);
+    expect(edit(starter, "add_box", { slide: 1, html: box + box })).toMatch(no);
+    expect(edit(starter, "add_box", { slide: 1, html: "Words " + box })).toMatch(no);
+    expect(edit(starter, "add_box", { slide: 1, html: box, text: "More" })).toMatch(no);
+
+    const slide = `<section class="slide" data-layout="title" id="slide-old1">\n  <style>.x { color: red }</style>\n  <div class="box title" id="box-old2" style="left: 6%; top: 30%; width: 88%"><h1>Thanks</h1></div>\n</section>`;
+    html = edit(starter, "add_slide", { after: 1, html: slide });
+    expect(slides(html).length).toBe(slides(starter).length + 1);
+    expect(html).toMatch(
+      /<\/section>\s*<section class="slide" data-layout="title" id="slide-(?!old1)\w{4}">\n {2}<style>.x \{ color: red \}<\/style>\n {2}<div class="box title" id="box-(?!old2)\w{4}" style="left: 6%; top: 30%; width: 88%"><h1>Thanks<\/h1><\/div>\n<\/section>\s*<\/body>/
+    );
+    const none = /^REFUSED: html is the whole slide and nothing else/;
+    expect(edit(starter, "add_slide", { after: 1, html: box })).toMatch(none);
+    expect(edit(starter, "add_slide", { after: 1, html: slide + slide })).toMatch(none);
+    expect(edit(starter, "add_slide", { after: 1, html: slide, title: "Why" })).toMatch(none);
+    expect(edit(starter, "add_slide", { after: 9, html: slide })).toMatch(/^REFUSED: after is a slide's number/);
+  });
+
+  test("a paste is the deck's copy while the clipboard has the copy's words, with a browser's own ends of lines, or none", () => {
+    expect(sameWords("Launch plan\r\n\r\nFor the team", "Launch plan\n\nFor the team")).toBe(true);
+    expect(sameWords("", "Launch plan")).toBe(true);
   });
 
   test("an edit refuses what it would pass over: a key it does not take, and a text style for a picture", () => {
