@@ -2,6 +2,12 @@
 // must neither start work as that person nor leave their page open on the shared connection.
 // Server-side PDF export (`worker/render-pdf.ts`) enforces strict Fetch isolation, dev signed-out cookies,
 // snapshot/blob size caps, `window.ergaPdf()` hook dispatch, CDP `Page.printToPDF`, and abort cleanup.
+//
+// Survivors: two, in worker/render.ts's wait for the editor. Its rule is tested by itself (editorWaitOver,
+// tests/unit/worker/render-editor-wait.test.ts). What feeds it is not: the time of each answer to /api/start, and passing
+// that time to the wait. No law here drives a page whose editor starts. If either line goes, a large document's editor
+// gets 8 s again, as before the fix. Checked by hand: with each answer slowed by 400 ms and EDITOR_MS at 1 s, the
+// editor started on both tries; with the time not recorded, the second try failed.
 import { jest } from "bun:test";
 import { pagesOrigin } from "../../../server/documents/index.ts";
 import { base64, fromBase64, sha256Hex } from "../../../shared/bytes.ts";

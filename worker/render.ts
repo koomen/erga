@@ -83,8 +83,13 @@ import { renderTools, type Runner } from "./render-tools";
 
 /** How long the page may take to load. */
 const LOAD_MS = 10_000;
-/** How long the editor may take to start in the frame, once the page has loaded. */
-const EDITOR_MS = 8_000;
+/**
+ * How long the editor's start may go with no answer, once the page has loaded. A large document's start comes in many
+ * answers of /api/start (contracts/room/socket.ts, START_ANSWER), so the wait goes on while they come, within RENDER_MS.
+ */
+export const EDITOR_MS = 8_000;
+/** Whether the wait for the editor, from `began`, is over: no answer to its start (the last at `startAnswered`) for EDITOR_MS. */
+export const editorWaitOver = (now: number, began: number, startAnswered: number) => now > Math.max(began, startAnswered) + EDITOR_MS;
 /** The tallest window a picture of the whole page takes (the page's 4000 px, and the viewer's room above it): it goes in parts (shared/picture.ts). */
 const MAX_WINDOW = 4200;
 /** The longest a render takes: then the page closes, even one whose script never yields (while (true)). */
@@ -309,6 +314,8 @@ async function renderIn(page: Page, place: Place, job: Job): Promise<ViewResult>
   const person = { login: job.by, doc: job.id };
   /** The render is over: no request is answered any more, and none waits. */
   let over = false;
+  /** When the browser last got an answer to the editor's start (/api/start), for the wait for the editor. */
+  const start = { answered: 0 };
   /** AT_ONCE: an answer's turn, which the next in line gets when it is done. */
   let busy = 0;
   const waiting: (() => void)[] = [];
@@ -352,10 +359,11 @@ async function renderIn(page: Page, place: Place, job: Job): Promise<ViewResult>
       // (Its turn lasts until the browser has the answer.)
       return turn(async () => {
         const made = await ergaAnswer(place, job, e, { window, person: theirs ? person : null, site, served });
-        return target.send(made ? "Fetch.fulfillRequest" : "Fetch.failRequest", {
+        await target.send(made ? "Fetch.fulfillRequest" : "Fetch.failRequest", {
           requestId: e.requestId,
           ...(made ?? { errorReason: "Failed" }),
         });
+        if (made && url.pathname.endsWith("/api/start")) start.answered = Date.now();
       });
     }
     if (place.server.allow && !reachable(e.request.url, place.server.allow))
@@ -412,7 +420,7 @@ async function renderIn(page: Page, place: Place, job: Job): Promise<ViewResult>
       sockets.watch(page, true),
     ]);
     viewer = tree.frameTree.frame.id;
-    return await shown(page, place, job, { width, height, scheme, times, errors, run: frame.run });
+    return await shown(page, place, job, { width, height, scheme, times, errors, run: frame.run, start });
   } finally {
     over = true;
     for (const go of waiting.splice(0)) go();
@@ -540,7 +548,7 @@ async function shown(
   page: Page,
   place: Place,
   job: Job,
-  o: { width: number; height: number; scheme: ColorScheme; times: number[]; errors: string[]; run: Runner }
+  o: { width: number; height: number; scheme: ColorScheme; times: number[]; errors: string[]; run: Runner; start: { answered: number } }
 ): Promise<ViewResult> {
   const { width, height, scheme, times, errors } = o;
   const req = job.req;
@@ -560,10 +568,11 @@ async function shown(
   const notes: string[] = [];
   if (req.editor && !where.editing) notes.push("Shown in the viewer: the person may not edit this document, so it has no editor.");
   if (where.editing) {
-    const deadline = Date.now() + EDITOR_MS;
+    const began = Date.now();
     const up = `!!window.ergaFrame?.page && !ergaFrame.reloading && document.documentElement.hasAttribute("data-erga-editing")`;
     while (!(await o.run<boolean>(up).catch(() => false)))
-      if (Date.now() > deadline) return { errors, error: `The editor didn't start in ${EDITOR_MS / 1000} s.` };
+      if (editorWaitOver(Date.now(), began, o.start.answered))
+        return { errors, error: `The editor didn't start: ${EDITOR_MS / 1000} s went with no answer to its start.` };
       else await new Promise((r) => setTimeout(r, 50));
   }
   const call = renderTools(o.run);
