@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { changesBetween, describeUnapplied, rebase, rebaseWithDrops, rebaseOnce } from "../../../document/model/merge";
+import { changesBetween, rebase, rebaseWithDrops, rebaseOnce } from "../../../document/model/merge";
 import { looseTags } from "../../../document/model/tags";
 import { cpuRatio } from "../../helpers/cpu";
 
@@ -430,9 +430,6 @@ test("rebaseWithDrops reports hunks dropped inside a concurrently changed tag or
   expect(dropped).toHaveLength(1);
   expect(dropped[0]).toMatchObject({ line: 3, tag: "</figure>" });
   expect(incoming.slice(dropped[0].from, dropped[0].to)).toContain("⟦pub.123⟧");
-  expect(describeUnapplied([{ path: "index.html", ...dropped[0] }])).toBe(
-    "Part of your change to index.html line 3 (</figure>) was not applied because the room changed the same HTML tag concurrently; read index.html again and retry."
-  );
 
   // Unsound hunk (splitting a paragraph) over an enclosing tag deleted by current.
   const splitBase = "<p>One two three four.</p>";

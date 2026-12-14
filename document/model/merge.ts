@@ -481,13 +481,18 @@ function lineAt(text: string, pos: number): number {
   return line;
 }
 
-/** One plain sentence naming the file, line and tag that were not applied so a writer/agent can read again and retry. */
+/**
+ * One plain sentence naming the file, line and tag that were not applied so a writer/agent can read again and retry.
+ * (A line is named one time, with the first tag named for it: a word moved is two changes on one line.)
+ */
 export function describeUnapplied(items: readonly { path: string; line: number; tag?: string }[]): string {
-  const parts = items.slice(0, 5).map((u) => `${u.path} line ${u.line}${u.tag ? ` (${u.tag})` : ""}`);
-  const more = items.length > 5 ? ` and ${items.length - 5} more` : "";
+  const places = new Map<string, string | undefined>();
+  for (const u of items) places.set(`${u.path} line ${u.line}`, places.get(`${u.path} line ${u.line}`) ?? u.tag);
+  const parts = [...places].map(([at, tag]) => `${at}${tag ? ` (${tag})` : ""}`);
+  const more = parts.length > 5 ? ` and ${parts.length - 5} more` : "";
   const paths = [...new Set(items.map((u) => u.path))];
   const again = paths.length == 1 ? `read ${paths[0]} again and retry` : "read the affected files again and retry";
-  return `Part of your change to ${parts.join(", ")}${more} was not applied because the room changed the same HTML tag concurrently; ${again}.`;
+  return `Part of your change to ${parts.slice(0, 5).join(", ")}${more} was not applied because the same place changed at the same time; ${again}.`;
 }
 
 /**

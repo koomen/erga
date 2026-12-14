@@ -1170,12 +1170,18 @@ function driveRebaseDrops(plan: RebaseDrop, observe: (checkpoint: string, value:
   const many = some(6);
   const describeOk =
     one ===
-      "Part of your change to index.html line 3 (</figure>) was not applied because the room changed the same HTML tag concurrently; read index.html again and retry." &&
+      "Part of your change to index.html line 3 (</figure>) was not applied because the same place changed at the same time; read index.html again and retry." &&
     multi.includes("a.html line 1 (<p>), b.html line 2") &&
     some(5).includes("a.html line 5 (<p>) was") &&
     multi.endsWith("read the affected files again and retry.") &&
     many.includes("a.html line 5 (<p>) and 1 more") &&
-    many.endsWith("read a.html again and retry.");
+    many.endsWith("read a.html again and retry.") &&
+    // A line is named one time, with the first tag named for it.
+    describeUnapplied([
+      { path: "a.html", line: 1 },
+      { path: "a.html", line: 1, tag: "<p>" },
+      { path: "a.html", line: 1, tag: "<b>" },
+    ]).startsWith("Part of your change to a.html line 1 (<p>) was");
   const first = dropped[0];
   observe("out", {
     wrappersMatch: merged === viaWrapper,
@@ -1197,7 +1203,7 @@ defineOracle<RebaseDrop, RebaseDrop, DropSummary>({
   law: {
     id: "rebase-reports-dropped-hunks",
     statement:
-      "rebaseWithDrops matches rebase, returns dropped: [] when clean, and reports every hunk dropped inside a concurrently changed HTML tag or enclosing tag with 1-based line, range, clipped tag, and plain retry text.",
+      "rebaseWithDrops matches rebase, returns dropped: [] when clean, and reports every hunk dropped inside a concurrently changed HTML tag or enclosing tag with 1-based line, range, clipped tag, and plain retry text that names a line one time.",
     authority: "document/model/merge.ts",
   },
   arbitrary: Arbitrary.schema(RebaseDropSchema),

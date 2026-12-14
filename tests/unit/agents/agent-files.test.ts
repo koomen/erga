@@ -203,7 +203,11 @@ test("agent write tells the model when its change would bring back a word that a
   // Another takes the last word out. The agent, from what it read, cuts the paragraph in two before that word.
   await put("index.html", "<p>one</p>");
   const cut = await tool("write", { path: "index.html", content: "<p>one</p>\n<p>two</p>" });
-  expect(cut.text).toContain("not applied");
+  expect(cut.text).toContain("index.html line 1 was not applied");
   expect(cut.text).toContain("read index.html again and retry.");
   expect(await (await get("/doc/index.html")).text()).toBe("<p>one</p>");
+  // It does as it is told: it reads again, sees the word out, and writes again. Now its change is whole.
+  expect((await tool("read", { path: "index.html" })).text).toContain("<p>one</p>");
+  expect((await tool("write", { path: "index.html", content: "<p>one</p>\n<p>two</p>" })).text).toContain("Wrote index.html.");
+  expect(await (await get("/doc/index.html")).text()).toBe("<p>one</p>\n<p>two</p>");
 });

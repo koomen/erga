@@ -53,7 +53,7 @@ export interface Written {
   problems?: FileSyntaxProblem[];
   /** True when at least one file had hunks left unapplied by rebase(). */
   partial?: true;
-  /** Hunks not applied because the room concurrently changed the same HTML tag(s). */
+  /** Hunks not applied because another changed the same place at the same time (merge.ts, rebaseWithDrops). */
   unapplied?: FileUnappliedChange[];
 }
 

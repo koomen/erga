@@ -635,3 +635,15 @@ test("scratch documents follow delete_docs_after_hours: one made while it is 7 g
   expect(never.page).not.toContain("Unsaved scratch documents are deleted");
   expect(p.row(never.id, await p.docs())).toBe("(not listed)");
 });
+
+test("write's files: the answer names the part of a file that stayed out, and says to read again and retry", async () => {
+  const dir = fresh();
+  const { platform } = platformOf(dir);
+  await dir.add({ id: "aaaaaaaa", owner: "ada", title: "Plan", created: 1 });
+  const unapplied = [{ path: "index.html", from: 0, to: 3, line: 2 }];
+  platform.docs.write = async () => ({ written: ["index.html"], removed: [], refused: [], unapplied });
+  const ada: Caller = { dir, who: { login: "ada" }, here: "aaaaaaaa", platform, origin: "https://erga.test" };
+  const r = await run(ada, "write", { document: "aaaaaaaa", files: { "index.html": "<p>one</p>\n<p>two</p>" } });
+  expect([r.written, r.unapplied]).toEqual([["index.html"], unapplied]);
+  expect(r.note).toContain("index.html line 2 was not applied");
+});
