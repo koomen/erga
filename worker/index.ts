@@ -23,6 +23,7 @@ import type { Env } from "./env";
 import { skipsGate } from "./dev-only";
 import { platform } from "./platform";
 import { tallied } from "./timing";
+import { tracedRoute } from "./agent-trace";
 
 export { DocumentObject } from "./objects/document";
 export { PersonAgent } from "./objects/person-agent";
@@ -39,7 +40,9 @@ export default {
     const asked = https ? new Request(https, request) : request;
     // The gate first (server/identity/mount.ts): the app hears only who calls.
     const skip = skipsGate(env, p.signIn.mode, new URL(asked.url));
-    const { value: answer, timing } = await tallied(() => (skip ? ergaOf(env, p)(asked) : gated(p, asked, ergaOf(env, p))));
+    const { value: answer, timing } = await tallied(() =>
+      tracedRoute(env, asked, () => (skip ? ergaOf(env, p)(asked) : gated(p, asked, ergaOf(env, p))))
+    );
     if (answer.status == 101) return answer;
     return timed(answer, [`worker;dur=${Date.now() - started}`, ...timing]);
   },

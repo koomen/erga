@@ -13,13 +13,17 @@
 //   - the server, asked now: how long a fresh request for a static file takes, and its processes (vite, workerd) with
 //     their state and CPU time, so a note tells a server that went quiet (B: every request and socket silent, 12-12:
 //     6 to 17 s) from one request that got no answer from a server that is up (A: steady.e2e's DELETE after a reset,
-//     12-12 and 12-14). A stopped process shows state T: a gate paused it.
+//     12-12 and 12-14). A stopped process shows state T: a gate paused it;
+//   - for a request to the agent's panel with no answer: the server's lines on the agent's requests since it was asked
+//     (worker/agent-trace.ts): each route's answer, each call to the person's agent object as the Worker heard it
+//     return, and its end inside the object, so A says which side lost the answer.
 
 import { spawnSync } from "node:child_process";
 import { loadavg } from "node:os";
 import type { BrowserContext, Page, Request } from "playwright-core";
 import { descendants } from "../../../dev/workflow/pid";
 import { PING, PONG } from "../../../contracts/room/socket";
+import { agentTrace } from "./server";
 
 interface Heard {
   context: BrowserContext;
@@ -106,11 +110,28 @@ export async function heardNote(): Promise<string> {
       ),
   ];
   const server = await serverNow(h.context);
+  // A request to the agent's panel with no answer: what the server said of the agent's requests since it was asked.
+  const agent = [...h.waiting.values()].filter(([at, what]) => t - at > 1000 && / \/api\/agent\b/.test(what)).map(([at]) => at);
+  const origin = originOf(h.context);
+  const traced = agent.length && origin ? agentTrace(origin).filter(([at]) => at >= Math.min(...agent) - 1000) : [];
   return (
     (out.length ? `\nwhat the step's tabs heard:\n${out.slice(-30).join("\n")}` : "") +
+    (traced.length
+      ? `\nthe server's agent requests since:\n${traced
+          .slice(-30)
+          .map(([at, what]) => `${what} (${ago(at)})`)
+          .join("\n")}`
+      : "") +
     (server.length ? `\nthe server, asked now:\n${server.join("\n")}` : "")
   );
 }
+
+/** The step's server: its root, from a tab's address. */
+const originOf = (context: BrowserContext) =>
+  context
+    .pages()
+    .map((p) => /^http:\/\/127\.0\.0\.1:\d+/.exec(p.url())?.[0])
+    .find(Boolean);
 
 /**
  * The step's server, asked now (a wait failed): a fresh request's time, and, if it was slow (over 1 s) or refused, the
@@ -118,10 +139,7 @@ export async function heardNote(): Promise<string> {
  * purpose, as openAgent's for a panel that did not open by itself.) Nothing for a tab with no server.
  */
 async function serverNow(context: BrowserContext): Promise<string[]> {
-  const origin = context
-    .pages()
-    .map((p) => /^http:\/\/127\.0\.0\.1:\d+/.exec(p.url())?.[0])
-    .find(Boolean);
+  const origin = originOf(context);
   if (!origin) return [];
   const t = Date.now();
   const answer = await fetch(`${origin}/logo.png`, { signal: AbortSignal.timeout(3000) }).then(

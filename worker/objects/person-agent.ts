@@ -24,6 +24,7 @@ import { blobsOf } from "../blobs";
 import { directoryOf } from "../d1";
 import type { Env } from "../env";
 import { platform } from "../platform";
+import { traced } from "../agent-trace";
 import { documentOf } from "./document-stub";
 
 const dec = new TextDecoder();
@@ -61,6 +62,16 @@ export class PersonAgent extends DurableObject<Env> implements PersonAgentObject
           }),
       },
     });
+    // Local development only: a line as each call of the agent panel's routes ends here (worker/agent-trace.ts).
+    this.agents = traced(env, "PersonAgents", this.agents, [
+      "agentState",
+      "agentPrompt",
+      "agentControl",
+      "disconnectAgent",
+      "connectedAgents",
+      "conversation",
+      "clearConversation",
+    ]);
   }
 
   private closeSocket(ws: WebSocket, code = 1000, reason = "closed"): void {

@@ -25,6 +25,7 @@ import {
 import { directoryOf, secretsKey, grantsOf } from "./d1";
 import type { Env } from "./env";
 import { counted } from "./timing";
+import { traced } from "./agent-trace";
 import { ERGA } from "../server/sites/index.ts";
 import { agentSettingsFrom } from "../agents/models";
 import { voiceSocket } from "./voice";
@@ -198,7 +199,7 @@ export const platform = (env: Env, ctx?: ExecutionContext): Platform => {
     own: { get: (k) => own().get(k), put: (k, v) => own().put(k, v), delete: (k) => own().delete(k) },
     site: (domain) => siteOf(env, domain),
     news: env.NEWS.getByName("news"),
-    personAgent: (login: string) => env.AGENTS.getByName(login),
+    personAgent: (login: string) => traced(env, "PersonAgent", env.AGENTS.getByName(login)),
     agentSettings: (login?: string) => agentSettingsFrom(env, env.DB ? directoryOf(env) : null, login),
     voiceSocket,
     edge: {

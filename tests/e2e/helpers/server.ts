@@ -55,6 +55,13 @@ const LOCAL: Record<string, string> = {
   ),
 };
 
+/**
+ * Each server's lines about the agent panel's requests (worker/agent-trace.ts: each route's answer, and each call to the
+ * person's agent object as the Worker and the object see it), by its root: the last 300, each with its time.
+ */
+const traces = new Map<string, [at: number, what: string][]>();
+export const agentTrace = (root: string): readonly [at: number, what: string][] => traces.get(root) ?? [];
+
 export interface ServerOptions {
   /** .dev.vars (DEV_VARS above) and the server's environment (the rest). */
   env?: Record<string, string>;
@@ -295,11 +302,23 @@ export async function startServer(opts: ServerOptions = {}): Promise<Server> {
         stdio: opts.keep ? ["ignore", log, log] : ["ignore", "pipe", "pipe"],
         detached: true,
       }));
-      const take = (c: Buffer) => {
-        output = (output + c.toString()).slice(-20_000);
+      const trace: [at: number, what: string][] = [];
+      traces.set(root, trace);
+      const take = () => {
+        let partial = "";
+        return (c: Buffer) => {
+          output = (output + c.toString()).slice(-20_000);
+          const lines = (partial + c.toString()).split("\n");
+          partial = lines.pop()!.slice(-2000);
+          for (const l of lines) {
+            const m = /erga-agent (\d+) (.*)/.exec(l);
+            if (m) trace.push([Number(m[1]), m[2].slice(0, 200)]);
+          }
+          trace.splice(0, trace.length - 300);
+        };
       };
-      p.stdout?.on("data", take);
-      p.stderr?.on("data", take);
+      p.stdout?.on("data", take());
+      p.stderr?.on("data", take());
       if (opts.keep) p.unref();
       let exited: number | null = null,
         up = false;
