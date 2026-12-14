@@ -537,7 +537,8 @@ journey("the panels and the bars over a page", () => {
 
   test("phone: quick actions open by default, Erga logo hidden for wider title; avatar toggles only account menu; page tap closes cards only", async () => {
     await soon(() => ed.eval<string>('getComputedStyle(document.querySelector(".chrome-top")).opacity')).toBe("0.55");
-    const allActions = expect.arrayContaining(["btn-full", "btn-settings", "btn-edit", "btn-agent-share", "btn-documents", "me"]);
+    // The title would not fit beside every button: the less used are in More (client/common/more.ts).
+    const allActions = ["btn-edit", "btn-more", "me"];
     await soon(async () => (await look()).shown).toEqual(allActions);
     expect((await look()).shown).not.toContain("btn-new");
     await soon(async () => {
@@ -556,7 +557,8 @@ journey("the panels and the bars over a page", () => {
     await soon(async () => (await look()).menu).toBe(false);
     expect((await look()).shown).toEqual(allActions);
     // Document settings opens directly in one tap; a tap on the page closes the sheet while quick actions stay open.
-    await pressOn(page, "#btn-settings");
+    await pressOn(page, "#btn-more");
+    await pressOn(page, '#more-menu [data-of="btn-settings"]');
     await soon(() => ed.eval<boolean>(`!!document.querySelector("#doc-settings:not([hidden])")`)).toBe(true);
     const sheet = await atRest(page, "#doc-settings");
     await page.mouse.click(390 / 2, sheet.y / 2 + 40);

@@ -1,5 +1,5 @@
 // Document-only find bar on a document's page (client/viewer/viewer.ts), viewing and editing alike.
-// Catches Cmd/Ctrl+F whether focus is in the document, the top bars, or the agent pane, and searches only
+// Opens from More's Find too (window.ergaFind), where there is no keyboard. Catches Cmd/Ctrl+F whether focus is in the document, the top bars, or the agent pane, and searches only
 // inside the document frame (including open comment cards). A second Cmd/Ctrl+F while the bar is already open
 // does not preventDefault, falling through to the browser's native find bar.
 
@@ -163,6 +163,9 @@ export function mountFind(): void {
     },
     true
   );
+
+  // More's Find (client/common/more.ts): the way in with no keyboard.
+  window.ergaFind = () => send({ type: "open", selection: "" });
 
   window.addEventListener("message", (e) => {
     if (!ergaFrames.from(e)) return;

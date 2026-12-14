@@ -35,6 +35,7 @@
 // { type: "versions" }, { type: "publishing" }, { type: "tree" } and { type: "access" } (room.ts passes them on), open or not.
 // Someone who can't edit sees it all read-only.
 
+import { anchorOf } from "../common/more";
 import type { ToolArgs, ToolResult } from "../../contracts/tools/index";
 import {
   applyAround,
@@ -736,7 +737,7 @@ ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-ti
 
   let ticker = 0;
   function position() {
-    const r = host.anchor.getBoundingClientRect();
+    const r = anchorOf(host.anchor).getBoundingClientRect();
     pop.style.setProperty("--ds-right", `${Math.max(12, Math.round(window.innerWidth - r.right - 4))}px`);
   }
   function toggle(force?: boolean) {

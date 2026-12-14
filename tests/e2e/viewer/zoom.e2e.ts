@@ -241,9 +241,10 @@ journey("the document's zoom in the viewer", () => {
     await clickInPage(page, page.frameLocator("#frame").locator("h1"));
     await expect.poll(menuOpen).toBe(false);
 
-    // Clicking Print / Save as PDF sends `erga-print` into the document frame and closes the menu.
+    // Clicking Print or save as PDF sends `erga-print` into the document frame and closes the menu. With a mouse, its key shows.
     await inDoc(page, `(() => { window.__printed = 0; window.print = () => { window.__printed++; }; return 1; })()`);
     await clickOn(page, "#btn-export");
+    expect(await page.locator('#export-menu [data-export="pdf"]').innerText()).toMatch(/^Print or save as PDF\n(⌘P|Ctrl\+P)\n/);
     await clickOn(page, '#export-menu [data-export="pdf"]');
     await expect.poll(menuOpen).toBe(false);
     await expect.poll(() => inDoc<number>(page, "window.__printed")).toBe(1);

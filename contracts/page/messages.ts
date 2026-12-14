@@ -99,6 +99,8 @@ export type FromPage =
    */
   | { type: "erga-edges"; text: PageEdges | null; slide: PageEdges | null }
   | { type: "erga-zooms"; on: boolean }
+  /** Whether the page makes its own PDF (window.ergaPdf), as Export opens: its first item then downloads it, rather than print. */
+  | { type: "erga-pdf"; own: boolean }
   | { type: "erga-zoom-key"; dir: 1 | -1 | "reset" }
   | { type: "erga-zoom"; zoom: { step: 1 | -1 } | { by: number }; x?: number; y?: number }
   | { type: "erga-full"; on: boolean }
@@ -143,6 +145,8 @@ export type ToPage =
   | { type: "erga-hash"; hash: string }
   | { type: "erga-sync" }
   | { type: "erga-print" }
+  /** Export opens: does the page make its own PDF now (a page may set window.ergaPdf after its load)? It says erga-pdf. */
+  | { type: "erga-pdf-ask" }
   | { type: "erga-llm-answer"; id: number; answer: unknown }
   | { type: "erga-zoomed"; on: boolean; scale?: number }
   | { type: "erga-zoom-aim"; x: number; y: number; to: number; w: number }
@@ -415,6 +419,8 @@ export function decodeFromPage(raw: unknown): FromPage | null {
       return null;
     case "erga-zooms":
       return { type: "erga-zooms", on: raw.on === true };
+    case "erga-pdf":
+      return { type: "erga-pdf", own: raw.own === true };
     case "erga-edges": {
       const text = edgesOf(raw.text),
         slide = edgesOf(raw.slide);

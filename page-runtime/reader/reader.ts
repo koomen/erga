@@ -25,7 +25,7 @@ import { BOTTOM_ROOM, TOP_ROOM, topRoom, type Seat } from "../../shared/browser/
 import { goToPartOnParse, initView, keptView, showView, viewOf, type View } from "./page-view";
 import { followMod, heldKey, isAppShortcut, isMac, listKey } from "../../shared/browser/app-keys";
 import { FIND_HIGHLIGHT_CSS, mountPageFind } from "./page-find";
-import { PAGE_PRINT_CSS, printDocumentPage } from "./page-pdf";
+import { PAGE_PRINT_CSS, pdfMessage, printDocumentPage } from "./page-pdf";
 import { watchHeader } from "./page-header";
 import { mountPageFiles } from "./page-files";
 import { patchDocumentHtml } from "./viewer-patch";
@@ -959,9 +959,7 @@ export default function reader(C: ReaderConfig): void {
         } catch (err) {
           console.error("window.ergaZoom threw:", err);
         }
-    }
-    // ⌘P or Export menu in the viewer: run window.ergaPdf() if present, else print.
-    else if (type == "erga-print") printDocumentPage();
+    } else if (type == "erga-print" || type == "erga-pdf-ask") pdfMessage(type, tell);
     // The viewer's frame has the focus: this page takes it (client/inline/viewer-frames.ts).
     else if (type == "erga-focus") focus();
     // The viewer says that non-HTML files changed (client/viewer/live.ts): skip if unused, hot-swap CSS, or ask to reload.

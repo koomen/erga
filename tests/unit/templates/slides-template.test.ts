@@ -585,5 +585,16 @@ describe("a box of a slide under a hand", () => {
     const low = slidePlace(844, 250, 8);
     expect(low).toMatchObject({ phone: true, side: true, rows: 5, y: 12, h: 230 });
     expect(low.x + low.w).toBeLessThanOrEqual(844 - 2 * 44 - 18);
+    // A phone, typing, with Erga's own bar and the keyboard over the window's last 387 px: the slide is as wide as
+    // the window where the room over the bar lets it, else as high as that room; no tool of the deck is beside it.
+    expect(slidePlace(390, 700, 8, 387)).toMatchObject({ phone: true, x: 0, y: 8, w: 390 });
+    const tight = slidePlace(390, 500, 8, 387);
+    expect(tight.h).toBe(97);
+    expect(tight.y + tight.h).toBeLessThanOrEqual(500 - 387 - 8);
+    const typing = slidePlace(844, 390, 8, 250);
+    expect(typing).toMatchObject({ phone: true, side: true, y: 12, h: 120 });
+    expect(typing.x + typing.w / 2).toBe((136 + 836) / 2);
+    // (A desktop has no such bar.)
+    expect(slidePlace(1280, 800, 58, 300)).toEqual(slidePlace(1280, 800, 58));
   });
 });

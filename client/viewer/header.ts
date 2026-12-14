@@ -132,7 +132,11 @@ export function mountHeader() {
     (e) => {
       touch = e.pointerType != "mouse";
       if (touch && (e.target as Element).closest(bars)) send("near");
-      if (!(e.target as Element).closest(bars + ", #account, #pages, #sharing, #doc-settings, #erga-tree, #zoom-menu, #export-menu"))
+      if (
+        !(e.target as Element).closest(
+          bars + ", #account, #pages, #sharing, #doc-settings, #erga-tree, #zoom-menu, #export-menu, #more-menu"
+        )
+      )
         send("outside");
     },
     true

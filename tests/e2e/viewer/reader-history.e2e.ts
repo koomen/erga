@@ -83,7 +83,8 @@ journey("the editor's on and off in a reader's history", () => {
     const shown = (await until(() => page.evaluate(() => (window as any).__shown as string[] | undefined), 5000, "the name stays"))!;
     const named = shown.filter((f) => f.includes("About us"));
     expect(named, `the breadcrumbs, frame by frame: ${JSON.stringify(shown)}`).toEqual([named.at(-1)]);
-    expect(named[0]).toMatch(/^About us at \d+$/);
+    // (The document's crumb shows too where the bar's buttons fold into More: client/common/quick.ts.)
+    expect(named[0]).toMatch(/(^|, )About us at \d+$/);
   });
 });
 

@@ -113,7 +113,8 @@ journey("Erga's bars over a document, for its owner, a reader and someone signed
     const shown = async (mode: "view" | "edit") => Object.keys((await bars(page, mode)).parts);
     await headerJourney(page, `${doc.address}/blog`, s);
     await expect.poll(async () => (await styled(page))?.h1).toBe("The blog");
-    await expect.poll(() => shown("view")).toEqual(["left", "right", "full", "export", "edit", "agent", "documents", "me"]);
+    // (A phone's width: the trail would not show whole beside every button, so the less used ones are in More.)
+    await expect.poll(() => shown("view")).toEqual(["left", "right", "edit", "more", "me"]);
     await expect
       .poll(
         async () => {
@@ -131,13 +132,11 @@ journey("Erga's bars over a document, for its owner, a reader and someone signed
     expect((await bars(page, "view")).parts.me, "the avatar stays where it is").toEqual(me);
     await page.mouse.click((me.l + me.r) / 2, (me.t + me.b) / 2);
     expect(await page.evaluate(() => document.querySelector<HTMLElement>(".erga-account-menu")!.hidden)).toBe(true);
-    expect(await shown("view")).toEqual(["left", "right", "full", "export", "edit", "agent", "documents", "me"]);
+    expect(await shown("view")).toEqual(["left", "right", "edit", "more", "me"]);
     // ?edit opens the editor as the page loads, with quick actions open.
     await page.goto(`${doc.address}/blog?edit`);
     await expect.poll(async () => `${await where(page)} ${await editorUp(page)}`).toBe(`${doc.path}/blog?edit true`);
-    await expect
-      .poll(() => shown("edit"))
-      .toEqual(["left", "right", "full", "export", "edit", "settings", "share", "agent", "documents", "me"]);
+    await expect.poll(() => shown("edit")).toEqual(["left", "right", "edit", "more", "me"]);
     const edit = (await bars(page, "edit")).parts;
     expect(edit.me, "me").toEqual(atRest.me);
     expect([edit.left.l, edit.left.t, edit.left.b]).toEqual([atRest.left.l, atRest.left.t, atRest.left.b]);
@@ -200,6 +199,143 @@ journey("Erga's bars over a document, for its owner, a reader and someone signed
       .toBe("Launch plan");
     await clickOn(page, ".erga-edit-button");
     await expect.poll(editorCrumb).toBe("Launch plan");
+  });
+
+  // The template agents on a phone (2026-12-13): Find needed a keyboard; the icons cut a deck's title to "Li…"; Share
+  // cut its roles to "Can com"; Export said "Print ⌘P" with no keyboard. The deck in the editor, with a finger.
+  test("with a finger on a phone, the title shows whole, and More has Find, Share with whole role names and Export with no keys, each a finger's 44 px", async () => {
+    const was = page.viewportSize()!;
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+    const tap = async (sel: string) => {
+      const b = (await page.locator(sel).first().boundingBox())!;
+      const touchPoints = [{ x: b.x + b.width / 2, y: b.y + b.height / 2 }];
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
+    /** What a finger meets 21 px above, below, left and right of the middle of each match: all of it is that one. */
+    const finger = (sel: string) =>
+      page.evaluate(
+        (sel) =>
+          [...document.querySelectorAll<HTMLElement>(sel)]
+            .filter((e) => e.checkVisibility())
+            .map((e) => {
+              const r = e.getBoundingClientRect(),
+                x = r.left + r.width / 2,
+                y = r.top + r.height / 2;
+              return [
+                [x, y - 21],
+                [x, y + 21],
+                [x - 21, y],
+                [x + 21, y],
+              ].every(([px, py]) => e.contains(document.elementFromPoint(px, py)));
+            }),
+        sel
+      );
+    for (const size of [
+      { width: 390, height: 844 },
+      { width: 844, height: 390 },
+    ]) {
+      await page.setViewportSize(size);
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const t = document.getElementById("doc-title-text")!;
+            return [t.textContent, t.scrollWidth <= t.clientWidth, document.getElementById("btn-more")!.checkVisibility()];
+          })
+        )
+        .toEqual(["Launch plan", true, true]);
+      await expect.poll(async () => (await finger(".erga-bar-r :is(.erga-view-button, .icon-btn)")).join()).toMatch(/^true(,true)+$/);
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    const rows = () => page.locator('#more-menu [role="menuitem"]').allTextContents();
+    // By keys: Enter opens it on its first row, ↑ goes round to the last, Esc closes it on More. A tap off it closes it.
+    const focused = () => page.evaluate(() => document.activeElement?.textContent || document.activeElement?.id);
+    await page.focus("#btn-more");
+    await page.keyboard.press("Enter");
+    await expect.poll(focused).toBe("Find in document");
+    await page.keyboard.press("ArrowUp");
+    await expect.poll(focused).toBe("Documents");
+    await page.keyboard.press("Escape");
+    await expect.poll(focused).toBe("btn-more");
+    await tap("#btn-more");
+    await expect.poll(() => page.isVisible("#more-menu")).toBe(true);
+    // (A tap on the agent's button: a tap in the page's frame is a blur, another way out.)
+    await tap("#agent-fab");
+    await expect.poll(() => page.isVisible("#more-menu")).toBe(false);
+    await page.click("#agent-close");
+    await expect.poll(() => page.evaluate(() => document.body.classList.contains("agent-open"))).toBe(false);
+    await expect.poll(() => finger("#btn-more")).toEqual([true]);
+    await tap("#btn-more");
+    await expect
+      .poll(rows)
+      .toEqual(["Find in document", "Full screen", "Export", "Document settings", "Share this page", "Connect an agent", "Documents"]);
+    expect(await finger('#more-menu [role="menuitem"]')).toEqual(Array(7).fill(true));
+    // Find: its bar, the keys in its field, a match counted; its buttons a finger's.
+    await tap('#more-menu [role="menuitem"]:has-text("Find in document")');
+    await expect.poll(() => page.evaluate(() => document.activeElement?.id)).toBe("erga-find-input");
+    await page.keyboard.type("plan");
+    await expect.poll(() => page.locator("#erga-find-count").textContent()).toBe("1 of 1");
+    expect(await finger(".erga-find-btn")).toEqual([true, true, true]);
+    await tap("#erga-find-close");
+    await expect.poll(() => page.isVisible("#erga-find")).toBe(false);
+    // Share: each role's menu as wide as its longest name at its size, and a finger's.
+    await tap("#btn-more");
+    await tap('#more-menu [role="menuitem"]:has-text("Share this page")');
+    await expect.poll(() => page.isVisible("#sharing")).toBe(true);
+    const roles = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll<HTMLSelectElement>("#sharing select.role")]
+          .filter((e) => e.checkVisibility())
+          .map((e) => {
+            const s = getComputedStyle(e),
+              g = new OffscreenCanvas(1, 1).getContext("2d")!;
+            g.font = `${s.fontSize} ${s.fontFamily}`;
+            const words = Math.max(...[...e.options].map((o) => g.measureText(o.text).width));
+            return words + parseFloat(s.paddingLeft) + parseFloat(s.paddingRight) <= e.clientWidth && e.offsetHeight >= 44;
+          })
+      );
+    await expect.poll(roles).toEqual([true, true, true]);
+    await page.keyboard.press("Escape");
+    await expect.poll(() => page.isVisible("#sharing")).toBe(false);
+    // Document settings on its side with the agent's panel open, the bar folded (upright they are a sheet at the
+    // bottom): under More, inside the window.
+    await page.setViewportSize({ width: 844, height: 390 });
+    await tap("#agent-fab");
+    await expect.poll(() => page.evaluate(() => document.body.classList.contains("agent-open"))).toBe(true);
+    await expect.poll(() => page.locator(".erga-bar-r.erga-fold").count()).toBe(1);
+    await tap("#btn-more");
+    await tap('#more-menu [role="menuitem"]:has-text("Document settings")');
+    await expect
+      .poll(async () => {
+        const [m, b] = await Promise.all(["#btn-more", "#doc-settings"].map((q) => page.locator(q).boundingBox()));
+        return !!m && !!b && b.x >= 0 && Math.abs(b.x + b.width - (m.x + m.width)) <= 6;
+      })
+      .toBe(true);
+    await page.keyboard.press("Escape");
+    await expect.poll(() => page.isVisible("#doc-settings")).toBe(false);
+    await page.click("#agent-close");
+    await expect.poll(() => page.evaluate(() => document.body.classList.contains("agent-open"))).toBe(false);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect.poll(() => finger("#btn-more, #btn-edit")).toEqual([true, true]);
+    // Export: under More, named for what each does, and no key to press.
+    await tap("#btn-more");
+    await tap('#more-menu [role="menuitem"]:has-text("Export")');
+    await expect
+      .poll(() => page.locator("#export-menu").innerText())
+      .toBe(
+        "Print or save as PDF\nOpens the print dialog for this page, without Erga's bars\nDownload as ZIP\nEvery page and its files, to open offline"
+      );
+    const [more, menu] = await Promise.all(["#btn-more", "#export-menu"].map(async (q) => (await page.locator(q).boundingBox())!));
+    expect(menu.y - (more.y + more.height)).toBe(8);
+    await page.keyboard.press("Escape");
+    // Your avatar's menu: Go to… with no key either.
+    await tap(".me-slot .avatar");
+    await expect.poll(() => page.locator("#account-go").innerText()).toBe("Go to…");
+    await page.keyboard.press("Escape");
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    await cdp.detach();
+    await page.setViewportSize(was);
   });
 
   // Pete: on a page of the document other than its own, the breadcrumbs said only the document's title.

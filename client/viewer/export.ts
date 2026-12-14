@@ -1,7 +1,10 @@
-// The document's Export menu (#btn-export -> #export-menu, server/pages/viewer.ts): Print / Save as PDF and Download
-// as ZIP, available to every reader (viewers and editors alike, viewing and editing).
+// The document's Export menu (#btn-export -> #export-menu, server/pages/viewer.ts): Print or save as PDF (Download as
+// PDF, where the page makes its own: window.ergaPdf, which the page says with erga-pdf) and Download as ZIP, available
+// to every reader (viewers and editors alike, viewing and editing). Folded into More on a narrow bar, it opens under More.
 
+import { decodeFromPage } from "../../contracts/page/messages";
 import { isMac } from "../../shared/browser/app-keys";
+import { anchorOf } from "../common/more";
 
 export function mountExport(): void {
   const button = document.getElementById("btn-export");
@@ -10,6 +13,15 @@ export function mountExport(): void {
 
   const key = menu.querySelector<HTMLElement>(".ex-key");
   if (key) key.textContent = isMac ? "⌘P" : "Ctrl+P";
+  const pdf = menu.querySelector<HTMLElement>('[data-export="pdf"]');
+  window.addEventListener("message", (e) => {
+    const m = ergaFrames.from(e) ? decodeFromPage(e.data) : null;
+    if (m?.type != "erga-pdf" || !pdf) return;
+    pdf.querySelector("b")!.textContent = m.own ? "Download as PDF" : "Print or save as PDF";
+    pdf.querySelector("span")!.textContent = m.own
+      ? "This document's own PDF"
+      : "Opens the print dialog for this page, without Erga's bars";
+  });
 
   let open = false;
   const items = () => [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')];
@@ -20,11 +32,13 @@ export function mountExport(): void {
     button!.setAttribute("aria-expanded", String(next));
     menu!.hidden = !next;
     if (!next) return;
-    const r = button!.getBoundingClientRect();
+    const r = anchorOf(button!).getBoundingClientRect();
     const w = menu!.offsetWidth;
     menu!.style.left = `${Math.max(12, Math.min(window.innerWidth - w - 12, r.right - w))}px`;
     menu!.style.top = `${r.bottom + 8}px`;
     if (focus) items()[0]?.focus({ preventScroll: true });
+    // (A page may make its own PDF only once it has started: asked again each time.)
+    ergaFrames.send({ type: "erga-pdf-ask" });
   }
 
   button.addEventListener("click", (e) => {

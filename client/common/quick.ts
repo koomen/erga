@@ -3,7 +3,8 @@
 // not a window's width; a pointer or the keys change nothing. On another of the document's pages, its name (the last
 // crumb, which opens the pages) comes first: the document's crumb gives up its room before it, down to a few letters,
 // and then goes too (`.no-up`; its pages' first row is it): out of sight and out of the keys' way, not out of a screen
-// reader's trail (client/inline/bars.css). On a phone the quick actions are always open.
+// reader's trail (client/inline/bars.css). On a phone the quick actions are always open. Where the trail does not show
+// whole beside them, the less used ones fold into More (more.ts): the title stays readable.
 /** The document's crumb at its least, on another of its pages: four letters and the ellipsis (client/inline/bars.css). */
 const UP_LEAST = 64;
 
@@ -30,8 +31,6 @@ export function mountQuick(o: {
   const update = () => {
     // Once the editor's mountQuick is active (with #people stack), yield to it rather than fighting over --nav-room/.no-up.
     if (!o.stack && body.classList.contains("erga-editing") && body.classList.contains("erga-editor-ready")) return;
-    const room = Math.max(0, barEdge(o.bar, phone.matches ? undefined : o.stack) - navLeft(o.nav) - 8);
-    o.nav.style.setProperty("--nav-room", `${room}px`);
     // Each crumb at the width its words want (up to its own most: client/inline/bars.css), what it shows now or not.
     // (The document's crumb, on another of its pages, at its full width; while it's out of sight, as last measured.)
     const inPage = o.nav.classList.contains("erga-in-page") && !o.nav.querySelector<HTMLElement>(".erga-sub")?.hidden,
@@ -52,6 +51,16 @@ export function mountQuick(o: {
       }
       rest += w;
     }
+    // The title readable: where the trail does not show whole beside every button, the bar folds its less used ones
+    // into More (more.ts), and the trail has that room too. (Measured unfolded each time: the buttons change as one edits.)
+    const roomNow = () => Math.max(0, barEdge(o.bar, phone.matches ? undefined : o.stack) - navLeft(o.nav) - 8);
+    o.bar.classList.remove("erga-fold");
+    let room = roomNow();
+    if (rest > room + 0.5 && o.bar.querySelector(".erga-more-button")) {
+      o.bar.classList.add("erga-fold");
+      room = roomNow();
+    }
+    o.nav.style.setProperty("--nav-room", `${room}px`);
     const noUp = !!up && rest - upW + Math.min(upW, UP_LEAST) > room + 0.5;
     o.nav.classList.toggle("no-up", noUp);
     // (A dropped crumb is out of the keys' way; a screen reader still reads it.)

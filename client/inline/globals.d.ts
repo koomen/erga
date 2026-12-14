@@ -63,4 +63,6 @@ interface Window {
   ergaBuilt?: Record<string, string>;
   ergaShell?: { ready(): void; ended(): void };
   ergaLayoutEarly?: () => void;
+  /** Opens the document's find bar (client/viewer/find.ts): More's Find, for a person with no ⌘F (client/common/more.ts). */
+  ergaFind?: () => void;
 }

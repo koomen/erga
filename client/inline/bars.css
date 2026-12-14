@@ -176,11 +176,26 @@ html.page-dark body .erga-bar .save-card, :host(.page-dark) .erga-bar .save-card
   .erga-bar-l :is(.erga-here, .nav-title):not(.erga-sub) { flex: 0 1 auto; min-width: 0; }
   .erga-bar-l.erga-in-page > :is(.erga-here, .nav-title):not(.erga-sub) { flex: 0 1000 auto; }
   .erga-bar-l .erga-sub { flex: 0 1 auto; }
-  /* Keep the same spacing on both sides of a mode switch, so the buttons beside the avatar stay put. */
-  .erga-bar-r:has(.edit-group) :is(.erga-view-button, .icon-btn) { width: 30px; }
+  /* Keep the same spacing on both sides of a mode switch, so the buttons beside the avatar stay put. (A finger's are
+     44 px in both: below.) */
+  @media not (pointer: coarse) { .erga-bar-r:has(.edit-group) :is(.erga-view-button, .icon-btn) { width: 30px; } }
   .erga-bar-r:has(.edit-group) .me-slot { margin-left: 6px; }
 }
 /* The trail where it doesn't fit (client/common/quick.ts): on another of the document's pages, the document's crumb
    goes (.no-up). Out of sight and out of the bar's room, still in a screen reader's trail. */
 .erga-bar-l.no-up.erga-in-page > :is(.erga-here:not(.erga-sub), .nav-title, .erga-sub-sep) {
   position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* More (client/common/more.ts): where the trail would not show whole beside every button, the bar folds (.erga-fold,
+   client/common/quick.ts) and its less used buttons are rows of More's menu. With a finger for a pointer More always
+   shows (Find has no other way in), and the bar's buttons are a finger's 44 px. */
+.erga-bar-r .erga-more-button { display: none; }
+.erga-bar-r.erga-fold .erga-more-button { display: grid; }
+/* The buttons that fold (more.ts's FOLDS: change both). */
+.erga-bar-r.erga-fold :is(.erga-full-button, .erga-export-button, .edit-group, .erga-agent-share, .erga-documents-button) { display: none; }
+@media (pointer: coarse) {
+  .erga-bar-r .erga-more-button { display: grid; }
+  .erga-bar-r :is(.erga-view-button, .icon-btn) { width: 44px; height: 44px; margin-block: -1px; }
+}
+/* A menu's keys (⌘P, ⌘K) only where there is likely a keyboard: not under a finger alone. */
+@media not (any-pointer: fine) { :is(.ex-key, .erga-account-go kbd, #account-go kbd) { display: none; } }

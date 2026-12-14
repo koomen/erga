@@ -539,7 +539,8 @@ journey("two people on one page", () => {
       const st = await stackOf(a);
       return st.faces[0].box.r <= st.faces[1].box.l;
     };
-    const f = rest.faces[1];
+    // (Touch on, the bar's buttons are a finger's 44 px, and More shows: the stack moves left.)
+    const f = (await atRest(a, 2)).faces[1];
     await tap((f.box.l + f.box.r) / 2, (f.box.t + f.box.b) / 2);
     await until(apart, 3000, "the tap spreads the stack", () => stackOf(a));
     expect(await a.page.evaluate(() => document.getElementById("people")!.classList.contains("spread"))).toBe(true);

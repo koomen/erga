@@ -84,18 +84,22 @@ const ZOOM_LEVELS = [0.5, 0.75, 0.9, 1, 1.25, 1.5, 2];
  */
 const ZOOM_PARTS = `<div class="erga-new-menu zoom-menu" id="zoom-menu" role="menu" aria-label="Zoom" hidden><div class="zm-list">${zoomItem(1)}${zoomItem("fit")}</div><hr class="erga-new-sep"><div class="zm-list">${ZOOM_LEVELS.map(zoomItem).join("")}</div></div><button type="button" class="zoom-pill" id="zoom-pill" aria-haspopup="menu" aria-controls="zoom-menu" aria-expanded="false" hidden></button><p class="zm-said" id="zoom-said" aria-live="polite"></p>`;
 
-/** Export menu (client/viewer/export.ts), opened from #btn-export in the top bar: Print / Save as PDF and Download as ZIP. */
+/**
+ * Export menu (client/viewer/export.ts), opened from #btn-export in the top bar: each item named for what it does (the
+ * first opens the system's print dialog, where a PDF is one choice; the second downloads), and Print's key only where a
+ * keyboard is likely (client/inline/bars.css hides a menu's keys under a finger alone).
+ */
 const exportParts = (docId: string, session: Session | null) =>
   `<div class="erga-new-menu export-menu" id="export-menu" role="menu" aria-label="Export" hidden>` +
   `<button type="button" class="ex-item" role="menuitem" data-export="pdf">` +
   `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 9V4.5h11V9"/><rect x="4.5" y="9" width="15" height="7.5" rx="1.5"/><path d="M7.5 14h9v5.5h-9z"/></svg>` +
-  `<b>Print / Save as PDF</b><kbd class="ex-key">⌘P</kbd>` +
-  `<span>Current page, without bars</span>` +
+  `<b>Print or save as PDF</b><kbd class="ex-key">⌘P</kbd>` +
+  `<span>Opens the print dialog for this page, without Erga's bars</span>` +
   `</button>` +
   `<a class="ex-item" role="menuitem" data-export="zip" href="${esc(link(`/d/${docId}/export.zip`, session))}" download>` +
   `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 7.5A1.5 1.5 0 0 1 6 6h4l2 2h6a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 18 19H6a1.5 1.5 0 0 1-1.5-1.5z"/><path d="M12 10.5v5M9.8 13.5 12 15.7l2.2-2.2"/></svg>` +
   `<b>Download as ZIP</b>` +
-  `<span>Offline folder with pages and assets</span>` +
+  `<span>Every page and its files, to open offline</span>` +
   `</a></div>`;
 
 /** The controls and the breadcrumbs on the band (client/inline/viewer.css). */

@@ -214,9 +214,11 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     await expect.poll(() => paper<boolean>(`r.querySelector(".master svg").textContent.includes("Last part")`)).toBe(true);
     expect((await runTool(s.root, "write", { document: id, path: "main.typ", content: short })).ok).toBe(true);
     await expect.poll(() => paper<boolean>(`!r.querySelector(".master svg").textContent.includes("Last part")`)).toBe(true);
-    // Export -> Print / Save as PDF invokes window.ergaPdf() to download the real paginated Typst PDF; server-side
+    // Export -> Download as PDF invokes window.ergaPdf() to download the real paginated Typst PDF; server-side
     // export_document -> GET /d/<id>/export.pdf runs the same hook in headless Chrome.
     await page.click("#btn-export");
+    // (Named for what it does: the page's own PDF, a download.)
+    await expect.poll(() => page.locator('#export-menu [data-export="pdf"] b').textContent()).toBe("Download as PDF");
     const [download] = await Promise.all([page.waitForEvent("download"), page.click('#export-menu [data-export="pdf"]')]);
     expect(download.suggestedFilename()).toBe("Thesis.pdf");
     expect(

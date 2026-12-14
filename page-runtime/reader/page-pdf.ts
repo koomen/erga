@@ -10,6 +10,13 @@ export const PAGE_PRINT_CSS =
 
 let busy = false;
 
+/** The viewer's messages about PDF: ⌘P or Export's first item prints (erga-print), and Export, as it opens, asks whether
+ * the page makes its own PDF (erga-pdf-ask), to name that item. */
+export function pdfMessage(type: "erga-print" | "erga-pdf-ask", tell: (m: unknown) => void): void {
+  if (type == "erga-print") printDocumentPage();
+  else tell({ type: "erga-pdf", own: typeof window.ergaPdf == "function" });
+}
+
 /** Runs the page's `window.ergaPdf()` hook if declared, otherwise prints the document frame via `window.print()`. */
 export function printDocumentPage(): void {
   const hook = window.ergaPdf;

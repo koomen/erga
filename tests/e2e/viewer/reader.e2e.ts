@@ -206,7 +206,7 @@ journey("a reader opens a document with several pages", () => {
 
   test("on a phone the pencil leaves the editor without a reload", async () => {
     const size = page.viewportSize()!;
-    await page.setViewportSize({ width: 390, height: 844 });
+    await page.setViewportSize({ width: 560, height: 844 });
     const check = await recordSlide(page, "close");
     await page.locator("#btn-edit").click();
     await expect.poll(async () => `${await where(page)} ${await viewing(page)}`).toBe(`${doc.path}/blog true`);

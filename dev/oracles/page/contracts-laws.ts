@@ -439,6 +439,8 @@ defineOracle({
           decodeFromPage({ type: "erga-press" })?.type === "erga-press" &&
           decodeFromPage({ type: "erga-alert", msg: "hi" })?.type === "erga-alert" &&
           decodeFromPage({ type: "erga-uploads-ask" })?.type === "erga-uploads-ask" &&
+          (decodeFromPage({ type: "erga-pdf", own: true }) as { own?: boolean })?.own === true &&
+          (decodeFromPage({ type: "erga-pdf", own: "true" }) as { own?: boolean })?.own === false &&
           decodeFromPage({ type: "erga-typed", text: "abc" })?.type === "erga-typed" &&
           decodeFromPage({ type: "erga-open", path: "a.html" })?.type === "erga-open" &&
           decodeFromPage({ type: "erga-pan", dx: 10, dy: -20 })?.type === "erga-pan" &&

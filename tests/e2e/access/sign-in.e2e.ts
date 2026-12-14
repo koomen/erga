@@ -677,10 +677,11 @@ journey("a new person signs in, uses the account corner, signs out and signs in"
     );
     await soon(async () => (await people()).length).toBe(1);
     // The controls, left to right up to her avatar: full screen, the zoom, edit, then the editor's own out of it to its right
-    // (document settings, share), share with an agent, Documents. No new document (+): Pete never used it.
+    // (document settings, share), share with an agent, Documents, and More, which shows only where they would not fit.
+    // No new document (+): Pete never used it.
     expect(
       await page.evaluate(() => [...document.querySelectorAll(".chrome-top .icon-btn:not([hidden])")].map((e) => e.id).join(" "))
-    ).toBe("btn-full btn-zoom btn-export btn-edit btn-settings btn-share btn-agent-share btn-documents");
+    ).toBe("btn-full btn-zoom btn-export btn-edit btn-settings btn-share btn-agent-share btn-documents btn-more");
     await page.keyboard.press("Escape");
   });
 

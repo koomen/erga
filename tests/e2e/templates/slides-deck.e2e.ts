@@ -188,7 +188,7 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
   test("a layout from the deck bar is a new slide with its boxes; a slide that gets another keeps its words; a theme is the deck's colours; Undo takes each back", () =>
     runDeckLooksChecks(ed));
 
-  test("a phone's window: the slide, one row of tools, the small slides two wide to the window's end; on its side the slide at full height between the list and a column of tools", () =>
+  test("a phone's window: the slide, one row of tools, the small slides two wide to the window's end; on its side the slide at full height between the list and a column of tools; typing by touch, Erga's row is the one bar and the slide ends over it", () =>
     runPhoneChecks(ed));
 
   test("Erga's zoom key, the wheel and two fingers zoom and move the slide alone, around the pointer: the bars and the list keep their size and place; ⌘0 shows the whole slide", () =>
@@ -477,8 +477,56 @@ async function runPhoneChecks(ed: Editor): Promise<void> {
   await deckPress(ed, '.dock [data-act="undo"]');
   await expect.poll(() => ed.count("section.slide")).toBe(2);
 
-  // On its side: the list at the left, the slide down to the window's end, the tools in one column at the right.
+  // Typing with a finger for a pointer: Erga's row at the window's end is the one bar. The deck's own tools are away, and the small slides are right under the slide.
+  // (The page's frame is a process of its own: the finger is set there.)
+  const cdp = await ed.page
+    .context()
+    .newCDPSession(ed.page.frames().find((fr) => fr != ed.page.mainFrame() && /[?&]erga-edit/.test(fr.url()))!);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  /** Erga's row: the top of it in the frame, or null while it does not show. */
+  const row = () => ed.controls<number | null>(`((D) => (D.hidden ? null : D.getBoundingClientRect().top))(C.getElementById("dock"))`);
+  const typing = async () => ({ tools: (await places(".dock .erga-btn")).length, row: (await row()) != null });
+  await ed.clickEnd("h1");
+  await deckPress(ed, '.dock [data-act="edit-text"]');
+  await expect.poll(typing).toEqual({ tools: 0, row: true });
+  await expect
+    .poll(async () => {
+      const [[slide], [a]] = [await places("section.slide", true), await places(".thumb")];
+      return a[1] - (slide[1] + slide[3]);
+    })
+    .toBeLessThan(44);
+  // Link in the row takes the keys to Erga's link bar: the row goes for it, and that is no end of the typing (the deck
+  // took the keys from the address before, as from Done). Escape gives them back to the text.
+  await ed.press("Shift+ArrowLeft");
+  await ed.clickIn("erga-controls", '#dock [data-act="link"]');
+  await expect.poll(() => ed.controls<boolean>(`C.activeElement?.id == "link-url"`)).toBe(true);
+  await expect.poll(typing).toEqual({ tools: 0, row: false });
+  expect(await ed.controls<boolean>(`C.activeElement?.id == "link-url"`)).toBe(true);
+  await ed.press("Escape");
+  await expect.poll(typing).toEqual({ tools: 0, row: true });
+
+  // On its side, typing: the slide ends over Erga's row, so the caret is never under it.
   await ed.page.setViewportSize({ width: 844, height: 390 });
+  await expect
+    .poll(async () => {
+      const [[slide], top, t] = [await places("section.slide", true), await row(), await typing()];
+      // (Beside the list: the layout is the side's, not yet the one before the window turned.)
+      return { ...t, beside: slide[0] >= 132, over: top != null && slide[1] + slide[3] <= top };
+    })
+    .toEqual({ tools: 0, row: true, beside: true, over: true });
+  // Erga's key that puts the keyboard away ends the typing: the box stays, and the deck's tools are back, with Edit text.
+  await ed.clickIn("erga-controls", '#dock [data-act="done"]');
+  await expect
+    .poll(() =>
+      ed.frame<boolean>(
+        `!!${F}.querySelector("deck-editor").shadowRoot.querySelector('.dock [data-act="edit-text"]')?.getClientRects().length`
+      )
+    )
+    .toBe(true);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await deckPress(ed, '.dock [data-act="done"]');
+
+  // On its side: the list at the left, the slide down to the window's end, the tools in one column at the right.
   await expect
     .poll(async () => {
       const [[W, H], [slide], tools, [a, b]] = [

@@ -21,7 +21,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
    the slide, or on its side a column at the right. Each of its buttons takes a finger: 44 px. */
 .deckbar, .dock, .boxbar { position: absolute; z-index: 22; pointer-events: auto; }
 .deckbar { left: calc(50% + var(--film) / 2); bottom: 14px; transform: translateX(-50%); }
-.phone .deckbar, .desktop .dock { display: none; }
+.phone .deckbar, .desktop .dock, .ed.typing .dock { display: none; }
 .dock { left: 10px; right: 10px; top: var(--dock-top); height: 48px; padding: 4px 5px; box-shadow: 0 1px 3px rgba(0, 0, 0, .12); }
 .dock .grow { flex: 1; }
 .dock .erga-btn { height: 40px; min-width: 42px; }

@@ -101,6 +101,9 @@ export async function mount(deck) {
     /** A person's own zoom of the slide ({ s, x, y }): the whole slide at 1. Where the mouse last was, for its middle. */
     view = { s: 1, x: 0, y: 0 },
     pointer = null,
+    /** Typing in Erga by touch: the px that Erga's own bar of text tools, and the keyboard under it, take at the window's end. */
+    strip = 0,
+    stripHost = null,
     hoverEl = null,
     /** A count of the person's presses and keys: what waits a moment to follow a step lets go when it has changed. */
     acted = 0,
@@ -135,20 +138,39 @@ export async function mount(deck) {
   // ------------------------------------------------------------------ the layout
   const sheet = new CSSStyleSheet();
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  function ergaBar() {
+    const host = document.querySelector("erga-controls");
+    // (Erga writes the bar's height on its controls: the slide follows when it comes, goes, or the keyboard does.)
+    if (host && host != stripHost) stripWatch.observe((stripHost = host), { attributes: true, attributeFilter: ["style"] });
+    return (sel?.text && host && parseFloat(host.style.getPropertyValue("--dock-h"))) || 0;
+  }
+  const keysWithErga = () => !!document.activeElement?.localName.startsWith("erga-");
+  const stripWatch = new MutationObserver(() => {
+    const now = ergaBar();
+    if (now == strip) return;
+    // (Gone on a phone as the keys left the text, by its own key that puts the keyboard away: the typing is over, and
+    // the box stays. Not when the keys went to Erga's own box on the page, its link bar: they stay there.)
+    if (!now && phone && sel?.text && !keysWithErga()) objectMode(sel.el);
+    else layout();
+  });
   function layout() {
     const W = innerWidth,
       H = innerHeight,
       top = deck.inErga ? 8 : 58;
-    ({ phone, ...geo } = slidePlace(W, H, top));
+    strip = ergaBar();
+    ({ phone, ...geo } = slidePlace(W, H, top, strip));
+    // A phone, typing under Erga's bar: that bar is the one bar (its Done lets go of the text), and the deck's is away;
+    // also while the keys are in Erga's own box on the page (its link bar), which hides that bar for the while.
+    const typing = phone && (strip > 0 || (!!sel?.text && keysWithErga()));
     const { x, y, w } = geo;
     touch = matchMedia("(pointer: coarse)").matches;
     topRoom = top;
     grid = phone && !geo.side;
-    ed.className = `ed ${phone ? "phone" : "desktop"} ${grid ? "grid" : "col"}${geo.side ? " side" : ""}${touch ? " touch" : ""}${W < 780 ? " tight" : ""}`;
+    ed.className = `ed ${phone ? "phone" : "desktop"} ${grid ? "grid" : "col"}${geo.side ? " side" : ""}${touch ? " touch" : ""}${W < 780 ? " tight" : ""}${typing ? " typing" : ""}`;
     ed.style.setProperty("--top", top + "px");
     ed.style.setProperty("--film", Math.max(0, geo.film - 4) + "px");
     ed.style.setProperty("--dock-top", geo.y + geo.h + 10 + "px");
-    ed.style.setProperty("--film-top", geo.y + geo.h + 68 + "px");
+    ed.style.setProperty("--film-top", geo.y + geo.h + (typing ? 10 : 68) + "px");
     ed.style.setProperty("--rows", geo.rows);
     Object.assign(
       stagewin.style,
@@ -368,7 +390,8 @@ body > section > .box:focus { outline: none; }
   }
   /** Everything that follows the selection. */
   function draw() {
-    applyZoom();
+    if (ergaBar() != strip) layout();
+    else applyZoom();
     drawBars();
   }
 
@@ -1055,6 +1078,7 @@ body > section > .box:focus { outline: none; }
       watch.disconnect();
       styles.disconnect();
       looks.disconnect();
+      stripWatch.disconnect();
       for (const off of offs) off();
       zooms();
       store.stop();

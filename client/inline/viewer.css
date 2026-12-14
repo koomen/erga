@@ -166,6 +166,15 @@ body.agent-right .zoom-pill { right: auto; left: max(16px, env(safe-area-inset-l
 .export-menu .ex-key { font-size: 11px; font-weight: 500; line-height: 1.4; color: var(--nm-soft); padding-top: 1px; }
 @media (pointer: coarse) { .export-menu .ex-item { padding: 10px 12px; } }
 
+/* More's menu (client/common/more.ts): the folded buttons as rows, each with its icon and its name; a finger's 44 px. */
+.erga-new-menu.more-menu { width: min(240px, calc(100vw - 24px)); }
+.erga-new-menu.more-menu:not([hidden]) { display: grid; gap: 2px; }
+.more-menu [role="menuitem"] { box-sizing: border-box; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; margin: 0; padding: 0 10px;
+  border: 0; border-radius: 8px; background: transparent; color: var(--nm-fg); font-size: 14px; text-align: left; cursor: pointer; }
+.more-menu [role="menuitem"]:hover, .more-menu [role="menuitem"]:focus-visible { background: var(--nm-hover); outline: none; }
+.more-menu svg { flex: none; width: 19px; height: 19px; fill: none; stroke: var(--nm-soft); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+@media (pointer: coarse) { .more-menu [role="menuitem"] { min-height: 44px; } }
+
 /* Document-only find bar (client/viewer/find.ts): floating glass pill below the top buttons bar, over the document. */
 .erga-find {
   position: fixed; z-index: 1002; top: calc(var(--bars-bottom, 50px) + 8px); right: max(12px, env(safe-area-inset-right), calc(var(--frame-r, 0px) + 12px));
@@ -210,6 +219,12 @@ html.page-dark .erga-find-btn { color: #9a9aa4; }
 @media (max-width: 640px) {
   .erga-find { left: max(8px, env(safe-area-inset-left)); right: max(8px, env(safe-area-inset-right)); }
   .erga-find-input { flex: 1; width: auto; }
+}
+/* A finger: 44 px buttons, and a field of 16 px, so Safari does not zoom in on it. */
+@media (pointer: coarse) {
+  .erga-find { height: 52px; padding-right: 4px; }
+  .erga-find-btn { width: 44px; height: 44px; }
+  .erga-find-input { font-size: 16px; }
 }
 @media print { .erga-find { display: none !important; } }
 

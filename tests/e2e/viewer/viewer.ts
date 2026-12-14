@@ -89,6 +89,7 @@ const PARTS = {
     edit: ".erga-edit-button",
     agent: ".erga-agent-share",
     documents: ".erga-documents-button",
+    more: ".erga-more-button",
     me: ".erga-account-btn",
   },
   edit: {
@@ -102,6 +103,7 @@ const PARTS = {
     share: "#btn-share",
     agent: "#btn-agent-share",
     documents: "#btn-documents",
+    more: "#btn-more",
     me: ".me-slot .avatar",
   },
 };
@@ -400,7 +402,10 @@ export async function headerJourney(page: Page, url: string, server: Server) {
   // A faded button must take the very first touch, without any mouse move or avatar tap.
   await docFrame(page)!.evaluate("scrollTo(0, 480)");
   await expect.poll(() => barOpacity(page)).toEqual(["0.55", "0.55"]);
-  await touch("#btn-full");
+  // (On a phone the title keeps its room: Full screen is in More's menu.)
+  await touch("#btn-more");
+  await expect.poll(() => barOpacity(page)).toEqual(["1", "1"]);
+  await touch('#more-menu [role="menuitem"]:has-text("Full screen")');
   await expect.poll(() => page.evaluate(() => !!document.fullscreenElement)).toBe(true);
   await expect.poll(() => barOpacity(page)).toEqual(["1", "1"]);
   await page.evaluate(() => document.exitFullscreen());
@@ -430,11 +435,11 @@ export async function headerJourney(page: Page, url: string, server: Server) {
   await expect.poll(padding).toBe(full);
   expect(await last()).toBeCloseTo(bottom, 0);
   // A focused action still holds the scrolled bars solid across the desktop breakpoint.
-  await page.locator("#btn-full").focus();
+  await page.locator("#btn-edit").focus();
   await page.keyboard.press("Tab");
   await page.setViewportSize({ width: 760, height: 844 });
   await expect.poll(() => page.getAttribute(right, "title")).toBe("Collapse header");
-  expect(await page.evaluate(() => document.activeElement?.id)).toBe("btn-export");
+  expect(await page.evaluate(() => document.activeElement?.id)).toBe("btn-more");
   await expect.poll(() => barOpacity(page)).toEqual(["1", "1"]);
   await page.setViewportSize({ width: 390, height: 844 });
   // At the top of a long page, revealing the bars must push the first line back down without scrolling.

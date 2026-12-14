@@ -270,6 +270,22 @@ button.copied { animation: copied-pop 260ms ease-out; }
 .sharing-status { margin: 6px 0 0 !important; }
 .sharing-status:empty { display: none; }
 .sharing-status.error { color: #c2410c; }
+/* A finger (pointer: coarse): the fields are 16px there (client/styles/agent.css), so a role's menu is as wide as its
+   longest name ("Can comment") at that size; who to add has a line of its own, the role and Add under it; and each
+   control is a finger's 44 px. */
+@media (pointer: coarse) {
+  .share-grid { grid-template-columns: 24px minmax(0, 1fr) 140px 44px; }
+  .sharing-org, .sharing-link { grid-template-columns: 24px minmax(0, 1fr) 140px; }
+  .sharing-add { grid-template-columns: minmax(0, 1fr) 140px 72px; row-gap: 8px; margin-bottom: 8px; }
+  .sharing-add .naming-input { grid-column: 1 / -1; }
+  .sharing-add select.role { grid-column: 2; }
+  .sharing select.role { width: 140px; }
+  .sharing :is(.sharing-add .naming-input, .sharing-add button, select.role), .sharing-list .remove { height: 44px; }
+  .sharing-list .remove { width: 44px; }
+  .sharing :is(.text-btn, .link-act) { min-height: 44px; }
+  .sharing-editors { min-height: 44px; padding-top: 0; }
+  .sharing-editors input { width: 20px; height: 20px; }
+}
 
 kbd {
   font-family: var(--font-text);
