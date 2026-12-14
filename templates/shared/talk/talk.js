@@ -59,6 +59,8 @@ let at = 0,
   free = false,
   over = false,
   onIt = false;
+/** The stop that a flight goes to, further on in the talk: its line of the path draws itself (drawPath). */
+let drawn = null;
 // An edit of this hand's that the page has not shown yet: its kind, the stop to be at after it, and when it was made
 // (an edit that changed nothing is forgotten: it says nothing of a later change).
 let mine = null,
@@ -284,6 +286,8 @@ function fly(b, ms) {
     return Promise.resolve(void put(b)).then(() => true);
   }
   ms ??= clamp(650 + 300 * S + Math.abs(dr) * 6, 650, 1750);
+  // (For the page's style: what moves with the flight takes its time.)
+  stageEl.style.setProperty("--flight", `${Math.round(ms)}ms`);
   canvas.style.willChange = "transform";
   return new Promise((done) => {
     const t0 = performance.now();
@@ -545,6 +549,11 @@ function follow(all) {
 function paint() {
   stageEl.classList.toggle("overview", over);
   stageEl.classList.toggle("editing", editing());
+  // (A line draws itself with the flight that it came with: not again after the overview or the editor.)
+  if (drawn && (over || editing())) {
+    drawn = null;
+    drawPath();
+  }
   tools?.paint();
 }
 /**
@@ -564,7 +573,10 @@ function caretTo(el, first = false) {
 }
 /** Goes to stop i, with the first p of its builds (mark): the camera glides to it. */
 function show(i, animate = true, p) {
+  const was = cur;
   mark(i, p);
+  // (The path's line to a stop further on draws itself during the flight: drawPath.)
+  if (cur != was) drawn = animate && was && stops().indexOf(was) < at ? cur : null;
   over = false;
   free = onIt = false;
   if (editing()) caretTo(cur);
@@ -701,23 +713,35 @@ function pathD(boxes) {
     const dx = to[0] - from[0],
       dy = to[1] - from[1],
       bend = 0.14;
-    d.push(
-      `M${f(from[0])} ${f(from[1])}C${f(from[0] + dx / 3 - dy * bend)} ${f(from[1] + dy / 3 + dx * bend)} ${f(to[0] - dx / 3 - dy * bend)} ${f(to[1] - dy / 3 + dx * bend)} ${f(to[0])} ${f(to[1])}`
-    );
+    d.push([
+      i + 1,
+      `M${f(from[0])} ${f(from[1])}C${f(from[0] + dx / 3 - dy * bend)} ${f(from[1] + dy / 3 + dx * bend)} ${f(to[0] - dx / 3 - dy * bend)} ${f(to[1] - dy / 3 + dx * bend)} ${f(to[0])} ${f(to[1])}`,
+    ]);
   }
   return d;
 }
-/** Draws the path through the stops, each where it shows now (a stop in a hand: where the hand has it). */
+/**
+ * Draws the path through the stops, each where it shows now (a stop in a hand: where the hand has it). For the page's
+ * style, which shows it in a reader's talk: a line that the talk has gone is "walked", the line to the stop of a
+ * flight further on "arriving", and each has its length (--len).
+ */
 function drawPath() {
   const all = stops(),
-    boxes = all.filter((el) => !skipped(el, all)).map((el) => tools?.hands.where(el) ?? box(el));
+    on = all.filter((el) => !skipped(el, all)),
+    boxes = on.map((el) => tools?.hands.where(el) ?? box(el)),
+    now = on.indexOf(cur);
   const svg = canvas.querySelector(":scope > svg.path");
   if (!svg) return;
   // (A line of its own for each move, so that the page's style can end each in an arrowhead.)
   const lines = [...svg.querySelectorAll(":scope > path")];
-  pathD(boxes).forEach((d, i) => {
+  pathD(boxes).forEach(([to, d], i) => {
     const p = lines[i] ?? svg.appendChild(document.createElementNS("http://www.w3.org/2000/svg", "path"));
-    if (p.getAttribute("d") != d) p.setAttribute("d", d);
+    if (p.getAttribute("d") != d) {
+      p.setAttribute("d", d);
+      p.style.setProperty("--len", Math.ceil(p.getTotalLength()));
+    }
+    p.classList.toggle("walked", to <= now);
+    p.classList.toggle("arriving", on[to] == drawn);
     lines[i] = null;
   });
   for (const p of lines) p?.remove();

@@ -141,6 +141,8 @@ journey("the Canvas Slides template: a talk of five stops", () => {
     await clickOn(page, ".next");
     await atStep(page, 1, 5);
     await expect.poll(() => rests(1)).toBe(true);
+    // (The page's style has the flight's time: the path's line and the stop's words move with it.)
+    expect(await inPage<string>(page, `document.querySelector(".stage").style.getPropertyValue("--flight")`)).toMatch(/^\d+ms$/);
     // (From here with reduced motion, where a short fade stands for each flight.)
     await page.emulateMedia({ reducedMotion: "reduce" });
     // The talk's keys pressed in the viewer go to the page: Shift+Space is back (with the focus on nothing of the

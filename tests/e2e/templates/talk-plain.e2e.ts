@@ -5,7 +5,8 @@
 //
 // T6, budget 1.5 s (tests/e2e/budget.ts). The risk it covers: with no viewer the talk does not step, the ground's
 // dots leave the canvas, a move has no arrowhead, or a zoom-in shows the words of the stop around it; a build shows
-// before its step, the bar counts it as a stop, the address does not name it, or the editor hides one; a drag on an
+// before its step, the bar counts it as a stop, the address does not name it, or the editor hides one; the path that
+// the talk has gone stays dotted, a line draws itself on the way back, or the words do not rise; a drag on an
 // image moves nothing in the page's own editor, or a shape takes an image from its layout's place; Tidy leaves the
 // stops where they are, a skipped stop is a step of a reader's talk, on its path or in sight, or the pill does not
 // bring the stop back.
@@ -79,11 +80,30 @@ test("served as it is, with no viewer: the bar shows the stops; → goes to the 
   await expect.poll(() => page.evaluate(() => document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest(".stop")?.id)).toBe("s2");
   await expect.poll(ground).toEqual([40, 0, 0]);
   // One line for each move, but the move into the zoom-in, which is inside its stop: each ends in the page's arrowhead.
-  expect(
+  // The line that the talk has gone is solid, the others dotted. With motion, at the start of a flight (here one of
+  // 999 s), the line to the stop draws itself, its arrowhead still to come, and the stop's words are pale: they rise.
+  const lines = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll<SVGPathElement>(".path > path")].map((p) =>
+        ((cs) =>
+          [
+            cs.markerEnd.replace(/^.*#|["')]+$/g, ""),
+            p.getAttribute("class"),
+            Number.parseFloat(cs.strokeDasharray) >= p.getTotalLength() ? "solid" : cs.strokeDasharray.includes(",") ? "dots" : "?",
+            cs.animationName,
+          ].join(" "))(getComputedStyle(p))
+      )
+    );
+  expect(await lines()).toEqual(["path-end walked arriving solid none", "path-end  dots none", "path-end  dots none"]);
+  await page.evaluate(() => document.querySelector<HTMLElement>(".stage")!.style.setProperty("--flight", "999s"));
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  expect([
+    (await lines())[0],
     await page.evaluate(() =>
-      [...document.querySelectorAll(".path > path")].map((p) => getComputedStyle(p).markerEnd.replace(/^.*#|["')]+$/g, ""))
-    )
-  ).toEqual(["path-end", "path-end", "path-end"]);
+      ((cs) => `${cs.animationName} ${cs.opacity}`)(getComputedStyle(document.querySelector(".stop.current > h2")!))
+    ),
+  ]).toEqual(["none walked arriving solid draw", "rise 0.3"]);
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.keyboard.press("o");
   await expect.poll(talk).toEqual({ at: "2 / 5", current: 1, over: true, hash: "#s2@all" });
   // (The overview shows every build.)
@@ -91,6 +111,8 @@ test("served as it is, with no viewer: the bar shows the stops; → goes to the 
   await expect.poll(ground).toEqual([40, 0, 0]);
   await page.evaluate(() => document.querySelector("erga-steps")!.shadowRoot!.querySelector<HTMLElement>(".over")!.click());
   await expect.poll(talk).toEqual({ at: "2 / 5", current: 1, over: false, hash: "#s2" });
+  // (Back from the overview the line does not draw itself again.)
+  expect((await lines())[0]).toBe("path-end walked solid none");
   // An address that names a stop by its id goes to it. Stop 4 is a zoom-in of stop 3, whose words then give way.
   await page.evaluate(() => void (location.hash = "#s4"));
   await expect.poll(talk).toEqual({ at: "4 / 5", current: 3, over: false, hash: "#s4" });
@@ -192,12 +214,16 @@ test("served as it is, with no viewer: the bar shows the stops; → goes to the 
   await expect.poll(pill).toBe("Back to stop 3");
   await page.evaluate(() => document.querySelector("talk-back")!.shadowRoot!.querySelector("button")!.click());
   await expect.poll(async () => `${await pill()} ${(await talk()).hash}`).toBe(" #s4");
-  // An address opens at the step that it names: stop 5 with its build, and then without it.
-  for (const [hash, shows] of [
-    ["#s5.2", "vbuilt,vbuilt"],
-    ["#s5", "vbuilt,h-"],
+  // An address opens at the step that it names: stop 5 with its build, and then without it. The line to a stop
+  // further on is the one that draws itself: none on the way back to stop 3.
+  for (const [hash, shows, path] of [
+    ["#s5.2", "vbuilt,vbuilt", "walked,walked arriving"],
+    ["#s5", "vbuilt,h-", "walked,walked arriving"],
+    ["#s3", "vbuilt,h-", "walked,"],
   ]) {
     await page.evaluate((to) => void (location.hash = to), hash);
-    await expect.poll(async () => `${(await talk()).hash} ${await built()}`).toBe(`${hash} ${shows}`);
+    await expect
+      .poll(async () => `${(await talk()).hash} ${await built()} ${(await lines()).map((l) => l.split(" ").slice(1, -2).join(" "))}`)
+      .toBe(`${hash} ${shows} ${path}`);
   }
 });

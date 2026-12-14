@@ -14,8 +14,8 @@
    is a zoom-in; each stop's number (data-n); on a stop with more text than it holds data-fit (1, then 2: its type a
    size smaller, below) and, if it still runs off, data-over; on the stage, the classes "overview" while all the stops
    show and "editing" in the editor, on a stop that the talk passes over "out" (its own class "skip", or that of the
-   stop it is in), on a build that shows "built", and where the camera sees the ground's dots (--ground-x, -y, -step,
-   -turn, -dots).
+   stop it is in), on a build that shows "built", where the camera sees the ground's dots (--ground-x, -y, -step,
+   -turn, -dots), a flight's time (--flight), and on the path's lines "walked", "arriving" and --len (below).
    A child of the stage with data-depth="0.3" is a backdrop that moves slower than the stops. Sizes inside a stop are
    in cqw: 1cqw is a hundredth of the stop's width. */
 :root { --paper: #ffffff; --ground: #f0f2f5; --dot: #c5ccd8; }
@@ -120,6 +120,15 @@ html:is(.stage-pan, .dragging), html:is(.stage-pan, .dragging) * { cursor: grabb
 .path > path { fill: none; stroke: currentColor; stroke-width: calc(2.6px * var(--inv, 1)); stroke-dasharray: calc(.1px * var(--inv, 1)) calc(9px * var(--inv, 1)); stroke-linecap: round; marker-end: url(#path-end); }
 .path marker path { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .stage:is(.editing, .overview) .path { color: var(--accent); }
+/* In a reader's talk the path that the talk has gone is a solid line, the line to a stop further on draws itself
+   while the camera flies there, and the stop's words rise as the camera lands (talk.js: the classes "walked" and
+   "arriving", the line's length --len, the flight's time --flight). */
+.stage:not(.editing, .overview) .path > .walked { stroke-dasharray: var(--len); }
+.stage:not(.editing, .overview) .path > .arriving { animation: draw var(--flight, 0s) ease-in-out; }
+.stage:not(.editing, .overview) .stop.current > * { animation: rise calc(var(--flight, 0s) / 3) ease-out calc(var(--flight, 0s) * 2 / 3) backwards; }
+/* (The arrowhead comes with the line's end.) */
+@keyframes draw { from { stroke-dashoffset: var(--len); marker-end: none; } 95% { marker-end: none; } }
+@keyframes rise { from { opacity: .3; translate: 0 .8cqw; } }
 .stage.editing .stop { cursor: grab; }
 .stage.editing .stop.open { outline: calc(1px * var(--inv, 1)) dashed color-mix(in srgb, var(--ink) 30%, transparent); }
 /* (A shadow, not an outline: a browser draws no outline thinner than 1px of the canvas, which is thick on a zoom-in.) */
@@ -133,7 +142,7 @@ html:is(.stage-pan, .dragging), html:is(.stage-pan, .dragging) * { cursor: grabb
   .stage:not(.editing, .dragging) .stop:not(.current):hover, .stage.overview:not(.editing, .dragging) .stop:hover { box-shadow: 0 0 0 calc(2px * var(--inv, 1)) color-mix(in srgb, var(--erga-caret) 55%, transparent); }
   .stage:not(.editing, .overview, .dragging) .stop:not(.current, .host):hover { opacity: .6; }
 }
-@media (prefers-reduced-motion: reduce) { .stop, .stop > *, .stop [data-build], .path { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .stop, .stop > *, .stop [data-build], .path { transition: none; } .stop > *, .path > path { animation: none !important; } }
 /* On paper (or a PDF): one 16:9 stop on each page, in the talk's order. */
 @page { size: 1280px 720px; margin: 0; }
 @media print {
