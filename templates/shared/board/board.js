@@ -9,8 +9,8 @@
 //   <main class="board"> <section class="row" id="r1"> <h2>…</h2> <figure class="frame phone" id="f1">…
 //
 // The page's CSS lays the board out (rows under each other, frames side by side): this script places nothing. The
-// camera is Erga's stage (../stage.js): a drag or the wheel moves it, a pinch zooms, the view rests in the address,
-// and Erga's zoom keys zoom it. The words of the mocks are Erga's text editor's, as on any page (register({ text: true })).
+// camera is Erga's stage (../stage.js): a drag or the wheel moves it, a pinch zooms, the view rests in the address
+// (a frame's id there, #f3, opens the board on that frame), and Erga's zoom keys zoom it. The words of the mocks are Erga's text editor's, as on any page (register({ text: true })).
 // The tools are this script's. A frame is an object: a click in it selects it (an outline, three handles and its bar),
 // and a click on its ground, not its words, takes the caret out of the text, so that the keys are the board's: the
 // arrows move the frame, ⌘D copies it, ⌘C and ⌘V copy it after the one selected, Backspace deletes it, Escape lets
@@ -23,6 +23,9 @@
 // own edits (the page's api.js), which agents call too. The tools are in an element of their own beside the page's
 // <body>, fixed over the window and cut at its edges (they give the page nothing to scroll), never in the page's
 // source. On a plain server the board shows, with no tools.
+// An arrow is drawn for each element of a mock that names a frame (data-to="f3"): from that element to the frame, from
+// the layout as it is now, for readers too. A frame's note (aside.note at its end) is text like a mock's. For agents,
+// board.frames() answers each frame as the page lays it out, with how much of its mock its frame cuts (eval_in_page).
 // In the editor, a frame's name, a mock, a row's title and the board's title are each a part (Erga's text editor joins
 // no text of two parts): a selection ends where its part does, and Enter in a name or a title goes on to the text
 // after it.
@@ -94,7 +97,10 @@ const root = tools.attachShadow({ mode: "open" });
 root.innerHTML = `<link rel="stylesheet" href="${new URL("../erga.css", import.meta.url).href}"><style>
   :host { position: fixed; inset: 0; overflow: hidden; overflow: clip; pointer-events: none; font: 500 13px/1 var(--erga-ui);
     color: var(--erga-ink); z-index: 1; outline: 0; }
-  :host(:not(.on)) { display: none; }
+  :host(:not(.on)) > :not(.links, link, style) { display: none; }
+  .links { overflow: visible; fill: none; stroke: var(--erga-caret); stroke-width: max(3px, calc(2px * var(--inv)));
+    stroke-linecap: round; stroke-linejoin: round; }
+  .links .dot { stroke-width: max(12px, calc(7px * var(--inv))); }
   @media print { :host { display: none !important; } }
   .all { position: absolute; left: 0; top: 0; width: 1px; height: 1px; transform-origin: 0 0; }
   .t { position: absolute; pointer-events: auto; scale: var(--inv); }
@@ -133,13 +139,15 @@ root.innerHTML = `<link rel="stylesheet" href="${new URL("../erga.css", import.m
     gap: 4px; padding: 3px 3px 3px 12px; border-radius: 12px; white-space: nowrap; pointer-events: auto; }
   :host(.phone) .bar { z-index: 1; }
   .toast .erga-btn { color: var(--erga-link); }
-</style><div class="all"></div><div class="bar pop" hidden></div><div class="all grips"></div
+</style><div class="all"></div><svg class="all links" aria-hidden="true"></svg><div class="bar pop" hidden></div><div class="all grips"></div
 ><div class="erga-menu erga-pop" role="menu" hidden></div><div class="toast pop" role="status" hidden><span></span></div>`;
 /**
  * The tools that move with the camera; the frame's bar, which stays in the window; the selected frame's handles, which
- * move with the camera too, over the bar (at the window's end the bar would cover them); the one menu; the note after a Delete.
+ * move with the camera too, over the bar (at the window's end the bar would cover them); the one menu; the note after a
+ * Delete; the arrows, which move with the camera.
  */
 const layer = root.querySelector(".all"),
+  links = root.querySelector(".links"),
   bar = root.querySelector(".bar"),
   grips = root.querySelector(".grips"),
   menu = root.querySelector(".erga-menu"),
@@ -155,7 +163,7 @@ function ignore(e) {
   if (t.closest("a[href], button, input, select, textarea, summary, label, audio, video")) return true;
   return editing() && e.pointerType != "touch" && !!t.closest(TEXT)?.matches(":not([data-erga-noedit])");
 }
-const st = createStage([board(), layer, grips], { ignore, least: 0.04, most: 4, whole: () => all() });
+const st = createStage([board(), layer, links, grips], { ignore, least: 0.04, most: 4, whole: () => all() });
 st.onMove((c) => (tools.style.setProperty("--inv", String(1 / c.s)), shut(), placeBar()));
 tools.style.setProperty("--inv", String(1 / st.cam.s));
 
@@ -164,8 +172,14 @@ const all = () => {
   const b = board();
   return b ? st.fit({ x: 0, y: 0, w: b.offsetWidth, h: b.offsetHeight }) : st.home();
 };
-/** The first view: the board's title and its first row, whole; or on a small window the first frame. */
+/** The frame that the address names (#f3), if the board has it: a link to a frame opens the board on it. */
+function named() {
+  const f = document.getElementById(location.hash.slice(1));
+  return f?.matches(".board > .row > figure.frame") ? f : null;
+}
+/** The first view: the frame that the address names; else the board's title and its first row, whole; or on a small window the first frame. */
 function first() {
+  if (named()) return box(named());
   const row = rows()[0],
     b = row && join([board().querySelector(":scope > h1"), row].filter(Boolean));
   if (!b) return null;
@@ -179,18 +193,23 @@ for (const type of ["pointerdown", "keydown", "wheel"]) addEventListener(type, (
 /** Until a hand moves the camera, the first view stays that: after the fonts, a window of another size, Erga's bars. */
 const again = () => untouched && !st.moved && st.open(first());
 document.fonts?.ready.then(again);
+// (A link to a frame, followed in the open page: the camera goes to it. The address then has the view, as after any move.)
+addEventListener("hashchange", () => named() && st.glide(st.fit(box(named()))));
 addEventListener("resize", again);
 const inset = window.ergaInset;
 window.ergaInset = (to) => (inset(to), again());
 // Erga moves the board to keep the caret over its strip of keys; never for a caret in the cut part of a mock, which no
 // move brings into sight (the frame would leave the window instead).
+/** Whether a block is in the part of its frame's mock that the frame cuts. */
+const inCut = (block) => {
+  const screen = frameOf(block) && screenOf(frameOf(block));
+  return !!screen?.contains(block) && block.getBoundingClientRect().bottom > screen.getBoundingClientRect().bottom + 1;
+};
 const pan = window.ergaPan;
 window.ergaPan = (dx, dy) => {
   // (The caret's block, not its own box: WebKit gives a caret between two blocks no box.)
-  const n = document.getSelection()?.focusNode,
-    block = n instanceof Element ? n : n?.parentElement,
-    f = frameOf(block);
-  if (!f || block.getBoundingClientRect().bottom <= screenOf(f).getBoundingClientRect().bottom + 1) pan(dx, dy);
+  const n = document.getSelection()?.focusNode;
+  if (!inCut(n instanceof Element ? n : n?.parentElement)) pan(dx, dy);
 };
 
 // ---------------------------------------------------------------- the tools
@@ -342,6 +361,68 @@ function paint() {
   grips.replaceChildren(...top);
   if (on) drawBar();
 }
+/**
+ * The arrows: for each element of a mock that names a frame (data-to="f3"), a line from it to that frame's mock, at
+ * the side that faces it. From the layout as it is: nothing stores an arrow's place. A name of no frame draws nothing.
+ */
+let linked = "";
+function drawLinks() {
+  let d = "";
+  for (const from of board()?.querySelectorAll(".row > .frame > .screen [data-to]") ?? []) {
+    const f = frameOf(from),
+      to = document.getElementById(from.dataset.to);
+    if (!(from instanceof HTMLElement) || !to?.matches(".board > .row > figure.frame") || to == f) continue;
+    const a = box(from),
+      own = box(screenOf(f)),
+      b = box(screenOf(to)),
+      fwd = b.x >= own.x,
+      x1 = fwd ? a.x + a.w : a.x,
+      // (An element in the cut part of its mock: the arrow leaves the mock at its end.)
+      y1 = within(a.y + a.h / 2, own.y, own.y + own.h),
+      x2 = fwd ? b.x - 8 : b.x + b.w + 8,
+      y2 = b.y + Math.min(b.h * 0.3, 240),
+      k = Math.max(60, Math.abs(x2 - x1) / 2) * (fwd ? 1 : -1),
+      n = (v) => Math.round(v * 10) / 10;
+    d += `<path class="dot" d="M${n(x1)} ${n(y1)}h0"/><path data-from="${f.id}" data-to="${to.id}" d="M${n(x1)} ${n(y1)}C${n(x1 + k)} ${n(y1)} ${n(x2 - k)} ${n(y2)} ${n(x2)} ${n(y2)}" marker-end="url(#head)"/>`;
+  }
+  if (d == linked) return;
+  linked = d;
+  links.innerHTML = d
+    ? `<defs><marker id="head" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M2.5 1.5 8.5 5 2.5 8.5" stroke-width="2"/></marker></defs>${d}`
+    : "";
+}
+/**
+ * For agents (eval_in_page: board.frames()): each frame as the page lays it out, with the px of its mock that it cuts
+ * (the page's HTML has no such number), its note, and the frames that its arrows lead to.
+ */
+window.board = {
+  frames: () => (
+    drawLinks(),
+    rows().flatMap((row) =>
+      framesOf(row).map((f) => {
+        const screen = screenOf(f),
+          note = [...f.querySelectorAll(":scope > .note > *")]
+            .map((p) => p.textContent.trim())
+            .filter(Boolean)
+            .join("\n");
+        return {
+          id: f.id,
+          row: row.id,
+          name: nameOf(f),
+          width: screen.offsetWidth,
+          height: screen.offsetHeight,
+          hidden: cut(screen),
+          ...(note ? { note } : {}),
+          arrows: [...screen.querySelectorAll("[data-to]")].map((n) => ({
+            to: n.dataset.to,
+            from: n.textContent.trim().slice(0, 80),
+            drawn: !!links.querySelector(`[data-from="${CSS.escape(f.id)}"][data-to="${CSS.escape(n.dataset.to)}"]`),
+          })),
+        };
+      })
+    )
+  ),
+};
 /** For a mock that is longer than its frame: how much is cut, and the button that makes the frame as high as the mock. */
 function cutOf(f) {
   const screen = screenOf(f),
@@ -391,9 +472,11 @@ function placeBar() {
     cur = tools.classList.contains("on") ? sel() : null;
   let top = floor;
   if (cur) {
+    // (Under the frame's end: its note, if it has one, is under its mock.)
     const b = box(screenOf(cur)),
+      fb = box(cur),
       a = st.toScreen({ x: b.x, y: b.y }),
-      z = st.toScreen({ x: b.x + b.w, y: b.y + b.h });
+      z = st.toScreen({ x: b.x + b.w, y: fb.y + fb.h });
     bar.hidden = !dock && (z.x < v.x || a.x > v.x + v.w || z.y < v.y || a.y > v.y + v.h);
     if (!bar.hidden) {
       const end = floor - bar.offsetHeight - 8,
@@ -405,6 +488,26 @@ function placeBar() {
     }
   }
   tools.style.setProperty("--end", `${Math.round(innerHeight - top)}px`);
+}
+
+/**
+ * On a phone the dock is over the window's end, and over Erga's strip of keys: a caret under it moves the board up,
+ * as Erga moves it for a caret under its strip: when the caret moves (`caretMoved`), not when a hand moves the board.
+ * Never for a caret in the cut part of a mock (ergaPan, above).
+ */
+let caretMoved = false;
+function clearDock() {
+  if (!caretMoved) return;
+  caretMoved = false;
+  if (!phone() || bar.hidden || !typing()) return;
+  const s = document.getSelection(),
+    n = s.focusNode,
+    block = n instanceof Element ? n : n?.parentElement;
+  if (!frameOf(block) || inCut(block)) return;
+  // (The caret's own box; WebKit gives a caret between two blocks none: then its block's.)
+  const own = s.getRangeAt(0).getBoundingClientRect(),
+    over = (own.height ? own : block.getBoundingClientRect()).bottom + 12 - bar.getBoundingClientRect().top;
+  if (over > 0) st.panBy(0, -over);
 }
 
 /** The one menu, open at a button; its items say what they do by data-act (and data-row, data-size). */
@@ -661,8 +764,8 @@ document.addEventListener("selectionchange", () => {
   if (!editing()) return;
   const s = document.getSelection(),
     f = frameOf(s?.focusNode);
-  // (The frame with the caret is the selected one.)
-  if (f && typing()) select(f);
+  // (The frame with the caret is the selected one, and on a phone the caret stays clear of its dock.)
+  if (f && typing()) select(f), (caretMoved = true), soon();
   // A selection ends where its part does: a drag from one frame's words into another's selects no text of two frames.
   const part = s && !s.isCollapsed && board()?.contains(s.anchorNode) ? partOf(s.anchorNode) : null;
   if (!part || partOf(s.focusNode) == part) return;
@@ -729,12 +832,12 @@ addEventListener(
 // keys that comes and goes, the window, the fonts.
 let due = 0;
 const soon = () => {
-  if (!due) due = requestAnimationFrame(() => ((due = 0), paint(), added()));
+  if (!due) due = requestAnimationFrame(() => ((due = 0), paint(), drawLinks(), added(), clearDock()));
 };
 let seen = board();
 new MutationObserver(() => {
   // (A new board element: the camera moves it.)
-  if (board() != seen) (seen = board()), st.setLayers([seen, layer, grips]);
+  if (board() != seen) (seen = board()), st.setLayers([seen, layer, links, grips]);
   soon();
 }).observe(html, {
   subtree: true,
@@ -748,3 +851,4 @@ document.fonts?.ready.then(soon);
 addEventListener("erga-editing", soon);
 addEventListener("resize", soon);
 paint();
+drawLinks();
