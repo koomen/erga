@@ -384,7 +384,8 @@ export function mountSteps(): void {
       dispatchEvent(new KeyboardEvent("keydown", { key: e.data.key, shiftKey: e.data.shift === true, bubbles: true, cancelable: true }));
   });
   addEventListener("resize", look);
-  document.addEventListener("pointermove", wake, { passive: true });
+  // (A finger's tap is no move: it wakes the bar too.)
+  for (const type of ["pointermove", "pointerdown"]) document.addEventListener(type, wake, { passive: true });
   back.addEventListener("click", () => go({ by: -1 }));
   next.addEventListener("click", () => go({ by: 1 }));
   toggle.addEventListener("click", () => show(!open()));

@@ -39,7 +39,10 @@ html, body { height: 100%; overflow: clip; background: var(--ground); }
 .stage::before { content: ""; position: absolute; inset: -50%; pointer-events: none; rotate: var(--ground-turn, 0deg); opacity: var(--ground-dots, 0);
   background: radial-gradient(circle, var(--dot) 1.1px, transparent 1.7px) var(--ground-x, 0) var(--ground-y, 0) / var(--ground-step) var(--ground-step); }
 html:is(.stage-pan, .dragging), html:is(.stage-pan, .dragging) * { cursor: grabbing !important; }
-.stage.editing .stop :is(h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, td, th, figcaption) { -webkit-user-select: text; user-select: text; cursor: text; }
+/* A finger types (talk.js): the steps' bar is out of the way of Erga's row of text tools. */
+.typing erga-steps { display: none; }
+/* (Also for a person who may comment and not edit: a comment is on a selection.) */
+:is(.stage.editing, [data-erga-editing="comment"] .stage) .stop :is(h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, td, th, figcaption) { -webkit-user-select: text; user-select: text; cursor: text; }
 .canvas { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; }
 .stage > [data-depth] { position: absolute; left: 0; top: 0; transform-origin: 0 0; pointer-events: none; }
 

@@ -60,6 +60,27 @@ let seen = "";
 /** The editor's tools on the page (edit.js), once the editor was on. */
 let tools = null;
 const coarse = matchMedia("(pointer: coarse)");
+// A finger types: Erga's row of text tools has the window's lower edge. Erga writes the row's height on its controls
+// (--dock-h, templates/shared/text/ui/controls.ts), with the keyboard's where the window does not end at it. The
+// steps' bar is out of the row's way then (talk.css), and seat() keeps the stop over the row, with more room where
+// the window is short. (The row goes when the page loses the keys: so before the editor does.)
+let dockEl = null,
+  dock = 0;
+function dockNow() {
+  const h = parseFloat(dockEl.style.getPropertyValue("--dock-h")) || 0;
+  if (h == dock) return;
+  dock = h;
+  document.documentElement.classList.toggle("typing", h > 0);
+  settle((c) => void fly(c, 300));
+}
+const dockSeen = new MutationObserver(dockNow);
+// (Erga's controls come with its editor; the row comes with a caret.)
+document.addEventListener("selectionchange", () => {
+  const el = document.querySelector("erga-controls");
+  if (!el) return;
+  if (el != dockEl) dockSeen.observe((dockEl = el), { attributes: true, attributeFilter: ["style"] });
+  dockNow();
+});
 // The pill over the steps' bar, once a hand has taken the camera off the stop: a press brings the stop back.
 const pill = document.createElement("talk-back");
 pill.attachShadow({
@@ -112,13 +133,17 @@ function ignore(e) {
 /**
  * The stage's clear part is what Erga's bars and the talk's own controls leave of the window: the strip in the editor
  * (one row, or two on a narrow window) with room under it for the selected stop's bar, and the steps' bar (larger for a
- * finger). The picture stays where it is on the screen: settle() then moves the camera.
+ * finger), or the text tools' row with a keyboard under it, while a finger types. Where the window is short then (a
+ * phone on its side), the strip and the stop's bar are out, and the stop has their room. The picture stays where it
+ * is on the screen: settle() then moves the camera.
  */
 function seat() {
+  const tight = editing() && dock > 0 && innerHeight - inset.top - dock < 360;
+  tools?.fold(tight);
   const to = {
-    top: inset.top + (editing() ? (tools?.height() ?? 36) + (coarse.matches ? 64 : 54) : 0),
+    top: inset.top + (!editing() ? 0 : tight ? 8 : (tools?.height() ?? 36) + (coarse.matches ? 64 : 54)),
     right: inset.right + 12,
-    bottom: inset.bottom + (coarse.matches ? 68 : 58),
+    bottom: inset.bottom + Math.max(coarse.matches ? 68 : 58, dock + 8),
     left: inset.left + 12,
   };
   const key = Object.values(to).join();
@@ -323,13 +348,15 @@ const cam = {
 /** The camera where the talk wants it now; null while a hand has it. */
 const rest = () => (free ? null : over ? onAll() : onStop(at));
 
-// A press on the stage. Viewing, a drag moves the canvas and one finger steps (two fingers move and zoom it). In the
+// A press on the stage. Viewing, a drag moves the canvas and one finger steps (two fingers move and zoom it; one finger
+// moves it too, once a pinch brought the stop closer). In the
 // editor a drag on a stop moves the stop (a mouse: off its text, which is the caret's; a finger: the selected stop,
 // off its text), a drag on an image moves the image, and any other drag moves the canvas. A press that did not move is a tap.
 st.press = (e) => {
   const stop = e.target.closest?.(".stop"),
     touch = e.pointerType == "touch";
-  if (!editing()) return drag(e, touch);
+  // (Closer than the stop rests, after a pinch: the finger moves across it.)
+  if (!editing()) return drag(e, touch && !(free && !over && here().s > (onStop(at)?.s ?? Infinity) * 1.05));
   // (An image is its own: of the canvas, or of a stop. A finger moves one of the selected stop, or of the canvas.)
   const img = e.target.closest?.("img");
   if (img && tools?.isItem(img) && (!touch || !stop || stop == cur)) return tools.hands.grab(e, img);

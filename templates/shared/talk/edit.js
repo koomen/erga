@@ -17,6 +17,8 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const STYLE = `
 :host { all: initial; }
 .c { font: 500 13px/1 var(--erga-ui); color: var(--erga-soft); }
+/* (A finger types in a short window: talk.js's seat.) */
+.c.fold > :is(.strip, .bar) { display: none; }
 [hidden] { display: none !important; }
 /* The strip: under Erga's bars, in the part of the window that they and the agent's panel leave clear. The stops'
    chips scroll when there are many; the controls beside them always show. */
@@ -810,6 +812,8 @@ export async function makeTools(talk) {
     arm,
     focus,
     height: () => (strip.hidden ? 0 : strip.offsetHeight),
+    /** The strip and the bar out of sight, while a finger types in a short window. */
+    fold: (on) => void root.querySelector(".c").classList.toggle("fold", on),
     dup: () => act("dup"),
     isItem,
     itemName,

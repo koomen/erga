@@ -4,10 +4,14 @@
 // it and deletes it, a drag moves a stop, or an image of it, the image's bar gives it a shape, an image dropped on
 // it takes its place, an agent's edit turns one by its id, which the camera turns to meet, and a stop
 // with more text than it holds is split. Each change is in the page's source, and undo takes it
-// back, with the talk on the stop that it changed: also on a phone. The same files run as a talk on a plain server,
+// back, with the talk on the stop that it changed: also on a phone, where a finger that types has the text tools' row
+// and the stop to itself, and a reader's finger steps or moves across a stop brought closer. A person who may comment
+// selects a stop's text. The same files run as a talk on a plain server,
 // with no viewer: there Tidy lays the stops in rows, a skipped stop is no step of a reader's talk, and a pill brings
 // the stop back after a drag on the ground.
+import { selectText } from "../comments/comments";
 import { dragTo as dragFiles, onDisk } from "../helpers/drops";
+import { editor } from "../helpers/editor";
 import { agentClosed, expect, goto, journey, servers, settle, test, type Page } from "../helpers/fixtures";
 import { pointerOnPage } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
@@ -29,6 +33,7 @@ import {
   rawKey,
   servedAsItIs,
   sign,
+  touch,
 } from "./templates";
 
 const s = await servers.main();
@@ -513,7 +518,7 @@ journey("the Canvas Slides template: a talk of five stops", () => {
     expect(pdf.box!.map(Math.round)).toEqual([960, 540]);
   });
 
-  test("on a phone the text has no caret until a tap on it: undo of a stop's tone leaves the talk on that stop", async () => {
+  test("on a phone the text has no caret until a tap on it: undo of a stop's tone leaves the talk on that stop; while a finger types the steps' bar is out of the text tools' way, and on the phone's side the strip gives the stop its room; a reader's finger steps, and moves across a stop that two fingers brought closer; a person who may comment selects a stop's text", async () => {
     const desk = page,
       phone = await page
         .context()
@@ -534,9 +539,88 @@ journey("the Canvas Slides template: a talk of five stops", () => {
       await settle(page);
       // (And the caret is in that stop's text: the next key types where the camera is.)
       expect(((t) => [t.current, t.caret])((await talk())!)).toEqual([2, "s3 h2"]);
+
+      // A tap on the stop's title: Erga's row of text tools has the window's lower edge. The steps' bar is out of
+      // its way (a tap meant for Overview hit Undo there), and the stop rests over the row, under the strip.
+      const lay = () =>
+        inPage<{ row: number; steps: boolean; strip: boolean; stop: number[] }>(
+          page,
+          `(() => { const d = document.querySelector("erga-controls")?.shadowRoot.querySelector("#dock"), r = document.querySelector("#s3").getBoundingClientRect(), shown = (e) => !!e.getClientRects().length;
+            return { row: d && shown(d) ? d.getBoundingClientRect().top : 0, steps: shown(document.querySelector("erga-steps").shadowRoot.querySelector(".bar")), strip: shown(${TOOLS}.querySelector(".strip")), stop: [r.top, r.bottom, r.height].map(Math.round) }; })()`
+        );
+      const f = await frameAt(page),
+        title = (await talk())!.boxes[2];
+      await page.touchscreen.tap(f.x + title[0] + title[2] / 2, f.y + title[1] + title[3] * 0.2);
+      await expect.poll(async () => ((l) => l.row > 0 && !l.steps && l.strip && l.stop[1] < l.row)(await lay())).toBe(true);
+      // The phone on its side: with little room over the row, the strip and the stop's bar give theirs to the stop
+      // (it was 138 px high).
+      await page.setViewportSize({ width: 844, height: 390 });
+      await expect
+        .poll(async () => ((l) => l.row > 0 && !l.steps && !l.strip && l.stop[2] > 200 && l.stop[1] < l.row)(await lay()))
+        .toBe(true);
+      // The row's own button hides the keyboard: the row goes, and the strip and the steps' bar are back.
+      const done = await inPage<{ x: number; y: number }>(
+        page,
+        `(() => { const r = document.querySelector("erga-controls").shadowRoot.querySelector('#dock [data-act="done"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`
+      );
+      await page.touchscreen.tap(f.x + done.x, f.y + done.y);
+      await expect.poll(async () => ((l) => !l.row && l.steps && l.strip)(await lay())).toBe(true);
+
+      // The pencil off, the phone upright again: a reader's page. One finger across the stop goes to the next one.
+      // Two fingers bring that one closer; one finger then moves across it, and the talk stays on it (it went on).
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator(".erga-edit-button").click();
+      await expect
+        .poll(
+          async () => !(await inPage<boolean>(page, `document.querySelector(".stage").classList.contains("editing")`)) && (await rests(2))
+        )
+        .toBe(true);
+      const g = await frameAt(page),
+        mid = ((b) => ({ x: g.x + b[0] + b[2] / 2, y: g.y + b[1] + b[3] / 2 }))((await talk())!.boxes[2]);
+      const swipe = () => touch(page, [{ x: mid.x + 60, y: mid.y }], -140);
+      await swipe();
+      await expect.poll(() => rests(3)).toBe(true);
+      await touch(
+        page,
+        [
+          { x: mid.x - 30, y: mid.y },
+          { x: mid.x + 30, y: mid.y },
+        ],
+        -90
+      );
+      await expect.poll(async () => (await talk())!.boxes[3][2]).toBeGreaterThan(1000);
+      const before = (await talk())!.boxes[3][0];
+      await swipe();
+      await expect.poll(async () => ((t) => [t.current, Math.round(t.boxes[3][0] - before)])((await talk())!)).toEqual([3, -140]);
     } finally {
       page = desk;
       await phone.close();
+    }
+
+    // A person who may comment and not edit: a drag of the mouse over a word of a stop selects it, and Erga offers
+    // Comment there (the talk let no reader select its text). (A page of its own: the talk's image has no file here.)
+    const ada = `ada${Date.now().toString(36)}`;
+    expect((await runTool(s.root, "share_document", { document: id, login: ada, role: "commenter" })).ok).toBe(true);
+    page = await desk.context().newPage();
+    try {
+      await agentClosed(page);
+      await goto(page, `${address}?user=${ada}`);
+      await expect.poll(() => page.evaluate(() => document.body.classList.contains("erga-commenting"))).toBe(true);
+      await expect.poll(() => rests(0)).toBe(true);
+      await selectText(editor(page, { address, dir: "", file: "" }), "#s1 h1", 0, 5);
+      await expect
+        .poll(() =>
+          inPage<unknown[]>(
+            page,
+            `[String(getSelection()), document.querySelector("erga-comments").shadowRoot.querySelector("#cbtn").hidden]`
+          )
+        )
+        .toEqual(["Where", false]);
+      // (The drag was the selection's alone: the camera stayed on the stop.)
+      expect(await rests(0)).toBe(true);
+    } finally {
+      await page.close();
+      page = desk;
     }
   });
 });
