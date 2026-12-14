@@ -48,9 +48,9 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
     ed.eval<string[]>(
       `[document.getElementById("agent-model").textContent, ...[...document.querySelectorAll("#agent-menu:not([hidden]) > *")].map((x) => x.classList.contains("grp") ? "# " + x.textContent : (x.querySelector('[aria-checked="true"]') ? "✓ " : "") + x.querySelector(".name").textContent + (x.querySelector(".dc") ? " [" + (x.querySelector(".dc").dataset.tip ?? x.querySelector(".dc").textContent) + "]" : ""))]`
     );
-  await page.click("#agent-model-btn");
+  await pressOn(page, "#agent-model-btn");
   expect(await menu()).toEqual(["Erga Agent (off)", "# Connected agents", "Connect your agent…"]);
-  await page.click("#agent-menu .row.add .pick");
+  await pressOn(page, "#agent-menu .row.add .pick");
   const dialog = page.locator("erga-connect dialog");
   await expect.poll(() => dialog.evaluate((d: HTMLDialogElement) => d.open)).toBe(true);
   expect(await dialog.locator(".head b").allTextContents()).toEqual([
@@ -141,7 +141,7 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
       "chat-native bridge enables panel"
     );
     await expect.poll(() => dialog.evaluate((d: HTMLDialogElement) => d.open)).toBe(false);
-    await page.click("#agent-model-btn");
+    await pressOn(page, "#agent-model-btn");
     expect(await menu()).toEqual([
       'Antigravity ("repo")',
       "# Connected agents",
@@ -199,14 +199,14 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
     expect(await box()).toEqual({ button: "Send", off: "true", hint: null, placeholder: "Ask the agent…", working: false });
     plain = false;
 
-    await tab.page.click("#agent-close");
+    await pressOn(tab.page, "#agent-close");
     await expect.poll(() => paneOpen(tab.page)).toBe(false);
     const ask2 = { t: "tool" as const, id: "bridge-call-2", name: "run_command", path: "check" };
     bridge.sendEvent(docId, { ...ask2, status: "asking", detail: "Run checks" });
     await expect.poll(() => paneOpen(tab.page)).toBe(true);
     expect(await ed.eval<string | null>(`localStorage.getItem("erga:agent:v1:" + ${JSON.stringify(docId)})`)).toBe("closed");
 
-    await tab.page.click("#agent-close");
+    await pressOn(tab.page, "#agent-close");
     await expect.poll(() => paneOpen(tab.page)).toBe(false);
     bridge.sendEvent(docId, { t: "busy", busy: false });
     await settle(tab.page);
@@ -282,14 +282,14 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
     expect(await ed.eval<string>(`document.getElementById("agent-banner").innerText`)).toContain('Disconnected from Antigravity ("repo")');
     expect(await ed.eval<string>(`document.getElementById("agent-input").placeholder`)).toBe('Antigravity ("repo") is disconnected');
     // In the menu, the agent that dropped has Remove where a connected one has Disconnect.
-    await page.click("#agent-model-btn");
+    await pressOn(page, "#agent-model-btn");
     expect(await menu()).toEqual([
       'Antigravity ("repo") (disconnected)',
       "# Connected agents",
       '✓ Antigravity ("repo") (disconnected) [Remove]',
       "Connect your agent…",
     ]);
-    await page.click("#agent-model-btn");
+    await pressOn(page, "#agent-model-btn");
 
     // Reconnect with a diverged sessionId and an older bridge version: same bridge resumes seamlessly, preserves the
     // reset thread, receives the server's auto-update offer from the PersonAgent DO's manifest, and delivers the rest
@@ -347,8 +347,8 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
       // machine the press was first, about one run in twelve on GitHub's runner.)
       bridge2.sendEvent(docId, { t: "busy", busy: true });
       await expect.poll(async () => (await box()).working).toBe(true);
-      await page.click("#agent-model-btn");
-      await page.click("#agent-menu .dc");
+      await pressOn(page, "#agent-model-btn");
+      await pressOn(page, "#agent-menu .dc");
       expect(await menu()).toEqual([
         'Antigravity ("repo")',
         "# Connected agents",
@@ -356,7 +356,7 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
         "Connect your agent…",
       ]);
       expect(told).toEqual([]);
-      await page.click("#agent-menu .dc.sure");
+      await pressOn(page, "#agent-menu .dc.sure");
       await until(
         () => told.filter((t) => t == "disconnect").length >= 2,
         8_000,
@@ -366,9 +366,9 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
       expect(await ed.eval<boolean>(`document.getElementById("agent-banner").hidden && document.getElementById("agent-menu").hidden`)).toBe(
         true
       );
-      await page.click("#agent-model-btn");
+      await pressOn(page, "#agent-model-btn");
       expect(await menu()).toEqual(["Erga Agent (off)", "# Connected agents", "Connect your agent…"]);
-      await page.click("#agent-model-btn");
+      await pressOn(page, "#agent-model-btn");
       // Back on Erga's own agent: its half message. The agent that left took what was typed for its threads.
       expect(await typed()).toBe("hello");
       expect(
@@ -404,7 +404,7 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
     };
     let attached = await attach();
     try {
-      await page.click("#agent-model-btn");
+      await pressOn(page, "#agent-model-btn");
       expect(await menu()).toEqual([
         "Claude Code (manager)",
         "# Connected agents",
@@ -412,7 +412,7 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
         "Connect your agent…",
       ]);
       expect(await page.getAttribute("#agent-menu .dc", "aria-label")).toBe("Detach Claude Code (manager)");
-      await page.click("#agent-model-btn");
+      await pressOn(page, "#agent-model-btn");
 
       // Mirror a turn typed directly in the terminal into Erga's pane.
       attached.sendEvent(docId, { t: "user", text: "Typed in terminal" });
@@ -466,8 +466,8 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
       // Detach while busy happens in ONE press (never turns into red "Stop and disconnect").
       attached.sendEvent(docId, { t: "busy", busy: true });
       await expect.poll(async () => (await box()).working).toBe(true);
-      await page.click("#agent-model-btn");
-      await page.click("#agent-menu .dc");
+      await pressOn(page, "#agent-model-btn");
+      await pressOn(page, "#agent-menu .dc");
       await until(() => attachedTold.includes("disconnect"), 5_000, "attached bridge told to detach");
       expect(await ed.eval<boolean>(`document.getElementById("agent-menu").hidden`)).toBe(true);
     } finally {

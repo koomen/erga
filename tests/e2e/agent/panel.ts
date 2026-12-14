@@ -179,7 +179,7 @@ export const typed = (page: Page) => page.inputValue("#agent-input");
 export async function halfInSecondTab(page: Page) {
   const half = "half for B";
   expect(await typed(page)).toBe("");
-  await page.click("#agent-input");
+  await pressOn(page, "#agent-input");
   await page.keyboard.type(half);
   const phone = await page.context().newPage();
   await phone.setViewportSize({ width: 390, height: 844 });
@@ -210,8 +210,8 @@ export const paneOpen = (page: Page) =>
 
 /** A new conversation in place of one with messages: the +, then the question's New conversation. */
 export async function newConversation(page: Page) {
-  await page.click("#agent-reset");
-  await page.click("#agent-ask .go");
+  await pressOn(page, "#agent-reset");
+  await pressOn(page, "#agent-ask .go");
 }
 
 /**
@@ -238,13 +238,13 @@ export async function asksFirst(page: Page) {
   expect(had).toBeGreaterThan(0);
   const dimmed = () => page.click("#agent-ask", { position: { x: 12, y: 12 } });
   const elsewhere = () => page.focus("#agent-input");
-  for (const cancel of [() => page.click("#agent-ask .cancel"), () => page.keyboard.press("Escape"), dimmed, elsewhere]) {
-    await page.click("#agent-reset");
+  for (const cancel of [() => pressOn(page, "#agent-ask .cancel"), () => page.keyboard.press("Escape"), dimmed, elsewhere]) {
+    await pressOn(page, "#agent-reset");
     expect(await asks()).toEqual([...SAID, "New conversation"]);
     await cancel();
     expect([await asks(), await rows(), await typed(page), await paneOpen(page)]).toEqual([null, had, box, true]);
   }
-  await page.click("#agent-reset");
+  await pressOn(page, "#agent-reset");
   expect(
     await page.evaluate(() => {
       const rect = (sel: string) => document.querySelector(sel)!.getBoundingClientRect();
@@ -267,7 +267,7 @@ export async function asksFirst(page: Page) {
   ]);
   await page.keyboard.press("Enter");
   await expect.poll(rows).toBe(0);
-  await page.click("#agent-reset");
+  await pressOn(page, "#agent-reset");
   expect(await asks()).toBeNull();
 }
 

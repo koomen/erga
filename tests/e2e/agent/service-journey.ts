@@ -5,6 +5,7 @@
 import { openEditor } from "../helpers/editor";
 import { expect, type Server, type Tab, until } from "../helpers/fixtures";
 import { owner, resetSetting } from "../page-model/model";
+import { pressOn } from "../helpers/press";
 
 const SERVICE = "http://127.0.0.1:9";
 
@@ -202,11 +203,11 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
     expect(tab.errors.filter((e) => !/Failed to load resource/.test(e))).toEqual([]);
 
     // The menu's New conversation asks first too. The service lists this conversation: the question says that it stays.
-    await tab.page.click("#agent-model button");
+    await pressOn(tab.page, "#agent-model button");
     await expect.poll(() => tab.page.locator("#agent-menu .row[data-run]").allInnerTexts()).toEqual(["Add my meetings"]);
-    await tab.page.click("#agent-menu .row.add .pick");
+    await pressOn(tab.page, "#agent-menu .row.add .pick");
     expect(await tab.page.locator("#agent-ask-q").innerText()).toBe("Start a new conversation? This one stays under Recent conversations.");
-    await tab.page.click("#agent-ask .cancel");
+    await pressOn(tab.page, "#agent-ask .cancel");
     expect([await tab.page.locator("#agent-ask").isVisible(), await tab.page.locator("#agent-log .msg-assistant").count()]).toEqual([
       false,
       2,

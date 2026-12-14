@@ -500,7 +500,7 @@ journey("a document's page loads one time, for a reader and in the editor", () =
     {
       what: "the agent closed by its close button",
       set: async () => {
-        await page.locator("#agent-close").click();
+        await pressOn(page, "#agent-close");
         await expect
           .poll(() =>
             page.evaluate(() =>

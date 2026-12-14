@@ -5,6 +5,7 @@
 import type { Editor } from "../helpers/editor";
 import { onDisk } from "../helpers/drops";
 import { expect, type Page } from "../helpers/fixtures";
+import { pressOn } from "../helpers/press";
 
 /** Creates sample in-tab File fixtures (`window.__files`, `window.__dt`) for attachment checks in turn.e2e.ts. */
 export const setupAttachFiles = (ed: Editor) =>
@@ -111,7 +112,7 @@ export async function checkAgentPaneDropGrid(page: Page): Promise<void> {
     named.push(emptyThread);
 
     // 2. Open folded steps to drop directly onto a visible tool line.
-    await page.locator("#agent-log button.msg-worked").first().click();
+    await pressOn(page, "#agent-log button.msg-worked");
     await expect.poll(() => page.locator("#agent-log .msg-tool:not([hidden])").count()).toBeGreaterThan(0);
     const toolPt = await centerOf(page, "#agent-log .msg-tool:not([hidden])", "tool-line");
     expect(toolPt).not.toBeNull();
@@ -120,10 +121,10 @@ export async function checkAgentPaneDropGrid(page: Page): Promise<void> {
     for (const pt of named) await assertDropAttaches(page, cdp, file, pt);
 
     // Collapse the stretch again.
-    await page.locator("#agent-log button.msg-worked").first().click();
+    await pressOn(page, "#agent-log button.msg-worked");
 
     // 3. Open model picker: drop indicator sits above the menu, and dropping on the menu attaches.
-    await page.click("#agent-model-btn");
+    await pressOn(page, "#agent-model-btn");
     await expect.poll(() => page.evaluate(() => !document.getElementById("agent-menu")!.hidden)).toBe(true);
     const menuPt = await centerOf(page, "#agent-menu .pick", "model-picker-menu");
     expect(menuPt).not.toBeNull();

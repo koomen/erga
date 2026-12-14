@@ -617,7 +617,7 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     };
     const part = Math.round((await clear()).left);
     await expect.poll(fitEdges, { message: "Fit beside the panel: the paper's edges" }).toEqual([part + 28, 1100 - 28]);
-    await page.click("#agent-close");
+    await pressOn(page, "#agent-close");
     await expect.poll(fitEdges, { message: "Fit, the panel closed" }).toEqual([44, 1100 - 44]);
     await pressOn(page, "#agent-fab");
     await expect.poll(fitEdges, { message: "Fit, the panel open again" }).toEqual([part + 28, 1100 - 28]);
@@ -629,7 +629,7 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     await zoomKey("Equal");
     await magnified("125%", 1.25, beside);
     // The panel closed: the paper is in the window's middle again. (125%: for the reader's step.)
-    await page.click("#agent-close");
+    await pressOn(page, "#agent-close");
     await magnified("125%", 1.25);
     // Side by side, two panes fill the window, with no one column: the window is magnified as it is, from its left
     // edge, as any page that is not one column.

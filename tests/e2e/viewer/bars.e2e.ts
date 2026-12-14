@@ -325,7 +325,7 @@ journey("Erga's bars over a document, for its owner, a reader and someone signed
       .toBe(true);
     await page.keyboard.press("Escape");
     await expect.poll(() => page.isVisible("#doc-settings")).toBe(false);
-    await page.click("#agent-close");
+    await pressOn(page, "#agent-close");
     await expect.poll(() => page.evaluate(() => document.body.classList.contains("agent-open"))).toBe(false);
     await page.setViewportSize({ width: 390, height: 844 });
     await expect.poll(() => finger("#btn-more, #btn-edit")).toEqual([true, true]);
@@ -373,7 +373,7 @@ journey("Erga's bars over a document, for its owner, a reader and someone signed
         })
       )
       .toEqual([true, true, true, true, false]);
-    await page.click("#agent-close");
+    await pressOn(page, "#agent-close");
     await expect.poll(() => page.evaluate(() => document.body.classList.contains("agent-open"))).toBe(false);
     await page.setViewportSize(was);
   });

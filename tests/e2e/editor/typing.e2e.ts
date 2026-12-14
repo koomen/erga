@@ -735,7 +735,7 @@ test("typing 50 characters on a 100 KB page and typing/scrolling a 2,000-item ag
     };
   });
 
-  await page.click("#agent-input");
+  await pressOn(page, "#agent-input");
   await page.keyboard.type(sample);
   await expect.poll(() => page.inputValue("#agent-input")).toBe(sample);
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
@@ -892,7 +892,7 @@ test("typing 50 characters on a 100 KB page and typing/scrolling a 2,000-item ag
   expect(scrollPerf.snapshotBytes, "pagehide sessionStorage snapshot stays bounded").toBeLessThanOrEqual(100_000);
 
   // Scrolling back down to the bottom (via Jump to latest) re-pins and follows new streamed output.
-  await page.click("#agent-jump");
+  await pressOn(page, "#agent-jump");
   await expect.poll(() => page.evaluate(() => document.getElementById("agent-jump")!.hidden)).toBe(true);
   pushAgent({ t: "busy", busy: true });
   pushAgent({ t: "text", delta: "\n\nFinal line after re-pinning at the bottom." });

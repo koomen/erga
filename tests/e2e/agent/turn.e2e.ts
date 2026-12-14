@@ -176,7 +176,7 @@ journey("a turn of the agent in the editor", () => {
     await expect.poll(() => turnLine(page)).toBe("Done. 3 changes in index.html. [See changes] [Undo the turn]");
 
     // The text before and after the turn: this turn's lines only, not the lines of the turn before.
-    await page.click("#agent-turn button.see");
+    await pressOn(page, "#agent-turn button.see");
     const shown = () => ada.eval<string>(`document.querySelector("dialog.agent-changes[open] pre")?.innerText ?? ""`);
     await until(async () => /^\+\s*<h1>Field notes<\/h1>$/m.test(await shown()), 10_000, "the changes show", shown);
     const diff = await shown();
@@ -187,7 +187,7 @@ journey("a turn of the agent in the editor", () => {
     await pressOn(page, "dialog.agent-changes[open] button.close");
 
     // One click takes back the three changes of this turn, and leaves the turn before it.
-    await page.click("#agent-turn button.undo");
+    await pressOn(page, "#agent-turn button.undo");
     await until(async () => (await heads(ada)) == "Launch notes / What changed / Where the leads go.", 10_000, "the turn is undone");
     expect(await ada.textOf("blockquote p")).toBe("Typing never waits, by agent.");
     await expect.poll(() => turnLine(page)).toBe("Took back 3 changes.");
