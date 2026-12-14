@@ -2,8 +2,9 @@
 // duplicate, order, move to another slide, delete, split in two slides, an image) and the deck's theme. Each deck's own api.js imports them from here (<meta name="erga-api"
 // content="api.js">, templates/slides/api.js), so every deck has the newest. The deck's editor calls them for every
 // button and every drag (erga/deck/editor.js), Erga calls add_image when a person drops an image on a slide, and agents
-// call them (call_edit). So what a person does by hand, an agent can do. Not all of the reverse: order_box, move_box
-// and duplicate_box's `onto` have no button, as an agent does what is more than typing and moving a box by hand.
+// call them (call_edit). So what a person does by hand, an agent can do. Not all of the reverse: order_box, move_box,
+// duplicate_box's `onto` and set_box's `tone` and `fill` have no button, as an agent does what is more than typing
+// and moving a box by hand.
 // This file imports nothing: where an agent's call runs it (worker/sandbox.ts), a page's module has the shared modules
 // that it names, and not what those import.
 //
@@ -21,6 +22,11 @@
 
 const ROLES = ["title", "heading", "body"];
 const ALIGNS = ["left", "center", "right"];
+/** A box's ink and its fill, in the theme's colours: what set_box writes in its style (null: nothing, the slide's own). */
+const TONES = { ink: null, muted: "var(--muted)", accent: "var(--accent)", paper: "var(--paper)" };
+const FILLS = { none: null, tint: "color-mix(in srgb, var(--accent) 12%, var(--paper))", accent: "var(--accent)", ink: "var(--ink)" };
+/** What a filled box has with its fill: round corners, and more room around its text. */
+const FILLED = { "border-radius": "1.2cqw", padding: "1.6cqw 2cqw" };
 /** The slide's margins, where a new box starts: percent of its width, and of its height. */
 const MX = 6,
   MY = 10;
@@ -244,6 +250,18 @@ const SIZE = {
   description:
     "Its text's size, in hundredths of the slide's width (by the page's styles a body's is 2.8, a heading's 4.4, a title's 6.4); 0 for its text style's own size.",
 };
+const TONE = {
+  type: "string",
+  enum: Object.keys(TONES),
+  description:
+    "Its text's colour, one of the theme's: ink (the slide's own), muted, accent, or paper (for text on a fill of accent or ink).",
+};
+const FILL = {
+  type: "string",
+  enum: Object.keys(FILLS),
+  description:
+    "Its background, from the theme: none, tint (a light wash of the accent), accent or ink. A filled box has round corners and more room around its text.",
+};
 
 const EDITS = [
   {
@@ -321,10 +339,11 @@ const EDITS = [
   },
   {
     name: "set_box",
-    description: "Moves a box, sets its width, its text style, its text's size or how its text lines up. Give only what changes.",
+    description:
+      "Moves a box, sets its width, its text style, its text's size, how its text lines up, its text's colour or its fill. Give only what changes.",
     input: {
       type: "object",
-      properties: { slide: SLIDE, box: BOX, x: X, y: Y, w: W, role: ROLE, align: ALIGN, size: SIZE },
+      properties: { slide: SLIDE, box: BOX, x: X, y: Y, w: W, role: ROLE, align: ALIGN, size: SIZE, tone: TONE, fill: FILL },
       required: ["box"],
     },
   },
@@ -606,18 +625,20 @@ export default {
       return [{ op: "insert", html: textBox({ id: ids("box"), role, x, y, w, align, text }), into: slideSel(n) }];
     }
     if (edit == "set_box") {
-      const { slide: n, box: k, role, align } = input;
+      const { slide: n, box: k, role, align, tone, fill } = input;
       if (noBox(n, k)) return { refused: noBox(n, k) };
       if (role != null && !ROLES.includes(role)) return { refused: `A box's text style is one of ${ROLES.join(", ")}.` };
       if (align != null && !ALIGNS.includes(align)) return { refused: `A box's text lines up ${ALIGNS.join(", ")}.` };
+      if (tone != null && !Object.hasOwn(TONES, tone)) return { refused: `A box's tone is one of ${Object.keys(TONES).join(", ")}.` };
+      if (fill != null && !Object.hasOwn(FILLS, fill)) return { refused: `A box's fill is one of ${Object.keys(FILLS).join(", ")}.` };
       const box = slides[n - 1].boxes[k - 1],
         open = box.open,
         ops = [];
       const size = input.size == null ? null : num(input.size);
       if (input.size != null && size == null) return { refused: "size is a number: hundredths of the slide's width." };
-      if ((role || align || size != null) && (PICTURE.has(box.tag) || /\sdata-erga-noedit\b/i.test(open)))
+      if ((role || align || tone || size != null) && (PICTURE.has(box.tag) || /\sdata-erga-noedit\b/i.test(open)))
         return {
-          refused: `Box ${k} of slide ${n} is a picture (<${box.tag}>): it has no text to style. set_box moves it (x, y) and sets its width (w).`,
+          refused: `Box ${k} of slide ${n} is a picture (<${box.tag}>): it has no text to style. set_box moves it (x, y), sets its width (w) and its fill.`,
         };
       const before = attrOf(open, "style") ?? "",
         style = styleOf(before);
@@ -631,6 +652,9 @@ export default {
       if (w != null) style.set("width", pct(w));
       if (align) style.set("text-align", align);
       if (size != null) size > 0 ? style.set("font-size", `${Math.round(clamp(size, 1, 20) * 100) / 100}cqw`) : style.delete("font-size");
+      const put = (name, value) => (value ? style.set(name, value) : style.delete(name));
+      if (tone) put("color", TONES[tone]);
+      if (fill) for (const [name, value] of [["background", FILLS[fill]], ...Object.entries(FILLED)]) put(name, FILLS[fill] && value);
       if (styleText(style) != styleText(styleOf(before)))
         ops.push({ op: "attr", el: boxSel(n, k), name: "style", value: styleText(style) });
       if (role) ops.push(...roleOps(n, k, box, role));

@@ -350,13 +350,34 @@ describe("the Slides template's edits", () => {
     );
   });
 
+  test("a box's tone and fill are the theme's colours in its style; ink and none take them away; a picture takes a fill and no tone", () => {
+    const style = (html: string, k: number) => /style="([^"]*)"/.exec(boxes(slides(html)[0]!)[k]!)![1];
+    let html = edit(starter, "set_box", { slide: 1, box: 2, tone: "muted" });
+    expect(style(html, 1)).toBe("left: 6%; top: 52%; width: 88%; text-align: center; color: var(--muted)");
+    // A fill: its background, with round corners and room around the text. The tone stays, and may change with it.
+    html = edit(html, "set_box", { slide: 1, box: 2, fill: "accent", tone: "paper" });
+    expect(style(html, 1)).toBe(
+      "left: 6%; top: 52%; width: 88%; text-align: center; color: var(--paper); background: var(--accent); border-radius: 1.2cqw; padding: 1.6cqw 2cqw"
+    );
+    html = edit(html, "set_box", { slide: 1, box: 2, fill: "tint" });
+    expect(style(html, 1)).toContain("color: var(--paper); background: color-mix(in srgb, var(--accent) 12%, var(--paper)); border-radius");
+    // none and ink: the slide's own again, with nothing left in the style.
+    html = edit(html, "set_box", { slide: 1, box: 2, fill: "none", tone: "ink", x: 8 });
+    expect(style(html, 1)).toBe("left: 8%; top: 52%; width: 88%; text-align: center");
+    expect(edit(html, "set_box", { slide: 1, box: 2, tone: "red" })).toBe("REFUSED: A box's tone is one of ink, muted, accent, paper.");
+    expect(edit(html, "set_box", { slide: 1, box: 2, fill: "#f00" })).toBe("REFUSED: A box's fill is one of none, tint, accent, ink.");
+    html = edit(html, "add_image", { slide: 1, file: { src: "images/a.png" } });
+    expect(edit(html, "set_box", { slide: 1, box: 3, tone: "accent" })).toMatch(/^REFUSED: Box 3 of slide 1 is a picture/);
+    expect(style(edit(html, "set_box", { slide: 1, box: 3, fill: "ink" }), 2)).toContain("background: var(--ink); border-radius: 1.2cqw");
+  });
+
   test("an edit refuses what it would pass over: a key it does not take, and a text style for a picture", () => {
     expect(edit(starter, "set_box", { slide: 1, box: 1, h: 20 })).toBe(
-      "REFUSED: set_box takes slide, box, x, y, w, role, align, size: not h. A box's height fits its content."
+      "REFUSED: set_box takes slide, box, x, y, w, role, align, size, tone, fill: not h. A box's height fits its content."
     );
     const html = edit(starter, "add_image", { slide: 1, file: { src: "images/a.png" } });
     expect(edit(html, "set_box", { slide: 1, box: 3, role: "title" })).toBe(
-      "REFUSED: Box 3 of slide 1 is a picture (<img>): it has no text to style. set_box moves it (x, y) and sets its width (w)."
+      "REFUSED: Box 3 of slide 1 is a picture (<img>): it has no text to style. set_box moves it (x, y), sets its width (w) and its fill."
     );
     expect(edit(html, "set_box", { slide: 1, box: 3, x: 10 })).toContain(`style="left: 10%;`);
   });
