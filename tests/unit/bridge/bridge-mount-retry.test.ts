@@ -5,6 +5,10 @@
 // (2026-12-11). A document that is gone or no longer shared (403, 404, 410) on two tries at least the last wait apart
 // (60 s) is forgotten, its agents are told once, and its folder's files stay: one 404, as of a server that starts,
 // forgets nothing (the merger, 2026-12-11). An unmount takes a failing mount off too, with or without agents on it.
+//
+// Trap: no test here measures a wait on the real clock. The daemon's waits are held (`next` ends one, and moves the
+// clock on by it). Measured, a machine that stalled the test made the 100 ms wait longer than 200 ms (a gate,
+// 2026-12-14T03:10Z), and a 40 ms one longer than the 300 ms that forget a gone document.
 
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, type watch } from "node:fs";
@@ -58,6 +62,14 @@ function harness(answer: () => number | Promise<number>, waits: number[], agents
     putText(doc, "index.html", t);
   });
   const asked: number[] = [];
+  // The daemon's waits before a try again: held, not run. (Each test's are lengths that no other timer has: a ms odd.)
+  const timeout = globalThis.setTimeout,
+    now = Date.now;
+  const held: { ms: number; end: () => void }[] = [];
+  let ahead = 0;
+  globalThis.setTimeout = ((work: () => void, ms?: number, ...more: unknown[]) =>
+    waits.includes(ms!) ? (held.push({ ms: ms!, end: work }), timeout(() => {}, 0)) : timeout(work, ms, ...more)) as typeof setTimeout;
+  Date.now = () => now() + ahead;
   const fromBridge: Record<string, unknown>[] = [];
   const server = Bun.serve<{ room: boolean }>({
     hostname: "127.0.0.1",
@@ -104,7 +116,7 @@ function harness(answer: () => number | Promise<number>, waits: number[], agents
   process.env.ERGA_HOME = home;
   delete process.env.ERGA_TOKEN;
   const origin = `http://127.0.0.1:${server.port}`;
-  saveToken({ origin, clientName: "Erga Bridge", clientId: "c1", accessToken: "tok", expiresAt: Date.now() + 60_000 });
+  saveToken({ origin, clientName: "Erga Bridge", clientId: "c1", accessToken: "tok", expiresAt: Date.now() + 86_400_000 });
   const agent = (id: string, docId: string) => ({
     id,
     origin,
@@ -139,6 +151,13 @@ function harness(answer: () => number | Promise<number>, waits: number[], agents
     origin,
     asked,
     folder,
+    /** Ends the wait that the daemon is in, with the clock that much later: the wait's length (ms). */
+    async next() {
+      const wait = await until(() => held.shift(), 3_000);
+      ahead += wait.ms;
+      wait.end();
+      return wait.ms;
+    },
     /** The error lines that the agents on `doc` got. */
     errors: (doc: string) =>
       fromBridge
@@ -152,6 +171,8 @@ function harness(answer: () => number | Promise<number>, waits: number[], agents
         .filter(Boolean)
         .map((l) => JSON.parse(l) as Record<string, unknown>),
     dispose() {
+      globalThis.setTimeout = timeout;
+      Date.now = now;
       server.stop(true);
       doc.destroy();
       if (prevHome === undefined) delete process.env.ERGA_HOME;
@@ -166,7 +187,7 @@ test("a saved mount that fails after a restart is tried again with backoff, stay
   let down = true;
   await restarted(
     () => (down ? 504 : 200),
-    [400, 100, 1_000],
+    [401, 101, 1_001],
     async (t) => {
       await t.daemon.start();
       await until(() => t.bound() == 2, 3_000);
@@ -174,23 +195,21 @@ test("a saved mount that fails after a restart is tried again with backoff, stay
       expect(t.asked.length).toBe(1);
       expect(t.errors("big")).toEqual([]);
       // It is asked again: after the first wait, the second, then the last one, again and again.
-      await until(() => t.asked.length >= 5, 5_000);
-      const waits = t.asked.slice(1).map((at, i) => at - t.asked[i]!);
-      expect(waits.map((w, i) => w >= [400, 100, 1_000, 1_000][i]! * 0.9 && w < [400, 100, 1_000, 1_000][i]! * 2)).toEqual([
-        true,
-        true,
-        true,
-        true,
-      ]);
+      const waits = [];
+      for (let asked = 1; asked < 5; asked++) {
+        waits.push(await t.next());
+        await until(() => t.asked.length > asked, 3_000);
+      }
+      expect([waits, t.asked.length]).toEqual([[401, 101, 1_001, 1_001], 5]);
       // Meanwhile it stays saved, the status lists it, and the log has each try.
       expect(t.saved()).toEqual(["big"]);
       expect(t.daemon.status().failing.map((f) => [f.docId, f.tries >= 4, f.why.includes("504")])).toEqual([["big", true, true]]);
       const tries = t.log().filter((e) => e.ev == "mount_retry");
       expect(tries.slice(0, 4).map((e) => [e.doc, e.tries, e.waitMs])).toEqual([
-        ["big", 1, 400],
-        ["big", 2, 100],
-        ["big", 3, 1_000],
-        ["big", 4, 1_000],
+        ["big", 1, 401],
+        ["big", 2, 101],
+        ["big", 3, 1_001],
+        ["big", 4, 1_001],
       ]);
       // Its own agent's thread says so, once; an agent on another document hears nothing.
       expect(t.errors("big").length).toBe(1);
@@ -198,6 +217,7 @@ test("a saved mount that fails after a restart is tried again with backoff, stay
       expect(t.errors("other")).toEqual([]);
       // The server answers again: the mount comes, and nothing is failing.
       down = false;
+      await t.next();
       await until(() => t.daemon.status().mounts.length == 1, 3_000);
       expect(t.daemon.status().failing).toEqual([]);
       expect(t.saved()).toEqual(["big"]);
@@ -209,15 +229,16 @@ test("a document that is gone or no longer shared on two tries the last wait apa
   for (const status of [403, 404, 410]) {
     await restarted(
       () => status,
-      [40, 300],
+      [41, 3_600_001],
       async (t) => {
         mkdirSync(t.folder, { recursive: true });
         writeFileSync(join(t.folder, "notes.html"), "<p>mine</p>");
         await t.daemon.start();
+        // It is asked again after the first wait, and not forgotten: the last wait (an hour) is not past since the
+        // first answer. After that wait it is.
+        expect([await t.next(), await t.next(), t.saved()]).toEqual([41, 3_600_001, ["big"]]);
         await until(() => t.errors("big").includes(GONE_TEXT), 3_000);
-        // It was asked again in between, and not forgotten before the last wait (300 ms) was past since the first.
         expect(t.asked.length).toBe(3);
-        expect(t.asked.at(-1)! - t.asked[0]! >= 300).toBe(true);
         expect(t.errors("big").filter((e) => e == GONE_TEXT).length).toBe(1);
         expect(t.errors("other")).toEqual([]);
         expect(t.saved()).toEqual([]);
@@ -239,9 +260,10 @@ test("a 404 once, as of a server that starts, then the document: the mount is ke
   let n = 0;
   await restarted(
     () => (n++ == 0 ? 404 : 200),
-    [40],
+    [41],
     async (t) => {
       await t.daemon.start();
+      expect(await t.next()).toBe(41);
       await until(() => t.daemon.status().mounts.length == 1, 3_000);
       expect(t.saved()).toEqual(["big"]);
       expect(t.errors("big")).toEqual([]);
@@ -253,7 +275,7 @@ test("a 404 once, as of a server that starts, then the document: the mount is ke
 test("an unmount takes a failing mount off: no try again, not saved, and its agents end", async () => {
   await restarted(
     () => 504,
-    [60_000],
+    [60_001],
     async (t) => {
       await t.daemon.start();
       expect(t.daemon.status().failing.map((f) => f.docId)).toEqual(["big"]);
@@ -268,7 +290,7 @@ test("an unmount takes a failing mount off: no try again, not saved, and its age
 test("an unmount takes a failing mount with no agent on it off bindings.json too", async () => {
   await restarted(
     () => 504,
-    [60_000],
+    [60_001],
     async (t) => {
       await t.daemon.start();
       expect(t.daemon.status().failing.map((f) => f.docId)).toEqual(["big"]);
@@ -284,7 +306,7 @@ test("a mount that fails as the daemon stops is not counted as failing, and not 
   const held = new Promise<number>((r) => (release = r));
   await restarted(
     () => held,
-    [40],
+    [41],
     async (t) => {
       const started = t.daemon.start();
       await until(() => t.asked.length == 1, 3_000);
