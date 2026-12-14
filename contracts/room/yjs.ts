@@ -32,6 +32,12 @@ export class Encoder {
   writeString(s: string): void {
     this.writeBytes(new TextEncoder().encode(s));
   }
+  /** Bytes as they are, with no length before them. */
+  writeRaw(bytes: Uint8Array): void {
+    this.room(bytes.length);
+    this.buf.set(bytes, this.length);
+    this.length += bytes.length;
+  }
   toBytes(): Uint8Array<ArrayBuffer> {
     return this.buf.slice(0, this.length);
   }
@@ -69,6 +75,10 @@ export class Decoder {
   }
   readString(): string {
     return new TextDecoder().decode(this.readBytes());
+  }
+  /** Whether every byte was read. */
+  done(): boolean {
+    return this.pos == this.arr.length;
   }
 }
 

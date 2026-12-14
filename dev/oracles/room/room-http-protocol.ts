@@ -11,7 +11,7 @@
 import * as Effect from "effect/Effect";
 import * as Y from "yjs";
 import { DOC_HEADERS, type Hello } from "../../../contracts/http/document.ts";
-import { decodeStart } from "../../../contracts/room/socket.ts";
+import { applyStart, decodeStart } from "../../../contracts/room/socket.ts";
 import { DocumentHost } from "../../../document/api/host.ts";
 import type { DocumentDeps, DocumentDirectory } from "../../../document/life/document.ts";
 import { textAt } from "../../../document/model/content.ts";
@@ -207,7 +207,7 @@ defineOracle<{ scenario: HttpProtoScenario }, { scenario: HttpProtoScenario }, n
           const startAda = await handleFast(host, new Request("https://example.com/api/start", { headers: adaHdrs }));
           const decodedAda = decodeStart<Hello>(new Uint8Array(await startAda.arrayBuffer()));
           const startDoc = new Y.Doc();
-          Y.applyUpdate(startDoc, decodedAda.state);
+          applyStart(startDoc, decodedAda.parts);
           const startBo = await handleFast(host, new Request("https://example.com/api/start", { headers: boHdrs }));
           const decodedBo = decodeStart<Hello>(new Uint8Array(await startBo.arrayBuffer()));
           const startOk =

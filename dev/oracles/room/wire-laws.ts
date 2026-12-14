@@ -413,7 +413,10 @@ const realWireTarget: OracleTarget<WirePlan> = {
         gotBig[129] === 0xab,
       vecRoundTrip: gotVec.size === vec.size && [...vec].every(([k, v]) => gotVec.get(k) === v),
       truncatedThrew,
-      startRoundTrip: JSON.stringify(decodedStart.hello) === JSON.stringify(hello) && decodedStart.state.length === bytes.length,
+      // An empty state comes back as no part, anything else as one part, byte for byte.
+      startRoundTrip:
+        JSON.stringify(decodedStart.hello) === JSON.stringify(hello) &&
+        JSON.stringify(decodedStart.parts.map(String)) === JSON.stringify(bytes.length ? [String(bytes)] : []),
       syncMatches,
       peerSawInitial,
       removedCleanly,

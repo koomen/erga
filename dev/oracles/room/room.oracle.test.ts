@@ -5,6 +5,7 @@
 
 import "./core-laws.ts";
 import "./wire-laws.ts";
+import "./start-laws.ts";
 import "./participants-laws.ts";
 import "./history-versions-laws.ts";
 import "./history-life-laws.ts";

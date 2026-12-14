@@ -48,7 +48,7 @@ import {
 } from "../../document/model/content.ts";
 import { rebaseOnce, rebaseWithDrops, withShared } from "../../document/model/merge.ts";
 import { cleanPath } from "../../document/model/pages.ts";
-import { decodeStart, PING, PONG } from "../../contracts/room/socket.ts";
+import { applyStart, decodeStart, PING, PONG } from "../../contracts/room/socket.ts";
 import { COALESCE_DEBOUNCE_MS, COALESCE_MAX_WAIT_MS, createCoalescer, type Coalescer } from "../../shared/coalesce.ts";
 import { isBridgeGeneratedText } from "../../shared/instructions.ts";
 import {
@@ -361,7 +361,7 @@ export class YjsDiskSync {
   // ---------------------------------------------------------------- network
 
   /** The document as Erga holds it now. */
-  private async askStart(): Promise<{ hello: { epoch?: string }; state: Uint8Array }> {
+  private async askStart(): Promise<{ hello: { epoch?: string }; parts: Uint8Array[] }> {
     const token = await this.opts.token();
     const res = await fetch(`${this.opts.origin}/d/${this.opts.docId}/api/start`, {
       headers: { Authorization: `Bearer ${token}`, "User-Agent": "erga-bridge" },
@@ -372,9 +372,9 @@ export class YjsDiskSync {
   }
 
   private async fetchStart(): Promise<void> {
-    const { hello, state } = await this.askStart();
-    this.took.bytes = state.length;
-    Y.applyUpdate(this.doc, state, this.REMOTE);
+    const { hello, parts } = await this.askStart();
+    this.took.bytes = parts.reduce((n, p) => n + p.length, 0);
+    applyStart(this.doc, parts, this.REMOTE);
     this.remoteBase.clear();
     for (const [p, t] of texts(this.doc)) this.remoteBase.set(p, t.toString());
     this.epoch = hello.epoch ?? roomInfo(this.doc).get("epoch") ?? null;
@@ -487,7 +487,7 @@ export class YjsDiskSync {
   private async reAdoptEpoch(): Promise<void> {
     await this.enqueue(async () => {
       try {
-        const { hello, state } = await this.askStart();
+        const { hello, parts } = await this.askStart();
         if (this.closed) return;
         this.remoteCoalescer.discard();
         this.remoteDirty.clear();
@@ -501,7 +501,7 @@ export class YjsDiskSync {
         this.awareness = new Awareness(this.doc);
         this.awareness.setLocalState(null);
 
-        Y.applyUpdate(this.doc, state, this.REMOTE);
+        applyStart(this.doc, parts, this.REMOTE);
         this.remoteBase.clear();
         for (const [p, t] of texts(this.doc)) this.remoteBase.set(p, t.toString());
         this.epoch = hello.epoch ?? roomInfo(this.doc).get("epoch") ?? null;
@@ -1107,7 +1107,7 @@ export class YjsDiskSync {
       const start = await this.askStart().catch(() => null);
       if (!start || this.closed) return null;
       const theirs = new Y.Doc();
-      Y.applyUpdate(theirs, start.state);
+      applyStart(theirs, start.parts);
       const differ: string[] = [];
       for (const rel of await this.walkDisk()) {
         const bytes = new Uint8Array(await readFile(join(this.opts.dir, rel)));

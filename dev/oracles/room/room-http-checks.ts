@@ -6,7 +6,7 @@ import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 import * as Y from "yjs";
 import { DOC_HEADERS, type Hello } from "../../../contracts/http/document.ts";
-import { decodeStart } from "../../../contracts/room/socket.ts";
+import { applyStart, decodeStart } from "../../../contracts/room/socket.ts";
 import { DocumentHost } from "../../../document/api/host.ts";
 import { failed, makeHttp, relativeUrl, type HostOptions } from "../../../document/api/http.ts";
 import { hasFile } from "../../../document/model/content.ts";
@@ -849,7 +849,7 @@ export async function checkHttpRoutesDeep(): Promise<void> {
   assertEq(decBo.hello.tree.canEdit, false, "start viewer tree.canEdit false");
   assertEq(decBo.hello.info.canEdit, false, "start viewer info.canEdit false");
   const yCheck = new Y.Doc();
-  Y.applyUpdate(yCheck, decBo.state);
+  applyStart(yCheck, decBo.parts);
   assertTrue(hasFile(yCheck, "index.html"), "start state contains room doc");
 
   // 5. PUT /api/stored/*: weak ETag W/"...", bad.js syntax problems (<= 5), clean HTML no problems, .txt no problems, 412 with ETag, 415 without ETag, 400 Bad path, 403 viewer text

@@ -17,6 +17,7 @@ import { checkFile, isCheckablePath } from "../../shared/syntax-check.ts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { HttpApiBuilder, HttpApiMiddleware } from "effect/http-api";
 import {
@@ -53,9 +54,8 @@ import type { ViewRequest, ViewResult } from "../../shared/view-page";
 import { liveWait, type LiveAnswer, type LiveRequest } from "../../shared/live-page";
 import { aimEdits, applySpans } from "../../shared/text-edits";
 import type { RenderJob } from "../life/document";
-import { encodeStart } from "../../contracts/room/socket";
+import { startParts, statePages } from "../../contracts/room/socket";
 import { blobPointer } from "../store/blobs";
-import * as Y from "yjs";
 
 export interface HostOptions {
   readonly room: Room;
@@ -448,14 +448,15 @@ export function makeHttp(opts: HostOptions) {
     },
   };
   const routes: Array<HttpRouter.Route<unknown>> = [
-    // An editor's start, in one answer: its hello and the room's whole state (contracts/room/socket.ts).
+    // An editor's start: its hello and the room's whole state, written a page at a time as the answer goes out
+    // (contracts/room/socket.ts, statePages): the room never holds its whole state in one more buffer.
     HttpRouter.route(
       "GET",
       "/api/start",
       Effect.gen(function* () {
         const req = yield* HttpServerRequest.HttpServerRequest;
         const hello = yield* Effect.promise(() => helloFor(opts.personOf(req), opts.mayPut?.(req) ?? true));
-        return HttpServerResponse.uint8Array(encodeStart(hello, Y.encodeStateAsUpdate(room.doc)), {
+        return HttpServerResponse.stream(Stream.fromIteratorSucceed(startParts(hello, statePages(room.doc)), 1), {
           contentType: "application/octet-stream",
           headers: { "Cache-Control": "no-store" },
         });

@@ -25,7 +25,7 @@ import { MemoryStorage } from "../../helpers/memory-store";
 import type { Participants, Tab, TabSocket } from "../../../document/room/participants";
 import { authorOf, authors, introduce, textAt } from "../../../document/model/content";
 import { colorFor, type Author } from "../../../shared/author";
-import { decodeStart } from "../../../contracts/room/socket";
+import { applyStart, decodeStart } from "../../../contracts/room/socket";
 import { Directory } from "../../../server/directory/index.ts";
 import { descriptionKey } from "../../../agents/models";
 import { testSandbox } from "../../helpers/sandbox";
@@ -266,10 +266,10 @@ test("idle, the document closes and tabs stay; presence passes between them with
       })
     )
   );
-  const { hello, state } = decodeStart<{ type: string; epoch: string }>(new Uint8Array(await started.arrayBuffer()));
+  const { hello, parts } = decodeStart<{ type: string; epoch: string }>(new Uint8Array(await started.arrayBuffer()));
   expect(hello).toMatchObject({ type: "hello", epoch: a.tab.epoch! });
   const fresh = new Y.Doc();
-  Y.applyUpdate(fresh, state);
+  applyStart(fresh, parts);
   expect(textAt(fresh, "index.html")?.toString()).toBe("<p>one Hi</p>");
 
   // Nothing happens: a version is cut, then the document closes. The tabs stay connected.

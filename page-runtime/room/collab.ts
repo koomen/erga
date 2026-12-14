@@ -66,7 +66,7 @@ import {
 } from "../../document/model/content";
 import type { Author } from "../../shared/author";
 import { changesBetween, rebaseOnce } from "../../document/model/merge";
-import { decodeStart, MERGE_FELL_BACK, PING, PONG } from "../../contracts/room/socket";
+import { applyStart, decodeStart, MERGE_FELL_BACK, PING, PONG } from "../../contracts/room/socket";
 import { base64, fromBase64 } from "../../shared/bytes";
 import { sleep } from "../../shared/time";
 import { claimKept, keepReplica, readKept, textHash, type Keeper, type Kept } from "./kept";
@@ -272,14 +272,14 @@ export class Collab {
   private async start(answer: Promise<ArrayBuffer | null>): Promise<void> {
     const [bytes, kept] = await Promise.all([answer, this.opts.keep ? readKept(this.opts.keep) : null]);
     this.kept = kept;
-    let got: { hello: Hello; state: Uint8Array } | null = null;
+    let got: { hello: Hello; parts: Uint8Array[] } | null = null;
     try {
       if (bytes) got = decodeStart<Hello>(new Uint8Array(bytes));
     } catch (e) {
       console.warn("the editor's start didn't decode", e);
     }
     if (got) {
-      Y.applyUpdate(this.doc, got.state, this);
+      applyStart(this.doc, got.parts, this);
       this.startEpoch = got.hello.epoch;
     }
     const at = this.phase.at;
