@@ -242,12 +242,12 @@ journey("files dropped and pasted on a page in a folder", () => {
       ]);
     expect(sent).toEqual([]);
     // Closed, the problem stays on the file. Its button there asks for the card: a page's script can't raise a limit.
-    await ed.page.click("#alerts .alerts-close");
+    await pressOn(ed.page, "#alerts .alerts-close");
     expect((await ed.alerts()).view).toBe("none");
     await clickBadge(ed, "raise");
     await expect.poll(async () => (await ed.alerts()).alerts).toEqual([problem]);
     expect((await runTool(s.root, "settings")).result.settings.find((x: { key: string }) => x.key == "max_file_mb").value).toBe(1);
-    await ed.page.click('#alerts [data-action="raise"]');
+    await pressOn(ed.page, '#alerts [data-action="raise"]');
     await expect.poll(files, UPLOAD).toEqual(expect.arrayContaining(["files/film.mov"]));
     await expect.poll(() => pendingParts(ed)).toEqual([]);
     expect(sent.length).toBe(1);
@@ -265,7 +265,7 @@ journey("files dropped and pasted on a page in a folder", () => {
       .poll(async () => (await ed.alerts()).alerts)
       .toEqual([{ title: "“clash.png” was not added", count: "", detail: `Upload · ${why}`, rows: [], buttons: ["Remove"] }]);
     await expect.poll(() => pendingParts(ed)).toEqual(["ph error", `badge error Not added. ${why}Remove`]);
-    await ed.page.click('#alerts [data-action="remove"]');
+    await pressOn(ed.page, '#alerts [data-action="remove"]');
     await expect.poll(() => ed.source()).toBe(before);
     await expect.poll(async () => [(await ed.alerts()).view, await pendingParts(ed)]).toEqual(["none", []]);
     // (The folder that has its name stays.)
@@ -302,7 +302,7 @@ journey("files dropped and pasted on a page in a folder", () => {
     expect(await pendingParts(ed)).toEqual(["ph error", "badge error Not uploaded. The server failed. You can try again.Try againRemove"]);
     await expect.poll(async () => (await images(ed)).find((i) => /second/.test(i.src)), UPLOAD).toMatchObject(LOADED);
     await writes.end();
-    await ed.page.click('#alerts [data-action="retry"]');
+    await pressOn(ed.page, '#alerts [data-action="retry"]');
     await expect.poll(async () => (await images(ed)).find((i) => /first/.test(i.src)), UPLOAD).toMatchObject(LOADED);
     await expect.poll(async () => [(await ed.alerts()).view, await pendingParts(ed)]).toEqual(["none", []]);
     await ed.eval(`delete window.__ergaTimescale`);
@@ -318,7 +318,7 @@ journey("files dropped and pasted on a page in a folder", () => {
     const go = await held();
     await drop(ed, "p.tail", 13, [onDisk("slow.png")], "top");
     await expect.poll(async () => (await ed.alerts()).head).toBe("slow.png");
-    await ed.page.click("#alerts .alerts-pill");
+    await pressOn(ed.page, "#alerts .alerts-pill");
     // (Polled: the row says "waiting" until the server answers the write, after the quiet second on a busy machine:
     // 2026-12-10 11:28Z, 2026-12-14 03:33Z.)
     await expect
@@ -421,7 +421,7 @@ journey("files dropped and pasted on a page in a folder", () => {
       .poll(async () => (await images(ed)).find((i) => i.alt == "chart.png"))
       .toEqual({ src: "images/chart.png", alt: "chart.png", size: "200x150", loaded: false });
     await expect.poll(async () => (await ed.alerts()).head).toBe("chart.png");
-    await ed.page.click("#alerts .alerts-pill");
+    await pressOn(ed.page, "#alerts .alerts-pill");
     // (Polled: the row says "waiting" until the server answers the write, after the quiet second on a busy machine:
     // 2026-12-10 11:28Z, 2026-12-14 03:33Z.)
     await expect
@@ -464,7 +464,7 @@ journey("files dropped and pasted on a page in a folder", () => {
           buttons: ["Add it to the document for the agent", "Remove"],
         },
       ]);
-    await ed.page.click('#alerts [data-action="add"]');
+    await pressOn(ed.page, '#alerts [data-action="add"]');
     await expect.poll(() => ed.eval<string>(`document.getElementById("agent-input").value`)).toBe("files/report.pdf ");
     await expect.poll(files, UPLOAD).toEqual(expect.arrayContaining(["files/report.pdf"]));
     await expect.poll(async () => (await ed.alerts()).alerts).toEqual([]);

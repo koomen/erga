@@ -19,6 +19,7 @@ import {
   follow,
   GLASS,
   inDoc,
+  inWay,
   openViewer,
   opensRight,
   pageLink,
@@ -255,16 +256,16 @@ journey("a reader opens a document with several pages", () => {
     const copied = () => page.evaluate(() => navigator.clipboard.readText());
     expect(await page.getAttribute(".erga-agent-share", "data-tip")).toBe("Connect an agent");
     await clickOn(page, ".erga-agent-share");
-    await way(page, "mcp").locator(".head").click();
-    await way(page, "mcp").locator(".copy").click();
+    await pressOn(page, inWay("mcp", ".head"));
+    await pressOn(page, inWay("mcp", ".copy"));
     await expect.poll(() => way(page, "mcp").locator(".copy").textContent()).toBe("Copied ✓");
     expect(await copied()).toBe(agentPrompt(new URL(doc.address).pathname, origin));
     // The token's row closes the MCP row. Its token is made at Copy, and the dialog never shows it.
-    await way(page, "token").locator(".head").click();
+    await pressOn(page, inWay("token", ".head"));
     expect(await way(page, "mcp").locator(".detail").isHidden()).toBe(true);
     await way(page, "token").locator("select").selectOption("24");
     expect(await way(page, "token").locator("pre").textContent()).toContain("Bearer <a new token> (valid 1 day)");
-    await way(page, "token").locator(".copy").click();
+    await pressOn(page, inWay("token", ".copy"));
     await expect.poll(() => way(page, "token").locator(".copy").textContent()).toBe("Copied ✓");
     const prompt = await copied();
     expect(prompt.split(" a.")[0]).toBe(`Use Erga's API to work on ${doc.address}.\nHeader: Authorization: Bearer`);
@@ -344,7 +345,7 @@ journey("a reader opens a document with several pages", () => {
       ABOUT = "Everything about the page.",
       ICON = "../assets/owl.svg";
     await clickOn(page, "#btn-settings");
-    await page.locator("#ds-page-edit").click();
+    await pressOn(page, "#ds-page-edit");
     const dialog = page.locator("#erga-page-head");
     await dialog.waitFor();
     // The title box has the focus, with the page's title: the owner types over it, then Tab to the description.
@@ -356,7 +357,7 @@ journey("a reader opens a document with several pages", () => {
     await page.locator("#ph-icon").fill(ICON);
     expect(await dialog.locator(".ph-tab-title").textContent()).toBe(TITLE);
     expect(await dialog.locator(".ph-desc").textContent()).toBe(ABOUT);
-    await dialog.locator(".ph-save").click();
+    await pressOn(page, "#erga-page-head .ph-save");
     await dialog.waitFor({ state: "detached" });
     // The page's source has the tags, and the tab follows the page's head at once.
     await expect.poll(head).toEqual({ title: TITLE, description: ABOUT, icon: ICON });

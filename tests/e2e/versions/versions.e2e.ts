@@ -26,6 +26,7 @@ import {
   WIDE,
   type Settings,
 } from "./versions";
+import { pressOn } from "../helpers/press";
 
 const s = await servers.main();
 
@@ -436,7 +437,7 @@ journey("versions in the editor's settings", () => {
     await st.open();
     const row = st.page.locator("#ds-list li").nth(1);
     await row.hover();
-    await row.getByRole("button", { name: /Get text/ }).click({ timeout: 2000 });
+    await pressOn(st.page, "#ds-list li:nth-child(2) .ds-get");
     const field = st.page.getByRole("textbox", { name: "Earlier text" });
     await expect.poll(() => field.inputValue({ timeout: 1500 })).toContain("Each version");
     await field.dblclick({ position: { x: 19, y: 18 } });
@@ -445,7 +446,7 @@ journey("versions in the editor's settings", () => {
       return el.value.slice(el.selectionStart, el.selectionEnd);
     });
     expect(selected.trim()).toBe("Field");
-    await st.page.getByRole("button", { name: "Insert selection at cursor" }).click();
+    await pressOn(st.page, "#ds-insert");
     await expect.poll(() => st.draft()).toBe(before + selected);
     await st.ed.press("ControlOrMeta+z");
     await expect.poll(() => st.draft()).toBe(before);

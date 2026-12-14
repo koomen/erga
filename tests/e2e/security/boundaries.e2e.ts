@@ -30,6 +30,7 @@ import {
   tabFrom,
   unique,
 } from "./hostile";
+import { pressOn } from "../helpers/press";
 
 const s = await servers.main();
 
@@ -230,7 +231,7 @@ journey("a hostile page, opened in the editor by the person it attacks", () => {
       "The page's stylesheet didn't load"
     );
     const sent = page.waitForRequest((r) => r.method() == "POST" && new URL(r.url()).pathname.endsWith("/api/agent"));
-    await page.click('#alerts .alert [data-action="fix"]');
+    await pressOn(page, '#alerts .alert [data-action="fix"]');
     const body = JSON.parse((await sent).postData() ?? "{}") as { text: string; context: string };
     expect(body.text).toBe(FIX_REPORTED);
     expect(body.context).toContain(

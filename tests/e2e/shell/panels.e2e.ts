@@ -17,6 +17,7 @@ import { ergaScripts } from "../templates/templates";
 import { agentPrompt } from "../../../client/common/agent-prompt";
 import { atRest, soon } from "./shell";
 import { stillAfter, type Input } from "../viewer/frames";
+import { inWay } from "../viewer/viewer";
 
 const s = await servers.main();
 
@@ -141,8 +142,8 @@ journey("the panels and the bars over a page", () => {
     expect(await ed.eval<string>(`document.getElementById("btn-agent-share").dataset.tip`)).toBe("Connect an agent");
     await clickOn("#btn-agent-share");
     const mcp = page.locator('erga-connect dialog[open] [data-way="mcp"]');
-    await mcp.locator(".head").click();
-    await mcp.locator(".copy").click();
+    await pressOn(page, inWay("mcp", ".head"));
+    await pressOn(page, inWay("mcp", ".copy"));
     await soon(() => mcp.locator(".copy").textContent()).toBe("Copied ✓");
     expect(await clipboard()).toBe(agentPrompt(new URL(ed.address).pathname, new URL(ed.address).origin));
     // Escape closes the dialog, and nothing else: the Share card stays closed, and the bars stay.

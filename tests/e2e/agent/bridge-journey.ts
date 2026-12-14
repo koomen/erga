@@ -12,6 +12,7 @@ import { expect, settle, until, type Server, type Tab } from "../helpers/fixture
 import { newToken } from "../helpers/new-token";
 import { answered, answers, atPlace, logPlace, newConversation, paneOpen, say } from "./panel";
 import { clickOn, pressOn } from "../helpers/press";
+import { inWay } from "../viewer/viewer";
 
 /**
  * With them, the panel's menu from its first state to its last: Connected agents with no agent, Connect an agent (which
@@ -63,14 +64,14 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
     return [Math.round(r.left + r.width / 2 - innerWidth / 2), Math.round(r.top + r.height / 2 - innerHeight / 2)];
   });
   expect(centre.every((n) => Math.abs(n) <= 1)).toBe(true);
-  await dialog.locator('[data-way="bridge"] .head').click();
+  await pressOn(page, inWay("bridge", ".head"));
   const address = await ed.eval<string>(`document.querySelector('meta[name="erga-address"]').content`);
   expect(await dialog.locator('[data-way="bridge"] pre').textContent()).toBe(
     `Connect to this Erga document with the Erga Bridge:\ncurl -fsSL ${off.root}/bridge/install.sh | sh\nerga-bridge connect ${off.root}${address}`
   );
   expect(await dialog.locator('[data-way="bridge"] .label').textContent()).toBe("Paste this into your agent");
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: off.root });
-  await dialog.locator('[data-way="bridge"] .copy').click();
+  await pressOn(page, inWay("bridge", ".copy"));
   await expect.poll(() => dialog.locator('[data-way="bridge"] .wait').isVisible()).toBe(true);
   expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("erga-bridge connect");
 
@@ -542,22 +543,22 @@ async function runConnectedAgentsChecks(tab: Tab, off: Server, docId: string, to
     expect(await dialog.locator(".ca-docs a").getAttribute("href")).toBe(address);
 
     // Its document: the link goes there, and the dialog closes.
-    await Promise.all([page.waitForURL((u) => u.pathname == address), dialog.locator(".ca-docs a").click()]);
+    await Promise.all([page.waitForURL((u) => u.pathname == address), pressOn(page, "dialog#erga-agents .ca-docs a")]);
     await page.waitForLoadState("load");
     await expect.poll(() => page.locator("dialog#erga-agents[open]").count()).toBe(0);
 
     // On the document's page (the viewer, with the corner's menu): Disconnect asks first, in its row; Cancel leaves it.
     await open(false);
     await expect.poll(rows).toEqual([`Claude Code ("site") | Erga Bridge · Connected just now | ${title} | [Disconnect]`]);
-    await dialog.locator("button.dc").click();
+    await pressOn(page, "dialog#erga-agents button.dc");
     expect(await rows()).toEqual([
       `Claude Code ("site") | Erga Bridge · Connected just now | ${title} | It stops, and stays off until you connect it again from your terminal. | [Cancel] | [Disconnect]`,
     ]);
-    await dialog.locator("button.cancel").click();
+    await pressOn(page, "dialog#erga-agents button.cancel");
     expect(await rows()).toEqual([`Claude Code ("site") | Erga Bridge · Connected just now | ${title} | [Disconnect]`]);
     expect(told.filter((t) => t == "disconnect")).toEqual([]);
-    await dialog.locator("button.dc").click();
-    await dialog.locator("button.sure").click();
+    await pressOn(page, "dialog#erga-agents button.dc");
+    await pressOn(page, "dialog#erga-agents button.sure");
     await expect
       .poll(rows)
       .toEqual([

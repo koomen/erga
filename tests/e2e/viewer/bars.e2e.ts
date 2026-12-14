@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { expect, journey, servers, test, until, type Page } from "../helpers/fixtures";
 import { agentPrompt } from "../../../client/common/agent-prompt";
 import { runTool } from "../helpers/tools";
-import { bars, editorUp, follow, GLASS, headerJourney, openViewer, site, styled, way, where, type Box } from "./viewer";
+import { bars, editorUp, follow, GLASS, headerJourney, inWay, openViewer, site, styled, way, where, type Box } from "./viewer";
 import { clickOn, pressOn } from "../helpers/press";
 import { agentOn, answered, paneOpen, say, script } from "../agent/panel";
 
@@ -520,8 +520,8 @@ journey("Erga's bars over a document, for its owner, a reader and someone signed
     await expect.poll(() => page.locator(".agent-resize").count()).toBe(1);
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: s.root });
     await clickOn(page, ".erga-agent-share");
-    await way(page, "mcp").locator(".head").click();
-    await way(page, "mcp").locator(".copy").click();
+    await pressOn(page, inWay("mcp", ".head"));
+    await pressOn(page, inWay("mcp", ".copy"));
     await expect.poll(() => way(page, "mcp").locator(".copy").textContent()).toBe("Copied ✓");
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(agentPrompt("/documents", s.root));
     expect(await way(page, "token").locator(".head span span").textContent()).toBe("Give your agent a temporary token for your documents.");

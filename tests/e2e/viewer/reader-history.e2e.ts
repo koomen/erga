@@ -222,7 +222,7 @@ journey("the band over a page whose text starts at its top edge", () => {
     await expect.poll(() => alert.isVisible()).toBe(true);
     expect(await page.evaluate(() => getComputedStyle(document.getElementById("frame")!).opacity)).toBe("0");
     mode = "pass";
-    await alert.getByRole("button", { name: "Try again" }).click();
+    await pressOn(page, ".erga-frame-failed button");
     await expect.poll(() => alert.count()).toBe(0);
     await expect.poll(() => inDoc<string>(page, `document.body?.innerText ?? ""`)).toBeTruthy();
     await expect.poll(() => page.evaluate(() => getComputedStyle(document.getElementById("frame")!).opacity)).toBe("1");

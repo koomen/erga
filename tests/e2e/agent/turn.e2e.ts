@@ -36,6 +36,7 @@ import {
   worked,
   FIRST_PAINT,
 } from "./panel";
+import { pressOn } from "../helpers/press";
 
 /** Main server + a bare server with no agent key or scripted model (agent off), started together. */
 const [s, off] = await Promise.all([servers.main(), servers.of("agent-bare")]);
@@ -183,7 +184,7 @@ journey("a turn of the agent in the editor", () => {
     expect(diff).toContain("Dawn");
     expect(diff).toContain("Noon.");
     expect(diff).not.toMatch(/^[+-].*by agent/m);
-    await page.click("dialog.agent-changes[open] button.close");
+    await pressOn(page, "dialog.agent-changes[open] button.close");
 
     // One click takes back the three changes of this turn, and leaves the turn before it.
     await page.click("#agent-turn button.undo");
@@ -260,8 +261,8 @@ journey("a turn of the agent in the editor", () => {
         ["“report.pdf” is not attached", "Agent · a message takes images and text files only.", WAYS],
       ]);
     // Remove: the file is let go, and its problem with it.
-    await ada.page.click('#alerts [data-action="remove"]');
-    await ada.page.click('#alerts [data-action="remove"]');
+    await pressOn(ada.page, '#alerts [data-action="remove"]');
+    await pressOn(ada.page, '#alerts [data-action="remove"]');
     await expect.poll(async () => (await ada.alerts()).view).toBe("none");
   });
 

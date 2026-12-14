@@ -41,9 +41,15 @@ const EVENTS = ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "db
 const aim = ([selector, events]: [string, string[]]) => {
   const w = window as unknown as { __press?: Press };
   w.__press?.stop();
-  // (A site served as it is has its controls in a shadow root: client/inline/site-controls.ts.)
-  const root = document.querySelector(selector) ? document : (document.querySelector("erga-controls")?.shadowRoot ?? document);
-  const el = root.querySelector(selector),
+  // "host >> selector": in that host's shadow root (Connect an agent's dialog). (A site served as it is has its
+  // controls in a shadow root: client/inline/site-controls.ts.)
+  const [host, inner] = selector.split(" >> ");
+  const root = inner
+    ? document.querySelector(host)?.shadowRoot
+    : document.querySelector(selector)
+      ? document
+      : (document.querySelector("erga-controls")?.shadowRoot ?? document);
+  const el = root?.querySelector(inner ?? selector),
     r = el?.getBoundingClientRect();
   const say = (e: EventTarget | null | undefined) =>
     e instanceof Element ? `<${e.tagName.toLowerCase()} id="${e.id}" class="${e.className}">` : String(e);
@@ -76,7 +82,7 @@ const aim = ([selector, events]: [string, string[]]) => {
   }
   const x = r.x + r.width / 2,
     y = r.y + r.height / 2,
-    top = root.elementFromPoint(x, y);
+    top = root!.elementFromPoint(x, y);
   if (!top || !(el == top || el.contains(top))) {
     // Out of sight in what scrolls: into sight, as a person scrolls to it. Else something is over it.
     el.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -126,6 +132,7 @@ export const landed = (drawn: boolean) =>
 /**
  * Presses the first element that `selector` names, in its middle, once it is on the page with nothing over it and
  * shows. The pointer goes to it first. `dragX` moves it horizontally before release. `drawn`: and waits until the tab has drawn what the press did.
+ * "host >> selector": in that host's open shadow root (one level; not Playwright's `>>`).
  */
 export function pressOn(page: Page, selector: string, drawn = false, dragX = 0) {
   let tries = 0;

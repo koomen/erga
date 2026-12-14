@@ -15,7 +15,7 @@ import { agentClosed, expect, journey, servers, test, until, type Page } from ".
 import { joinRoom } from "../helpers/room";
 import { runTool } from "../helpers/tools";
 import { editorUp, firstSignIn, getter, newDoc, sent, share, shareButton, shareCard, signIn, soon, unique, watchShare } from "./access";
-import { clickOn } from "../helpers/press";
+import { clickOn, pressOn } from "../helpers/press";
 
 const s = await servers.main();
 
@@ -177,7 +177,7 @@ journey("an owner shares a document with a reader", () => {
     });
     expect((await tool("share_document", { document: doc.id, editors_share: true })).status).toBe(200);
     await soon(() => shareCard(page)).toEqual({ people: [owner, ada], form: true, locked: "", switch: false });
-    await page.locator("#sharing-add input").click();
+    await pressOn(page, "#sharing-add input");
     await page.keyboard.type(cy);
     await page.keyboard.press("Enter");
     await soon(shared).toBe(`${owner}:owner,${ada}:editor,${cy}:editor`);
@@ -322,9 +322,9 @@ journey("an owner shares a document with a reader", () => {
     // The owner's switch, on at the start: a click saves it, and a click puts it back.
     const editors = page.locator("#sharing-editors");
     expect(await editors.isChecked()).toBe(true);
-    await editors.click();
+    await pressOn(page, "#sharing-editors");
     await soon(async () => (await access()).editorsShare).toBe(false);
-    await editors.click();
+    await pressOn(page, "#sharing-editors");
     await soon(async () => (await access()).editorsShare).toBe(true);
   });
 

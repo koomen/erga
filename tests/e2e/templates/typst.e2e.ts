@@ -448,7 +448,7 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     await onCard;
     await paper(`(window.__bar.go = true)`);
     await pages;
-    await page.click('#alerts .alert:nth-child(2) [data-action="show"]');
+    await pressOn(page, '#alerts .alert:nth-child(2) [data-action="show"]');
     await expect.poll(() => paper<string>(`r.querySelector(".panes").dataset.mode`)).toBe("line");
     await expect.poll(message).toBe(`File not found. "gone.svg" is not in the paper's folder.`);
     expect(await paper<string>(`r.querySelector(".blk.at").dataset.i`)).toBe("18");
@@ -468,7 +468,7 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     expect(await paper<string>(`r.querySelector(".master svg").textContent`)).not.toContain("Missing");
     // The card closed, the person types another error in the block: the block says it after a pause, and no card
     // comes up over the typing. Out of the block, the card has it, and says that the page is the older one.
-    await page.click("#alerts .alerts-close");
+    await pressOn(page, "#alerts .alerts-close");
     await page.keyboard.press("ControlOrMeta+a");
     await page.keyboard.type("#foo");
     await expect.poll(message).toBe("Unknown variable: foo.");
@@ -481,7 +481,7 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     // "Fix with agent" takes the alert off the card, to the agent (whose panel opens: ⌘J closes it). The agent's
     // work leaves the error as it was, in its line: the card has it again. (An agent reads first: its file changes
     // the text that it saw, and a person's keys since then stay.)
-    await page.click('#alerts .alert [data-action="fix"]');
+    await pressOn(page, '#alerts .alert [data-action="fix"]');
     await expect.poll(card).toEqual([]);
     await page.keyboard.press("ControlOrMeta+j");
     expect((await runTool(s.root, "read", { document: id, path: "main.typ" })).ok).toBe(true);

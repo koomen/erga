@@ -12,7 +12,7 @@ import { expect, journey, servers, settle, test, until } from "../helpers/fixtur
 import { openEditor, type Editor } from "../helpers/editor";
 import { hold } from "../helpers/hold";
 import { newToken } from "../helpers/new-token";
-import { clickOn } from "../helpers/press";
+import { clickOn, pressOn } from "../helpers/press";
 import { runTool } from "../helpers/tools";
 import { secondPage } from "../sync/room";
 import {
@@ -309,13 +309,13 @@ journey("comments in the editor", () => {
     await expect.poll(editBox).toEqual("June, then.");
     await boxFocused(ed, "Edit your comment");
     await ed.type("!");
-    await tab.page.locator("erga-comment-box .save").click();
+    await pressOn(tab.page, "erga-comment-box >> .save");
     // (The API's refusal as its body says it, with the status of an answer.)
     await edits.answer(200, { ok: false, error: "The server is busy." });
     await expect.poll(() => ed.comments<string | null>(`C.querySelector(".err")?.textContent ?? null`)).toEqual("The server is busy.");
     expect(await editBox()).toBe("June, then.!");
     // (Cancel, with other words than the comment's in the box, asks first.)
-    await tab.page.locator("erga-comment-box .cancel").click();
+    await pressOn(tab.page, "erga-comment-box >> .cancel");
     await ed.clickIn("erga-comments", "[data-act=discard]");
     await expect.poll(editBox).toEqual(null);
     await edits.end();

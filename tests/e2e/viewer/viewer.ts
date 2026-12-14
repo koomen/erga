@@ -496,4 +496,6 @@ export const pageLink = (page: Page, name: string) => page.frameLocator("#frame"
  */
 export const follow = (page: Page, name: string, how?: Parameters<typeof clickInPage>[2]) => clickInPage(page, pageLink(page, name), how);
 /** A row of Connect an agent, open: "bridge", "mcp" or "token". */
-export const way = (page: Page, id: string) => page.locator(`erga-connect dialog[open] [data-way="${id}"]`);
+export const way = (page: Page, id: string) => page.locator(inWay(id));
+/** That row, or a part of it, for pressOn: the dialog is in its host's shadow root. */
+export const inWay = (id: string, part = "") => `erga-connect >> dialog[open] [data-way="${id}"] ${part}`.trim();

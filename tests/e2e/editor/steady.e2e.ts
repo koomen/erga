@@ -592,7 +592,7 @@ journey("a broken page says what is wrong, all of it in one card", () => {
   });
 
   test("one click on × closes the problem that is left; when the page loads again, it does not come back, and the one the agent was asked to fix, still there, does", async () => {
-    await ed.page.click("#alerts .alerts-close");
+    await pressOn(ed.page, "#alerts .alerts-close");
     expect((await ed.alerts()).view).toBe("none");
     // (The agent's panel had the focus: the text takes it back.)
     await ed.clickEnd("h1");

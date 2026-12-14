@@ -35,7 +35,7 @@ import {
   usd,
   useToday,
 } from "./model";
-import { clickInPage, clickOn } from "../helpers/press";
+import { clickInPage, clickOn, pressOn } from "../helpers/press";
 
 const s = await servers.main();
 
@@ -67,22 +67,22 @@ journey("a document's page calls the model: its owner, the admin's limits, then 
     // Advanced comes right after Sharing, closed: Template and Viewer settings are under its row.
     await page.locator("#ds-sharing + #ds-adv summary").waitFor();
     expect(await page.locator("#ds-llm-on").isVisible()).toBe(false);
-    await page.locator("#ds-adv summary").click();
+    await pressOn(page, "#ds-adv summary");
     await page.locator("#ds-llm-on").waitFor();
     // Make this a template: a tick makes the document the owner's own template, on the server.
     await expect.poll(() => page.locator("#ds-template-on").isEnabled()).toBe(true);
-    await page.locator("#ds-template-on").click();
+    await pressOn(page, "#ds-template-on");
     await expect.poll(() => owner(s, "template_document", { document: doc.id })).toMatchObject({ is_template: true });
     // The owner is an admin: the box under it adds the document to the standard templates, after the question; the
     // tick taken off takes it off again.
-    await page.locator("#ds-standard-on").click();
+    await pressOn(page, "#ds-standard-on");
     expect((await page.locator("#ds-standard-ask").innerText()).replace(/\s+/g, " ")).toBe(
       "Everyone on this server will be able to copy this document, now and after later edits. Add for everyone Cancel"
     );
     expect((await owner<{ standard: boolean }>(s, "template_document", { document: doc.id })).standard).toBe(false);
-    await page.locator("#ds-standard-add").click();
+    await pressOn(page, "#ds-standard-add");
     await expect.poll(() => owner(s, "template_document", { document: doc.id })).toMatchObject({ standard: true });
-    await page.locator("#ds-standard-on").click();
+    await pressOn(page, "#ds-standard-on");
     await expect.poll(() => owner(s, "template_document", { document: doc.id })).toMatchObject({ standard: false });
     // For anyone who may edit: Clone this document, as a reader's Clone in the bar (the bars have no New menu).
     await expect.poll(() => page.locator("#ds-clone-link").isVisible()).toBe(true);
@@ -95,7 +95,7 @@ journey("a document's page calls the model: its owner, the admin's limits, then 
     expect(await page.locator("#ds-llm-model").inputValue()).toBe("haiku");
     // Who may call it: only while it is on; signed-in viewers, as it starts.
     expect(await page.locator("#ds-llm-who").isVisible()).toBe(false);
-    await page.locator("#ds-llm-on").click();
+    await pressOn(page, "#ds-llm-on");
     await expect.poll(() => pageLlmOf(s, doc.id)).toMatchObject({ on: true, model: "haiku", who: "signed_in" });
     await expect.poll(() => page.locator("#ds-llm-who").isVisible()).toBe(true);
     expect(await page.locator("#ds-llm-who").inputValue()).toBe("signed_in");
@@ -255,7 +255,7 @@ journey("a document's page calls the model: its owner, the admin's limits, then 
     await expect.poll(() => signInOpen(page)).toBe(false);
     expect((await ask(page, "Hi")).code).toBe("sign_in");
     await expect.poll(() => signInState(page)).toEqual(open);
-    await page.locator("erga-sign-in").getByRole("button", { name: "Close" }).click();
+    await pressOn(page, "erga-sign-in >> .close");
     await expect.poll(() => signInOpen(page)).toBe(false);
     // The page's own Sign in button: ergaLLM.signIn() shows the same dialog.
     await frame.locator("body").evaluate(() => {
@@ -274,7 +274,7 @@ journey("a document's page calls the model: its owner, the admin's limits, then 
     await expect.poll(() => signInOpen(page)).toBe(true);
     await page.route("**/auth/github*", (route) => route.abort("aborted"));
     const signIn = page.waitForRequest((r) => r.isNavigationRequest() && new URL(r.url()).pathname == "/auth/github");
-    await page.locator("erga-sign-in a.provider.github").click();
+    await pressOn(page, "erga-sign-in >> a.provider.github");
     expect(new URL((await signIn).url()).searchParams.get("next")).toBe(doc.path);
   });
 });

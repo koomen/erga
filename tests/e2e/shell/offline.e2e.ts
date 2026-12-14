@@ -377,7 +377,7 @@ journey("offline, and back; then sign-out", () => {
     // The server answers again.
     failFiles = false;
     await worker.evaluate(() => delete (navigator as { onLine?: boolean }).onLine);
-    await page.click(".erga-frame-failed button");
+    await pressOn(page, ".erga-frame-failed button");
     await ed.loaded();
     expect(await ed.textOf("h1")).toBe("Field guide, second edition");
     expect(await note()).toBeNull();

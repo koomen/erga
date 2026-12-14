@@ -445,7 +445,7 @@ journey("a new document from the picker", () => {
     // In the same editor, the page tree's New page offers From a template…: by the keys, a Design Board page in this
     // document, its page API beside it. (Its own test opened a document of its own: 0.7 s more.)
     await page.evaluate(`document.getElementById("doc-title").click()`);
-    await page.locator(".et-foot .et-add", { hasText: "New page" }).click();
+    await pressOn(page, ".et-foot .et-add:first-child");
     await page.keyboard.type("Board");
     await page.keyboard.press("Tab");
     await page.keyboard.press("Enter");
@@ -558,7 +558,7 @@ journey("a page with steps: its controls, viewing and editing, and full screen",
     expect(await controlShown(page, ".exit")).toBe(false);
     const button = page.locator(".erga-view-buttons .erga-full-button");
     await expect.poll(() => button.isVisible()).toBe(true);
-    await button.click();
+    await pressOn(page, ".erga-view-buttons .erga-full-button");
     await expect.poll(() => full(page)).toBe("page");
     expect(await fills(page)).toBe(true);
     await page.keyboard.press("ArrowLeft");
