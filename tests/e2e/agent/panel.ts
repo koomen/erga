@@ -13,7 +13,8 @@
 // again. A message half typed for one session (a document's thread, a connected agent's) shows in another one's box, or
 // is not there in a second tab of its own. A reader's page loaded again shows the pane at its thread's first line, not
 // at its end or where the person read back to; a long thread (a connected agent's too) comes back after a reload, or
-// after its bridge comes back, near its top or at its end, not at the row read back to. A connected local agent bridge
+// after its bridge comes back, near its top or at its end, not at the row read back to; scrolled to its end, the log sets
+// its own scrollTop in the person's scroll. A connected local agent bridge
 // fails to enable the panel, route prompts and approvals, or sync edits. The panel's menu cannot disconnect a connected
 // agent, or the agent comes back by itself; Connect an agent does not open from the panel, or stays open when the agent
 // connects. An agent service that can't be reached leaves the pane with no way to try again but a reload; a person it
@@ -344,11 +345,33 @@ export async function readerLoadsAgain(tab: Page, address: string) {
   const end = await logPlace(page);
   expect(end.below).toBe(0);
 
+  // Read back, then scrolled down to the end: the scroll is the person's alone. Pete's iPhone, 14 December: the pane
+  // shook for a second at the end of a long thread, as the log set its own scrollTop in the scroll (rows that came and
+  // went a few px off their guess, then the end's pin) and fought the phone's momentum and bounce, which no Chromium has.
+  const box = (await page.locator("#agent-log").boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await until(async () => (await page.mouse.wheel(0, -400), (await logPlace(page)).below > 2000), 5000, "the wheel scrolls the log up");
+  await settle(page);
+  await page.evaluate(() => {
+    const l = document.getElementById("agent-log")!,
+      d = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")!,
+      w: number[] = [];
+    (window as unknown as { __writes: number[] }).__writes = w;
+    Object.defineProperty(l, "scrollTop", { get: () => d.get!.call(l), set: (v: number) => (w.push(Math.round(v)), d.set!.call(l, v)) });
+  });
+  await until(
+    async () => (await page.mouse.wheel(0, 400), (await logPlace(page)).below == 0),
+    5000,
+    "the wheel scrolls the log to its end",
+    () => logPlace(page)
+  );
+  await settle(page);
+  expect(await logPlace(page)).toEqual(end);
+  expect(await page.evaluate(() => (window as unknown as { __writes: number[] }).__writes), "scrollTop set by the page").toEqual([]);
   await again();
   await expect.poll(() => logPlace(page)).toEqual(end);
 
   // Read back, a little and far: that place stays.
-  const box = (await page.locator("#agent-log").boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   for (const turns of [1, 6]) {
     const from = (await logPlace(page)).below;

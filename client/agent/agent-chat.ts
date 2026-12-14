@@ -184,7 +184,7 @@ export function chat(opts: ChatOptions): Chat {
   function rowSig(row: RowSpec): string {
     if (row.kind == "day") return `d:${row.text}`;
     if (row.kind == "worked") return `w:${row.open ? 1 : 0}:${row.text}`;
-    return `i:${row.as}`;
+    return `i:${row.as}:${row.pull ? 1 : 0}`;
   }
 
   /** Draws the answer `i` into `el`: only its blocks from the first that differs from what `el` shows. */
@@ -280,9 +280,21 @@ export function chat(opts: ChatOptions): Chat {
       el = Object.assign(document.createElement("button"), { type: "button", className: "msg-worked", textContent: row.text });
       el.dataset.from = String(row.from);
       el.setAttribute("aria-expanded", String(row.open));
-    } else el = renderItem(log.items[row.index], row.index, row.as);
+    } else {
+      el = renderItem(log.items[row.index], row.index, row.as);
+      if (row.pull) el.classList.add("pull");
+    }
     el.dataset.row = row.key;
     return el;
+  }
+
+  /**
+   * A row's height in the log with its margins (a "Worked" line's, a pulled step's: agent.css), to the fraction of a px:
+   * the rows' offsets are the page's, so a window that comes in a person's scroll moves no row under them.
+   */
+  function footprint(el: HTMLElement): number {
+    const s = getComputedStyle(el);
+    return el.getBoundingClientRect().height + parseFloat(s.marginTop) + parseFloat(s.marginBottom);
   }
 
   /** The row at the log's top now, and the px of it above the log's top. */
@@ -465,7 +477,7 @@ export function chat(opts: ChatOptions): Chat {
       heights.clear();
       if (win.virtualized) {
         for (const [key, el] of mounted) {
-          if (el.isConnected && !el.hidden && el.offsetHeight > 0) heights.set(key, el.offsetHeight);
+          if (el.isConnected && !el.hidden && el.offsetHeight > 0) heights.set(key, footprint(el));
         }
         metrics = computeOffsets(rows, log.items, heights);
       }
@@ -536,13 +548,15 @@ export function chat(opts: ChatOptions): Chat {
     // Record scroll anchor before mutating DOM so mounting taller/shorter rows above the viewport never jumps.
     let anchorEl: HTMLElement | null = null;
     let anchorOffset = 0;
-    if (!following && nextWin.virtualized && mounted.size) {
-      const viewTop = logEl.scrollTop;
+    // (Also as a person's scroll comes to the end: they scroll, the log is not pinned under them.)
+    if ((!following || scrollOnly) && nextWin.virtualized && mounted.size) {
+      const viewTop = logEl.getBoundingClientRect().top;
       for (let i = win.start; i < win.end && i < rows.length; i++) {
         const el = mounted.get(rows[i].key);
-        if (el?.isConnected && el.offsetTop + el.offsetHeight >= viewTop) {
-          anchorEl = el;
-          anchorOffset = el.offsetTop - viewTop;
+        const r = el?.isConnected ? el.getBoundingClientRect() : null;
+        if (r && r.bottom >= viewTop) {
+          anchorEl = el!;
+          anchorOffset = r.top;
           break;
         }
       }
@@ -554,7 +568,7 @@ export function chat(opts: ChatOptions): Chat {
     // Unmount rows leaving the active window, recording their measured height and keeping them in the LRU cache.
     for (const [key, el] of [...mounted]) {
       if (wantKeys.has(key)) continue;
-      if (el.isConnected && !el.hidden) heights.set(key, el.offsetHeight);
+      if (el.isConnected && !el.hidden) heights.set(key, footprint(el));
       const sig = mountedSpec.get(key) ?? "";
       el.remove();
       mounted.delete(key);
@@ -639,8 +653,8 @@ export function chat(opts: ChatOptions): Chat {
     let measuredChanged = false;
     for (const { key, el } of newlyMounted) {
       if (!el.hidden) {
-        const h = el.offsetHeight;
-        if (h > 0 && heights.get(key) != h) {
+        const h = footprint(el);
+        if (el.offsetHeight > 0 && heights.get(key) != h) {
           heights.set(key, h);
           measuredChanged = true;
         }
@@ -648,19 +662,19 @@ export function chat(opts: ChatOptions): Chat {
     }
     if (measuredChanged && win.virtualized) {
       metrics = computeOffsets(rows, log.items, heights);
-      const nextTop = win.start > 0 ? Math.max(0, Math.round(metrics.offsets[win.start] - GAP_PX)) : 0;
-      const nextBot = win.end < rows.length ? Math.max(0, Math.round(metrics.total - metrics.offsets[win.end])) : 0;
+      const nextTop = win.start > 0 ? Math.max(0, metrics.offsets[win.start] - GAP_PX) : 0;
+      const nextBot = win.end < rows.length ? Math.max(0, metrics.total - metrics.offsets[win.end]) : 0;
       if (nextTop > 0) topSpacer.style.height = `${nextTop}px`;
       if (nextBot > 0) bottomSpacer.style.height = `${nextBot}px`;
       win = { ...win, topPad: nextTop, bottomPad: nextBot };
     }
 
-    if (isFollowing()) {
+    if (isFollowing() && !scrollOnly) {
       const maxTop = Math.max(0, logEl.scrollHeight - logEl.clientHeight);
       if (Math.abs(maxTop - logEl.scrollTop) >= 1) setScrollTop(logEl.scrollHeight);
     } else if (anchorEl?.isConnected) {
-      const target = Math.max(0, anchorEl.offsetTop - anchorOffset);
-      if (Math.abs(target - logEl.scrollTop) >= 1) setScrollTop(target);
+      const moved = anchorEl.getBoundingClientRect().top - anchorOffset;
+      if (Math.abs(moved) >= 1) setScrollTop(Math.max(0, logEl.scrollTop + moved));
     }
   }
 
@@ -778,7 +792,7 @@ export function chat(opts: ChatOptions): Chat {
         mountedSpec.set(key, rowSig(rows[rIdx]));
       }
     }
-    if (!el.hidden) heights.set(key, el.offsetHeight);
+    if (!el.hidden) heights.set(key, footprint(el));
   }
 
   function drawLater() {

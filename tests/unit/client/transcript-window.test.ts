@@ -99,6 +99,15 @@ describe("transcript-window", () => {
     // One thinking + three tool steps revealed.
     expect(opened.rows.length).toBe(closed.rows.length + 4);
     expect(opened.rows.filter((r) => r.kind == "item" && r.as == "whole").length).toBe(4);
+    // Each step stands closer to the "Worked" line or the step before it (`.pull`); a line does not.
+    const at = opened.rows.findIndex((r) => r.key == firstWorked.key);
+    expect(opened.rows.slice(at + 1, at + 6).map((r) => r.kind == "item" && `${r.as}:${r.pull}`)).toEqual([
+      "whole:true",
+      "whole:true",
+      "whole:true",
+      "whole:true",
+      "line:false",
+    ]);
   });
 });
 

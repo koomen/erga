@@ -169,7 +169,8 @@ body.layout-dragging, body.layout-dragging * { cursor: grabbing !important; user
 /* A step of the agent's work: a call, or a thought as one line (client/agent/agent-chat.ts). The steps show while
    their stretch runs, and under its line when the person opened it. A thought shows whole there. */
 .agent-log > .step { flex: none; }
-.agent-log > .step + .step, .msg-worked + .step { margin-top: -5px; }
+/* A step after a step or a "Worked" line (transcript-window.ts, buildRows: the row's mark, not its neighbour's). */
+.agent-log > .pull { margin-top: -5px; }
 .msg-thinking { display: flex; gap: 7px; align-items: baseline; padding-left: 13px; color: var(--soft); font-size: 12.5px; }
 .msg-thinking > span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0.8; }
 .msg-thinking.whole > span { white-space: pre-wrap; overflow: visible; overflow-wrap: anywhere; }

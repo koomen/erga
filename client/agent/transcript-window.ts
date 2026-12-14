@@ -19,7 +19,17 @@ export const DRAWN_MAX_ROWS = 40;
 export type RowSpec =
   | { readonly key: string; readonly kind: "day"; readonly before: number; readonly text: string }
   | { readonly key: string; readonly kind: "worked"; readonly from: number; readonly text: string; readonly open: boolean }
-  | { readonly key: string; readonly kind: "item"; readonly index: number; readonly as: "line" | "step" | "whole" | "hidden" };
+  | {
+      readonly key: string;
+      readonly kind: "item";
+      readonly index: number;
+      readonly as: "line" | "step" | "whole" | "hidden";
+      /**
+       * A step right after a step or a "Worked" line, which stands closer to it (`.pull`: agent.css). A mark of the row,
+       * not of the row before it in the page, so a row's height with its margins is the same wherever the window starts.
+       */
+      readonly pull: boolean;
+    };
 
 export interface TranscriptPlan {
   readonly roles: readonly ("line" | "step" | "none")[];
@@ -68,13 +78,15 @@ export function buildRows(
     } else as = "hidden";
     if (as != "hidden" || includeHidden) {
       rowOfItem[i] = rows.length;
-      rows.push({ key: `i:${i}`, kind: "item", index: i, as });
+      const before = rows.at(-1);
+      const pull = as != "line" && !!before && (before.kind == "worked" || (before.kind == "item" && before.as != "line"));
+      rows.push({ key: `i:${i}`, kind: "item", index: i, as, pull });
     }
   }
   return { roles, rows, rowOfItem };
 }
 
-/** Estimated pixel height for a row before it has been mounted and measured. */
+/** Estimated pixel height for a row before it has been mounted and measured (its margins in it, as a measured one's). */
 export function estimateRowHeight(row: RowSpec, item?: LogItem): number {
   if (row.kind == "day") return 26;
   if (row.kind == "worked") return 24;
@@ -161,8 +173,8 @@ export function computeWindow(opts: {
 
   // With `.agent-log { gap: 10px }`, the top spacer sits before row `start` (gap between spacer and row `start`),
   // so `topPad + GAP_PX == offsets[start]`. Similarly `offsets[end] + bottomPad == total` when `end < count`.
-  const topPad = start > 0 ? Math.max(0, Math.round(metrics.offsets[start] - GAP_PX)) : 0;
-  const bottomPad = end < count ? Math.max(0, Math.round(metrics.total - metrics.offsets[end])) : 0;
+  const topPad = start > 0 ? Math.max(0, metrics.offsets[start] - GAP_PX) : 0;
+  const bottomPad = end < count ? Math.max(0, metrics.total - metrics.offsets[end]) : 0;
   return { start, end, topPad, bottomPad, virtualized: true };
 }
 
