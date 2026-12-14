@@ -151,7 +151,7 @@ journey("who may sign in, on a server of its own", () => {
     };
     const hint = () => page.textContent(`${PEOPLE} .hint`);
     const ann = (list: string) => `${list} ol.users > li[data-login="ann${id}"]`;
-    // Listed by the dotted form of her Gmail address, she signs in with the undotted one: one mailbox (email-key.ts).
+    // Listed by the dotted, tagged form of her Gmail address, she signs in with the plain one: one mailbox (email-key.ts).
     const annSignsIn = () => signIn(`provider=google&subject=a${id}&handle=ann${id}@gmail.com&email=ann${id}@gmail.com`);
     await page.goto(`${root}/admin/access?user=tester`);
     expect(await page.isChecked('input[name="sign-in"][value=people]')).toBe(true);
@@ -171,8 +171,8 @@ journey("who may sign in, on a server of its own", () => {
         return r;
       }) as typeof fetch;
     });
-    await add(PEOPLE, "google", `ann.${id}@gmail.com`);
-    const waiting = `${PEOPLE} ol.users > li.waiting:has(.handle:text-is("ann.${id}@gmail.com"))`;
+    await add(PEOPLE, "google", `ann.${id}+erga@gmail.com`);
+    const waiting = `${PEOPLE} ol.users > li.waiting:has(.handle:text-is("ann.${id}+erga@gmail.com"))`;
     await page.locator(waiting).waitFor();
     // A GitHub login GitHub doesn't know: refused, in place.
     await add(PEOPLE, "github", `no-such-${id}`);
