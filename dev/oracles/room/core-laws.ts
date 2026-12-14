@@ -1032,7 +1032,7 @@ defineOracle<PushPartial, PushPartial, PushPartialOut>({
 
 defineOracle<{ name: PushCase }, { name: PushCase }, { text: string; stored: string; partial: boolean }>({
   id: "room.push-shared-change",
-  owns: ["document/room/room.ts", "document/model/merge.ts"],
+  owns: ["document/room/room.ts", "document/model/changes.ts", "document/model/merge.ts"],
   law: {
     id: "room.push-shared-change",
     statement:

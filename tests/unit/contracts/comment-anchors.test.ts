@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test";
 import * as Y from "yjs";
 import { applyChanges, dropFile, putText, textAt } from "../../../document/model/content";
-import { changesBetween } from "../../../document/model/merge";
+import { changesBetween } from "../../../document/model/changes";
 import { anchorFromJSON, anchorOf, anchorToJSON, resolveAnchor, type Anchor } from "../../../contracts/page/anchors";
 
 const QUOTE = "Lisbon in May";

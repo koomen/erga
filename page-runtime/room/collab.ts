@@ -65,7 +65,8 @@ import {
   textsById,
 } from "../../document/model/content";
 import type { Author } from "../../shared/author";
-import { changesBetween, rebaseOnce } from "../../document/model/merge";
+import { changesBetween } from "../../document/model/changes";
+import { rebaseOnce } from "../../document/model/merge";
 import { applyStart, decodeStart, MERGE_FELL_BACK, PING, PONG } from "../../contracts/room/socket";
 import { base64, fromBase64 } from "../../shared/bytes";
 import { sleep } from "../../shared/time";

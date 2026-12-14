@@ -1,7 +1,8 @@
 // Shared pure probe helpers for System 4 (Page & Editor) oracles.
 
 import { Text } from "@codemirror/state";
-import { changesBetween, rebase, rebaseOnce } from "../../../document/model/merge.ts";
+import { changesBetween } from "../../../document/model/changes.ts";
+import { rebase, rebaseOnce } from "../../../document/model/merge.ts";
 import {
   baseName,
   cleanRel,

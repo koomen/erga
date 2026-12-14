@@ -7,7 +7,7 @@ import type * as Y from "yjs";
 import { DOC_HEADERS } from "../../../contracts/http/document.ts";
 import { DocumentHost } from "../../../document/api/host.ts";
 import { applyChanges, textAt } from "../../../document/model/content.ts";
-import { changesBetween } from "../../../document/model/merge.ts";
+import { changesBetween } from "../../../document/model/changes.ts";
 import { MemoryBlobs, MemoryStorage } from "../../../tests/helpers/memory-store.ts";
 import { adaHdrs, handleFast, makeRichDeps } from "./room-http-harness.ts";
 

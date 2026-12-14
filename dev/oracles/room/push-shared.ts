@@ -8,7 +8,7 @@
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { applyChanges, textAt } from "../../../document/model/content.ts";
-import { changesBetween } from "../../../document/model/merge.ts";
+import { changesBetween } from "../../../document/model/changes.ts";
 import { Room } from "../../../document/room/room.ts";
 import { FileStore, StateStore } from "../../../document/store/storage.ts";
 

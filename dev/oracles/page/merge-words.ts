@@ -225,7 +225,7 @@ function texts(h: Words): Texts {
 
 defineOracle<Words, Texts, readonly (string | number)[]>({
   id: "page.merge-words",
-  owns: ["document/model/merge.ts", "document/model/words.ts"],
+  owns: ["document/model/changes.ts", "document/model/merge.ts", "document/model/words.ts"],
   law: {
     id: "merge-keeps-words-whole",
     statement:

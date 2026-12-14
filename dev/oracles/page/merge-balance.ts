@@ -268,7 +268,7 @@ function texts(h: Balance): Texts {
 
 defineOracle<Balance, Texts, { broken: string[]; got: readonly (string | number)[] | null }>({
   id: "page.merge-balance",
-  owns: ["document/model/merge.ts", "document/model/tags.ts"],
+  owns: ["document/model/changes.ts", "document/model/merge.ts", "document/model/tags.ts"],
   law: {
     id: "merge-keeps-tags-whole",
     statement:

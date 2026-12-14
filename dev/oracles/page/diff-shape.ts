@@ -1,11 +1,11 @@
-// The shape of a diff (document/model/merge.ts, changesBetween): what one small edit of a page is, as changes. A
+// The shape of a diff (document/model/changes.ts, changesBetween): what one small edit of a page is, as changes. A
 // merge moves a person's caret, a comment's anchor and another's edit by these changes, so their shape is what stays
 // whole beside them: a change is whole words and whole tags, a word is one change, a new paragraph is one change that
 // is the paragraph. Imported by merge-tree-laws.ts.
 
 import { Text } from "@codemirror/state";
 import { Arbitrary, Schema } from "effect";
-import { changesBetween } from "../../../document/model/merge.ts";
+import { changesBetween } from "../../../document/model/changes.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 
 const WORDS = ["one", "two", "three", "four", "five", "six", "seven", "eight"] as const;
@@ -79,12 +79,12 @@ const wholeTags = (s: string) => !/^[^<]*>/.test(s) && !/<[^>]*$/.test(s);
 
 defineOracle<Shape, Shape, Seen>({
   id: "page.diff-shape",
-  owns: ["document/model/merge.ts"],
+  owns: ["document/model/changes.ts"],
   law: {
     id: "diff-shape-of-one-edit",
     statement:
       "The changes between a page and the page after one small edit give the page after, start and end at no place inside a word and cut no tag; a word put in, taken out or changed is one change of that word, a paragraph put in or taken out is one change that is the paragraph, a class put on a tag is one change, and a word made bold is the two tags.",
-    authority: "document/model/merge.ts",
+    authority: "document/model/changes.ts",
   },
   arbitrary: Arbitrary.schema(ShapeSchema),
   histories: {

@@ -14,7 +14,8 @@ import { Decoder, Encoder, MSG_SYNC, readSyncMessage, writeSyncStep1, writeUpdat
 import { CommentTables, fileNames, placeQuote } from "../../../document/api/comments.ts";
 import { DocumentHost } from "../../../document/api/host.ts";
 import { applyChanges as applyYjsChanges, textAt } from "../../../document/model/content.ts";
-import { changesBetween, rebase } from "../../../document/model/merge.ts";
+import { changesBetween } from "../../../document/model/changes.ts";
+import { rebase } from "../../../document/model/merge.ts";
 import { pageCandidates, resolvePage } from "../../../document/model/pages.ts";
 import type { Connection, Participant } from "../../../document/room/room.ts";
 import { Journal, KEYS, type Storage } from "../../../document/store/storage.ts";

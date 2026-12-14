@@ -35,7 +35,7 @@ import { mountPending } from "./pending";
 import { apiCode, runPageEdit, warm } from "./page-edits";
 import type { EditMode } from "../../contracts/page/mode";
 import { step, type Editing, type FrameEvent, type State } from "./frame-state";
-import { changesBetween } from "../../document/model/merge";
+import { changesBetween } from "../../document/model/changes";
 import { encodePath } from "../../document/model/pages";
 import { authors, stamp, textAt, texts } from "../../document/model/content";
 import { colorFor, type Author } from "../../shared/author";

@@ -1,11 +1,13 @@
-// Fixed diffs and merges of small pages (document/model/merge.ts, tags.ts): what changesBetween says changed, and the
-// one page that two edits of a page merge to, by rebaseWithDrops (with nothing dropped) and by rebaseOnce, whichever
-// of the two is `current`. Each case is here because a fault planted in the merge code changed its result and no
-// other law saw it (those of words.ts, and those where the two ways round differ, are in merge-words.ts). By
-// gaps.ts with all the oracles that own the three files, 2026-12-13: of the faults that the tests reach in merge.ts
-// 72.7% were caught before these cases (974 of 1,339) and 78.2% are with them (1,015 of 1,298, ten more never end);
-// in words.ts 103 of 114, in tags.ts 80 of 97. merge.ts is still under 80%, and its survivors are not all listed:
-// the law files of its parts list theirs (merge-histories-law.ts, merge-balance.ts). Only a result that is right is
+// Fixed diffs and merges of small pages (document/model/changes.ts, merge.ts, tags.ts): what changesBetween says
+// changed, and the one page that two edits of a page merge to, by rebaseWithDrops (with nothing dropped) and by
+// rebaseOnce, whichever of the two is `current`. Each case is here because a fault planted in the merge code changed
+// its result and no other law saw it (those of words.ts, and those where the two ways round differ, are in
+// merge-words.ts). By gaps.ts with all the oracles that own the files, 2026-12-13, when merge.ts held the diff of
+// changes.ts too: of the faults that the tests reach in the two 72.7% were caught before these cases (974 of 1,339)
+// and 78.2% are with them (1,015 of 1,298, ten more never end): in the diff's part, now changes.ts, 507 of 618
+// (82.0%; three more never end), in the rest of merge.ts 508 of 680 (74.7%). In words.ts 103 of 114, in tags.ts 80 of
+// 97. merge.ts is still under 80%, and the survivors of the two are not all listed: the law files of their parts
+// list theirs (merge-histories-law.ts, merge-balance.ts). Only a result that is right is
 // here: a merge with both edits whole in it, the same both ways round, and a diff whose changes lie along the words
 // and tags. A case whose result changes for a good reason changes here with it. Imported by merge-tree-laws.ts.
 //
@@ -23,7 +25,8 @@
 //   - A tag that ends "/>" counted as one that opens (1): merge-balance.ts.
 
 import { Arbitrary, Schema } from "effect";
-import { changesBetween, rebaseOnce, rebaseWithDrops } from "../../../document/model/merge.ts";
+import { changesBetween } from "../../../document/model/changes.ts";
+import { rebaseOnce, rebaseWithDrops } from "../../../document/model/merge.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { applyCm } from "./probes.ts";
 
@@ -205,6 +208,17 @@ const DIFFS: readonly (readonly [string, string, string, readonly Hunk[]])[] = [
       [22, ' class="a"', ""],
       [60, "", "word "],
       [64, "aa", "a more"],
+    ],
+  ],
+  // (Two changes with a whole block between them stay two. The fault: `crosses` with "or" for its "and", so that a
+  // text with one tag that closes an element reads as going into the next. It changed 2,035 of 768,624 diffs.)
+  [
+    "word-to-a-break-and-the-last-block-out",
+    "<p>one</p><p>two</p><p>three four</p>",
+    "<p><br></p><p>two</p>",
+    [
+      [3, "one", "<br>"],
+      [20, "<p>three four</p>", ""],
     ],
   ],
 ];
@@ -408,7 +422,7 @@ function want(pick: number): Got {
 
 defineOracle<{ pick: number }, number, Got>({
   id: "page.merge-cases",
-  owns: ["document/model/merge.ts", "document/model/tags.ts", "document/model/words.ts"],
+  owns: ["document/model/changes.ts", "document/model/merge.ts", "document/model/tags.ts", "document/model/words.ts"],
   law: {
     id: "merge-fixed-pages",
     statement:

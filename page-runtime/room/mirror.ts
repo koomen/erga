@@ -475,7 +475,7 @@ export class Mirror {
 }
 
 /**
- * A change as whole tags, where it can be one. A diff of two texts (document/model/merge.ts) can put new text into
+ * A change as whole tags, where it can be one. A diff of two texts (document/model/changes.ts) can put new text into
  * the open tag of the element after it ('<section| id="a">…</section>\n<section|>' for a section put in before
  * another), or take text out up to there: the element after it would not be the same node (its start is touched),
  * and would lose what the page's script did to it. The same change, before the tag, leaves that element whole.

@@ -29,7 +29,8 @@
 
 import { Text } from "@codemirror/state";
 import { Arbitrary, Schema } from "effect";
-import { changesBetween, rebaseOnce, rebaseWithDrops, withShared } from "../../../document/model/merge.ts";
+import { changesBetween } from "../../../document/model/changes.ts";
+import { rebaseOnce, rebaseWithDrops, withShared } from "../../../document/model/merge.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 
 const POOL =
@@ -120,7 +121,7 @@ const applied = (current: string, changes: { apply: (doc: Text) => Text }) => ch
 
 defineOracle<Rewrite, Rewrite, { write: Seen; whole: Seen; once: Seen; dropped: number; plain: boolean }>({
   id: "page.rewrite-keeps",
-  owns: ["document/model/merge.ts"],
+  owns: ["document/model/changes.ts", "document/model/merge.ts"],
   law: {
     id: "rewrite-of-lines-beside-one-change",
     statement:
@@ -370,7 +371,7 @@ const SEAM_NAMES = Object.keys(SEAMS) as [Seam, ...Seam[]];
 
 defineOracle<{ name: Seam }, { name: Seam }, { write: string; whole: string; once: string }>({
   id: "page.merge-seams",
-  owns: ["document/model/merge.ts"],
+  owns: ["document/model/changes.ts", "document/model/merge.ts"],
   law: {
     id: "merge-seams-keep-words-apart",
     statement:

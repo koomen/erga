@@ -66,7 +66,7 @@ function applies(current: string, changes: () => { apply: (doc: Text) => Text })
 
 defineOracle<Lines, Lines, { write: string; whole: string; once: string }>({
   id: "page.lines-stay",
-  owns: ["document/model/merge.ts"],
+  owns: ["document/model/changes.ts", "document/model/merge.ts"],
   law: {
     id: "a-merge-of-changed-lines-applies-to-the-current-text",
     statement:

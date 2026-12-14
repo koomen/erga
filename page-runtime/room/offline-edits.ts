@@ -2,7 +2,7 @@
 // searching for the words. The room's clocks say which characters it already knows, even in repeated lines.
 import * as Y from "yjs";
 import { pathsById, textsById } from "../../document/model/content";
-import { changesBetween } from "../../document/model/merge";
+import { changesBetween } from "../../document/model/changes";
 
 export type Draft = (path: string, source: string) => void;
 

@@ -646,7 +646,7 @@ describe("a change from elsewhere that puts a block in before another of its kin
   const ADDED = '<section id="state"><h2>Current state</h2><ol><li>One</li></ol></section>\n';
   const AT = OLD.indexOf("<section>");
   const NEW = OLD.slice(0, AT) + ADDED + OLD.slice(AT);
-  /** As the diff gives it (document/model/merge.ts): the new text after "<section", ending with the next "<section". */
+  /** As the diff gives it (document/model/changes.ts): the new text after "<section", ending with the next "<section". */
   const SPLIT = ChangeSet.of({ from: AT + 8, insert: ADDED.slice(8) + "<section" }, OLD.length);
   const outline = (el: FakeElement): string =>
     `${el.localName}${el.getAttribute("id") ? `#${el.getAttribute("id")}` : ""}${el.children.length ? `(${el.children.map(outline).join(" ")})` : ""}`;

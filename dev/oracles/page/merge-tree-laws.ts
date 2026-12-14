@@ -1,9 +1,11 @@
 // Dual-target Erga Oracles (`real` <-> `toy`) for System 4 Document Model:
 //   - document/model/pages.ts
+//   - document/model/changes.ts
 //   - document/model/merge.ts
 
 import { Arbitrary, Schema } from "effect";
-import { changesBetween, describeUnapplied, rebase, rebaseOnce, rebaseWithDrops } from "../../../document/model/merge.ts";
+import { changesBetween } from "../../../document/model/changes.ts";
+import { describeUnapplied, rebase, rebaseOnce, rebaseWithDrops } from "../../../document/model/merge.ts";
 import {
   checkNewName,
   cleanPath,
@@ -494,7 +496,7 @@ defineOracle({
 });
 
 // ===========================================================================
-// ORACLE 2: HTML-aware diff, rebase & rebaseOnce (`document/model/merge.ts`)
+// ORACLE 2: HTML-aware diff, rebase & rebaseOnce (`document/model/changes.ts`, `merge.ts`)
 // ===========================================================================
 
 const BlockTagSchema = Schema.Literals(["p", "li", "section", "div"]);
@@ -767,7 +769,7 @@ function driveToyMerge(plan: MergePlan, observe: (checkpoint: string, value: unk
 
 defineOracle({
   id: "page.html-merge",
-  owns: ["document/model/merge.ts"],
+  owns: ["document/model/changes.ts", "document/model/merge.ts"],
   law: {
     id: "html-diff-and-rebase",
     statement:
@@ -1199,7 +1201,7 @@ function driveRebaseDrops(plan: RebaseDrop, observe: (checkpoint: string, value:
 
 defineOracle<RebaseDrop, RebaseDrop, DropSummary>({
   id: "page.rebase-drops",
-  owns: ["document/model/merge.ts", "document/model/tags.ts"],
+  owns: ["document/model/changes.ts", "document/model/merge.ts", "document/model/tags.ts"],
   law: {
     id: "rebase-reports-dropped-hunks",
     statement:

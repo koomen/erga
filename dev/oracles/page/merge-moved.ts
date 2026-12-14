@@ -344,7 +344,7 @@ type Seen = { words: readonly string[] | null; merged: Want | null; once: readon
 
 defineOracle<Moved, Texts, Seen>({
   id: "page.merge-moved",
-  owns: ["document/model/merge.ts", "document/model/words.ts"],
+  owns: ["document/model/changes.ts", "document/model/merge.ts", "document/model/words.ts"],
   law: {
     id: "merge-keeps-a-word-out",
     statement:

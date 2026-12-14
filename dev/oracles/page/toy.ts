@@ -118,7 +118,7 @@ export function toyTreeEntries(files: Iterable<string>, folders: Iterable<string
   });
 }
 
-// --- 3. HTML-aware diff & 3-way merge (document/model/merge.ts) ---
+// --- 3. HTML-aware diff & 3-way merge (document/model/changes.ts, merge.ts) ---
 
 export type ToyHunk = { readonly from: number; readonly to: number; readonly insert: string };
 

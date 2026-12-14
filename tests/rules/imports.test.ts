@@ -38,7 +38,7 @@
 //                       imports ui/ or shared/browser/; templates/shared/<name>/ui/ never imports page-runtime/ or client/).
 //                     All three may import shared/ (including shared/browser/ for browser UI), browser contracts
 //                     (contracts/page/, contracts/room/, contracts/http/agent-log.ts), Effect contracts with `import type`
-//                     only (client/ and page-runtime/), and of document/ only model/ (content.ts, pages.ts, merge.ts;
+//                     only (client/ and page-runtime/), and of document/ only model/ (content.ts, pages.ts, changes.ts, merge.ts;
 //                     names.ts's types).
 //                     (tests/rules/browser-imports.test.ts follows what the bundles reach)
 //   8. deploy/, dev/, tests/, client/build.ts (with build-shared.ts) and the scripts at the top: anything. Nothing imports them.
@@ -78,7 +78,7 @@ const ROOT_PARTS = [
 const AREAS = ["directory", "identity", "documents", "pages", "sites", "admin", "operations", "news"];
 /** The repository's folders (an import that names none is a package's). */
 const REPO = readdirSync(ROOT).filter((n) => !n.startsWith(".") && n != "node_modules" && statSync(join(ROOT, n)).isDirectory());
-const BROWSER_DOCUMENT = ["document/model/content", "document/model/pages", "document/model/merge"];
+const BROWSER_DOCUMENT = ["document/model/content", "document/model/pages", "document/model/changes", "document/model/merge"];
 /** The folders of document/, highest first. */
 const DOCUMENT = ["api", "room", "history", "life", "store", "model"];
 const folderOf = (path: string) => (path.startsWith("document/") ? DOCUMENT.indexOf(path.split("/")[1]) : null);

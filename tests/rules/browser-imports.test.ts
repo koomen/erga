@@ -17,6 +17,7 @@ const ENTRIES = Object.values(BUILT);
 const ALLOWED = new Set([
   "document/model/content.ts",
   "document/model/pages.ts",
+  "document/model/changes.ts",
   "document/model/merge.ts",
   "document/model/agreed.ts",
   "document/model/tags.ts",

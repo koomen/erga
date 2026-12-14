@@ -201,7 +201,7 @@ const stepsOf = (trace: readonly Observation[]) => trace.filter((o) => o.checkpo
 
 defineOracle<AnchorHistory, Plan, unknown[]>({
   id: "composition.comment-anchors",
-  owns: ["contracts/page/anchors.ts", "document/model/merge.ts", "document/room/workspace.ts"],
+  owns: ["contracts/page/anchors.ts", "document/model/changes.ts", "document/model/merge.ts", "document/room/workspace.ts"],
   law: {
     id: LAW,
     statement:

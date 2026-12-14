@@ -519,7 +519,7 @@ defineOracle<MergeHistory, MergeHistory, ReturnType<typeof modelMerges>>({
 
 defineOracle<{ name: SharedCase }, { name: SharedCase }, { text: string; said: string; agreed?: string }>({
   id: "workspace.write-shared-change",
-  owns: ["document/room/workspace.ts", "document/model/merge.ts"],
+  owns: ["document/room/workspace.ts", "document/model/changes.ts", "document/model/merge.ts"],
   law: {
     id: "workspace.write-shared-change",
     statement:

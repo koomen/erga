@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { changesBetween, rebase, rebaseWithDrops, rebaseOnce } from "../../../document/model/merge";
+import { changesBetween } from "../../../document/model/changes";
+import { rebase, rebaseWithDrops, rebaseOnce } from "../../../document/model/merge";
 import { looseTags } from "../../../document/model/tags";
 import { cpuRatio } from "../../helpers/cpu";
 
