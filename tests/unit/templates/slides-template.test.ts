@@ -385,6 +385,10 @@ describe("the Slides template's edits", () => {
     expect(boxes(slides(html)[0]!).at(-1)).toContain(`style="left: 6%; top: 70%; width: 40%; color: red"`);
     html = edit(html, "add_box", { slide: 1, html: box, x: 6, y: 52 });
     expect(boxes(slides(html)[0]!).at(-1)).toContain(`style="left: 6%; top: 52%; width: 40%; color: red"`);
+    // (A strip of it stays on the slide, by its own width.)
+    html = edit(html, "add_box", { slide: 1, html: box, x: -30, y: 10 });
+    expect(boxes(slides(html)[0]!).at(-1)).toContain(`style="left: -30%; top: 10%; width: 40%; color: red"`);
+    expect(boxes(slides(edit(html, "add_box", { slide: 1, html: box, x: -60 }))[0]!).at(-1)).toContain(`style="left: -36%; top: 52%`);
     // A picture is a box as the others are.
     const pic = `<img class="box" id="box-old3" src="images/a.png" alt="" style="left: 10%; top: 10%; width: 30%">`;
     expect(edit(starter, "add_box", { slide: 1, html: pic })).toMatch(

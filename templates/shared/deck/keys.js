@@ -79,8 +79,8 @@ export function onKey(e, c) {
     return;
   }
   const th = has?.classList.contains("pick") ? has.closest(".thumb") : null;
-  // The clipboard (clip.js): a selected box, or the slide of the list that has the focus.
-  if (mod && !e.altKey && !e.shiftKey && /^[cxv]$/i.test(k)) return void (c.clip(k.toLowerCase(), th ? +th.dataset.i : null) && take());
+  // Copy and cut (clip.js): a selected box, or the slide of the list that has the focus. (Paste is the browser's event.)
+  if (mod && !e.altKey && !e.shiftKey && /^[cx]$/i.test(k)) return void (c.clip(k.toLowerCase(), th ? +th.dataset.i : null) && take());
   if (th) {
     const i = +th.dataset.i,
       fwd = k == "ArrowDown" || k == "ArrowRight",

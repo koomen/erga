@@ -154,8 +154,8 @@ function read(html) {
 /** The one element that a piece of HTML is, when `ok` says it is the right one (false: it is not that, or not alone). */
 function alone(piece, ok) {
   if (typeof piece != "string") return false;
-  const [el, ...more] = kids(piece, 0, piece.length);
-  return el && !more.length && ok(el) && !piece.slice(0, el.from).trim() && !piece.slice(el.to).trim() ? el : false;
+  const [el] = kids(piece, 0, piece.length);
+  return el && ok(el) && !piece.slice(0, el.from).trim() && !piece.slice(el.to).trim() ? el : false;
 }
 const hasClass = (el, name) => !el.aside && new RegExp(`(^|\\s)${name}(\\s|$)`).test(attrOf(el.open, "class") ?? "");
 

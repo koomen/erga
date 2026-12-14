@@ -348,27 +348,31 @@ async function runDeckKeysChecks(ed: Editor): Promise<void> {
   await expect.poll(async () => (await place())[0]).toBe(6);
   await press('.deckbar [data-act="redo"]');
   await expect.poll(async () => (await place())[0]).toBe(7.5);
-  // The clipboard, outside the text: ⌘C keeps the selected box, and its words go to the clipboard. In the box's text
-  // ⌘V is the text's (the same words: no box). Outside it, ⌘V puts the copy beside the box, selected; ⌘X takes it away.
+  // The clipboard, outside the text: ⌘C keeps the selected box, and its words go to the clipboard: in the box's text
+  // ⌘V is the text's, and adds those words (no box). Outside it, ⌘V puts the copy beside the box, selected; ⌘X takes
+  // that away.
   const copies = async () =>
     [...(await ed.source()).matchAll(/<div class="box body"[^>]*style="left: ([\d.]+)%; top: ([\d.]+)%[^>]*><p>For the team<\/p>/g)].map(
       (m) => m[1]
     );
   await ed.press("ControlOrMeta+c");
   await ed.press("Enter");
+  await ed.press("ArrowRight");
   await ed.press("ControlOrMeta+v");
+  await expect.poll(() => ed.source()).toContain("<p>MoreFor the team</p>");
   await ed.press("Escape");
   await ed.press("ControlOrMeta+v");
   await expect.poll(copies).toEqual(["7.5", "10"]);
   await ed.press("ControlOrMeta+x");
   await expect.poll(copies).toEqual(["7.5"]);
-  // ⌘C and ⌘V on the second slide in the list: a copy of the slide after it, shown. (Undo, below, then shows the
-  // first slide again, where the cut box comes back: a step on a box has no caret of Erga's to show its slide.)
+  // ⌘C and ⌘V on the second slide in the list: a copy of the slide after it, with an id of its own, shown. (Undo,
+  // below, then shows the first slide again, where the cut box comes back: a step on a box has no caret of Erga's to
+  // show its slide.)
   await press('.thumb[data-i="1"] .pick');
   await ed.press("ControlOrMeta+c");
   await ed.press("ControlOrMeta+v");
   await expect.poll(shown).toEqual([false, false, true]);
-  expect((await ed.source()).split("<h2>Steps</h2>")).toHaveLength(3);
+  expect(await ed.source()).toMatch(/<h2>Steps<\/h2>[^]*<section class="slide" id="slide-\w+">[^]*<h2>Steps<\/h2>/);
   // Undo, until no step is left: the deck is as it was opened, Undo is off and Redo is on; a typed letter turns Redo off.
   for (let i = 0; i < 40 && (await can())[0]; i++) await press('.deckbar [data-act="undo"]');
   await expect.poll(can).toEqual([false, true]);
@@ -378,6 +382,15 @@ async function runDeckKeysChecks(ed: Editor): Promise<void> {
   await ed.clickEnd("h1");
   await ed.type("!");
   await expect.poll(can).toEqual([true, false]);
+  // In the text ⌘C is the text's: the clipboard has other words now ("!"), so ⌘V outside the text is not the copied
+  // slide any more, nor a copy of this box. The box stays selected: a letter goes to its text.
+  await ed.press("Shift+ArrowLeft");
+  await ed.press("ControlOrMeta+c");
+  await ed.press("Escape");
+  await ed.press("ControlOrMeta+v");
+  await ed.page.keyboard.type("?");
+  await expect.poll(() => ed.source()).toContain("<h1>Launch plan!?</h1>");
+  expect((await ed.source()).match(/<h1>/g)).toHaveLength(1);
 }
 
 /** The deck's looks: a layout for a new slide, another for a slide that has words, a theme; Undo takes each back. */

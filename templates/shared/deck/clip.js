@@ -20,58 +20,44 @@ export const wordsOf = (el) =>
 export const sameWords = (a, b) => !a.trim() || a.replace(/\s+/g, " ").trim() == b.replace(/\s+/g, " ").trim();
 
 /**
- * `c` is what the keys work on (keys.js); `on` listens (the editor stops it). Answers the keys' part: (key, i) for c,
- * x and v outside the text, with the slide of the list that has the focus (i, from 0) or null; true when the key is
- * taken.
+ * `c` is what the keys work on (keys.js); `on` listens (the editor stops it). Answers the keys' part: (key, i) for c
+ * and x outside the text, with the slide of the list that has the focus (i, from 0) or null; true when the key is
+ * taken. ⌘V comes as the browser's paste event, which has what the clipboard holds.
  */
 export function makeClip(c, on) {
   let kept = null,
-    writing = false,
-    pasting = 0,
-    after = null;
-  const paste = () => {
-    if (!kept) return;
-    if (kept.slide) c.act.pasteSlide(after ?? c.deck.at, kept.html).then(() => after != null && c.film.focus());
-    else c.act.pasteBox(kept.html);
-  };
+    writing = false;
   for (const type of ["copy", "cut"])
     on(document, type, (e) => {
       // (Only the copy event that ⌘C here starts: one in a box's text or in a field is not this editor's.)
       if (!writing) return;
       e.clipboardData?.setData("text/plain", kept.text);
-      kept.out = true;
       e.preventDefault();
     });
   on(
     document,
     "paste",
     (e) => {
-      clearTimeout(pasting);
       if (!kept || c.inText() || e.composedPath()[0]?.closest?.("input, textarea")) return;
       // (An image in the clipboard is a picture for the slide: store.js. Other words: not the copy any more.)
       if (e.clipboardData?.files.length || !sameWords(e.clipboardData?.getData("text/plain") ?? "", kept.text)) return;
       e.preventDefault();
       e.stopPropagation();
-      paste();
+      const pick = c.root.activeElement,
+        th = pick?.classList.contains("pick") ? +pick.closest(".thumb").dataset.i : null;
+      if (kept.slide) c.act.pasteSlide(th ?? c.deck.at, kept.html).then(() => th != null && c.film.focus());
+      else c.act.pasteBox(kept.html);
     },
     true
   );
   return (k, i) => {
-    if (k == "v") {
-      // (The paste event says what the clipboard holds. Where a browser sends none outside the text, the copy goes in.)
-      after = i;
-      clearTimeout(pasting);
-      if (kept) pasting = setTimeout(paste, 80);
-      return false;
-    }
     const el = i == null ? c.sel?.el : c.deck.slides()[i];
     if (!el?.isConnected) return false;
     const copy = c.deck.clean(el);
     kept = { slide: i != null, html: copy.outerHTML, text: wordsOf(copy) || copy.getAttribute("alt") || " " };
     writing = true;
-    const sent = document.execCommand("copy");
+    document.execCommand("copy");
     writing = false;
-    if (!sent || !kept.out) navigator.clipboard?.writeText(kept.text).catch(() => {});
     if (k == "x") i == null ? c.act.delBox() : c.act.delSlide(i).then(c.film.focus);
     else c.say(i == null ? "Box copied" : `Slide ${i + 1} copied`);
     return true;
