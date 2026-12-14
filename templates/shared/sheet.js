@@ -50,7 +50,7 @@ const REF = new RegExp(`^${REF_SRC}$`);
 
 /**
  * A cell's mark of its last edit: a comment with a number (<!--2-->); after a point, how many edits of rows or columns
- * the spreadsheet had then (<!--2.3-->: the page's api.js).
+ * the spreadsheet had then (<!--2.3-->: sheet/api.js).
  */
 const isMark = (node) => node.nodeType == 8 && /^\d+(\.\d+)?$/.test(node.data);
 /**
@@ -86,7 +86,7 @@ function readSheet(table, i, tables) {
     for (const td of tr.cells) {
       if (c >= MAX_COLS) break;
       let t = plain(td.textContent);
-      // A cell's text follows its mark, a comment (the page's api.js). With more texts than one, two edits wrote the
+      // A cell's text follows its mark, a comment (sheet/api.js). With more texts than one, two edits wrote the
       // cell at the same moment: its text is the last one, and sheet/merge.js takes the others away.
       if (td.firstChild && (td.firstChild != td.lastChild || isMark(td.firstChild))) {
         const texts = [""],
@@ -99,7 +99,7 @@ function readSheet(table, i, tables) {
         if (texts.length > 1) {
           marked = true;
           // (The last text; but one that a person typed wins over one that an edit of rows or columns wrote at the
-          // same moment: its mark knows fewer such edits. As the page's api.js reads it.)
+          // same moment: its mark knows fewer such edits. As sheet/api.js reads it.)
           let at = 1;
           for (let k = 2; k < texts.length; k++) if (knows[k] <= knows[at]) at = k;
           t = plain(texts[at]);

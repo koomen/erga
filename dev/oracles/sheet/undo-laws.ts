@@ -108,7 +108,7 @@ type Seen = { undo: Shown | "stop"; redo: Shown | "none"; undo2: Shown | "none" 
 
 defineOracle<History, History, Seen>({
   id: "sheet.undo",
-  owns: ["templates/shared/sheet/undo.js", "templates/spreadsheet/api.js"],
+  owns: ["templates/shared/sheet/undo.js", "templates/shared/sheet/api.js"],
   law: {
     id: "undo-keeps-other-peoples-cells",
     statement:

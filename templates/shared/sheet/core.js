@@ -2,7 +2,7 @@
 // number, a text, true or false, null (empty) or an error ({ err: "#DIV/0!" }). A date is a number: the days since
 // 1899-12-30, as in Excel, and a time is a part of a day. A typed number keeps its look ("$4.50", "15%", "2026-11-28"):
 // `literal` gives its value and that look, and `format` writes a formula's result with the look of the cells it reads.
-// A cell or a column may name its look itself (data-format, the page's api.js): `lookFrom` reads that pattern.
+// A cell or a column may name its look itself (data-format, sheet/api.js): `lookFrom` reads that pattern.
 
 export const MAX_ROWS = 100000;
 export const MAX_COLS = 702; // A to ZZ

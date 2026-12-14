@@ -1,6 +1,6 @@
 // sheet/merge.js: what the grid does after two people changed one cell at the same moment (sheet.js).
 //
-// Erga merges two people's changes as text. The page's api.js writes each new text of a cell after a mark, a comment
+// Erga merges two people's changes as text. The page's edits (sheet/api.js) write each new text of a cell after a mark, a comment
 // (<td><!--2-->15</td>). So after two writes of one cell at the same moment the cell holds both texts, each after its
 // mark (<td><!--2-->7<!--2-->15</td>): the cell is torn. sheet.js reads the last text as the cell's, and this asks
 // the page for its edit `tidy`, which takes the other texts away: the last one stays, as if the two people had typed
@@ -16,7 +16,7 @@
 // right: the grid sees that from the table's size, which then lost no more than its own delete took.
 //
 // A formula that a person types at the moment of another person's edit of rows or columns names the cells as they
-// were before that edit. The page's api.js knows it by its mark, and each edit moves its references first: this asks
+// were before that edit. The page's edits know it by its mark, and each edit moves its references first: this asks
 // for `tidy` when it sees one.
 //
 // Trap: the marks go only when no edit came for some seconds (MARKS_MS), from any person: a mark that goes while
@@ -208,7 +208,7 @@ export function installMerge(app, run) {
       // that cell, can leave it empty: the two take away different halves.)
       // (And after another person's edit of rows or columns: a cell that this person wrote, look and text, into a line
       // that the other deleted at that moment is left in the source with no end tag. The page shows it as a cell, and
-      // the page's api.js, which reads the source, takes it away.)
+      // sheet/api.js, which reads the source, takes it away.)
       const now = kept(),
         theirs = now > last && now != own;
       if (now < last) own = -1;

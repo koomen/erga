@@ -1,5 +1,5 @@
 // sheet/table.js: a sheet as a table (sheet.js): its rows and columns that stay in place (freeze), its rows in
-// another order (sort), and the rows that a filter leaves in view. Freeze and sort are edits of the page's api.js
+// another order (sort), and the rows that a filter leaves in view. Freeze and sort are edits of sheet/api.js
 // (set_freeze, sort_rows), each one step for undo.
 //
 // A filter is a view, not an edit: it hides rows for this person alone, and it is kept in the page's address after

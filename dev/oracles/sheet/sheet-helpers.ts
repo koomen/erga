@@ -8,7 +8,7 @@ import { applyChanges, changesOf } from "../../../contracts/page/ops.ts";
 
 export type Edit = readonly [string, Record<string, unknown>];
 type Api = { apply(html: string, edit: string, input: unknown): unknown };
-const api = (await import("../../../templates/spreadsheet/api.js" as string)).default as Api;
+const api = (await import("../../../templates/shared/sheet/api.js" as string)).default as Api;
 const core = (await import("../../../templates/shared/sheet/core.js" as string)) as {
   K(r: number, c: number): number;
   a1(r: number, c: number): string;

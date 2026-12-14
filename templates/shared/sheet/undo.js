@@ -1,16 +1,17 @@
 // sheet/undo.js: how the grid takes back an edit of rows, columns or sheets, and makes it again (sheet.js). No page, no
 // DOM: a book is the grid's own ({ sheets: [{ name, cells: Map(K(r, c) -> { t, s, h, f }), widths: Map, formats: Map, freeze: [rows, columns] }] }), and the
-// answer is a list of the page's edits (its api.js).
+// answer is a list of the page's edits (sheet/api.js).
 //
 // A step that put lines in (rows, columns or a sheet) is taken back by taking them away; a step that took lines away,
 // by putting them back with their cells, their widths and the formulas that the step changed. The other people's work
 // stays: lines go only if they hold what this person's step left there (nothing, for new lines), and a formula goes
 // back only where it still reads as the step left it. Else the step says which cells are in the way, and stays.
 //
-// Trap: `follow` moves a formula's references as the page's api.js does (moved, shiftRefs). The two must agree: the
-// grid knows what the page will write only from here.
+// `follow` moves a formula's references by the edits' own rule (`moved`, sheet/api.js): the grid knows what the page
+// will write only from here.
 
-import { K, MAX_COLS, MAX_ROWS, a1, areaText, colIndex, colName, colOf, isFormula, mapRefs, rowOf, sheetRef, shifted } from "./core.js";
+import { moved } from "./api.js";
+import { K, a1, areaText, colIndex, colName, colOf, isFormula, mapRefs, rowOf, sheetRef, shifted } from "./core.js";
 
 const same = (a, b) => a.toLowerCase() == b.toLowerCase();
 const find = (book, name) => book.sheets.find((s) => same(s.name, name));
@@ -19,25 +20,6 @@ const find = (book, name) => book.sheets.find((s) => same(s.name, name));
 export function cellInput(cell) {
   const look = cell.h && !/font-weight/i.test(cell.s) ? (cell.s ? cell.s.replace(/;\s*$/, "") + "; " : "") + "font-weight: bold" : cell.s;
   return look || cell.f ? { value: cell.t, ...(look ? { style: look } : {}), ...(cell.f ? { format: cell.f } : {}) } : cell.t;
-}
-
-/** A reference after lines came or went: its new parts, undefined (as it is) or null (all that it named is gone). */
-function moved(p, k, at, n) {
-  const max = k == "r" ? MAX_ROWS : MAX_COLS;
-  const a = p.a[k],
-    b = p.b ? p.b[k] : null;
-  if (a == null) return undefined;
-  const put = (x, y) =>
-    x >= max || (y != null && y >= max) ? null : { sheet: p.sheet, a: { ...p.a, [k]: x }, b: p.b ? { ...p.b, [k]: y } : null };
-  if (n > 0) return put(a >= at ? a + n : a, b == null ? null : b >= at ? b + n : b);
-  const end = at - n;
-  // (A range with no end, B2:B, whose first rows went starts at the first row that stays.)
-  if (b == null) return a < at ? undefined : a >= end ? put(a + n, null) : p.b ? put(at, null) : null;
-  const lo = Math.min(a, b),
-    hi = Math.max(a, b);
-  const lo2 = lo < at ? lo : lo >= end ? lo + n : at,
-    hi2 = hi < at ? hi : hi >= end ? hi + n : at - 1;
-  return hi2 < lo2 ? null : put(lo2, hi2);
 }
 
 /**

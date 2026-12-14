@@ -2,7 +2,7 @@
 // number's format and decimals, bold, italic, fill, ink, alignment), and the starters of an empty sheet. In a narrow
 // window and on a phone the row is behind one button of the formula bar (Format).
 //
-// A number's format is the cell's data-format, or its column's when whole columns are selected (the page's api.js,
+// A number's format is the cell's data-format, or its column's when whole columns are selected (sheet/api.js,
 // set_format). The other looks are the cell's style. A fill or an ink is one of six tokens of sheet.css, each with a
 // dark pair: "background: var(--sg-fill-yellow)", "color: var(--sg-ink-red)".
 

@@ -3,8 +3,11 @@
 // pointer, touch) is a journey's matter.
 
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { applyChanges, changesOf } from "../../../contracts/page/ops";
+import { describePageApi } from "../../../document/api/page-api";
 import { bookOf } from "../../../dev/oracles/sheet/sheet-helpers";
+import { testSandbox } from "../../helpers/sandbox";
 
 type Cell = { t: string; f?: string };
 type Calc = {
@@ -31,7 +34,7 @@ const undo = (await import("../../../templates/shared/sheet/undo.js" as string))
     order: number[]
   ): { forward?: [string, unknown]; inverse?: [string, unknown]; holds?(book: unknown, way: string): boolean; stop?: string };
 };
-const api = (await import("../../../templates/spreadsheet/api.js" as string)).default as {
+const api = (await import("../../../templates/shared/sheet/api.js" as string)).default as {
   edits: { name: string }[];
   apply(html: string, edit: string, input: unknown): unknown;
 };
@@ -73,6 +76,13 @@ const DATA = {
   B4: "3",
   C4: "$3.00",
 };
+
+test("a spreadsheet's own api.js gives Erga's sheet edits, which import nothing", async () => {
+  // (The sandbox gives a page's module only the modules it names: /erga/sheet/api.js.)
+  const own = await describePageApi(testSandbox, readFileSync(new URL("../../../templates/spreadsheet/api.js", import.meta.url), "utf8"));
+  expect(own.edits.map((e) => e.name)).toEqual(api.edits.map((e) => e.name));
+  expect(readFileSync(new URL("../../../templates/shared/sheet/api.js", import.meta.url), "utf8")).not.toMatch(/^\s*import\b/m);
+});
 
 test("a formula's result takes the look of the cells it reads", () => {
   expect(
@@ -486,7 +496,7 @@ test("two edits of rows at one time: a formula that both changed gets the place 
   // person's edit, and it is not moved a second time.
   expect(joined(mine, [cell(5, "=B5*C5", "=B5*C5"), cell(6, "=B6*C6", "=B6*C6")], 34)).toEqual([]);
   // A formula that a third person typed in E5 at that moment, with the text of Book's (=B3*C3): two grids moved it to
-  // =B4*C4 (the page's api.js, by its mark), which is this edit's text for Book too. It is no cell of this edit: it
+  // =B4*C4 (sheet/api.js, by its mark), which is this edit's text for Book too. It is no cell of this edit: it
   // stays as it is.
   expect(joined(insert(), [{ sheet: "S", r: 5, c: 4, texts: ["=B4*C4", "=B4*C4"] }], 33)).toEqual([]);
   expect(joined(insert(), [{ sheet: "S", r: 7, c: 3, texts: ["=B4*C4", "=B4*C4"] }], 33)).toEqual([]);

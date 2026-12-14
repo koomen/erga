@@ -1,4 +1,4 @@
-// The spreadsheet's page API (templates/spreadsheet/api.js) against a small model of a book (sheet-helpers.ts).
+// A spreadsheet's edits (templates/shared/sheet/api.js, which each spreadsheet's api.js imports) against a small model of a book (sheet-helpers.ts).
 //
 //   - sheet.api-edits: one person's edits, one after the other, leave the page with the cells, formulas, widths and
 //     sheets that the model has: cells move with their rows and columns, and each formula's reference follows. The
@@ -162,12 +162,12 @@ const START = [
 
 defineOracle<History, History, Shown>({
   id: "sheet.api-edits",
-  owns: ["templates/spreadsheet/api.js"],
+  owns: ["templates/shared/sheet/api.js"],
   law: {
     id: "edits-follow-the-model",
     statement:
       "After one person's edits of a spreadsheet, one after the other (cells, rows, columns, widths, formats, freeze, sort, sheets, tidy), the page has the cells, the widths, the formats, the frozen lines and the sheets that a small model has: cells move with their rows and columns, a formula's reference follows them, and one whose cells all went is #REF!; the frozen lines count the lines that come and go among them; sorted rows move whole, with their looks, and a formula's reference moves with it as a copy's does.",
-    authority: "templates/spreadsheet/api.js",
+    authority: "templates/shared/sheet/api.js",
   },
   arbitrary: Arbitrary.schema(HistorySchema),
   histories: {
@@ -327,12 +327,12 @@ function typedOf(h: Pair) {
 
 defineOracle<Pair, Pair, Shown>({
   id: "sheet.api-two-people",
-  owns: ["templates/spreadsheet/api.js"],
+  owns: ["templates/shared/sheet/api.js"],
   law: {
     id: "two-people-merge-to-the-model",
     statement:
       "Two people's edits of a spreadsheet at the same moment, one who types cells and one who types other cells, puts in or takes out rows or columns, gives cells (also the typed ones) or columns a format, freezes rows or columns, or sorts other rows, merge to the same page whichever comes first, and after the grid's tidy it is the page of the one edit and then the other: each typed cell is in its row and column, a typed formula's reference follows the other's rows and columns, and what was typed into a line that the other took out goes with the line.",
-    authority: "templates/spreadsheet/api.js",
+    authority: "templates/shared/sheet/api.js",
     limits: [
       "Both people's cells are inside the sheet's padding (its first rows and columns).",
       "One person writes a cell's text and its look in one edit (a paste with a style) and the other gives that cell a look at the same moment: the first writes the cell's tag again, and the other's attribute lands in the cell's text. The law has a typed text beside a format, not a text with a look.",
