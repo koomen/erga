@@ -1,5 +1,5 @@
 // Erga Oracles for System 7 (Users, People, Identities & ServerConfig).
-// Survivors: faults in identities.ts that change no answer today.
+// Survivors: faults in identities.ts and users.ts that change no answer today. The guards stay.
 // - createAccount, the access word "user" made "": every reader asks only whether users.access is null (users.ts), so
 //   a person with "" is on the list of people as one with "user" is.
 // - find, the test `u_login != null && u_role != null && u_created != null` before rememberRow, with a part taken out or
@@ -8,6 +8,23 @@
 //   cache.
 // - groupsOf, `raw ?` or `Array.isArray(v) ?` taken out: what is no JSON list then throws inside the `try`, whose catch
 //   answers [] as the tests do. They stay: an identity with no groups (most of them) gets its [] without a throw.
+// users.ts:
+// - The caps on what is remembered (`known.size > 10_000`, `seenAt.size > 10_000`: six places), taken out, made `>=`,
+//   or made to clear each time: no test remembers 10,000 people, and a memory emptied early only reads again.
+// - actsAsAdmin, `typeof who == "string" ||` taken out: a string has no `admin`, so `!who.admin` refuses it too (and
+//   the types need the test).
+// - signedIn, `&& !opts.create` taken out of the second look for someone unknown: with `create` the next step writes
+//   their row, or keeps the one that is there (ON CONFLICT). The look differs only for a row that another isolate
+//   wrote in the ten seconds since this one remembered there was none.
+// - signedIn, `user.lastSeen ?? 0` and `known.get(login)?.at ?? now` without their fallbacks: Math.max counts null as
+//   0, and an entry with no time is read again at once.
+// - signedIn, `opts.create &&` taken out before accessChanged(): someone unknown with no `create` was answered null above.
+// - signedIn, add and setRole, the access word "user" made "": every reader asks only whether users.access is null.
+// - add, `isBootstrapAdmin(login) ? "admin" : role` made `role`: a bootstrap admin with another role was refused above.
+// - setRole, `role != "admin" &&` taken out before the bootstrap admin's refusal and before mustKeepAnAdmin (or its
+//   "admin" made ""): an admin made admin was answered above, and a bootstrap admin is always one.
+// - fromRow, `added_via ?? null` and `sessions ?? 0` without their fallbacks: a row of the database has both columns;
+//   they stay for a row given with neither (rememberRow).
 import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { Directory } from "../../../server/directory/directory.ts";

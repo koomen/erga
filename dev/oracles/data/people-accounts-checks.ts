@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import type { Param, Sql } from "../../../server/directory/model.ts";
 import { Identities } from "../../../server/directory/identities.ts";
 import { People, personHandle } from "../../../server/directory/people.ts";
-import { LOCKED, NotAllowed, NotFound, roleValue, Users } from "../../../server/directory/users.ts";
+import { LOCKED, NotAllowed, NotFound, roleValue, type User, Users } from "../../../server/directory/users.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 
 const ROOT = { login: "root", admin: true } as const;
@@ -242,6 +242,15 @@ async function checkUsersBoundaries(failures: string[]): Promise<void> {
     );
     gatePolicy = () => false;
     assert(failures, (await users.signedIn("ghost-wait", "Ghost")) === null, "signedIn returns null when fresh gate denies");
+    // The row too is read again after a refusal: what another isolate wrote since counts at once.
+    await sql.run("UPDATE users SET role = 'admin' WHERE login = 'ghost-wait'");
+    gatePolicy = (u) => (u as User).role === "admin";
+    assert(
+      failures,
+      (await users.signedIn("ghost-wait", "Ghost"))?.role === "admin",
+      "signedIn reads the row again after the gate refused the one remembered"
+    );
+    await sql.run("UPDATE users SET role = 'user' WHERE login = 'ghost-wait'");
     gatePolicy = () => true;
 
     // Cold Users instance respects user.lastSeen when seenAt is empty, and respects seenAt when DB last_seen is NULL
@@ -301,6 +310,13 @@ async function checkUsersBoundaries(failures: string[]): Promise<void> {
         pageEvents.some((k) => k.join(",") === "user:root") &&
         accessEvents.filter((x) => x === undefined).length === 0,
       "signedIn bootstrap admin first sign-in"
+    );
+    // Their row says admin (a server that no longer names them still has them as one), and it is made with no name given too.
+    const zzSigned = await users.signedIn("zzboot", null);
+    assert(
+      failures,
+      (await new Users(sql, []).get("root"))?.role === "admin" && zzSigned != null && zzSigned.created > 0 && zzSigned.name === "zzboot",
+      "a bootstrap admin's first sign-in makes their row, as an admin, with a name or without"
     );
 
     // create:true new user -> role user, access true, accessChanged(), pagesChanged(["user:newdev"]), 100-char truncation

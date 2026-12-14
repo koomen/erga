@@ -33,9 +33,7 @@ import { RESERVED_NAMES, reservedAs, reservedProblem } from "../../shared/reserv
 export { ROLE_LABEL, USER_ROLES, type UserRole };
 /** A role as given, checked; a NotAllowed says what's wrong. */
 export const roleValue = Effect.fnUntraced(function* (raw: unknown): Effect.fn.Return<UserRole, NotAllowed> {
-  const r = String(raw ?? "")
-    .trim()
-    .toLowerCase();
+  const r = String(raw).trim().toLowerCase();
   if ((USER_ROLES as readonly string[]).includes(r)) return r as UserRole;
   return yield* new NotAllowed({
     message: `A user's role is admin (${ROLE_LABEL.admin}) or user (${ROLE_LABEL.user}).`,
