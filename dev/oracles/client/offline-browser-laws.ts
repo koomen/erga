@@ -11,18 +11,27 @@
 //   - `if (f.at != "saving")`, as true or with "" (2): the tab would forget on `saving` too. That mark comes after
 //     `saved`, where the tab's note is gone, or on a load, where the error sets it again in the same step.
 //
-// Survivors: 429 of the 441 faults that gaps.ts plants in alerts.ts are caught.
-//   - `+` between two pieces of text, as `-`, in `running` and for a key's prefix (4): the tool plants this fault
-//     only where numbers are added.
-//   - `a.kind == "error"` in `shows`, with "" (1): an error is never quiet, and what is not quiet shows.
+// Survivors: 489 of the 507 faults that gaps.ts plants in alerts.ts and reaches are caught. (11 more it counts as
+// not reached: 7 in the file's constants, and `+` as `-` between two pieces of text, in `running` and for a key's
+// prefix (4), a fault that it runs only where numbers are added.)
+//   - `a.kind == "error"` in `shows`, with "" or left out (2): an error is never quiet, and what is not quiet shows.
+//   - `a.done` in `shows`, left out (1): only an alert that shows gets done, with no failed row, so it is not quiet;
+//     nothing makes it quiet again.
+//   - `a.kind == "progress"` in `headline`, left out (1): that list is read only when there is no problem, and then
+//     there is no error in the card.
 //   - `"key" in e ? … : -1` and `at < 0 ? null : …` (2): an event with no key finds no alert either way, and no
 //     alert is undefined in place of null, which `!old` takes the same.
+//   - `next.open &&` in `settle`, left out (1): a card that is not open is the same with `open: false`.
 //   - `kind: "progress"` in `news`, with "" (1): `said` asks only whether the kind is "error".
+//   - `!!was &&` for a row's numbers, left out (1): with no row before, the two differ by the new row's id.
 //   - `failed(a) ? {…} : a` in close, always the copy (1): an alert with no failed row has the same rows in its copy.
 //   - `old.quiet ? … : [s, []]`, always the first (1): for an alert that is not quiet, the first gives the same
 //     state and nothing to draw.
-//   - `v && typeof v == "object" ? v : null` in readMessage, as `||` or always `v` (2): what comes of it is read by
-//     a field's name, and a value that is no object has none of those fields.
+//   - `v && typeof v == "object" ? v : null` in readMessage, as `||`, with one half, or always `v` (4): what comes
+//     of it is read by a field's name, with `?.`. Of what is no object only a function has one of those fields
+//     (its name), and no message holds a function.
+//   - `r &&` of a row, `!d ||` of the message and `|| !a` of a raise, left out (3): what is no object gives no id,
+//     no key and no kind, and each of those is asked for too.
 //
 // Survivors: 275 of the 281 faults that gaps.ts plants in save-mark.ts are caught.
 //   - "close" as "", three times (3): `step` takes any event that it has no name for as a close.
@@ -769,11 +778,12 @@ const FORGED = {
       { id: "fifth", label: "5" },
     ],
     rows: [
-      { id: "1", title: "f", state: "running", p: 0.5 },
-      { id: "2", title: "g", state: "done", by: { name: "Bo" } },
+      { id: "1", title: "f", state: "running", p: 0.5, detail: "" },
+      { id: "2", title: "g", state: "done", p: 1.5, by: { name: "Bo" } },
       { id: "3", title: "h", state: "error", p: "0.5", detail: ["x"] },
-      { id: "4", title: "i", state: "waiting", p: -0.5, by: { agent: true } },
+      { id: "4", title: "i", state: "waiting", p: -0.5, by: { agent: true }, actions: [{ label: "No id" }] },
       { title: "no id", state: "done" },
+      { id: "no title", state: "done" },
       { id: "6", title: "no such state", state: "bad" },
       "text",
     ],
@@ -991,6 +1001,26 @@ defineOracle<AlertHistory, AlertHistory, ReturnType<typeof runAlerts>>({
           ],
         },
       },
+      {
+        // An alert raised again: an older timer of its key shows nothing; a quiet one opens no card and closes none;
+        // with no `once` it counts, and as another kind it starts at 1. Then a row after "Done!" is no row.
+        name: "raised-again-over-itself",
+        history: {
+          events: [
+            raised("u1", "error", { once: true }),
+            raised("p1", "progress"),
+            { t: "timeout", key: "p1", what: "quiet", nDelta: -1 },
+            raised("p1", "progress"),
+            raised("p1", "error"),
+            raised("u1", "error"),
+            raised("u1", "progress"),
+            raised("e1", "progress"),
+            raised("e1", "progress"),
+            { t: "end", key: "u1", title: "Done!" },
+            rowOf("u1", "r1", "running", 0.25),
+          ],
+        },
+      },
     ],
   },
   states: ["line", "card", "paint", "fix", "dismiss"],
@@ -1012,6 +1042,8 @@ defineOracle<AlertHistory, AlertHistory, ReturnType<typeof runAlerts>>({
         const msg = page(FORGED);
         const s0 = from([msg!]);
         const s1 = from([up("u1", { head: "Head1" }), shown("u1", 1)]);
+        // Two that show, each with a head of its own, and a third in its first second, which counts for nothing.
+        const s2 = from([up("u1", {}), shown("u1", 1), up("u2", { line: "Line2", head: "Head2" }), shown("u2", 2), up("u3", {})]);
         const stopped: AlertEvent = {
           t: "raise",
           alert: {
@@ -1034,11 +1066,11 @@ defineOracle<AlertHistory, AlertHistory, ReturnType<typeof runAlerts>>({
           h0: headline(s0),
           h1: headline(s1),
           hQuiet: headline(from([up("u1", { head: "Head1" }), shown("u1", 1), up("u2", {})])),
-          h2: headline(from([up("u1", { head: "Head1" }), shown("u1", 1), up("u2", { line: "Line2" }), shown("u2", 2)])),
+          h2: headline(s2),
           hProblems: headline(from([up("u1", {}), shown("u1", 1), wrong("e1"), wrong("e2")])),
           r0: running(s0),
           r1: running(s1),
-          r2: running(from([up("u1", {}), shown("u1", 1), up("u2", { line: "Line2" }), shown("u2", 2)])),
+          r2: running(s2),
           pRows: progress(s0.alerts[0]!),
           pEmpty: progress(s1.alerts[0]!),
           pDirect: progress({ ...s1.alerts[0]!, p: 0.4 }),

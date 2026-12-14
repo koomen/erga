@@ -196,8 +196,9 @@ window.addEventListener("message", (e: MessageEvent) => {
     const me = editing()?.me;
     const path = e.data.path;
     placed.delete(path);
-    // (A page that took the file itself shows it from its bytes: it reads the file again, which is not there.)
-    dispatchEvent(new CustomEvent("erga-files-changed", { detail: { paths: [path] } }));
+    // (A page that took the file itself shows it from its bytes: it reads the file again, which is not there, and
+    // takes out what it put in for it: `cancelled` says that the file will not come.)
+    dispatchEvent(new CustomEvent("erga-files-changed", { detail: { paths: [path], cancelled: [path] } }));
     if (collab && me) {
       const doc = collab.doc;
       doc.transact(() => {

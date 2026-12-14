@@ -21,3 +21,4 @@ import "./members-front-laws.ts";
 import "./connected-agents-laws.ts";
 import "./span-laws.ts";
 import "./email-key-laws.ts";
+import "./paper-folder-laws.ts";

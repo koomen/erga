@@ -1,11 +1,13 @@
 // The Typst template on a plain server, with no Erga: the page typesets the file beside it, says what it waits for and
 // what went wrong, and has a pencil of its own that keeps an edit in the browser. (In Erga: typst.e2e.ts.)
 //
-// T10, budget 2 s (tests/e2e/budget.ts). The risk it covers: The paper does not run on a plain server. Someone who
+// T10, budget 2.5 s (tests/e2e/budget.ts). The risk it covers: The paper does not run on a plain server. Someone who
 // reads has the source's markup for the paper while the engine is slow to come, when it does not come or when the
 // source does not compile, with no word of what the paper waits for, no way to the source or to another try. The
-// page's own pencil does not count the pages, or loses an edit.
-// (From typst.e2e.ts, T4, when that file passed 48 KB: 1.5 s alone, 2026-12-14.)
+// page's own pencil does not count the pages, or loses an edit. A font file that the paper names gives it no typeface,
+// or stays its typeface when the name is gone; text that will print as boxes, or a font file that is none, has no word.
+// (From typst.e2e.ts, T4, when that file passed 48 KB: 1.5 s alone, 2026-12-14; 1.7 s with the typefaces.)
+import { readFileSync } from "node:fs";
 import { expect, journey, servers, test } from "../helpers/fixtures";
 import { servedAsItIs } from "./templates";
 
@@ -32,7 +34,16 @@ journey("the Typst template served as it is, on a plain server", () => {
       await slow;
       return there ? r.fallback() : r.fulfill({ status: 404, body: "" });
     });
-    await page.route(/typst\/main\.typ$/, (r) => (wrong ? r.fulfill({ body: "= Notes\n\nThe sum is #total.\n" }) : r.fallback()));
+    // The paper's own file names three font files of its folder at its end (one is there, one is no typeface, one is
+    // not there), and has text that no typeface has, as its chapter has.
+    const own = `${readFileSync("templates/typst/main.typ", "utf8")}\n// "fonts/Type.ttf"\n// "fonts/No.ttf" "fonts/Gone.otf"\n#text(font: "Special Elite")[Typed 你好.]\n#include "ch.typ"\n`;
+    await page.route(/typst\/main\.typ$/, (r) => r.fulfill({ body: wrong ? "= Notes\n\nThe sum is #total.\n" : own }));
+    await page.route(/typst\/fonts\/Type\.ttf$/, (r) => r.fulfill({ path: "shared/logo/SpecialElite-Regular.ttf" }));
+    await page.route(/typst\/fonts\/No\.ttf$/, (r) => r.fulfill({ body: "no typeface" }));
+    await page.route(/typst\/ch\.typ$/, (r) => r.fulfill({ body: "한" }));
+    const warned: string[] = [],
+      named = own.slice(0, own.indexOf("// ")).split("\n").length;
+    page.on("console", (m) => m.type() == "warning" && warned.push(m.text().replace(/^.*typst\/|: put .*$/g, "")));
     await page.goto(`${SITE}typst/index.html`);
     const shows = () =>
       paper<[string, boolean, string | null]>(
@@ -54,6 +65,15 @@ journey("the Typst template served as it is, on a plain server", () => {
     await expect
       .poll(() => paper<boolean>(`!!r.querySelector(".master svg") && !r.querySelector(".paper.plain")`), { timeout: 20_000 })
       .toBe(true);
+    // The typeface is the paper's now: Typst knows its family. The text that no typeface has is said, with its line.
+    await expect
+      .poll(() => warned)
+      .toEqual([
+        `main.typ:${named + 1}: file not found (hint: "fonts/Gone.otf" is not in the paper's folder)`,
+        `main.typ:${named + 1}: "fonts/No.ttf" is no typeface (hint: Typst reads TTF and OTF files)`,
+        `main.typ:${named + 2}: no typeface of this paper has 你 好 (hint: they print as boxes or not at all`,
+        "ch.typ:1: no typeface of this paper has 한 (hint: it prints as a box or not at all",
+      ]);
     // (The file that was not there, and the error that the page said on purpose, are not the test's.)
     tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/status of 404|main\.typ:3: /.test(e)));
     expect(await paper<string>(`r.querySelector(".bar").textContent`)).toBe("EditPDF");
@@ -68,5 +88,17 @@ journey("the Typst template served as it is, on a plain server", () => {
       )
       .toContain("a new section. Kept.\n");
     expect(await paper<string>(`r.querySelector(".news.draft .kept").textContent`)).toBe("Edits are kept in this browser only.");
+    // The line that names the typeface's file leaves the source: the typeface is the paper's no longer.
+    // (Its file is the last of the paper's font files: the others are as they were, and one fewer.)
+    await page.locator("[data-typeset] .blk").last().click();
+    for (const key of ["Meta+ArrowUp", "Shift+ArrowDown", "Backspace"]) await page.keyboard.press(key);
+    await expect
+      .poll(() => warned.slice(4))
+      .toEqual([
+        `main.typ:${named + 1}: unknown font family: special elite (hint`,
+        `main.typ:${named}: file not found (hint: "fonts/Gone.otf" is not in the paper's folder)`,
+        `main.typ:${named}: "fonts/No.ttf" is no typeface (hint: Typst reads TTF and OTF files)`,
+        `main.typ:${named + 1}: no typeface of this paper has 你 好 (hint: they print as boxes or not at all`,
+      ]);
   });
 });

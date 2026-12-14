@@ -24,7 +24,7 @@
 // a link in a sheet goes nowhere, print from Pages has the sheets, or a problem's Show from Pages shows nothing; the
 // bar's count of pages and words is wrong, or is not there when the pencil is taken up. An image dropped on the paper
 // or pasted into it is no figure in its source, lands after another block than the one under the pointer, shows only
-// when its upload ends, or stays after Undo; a file that comes after the paper asked for it does not show until the
+// when its upload ends, or stays after Undo or its upload's cancel; a file that comes after the paper asked for it does not show until the
 // paper changes.
 // (13.5 s until the journey on a plain server, 1.5 s, went to a file of its own, T10, as this file passed 48 KB, and
 // the steps for a paper's files came, about 1 s, with the step for a click on the bar on its way over Erga's card,
@@ -197,9 +197,14 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     expect(await bytes.waiting()).toBe(1);
     await bytes.end();
     await page.keyboard.type("Sales");
-    await paper(
-      `(() => { const data = new DataTransfer(); data.items.add(new File([Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0))], "pasted.png", { type: "image/png" })); r.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true, composed: true })); })()`
-    );
+    const paste = (
+      name: string,
+      png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+    ) =>
+      paper(
+        `(() => { const data = new DataTransfer(); data.items.add(new File([Uint8Array.from(atob("${png}"), (c) => c.charCodeAt(0))], "${name}", { type: "image/png" })); r.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true, composed: true })); })()`
+      );
+    await paste("pasted.png");
     await expect.poll(file).toContain(`caption: [Sales])\n\n#figure(image("images/pasted.png"), caption: [])\n\n$ e^(i pi)`);
     await expect.poll(() => paper<string>(`r.querySelector(".master svg").textContent`)).toMatch(/Figure.1: Sales.*Figure.2: /);
     expect(await paper<number>(`r.querySelectorAll(".master svg image").length`)).toBe(2);
@@ -218,6 +223,14 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
       await expect.poll(file).not.toContain(gone);
       expect(await file()).toContain(stays);
     }
+    // Another image, pasted: its upload is cancelled on Erga's card, and the file has its figure no more.
+    const late = await hold(page, { url: /\/api\/blobs\//, method: "PUT" });
+    await paste("late.png", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMQUDD4DwACBAFgjby7cQAAAABJRU5ErkJggg==");
+    await expect.poll(file).toContain("images/late.png");
+    await pressOn(page, "#alerts .alerts-pill");
+    await pressOn(page, '#alerts [data-action="cancel"]');
+    await expect.poll(file).not.toContain("late.png");
+    await late.end();
     // While someone edits, a block's part of the picture has its words as text of the page, so Find shows a match
     // where it is: in the block, never in the whole picture, which is out of sight. Print still has the whole picture.
     await expect.poll(() => paper<string>(`r.querySelector(".blk .piece .words")?.textContent ?? ""`)).toBe("Thesis");
@@ -421,7 +434,7 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     await expect.poll(card).toEqual([
       [expect.stringMatching(/^Expected "a0", "a1", "a2", "a3" or one of \d+ more$/), "Editor · main.typ, line 1."],
       ["File not found", `Editor · main.typ, line 36. "gone.svg" is not in the paper's folder.`],
-      ["Warning: unknown font family: nope", "Editor · main.typ, line 38."],
+      ["Warning: unknown font family: nope", expect.stringMatching(/^Editor · main\.typ, line 38\. Put the typeface's files in/)],
     ]);
     expect(await paper<string>(`r.querySelector(".master svg").textContent`)).toMatch(/Missing: gone\.svg[^]*Odd words/);
     // (Each ask for the picture ends: the paper reads the "not found" to its end. "GET …/gone.png: no answer yet".)
@@ -464,7 +477,7 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     expect((await runTool(s.root, "write", { document: id, path: "gone.svg", content: picture })).ok).toBe(true);
     await expect
       .poll(async () => [(await card()).map((c) => c[1]), await message()])
-      .toEqual([["Editor · main.typ, line 1.", "Editor · main.typ, line 38."], null]);
+      .toEqual([["Editor · main.typ, line 1.", expect.stringContaining("line 38. Put")], null]);
     expect(await paper<string>(`r.querySelector(".master svg").textContent`)).not.toContain("Missing");
     // The card closed, the person types another error in the block: the block says it after a pause, and no card
     // comes up over the typing. Out of the block, the card has it, and says that the page is the older one.

@@ -4,6 +4,8 @@
 // bibliography), and shows it at once from the bytes that it was handed: they reach the document after. A file of any
 // other kind has no place in the paper; Erga says so, and keeps it with the document all the same.
 //
+// When the file's upload is cancelled, that line leaves the source again (engine.unnames), unless it was changed.
+//
 // The paper has no control for this: a drop and a paste are the whole of it. An agent writes the file and the line.
 
 import { dropFiles } from "../local.js";
@@ -84,6 +86,15 @@ export function filesIn({ shadow, path, on, engine, src, sel, blocks, put }) {
       take,
     };
   };
+  // A file's upload was cancelled (Erga says which): what the paper put in its source for it leaves the source, as
+  // it was put. (Left there, the paper names a file that will never come, and says so for good.)
+  window.addEventListener("erga-files-changed", (ev) => {
+    for (const p of on() ? ev.detail?.cancelled || [] : []) {
+      const out = engine()?.unnames?.(src(), p),
+        at = sel();
+      if (out) put(out.src, at <= out.from ? at : Math.max(out.from, at - out.cut), false);
+    }
+  });
   // A paste of files in the paper goes the way of a drop (Erga takes files that are dropped on the page), at the box
   // that has the caret: the open block's, or the whole source's, which is in no block.
   shadow.addEventListener("paste", (e) => {

@@ -100,8 +100,12 @@ export function pathOf(name, dir = "/") {
 /** The address of the file at `path` in the folder at `root`. */
 export const addressOf = (path, root) => new URL(`.${path.split("/").map(encodeURIComponent).join("/")}`, root);
 
-/** A file that the source names: "figure.png", "refs.bib", "chapter.typ". */
-const NAMED = /"([^"\n@]+\.(?:png|jpe?g|gif|svg|webp|pdf|bib|ya?ml|json|csv|toml|xml|txt|typ|wasm))"/gi;
+/** A file that the source names: "figure.png", "refs.bib", "chapter.typ", "fonts/Inter-Bold.ttf". */
+const NAMED = /"([^"\n@]+\.(?:png|jpe?g|gif|svg|webp|pdf|bib|ya?ml|json|csv|toml|xml|txt|typ|wasm|ttf|otf))"/gi;
+/** The files that `src` names, a file of the folder `dir`: each one's path from the paper's folder. */
+export const namedIn = (src, dir = "/") => [...src.matchAll(NAMED)].map((m) => pathOf(m[1], dir));
+/** A typeface's file. Typst has no word for one: the source names it in a comment, and the paper has its typeface. */
+const FACE = /\.(?:ttf|otf)$/i;
 
 /**
  * The files of the document's folder that the source names (an image, a bibliography, another .typ file). Typst
@@ -140,19 +144,21 @@ function folder(root, over) {
     const f = files.get(path);
     return f instanceof Uint8Array ? f : null;
   };
-  async function prefetch(src, dir = "/", depth = 0) {
+  /** Gets the files that `src` names, and those that its .typ files name. Answers the paths of them all. */
+  async function prefetch(src, dir = "/", depth = 0, named = new Set()) {
     const jobs = [];
-    for (const m of src.matchAll(NAMED)) {
-      const path = pathOf(m[1], dir);
+    for (const path of namedIn(src, dir)) {
+      named.add(path);
       jobs.push(
         want(path).then(() => {
           const data = files.get(path);
           if (data instanceof Uint8Array && /\.typ$/i.test(path) && depth < 4)
-            return prefetch(new TextDecoder().decode(data), path.replace(/[^/]*$/, ""), depth + 1);
+            return prefetch(new TextDecoder().decode(data), path.replace(/[^/]*$/, ""), depth + 1, named);
         })
       );
     }
     await Promise.all(jobs);
+    return named;
   }
   return {
     prefetch,
@@ -205,11 +211,117 @@ async function load(root) {
   const S = lib.TypstSnippet;
   T.setCompilerInitOptions({ getModule: () => ({ module_or_path: module }) });
   T.setRendererInitOptions({ getModule: () => ({ module_or_path: renderer }) });
-  files = folder(root, (path, bytes) => (bytes ? compiler.mapShadow(path, bytes) : compiler.unmapShadow(path)));
-  T.use(S.disableDefaultFontAssets(), S.preloadFonts(fonts), S.withAccessModel(files.model));
+  // (A typeface's file goes to Typst as a typeface, typefaces: Typst reads it as no file.)
+  files = folder(root, (path, bytes) => FACE.test(path) || (bytes ? compiler.mapShadow(path, bytes) : compiler.unmapShadow(path)));
+  T.use(S.disableDefaultFontAssets(), S.withAccessModel(files.model));
   compiler = await T.getCompiler();
   legend = await compiler.getSemanticTokenLegend();
+  bundled = fonts;
+  await typefaces();
 }
+
+// ------------------------------------------------------------------ typefaces
+
+let bundled = [],
+  faces = null,
+  /** Whether a typeface of the paper has the character (its code point). */
+  has = () => false;
+const unread = new Set();
+
+/**
+ * Whether a typeface has a character, for the typefaces whose characters are `covers`: each one's, as Typst counts
+ * them: so many from 0 that it has not, so many that it has, so many that it has not, … Each answer is kept.
+ */
+export function hasIn(covers) {
+  const known = new Map();
+  const one = (cp) =>
+    covers.some((runs) => {
+      for (let i = 0, end = 0; i < runs.length; i++) if (cp < (end += runs[i])) return i % 2 == 1;
+      return false;
+    });
+  return (cp) => known.get(cp) ?? (known.set(cp, one(cp)), known.get(cp));
+}
+
+/**
+ * The paper's typefaces: Typst's own (FONTS) and the document's font files among the files that the source names
+ * (`named`: their paths, as prefetch answers them). Typst takes them all anew when they change: a file named, come,
+ * changed, or named no longer. Answers the problems of the files that gave no typeface (a warning each, at the line
+ * of `src`, the paper's own file, that names the file: the paper is typeset without them).
+ */
+async function typefaces(named = [], src = "") {
+  const paths = [...named].filter((p) => FACE.test(p)).sort(),
+    own = paths.map(files.bytes).filter(Boolean);
+  if (!faces || own.length != faces.length || own.some((b, i) => b != faces[i])) {
+    const resolver = await T.getFontResolver();
+    // Trap: a build uses up typst.ts's builder (its pointer is 0 after). Each build needs a new one.
+    if (!resolver.fontBuilder.__wbg_ptr) resolver.fontBuilder = new resolver.fontBuilderJs.TypstFontResolverBuilder();
+    const covers = [];
+    unread.clear();
+    for (const bytes of [...bundled, ...own])
+      try {
+        const { info } = await resolver.getFontInfo(bytes);
+        if (!info.length) throw 0;
+        await resolver.addFontData(bytes);
+        covers.push(...info.map((face) => face.coverage));
+      } catch {
+        unread.add(bytes);
+      }
+    await resolver.build(async (built) => compiler.setFonts(built));
+    faces = own;
+    has = hasIn(covers);
+  }
+  return paths.flatMap((p) => {
+    const name = p.slice(1),
+      bytes = files.bytes(p);
+    if (bytes && !unread.has(bytes)) return [];
+    const said = bytes
+      ? { message: `"${name}" is no typeface`, hint: "Typst reads TTF and OTF files" }
+      : { message: "file not found", hint: gone(name) };
+    const at = [...src.matchAll(NAMED)].find((m) => pathOf(m[1]) == p)?.index;
+    return [{ bad: false, ...said, file: "main.typ", line: at == null ? 0 : src.slice(0, at).split("\n").length }];
+  });
+}
+
+/** A character that prints nothing by itself: a space, a line's end, a joiner, what follows an emoji to choose its look. */
+const SILENT = /[\p{Z}\p{C}\p{Default_Ignorable_Code_Point}]/u;
+
+/**
+ * The characters of the paper's text (prose and raw text, as Typst reads `src`: `tokens`) that no typeface has: they
+ * print as boxes, or as nothing, on the page and in the PDF, and Typst says nothing. Answers { chars, line }: each
+ * such character one time, and the line of the first (1 is the first); or null. `has(code point)`: a typeface has it.
+ * (Not the text of a string in code, `title: "…"`: a string is as often a file's or a typeface's name.)
+ */
+export function lacking(src, tokens, has) {
+  const chars = new Set();
+  let line = 0;
+  for (const [from, to, kind] of tokens) {
+    if (kind != "text" && kind != "raw") continue;
+    let at = from;
+    for (const ch of src.slice(from, to)) {
+      if (!SILENT.test(ch) && !has(ch.codePointAt(0))) {
+        if (!chars.size) line = src.slice(0, at).split("\n").length;
+        chars.add(ch);
+      }
+      at += ch.length;
+    }
+  }
+  return chars.size ? { chars: [...chars], line } : null;
+}
+
+/** What the paper says of text that no typeface has (lacking), in the file `file` ("main.typ"). */
+export function lackingProblem({ chars, line }, file) {
+  const more = chars.length - 6;
+  return {
+    bad: false,
+    message: `no typeface of this paper has ${chars.slice(0, 6).join(" ")}${more > 0 ? ` and ${more} more` : ""}`,
+    hint: `${chars.length == 1 ? "it prints as a box" : "they print as boxes"} or not at all: ${fromFolder("a typeface that has them")}`,
+    file,
+    line,
+  };
+}
+/** How a paper gets a typeface that Typst does not bring. */
+const fromFolder = (what) =>
+  `put ${what} in the paper's folder and name each file (TTF, OTF) in main.typ, in a comment: // "fonts/Name-Regular.ttf"`;
 
 // ------------------------------------------------------------------ typesetting
 
@@ -387,6 +499,7 @@ export function problemsOf(diagnostics, text, lineOf) {
       message = "file not found";
       hint = /^"[^"]+"$/.test(named || "") ? gone(named.slice(1, -1)) : "";
     }
+    if (/^unknown font family: /.test(message)) hint ||= fromFolder("the typeface's files");
     // (A long list of the names that Typst expected, a paper's sizes: its first ones.)
     const names = message.match(/"[^"]*"/g) || [];
     if (/^expected "/.test(message) && names.length > 8)
@@ -453,12 +566,13 @@ const clean = (svg) =>
  * compile. `o`: the width in points (`w`) and the ink's colour (`ink`). `map` is [[block, y in points, page], …]:
  * where each block starts (a source that still makes more pages than one has them one under the other in the
  * picture: g.typst-page). If the marks themselves are what fails, the page comes without them (`marked` false), as
- * one block. `problems`: Typst's errors and warnings (problemsOf), with each picture whose file is not there.
- * `words`: how many words of prose the paper has (wordsOf). `paged`, `filled`: as forScreen says them.
+ * one block. `problems`: Typst's errors and warnings (problemsOf), with each picture whose file is not there, and the
+ * text that no typeface has (lacking). `words`: how many words of prose the paper has (wordsIn), with the files that
+ * it includes. `paged`, `filled`: as forScreen says them.
  */
 async function typeset(src, blocks, o) {
   try {
-    await files.prefetch(src);
+    const faceless = await typefaces(await files.prefetch(src), src);
     const tokens = await tokensOf(src);
     const shown = withoutMissing(src, tokens, files.gone);
     const lost = shown.missing.map(({ path, at }) => ({
@@ -478,12 +592,18 @@ async function typeset(src, blocks, o) {
       res = bare;
       marked = false;
     }
+    const texts = await textsOf(src, tokens);
+    // (Text that no typeface has, in each of the paper's files.)
+    const lacks = texts.flatMap((t) => {
+      const l = lacking(t.src, t.tokens, has);
+      return l ? [lackingProblem(l, t.file.slice(1))] : [];
+    });
     return {
       svg: clean(await T.svg({ vectorData: res.vector })),
       map: res.map,
       marked,
-      problems: [...lost, ...res.problems],
-      words: await wordsOf(src, tokens),
+      problems: [...lost, ...res.problems, ...faceless, ...lacks],
+      words: texts.reduce((n, t) => n + wordsIn(t.src, t.tokens), 0),
       paged: screen.paged,
       filled: screen.filled,
     };
@@ -503,7 +623,7 @@ const own = (l) => l + 1;
  * the pages' picture, one page under the other (g.typst-page), when `picture` asks for it.
  */
 async function pages(src, picture) {
-  await files.prefetch(src);
+  await typefaces(await files.prefetch(src));
   const shown = withoutMissing(src, await tokensOf(src), files.gone);
   const res = await compile({ text: `${STAND_IN}\n${shown.src}`, lineOf: (l) => l });
   if (!res.vector) return { problems: res.problems };
@@ -520,7 +640,7 @@ async function pages(src, picture) {
 
 /** The file as a true PDF with pages (bytes), as `typst compile` makes it: nothing of the screen's shape is in it. */
 async function pdf(src) {
-  await files.prefetch(src);
+  await typefaces(await files.prefetch(src));
   compiler.addSource(MAIN, src);
   const out = await files.compile(() => compiler.compile({ mainFilePath: MAIN, format: 1, diagnostics: "full" }));
   if (!out.result) throw failure(problemsOf(out.diagnostics, src, own));
@@ -599,20 +719,23 @@ export function wordsIn(src, tokens) {
 
 /** Each file that the paper includes, as Typst read it last: { text, tokens }. */
 const counted = new Map();
-/** The words of the paper `src` (wordsIn), with those of each file of the folder that it includes (`#include "…"`). */
-async function wordsOf(src, tokens, dir = "/", depth = 0) {
-  let n = wordsIn(src, tokens);
+/**
+ * The paper's texts: its file `src` as Typst reads it (`tokens`), and each file of the folder that it includes
+ * (`#include "…"`), and those that they include: [{ src, tokens, file }], `file` from the folder ("/chapter.typ").
+ */
+async function textsOf(src, tokens, file = MAIN, depth = 0) {
+  const list = [{ src, tokens, file }];
   for (let i = 0; i < tokens.length && depth < 4; i++) {
     const name = tokens[after(src, tokens, i + 1)];
     if (tokens[i][2] != "keyword" || src.slice(tokens[i][0], tokens[i][1]) != "include" || name?.[2] != "string") continue;
-    const path = pathOf(src.slice(name[0] + 1, name[1] - 1), dir),
+    const path = pathOf(src.slice(name[0] + 1, name[1] - 1), file.replace(/[^/]*$/, "")),
       bytes = files.bytes(path);
     if (!bytes) continue;
     const text = new TextDecoder().decode(bytes);
     if (counted.get(path)?.text != text) counted.set(path, { text, tokens: await tokensOf(text) });
-    n += await wordsOf(text, counted.get(path).tokens, path.replace(/[^/]*$/, ""), depth + 1);
+    list.push(...(await textsOf(text, counted.get(path).tokens, path, depth + 1)));
   }
-  return n;
+  return list;
 }
 
 /** The colours of `src`, from Typst's own reading of it: [[from, to, classes], …], a heading's whole line first. */

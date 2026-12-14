@@ -79,7 +79,8 @@ export interface PlacedFile {
  * each file, with `file: { src, name, width, height }` and `index` added to the input). Or, for a page whose content
  * is another file of the document than its HTML, `take(file, bytes)`: the page puts each file in itself (it has the
  * file's bytes to show at once: they reach the document after, and the page hears `erga-files-changed` for the file
- * then, at each change of it, and if its upload is cancelled: what it put in itself stays its own to take out); words
+ * then, at each change of it, and if its upload is cancelled: the event's `detail.cancelled` names it then, and what
+ * the page put in itself is its own to take out); words
  * that it answers say why not.
  */
 export type PagePlace = { box: { x: number; y: number; width: number; height: number }; into?: Element; label: string } & (

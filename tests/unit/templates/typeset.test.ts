@@ -13,10 +13,6 @@ const g = globalThis as unknown as { window?: unknown; localStorage?: unknown; f
 g.window ??= { dispatchEvent: () => true };
 const win = g.window as { ergaEditor?: { file(path: string): Promise<Handle | null> }; ergaEngines?: unknown[] };
 const { engine } = await import("../../../templates/shared/typst/engine.js" as string);
-// (The worker's own script takes `window` for the bundled typst.js: the test keeps its own.)
-const own = g.window;
-const worker = await import("../../../templates/shared/typst/worker.js" as string);
-g.window = own;
 const text = await import("../../../templates/shared/typeset/text.js" as string);
 const files = await import("../../../templates/shared/typeset/files.js" as string);
 const { partsOf } = await import("../../../templates/shared/typeset/layout.js" as string);
@@ -59,91 +55,6 @@ test("Backspace joins two paragraphs of several lines, and leaves a call, an equ
   expect(engine.joins("```py\nx\n```", "Text.")).toBe(false);
 });
 
-// Typst's own reading of a source, as the engine says it (the journey has the engine itself): each part of the text
-// with its kind, by the kind's first letter (D: a number, N: a name).
-const KINDS: Record<string, string> = {
-  K: "keyword",
-  F: "function",
-  P: "punctuation",
-  T: "text",
-  N: "pol",
-  S: "string",
-  C: "comment",
-  O: "operator",
-  D: "number",
-};
-const read = (...parts: string[]) => {
-  let at = 0;
-  return { src: parts.map((p) => p.slice(1)).join(""), tokens: parts.map((p) => [at, (at += p.length - 1), KINDS[p[0]], 0]) };
-};
-
-test("the screen takes off a paper's page rules as Typst reads them: prose, a string and a comment that only look like one stay", () => {
-  const args = `paper: "a4", // margin: 1in )\n  margin: (x: 1in), header: [Hi (x)]`;
-  const rule = ["K#", "Kset", "T ", "Fpage", "P(", "Npaper", "P:", "T ", 'S"a4"', "P,", "T ", "C// margin: 1in )", "T\n  "];
-  const margin = ["Nmargin", "P:", "T ", "P(", "Nx", "P:", "T ", "D1in", "P)", "P,", "T "];
-  const header = ["Nheader", "P:", "T ", "P[", "THi", "T ", "T(x)", "P]", "P)", "T\n"];
-  const string = ["K#", "Klet", "T ", "Ntip", "T ", "O=", "T ", 'S"Use #set page(paper: 1)."', "T\n"];
-  const other = ["K#", "Kset", "T ", "Ftext", "P(", "Nsize", "P:", "T ", "D9pt", "P)", "T\n"];
-  const { src, tokens } = read(...rule, ...margin, ...header, ...string, ...other);
-  expect(src.startsWith(`#set page(${args})\n#let tip`)).toBe(true);
-  // The rule is empty, with each line where it was; nothing else changed.
-  const blank = (t: string) => t.replace(/[^\n]/g, " ");
-  expect(worker.withoutPageRules(src, tokens)).toEqual({ src: src.replace(args, blank(args)), filled: false });
-  // A rule that the file has not closed yet stays as it is: Typst says what is wrong with it.
-  const open = read(...rule);
-  expect(worker.withoutPageRules(open.src, open.tokens).src).toBe(open.src);
-  // The paper's own fill stays, where it was: the screen shows it too. A rule that takes the fill off has none.
-  const fill = ["Nfill", "P:", "T ", "Frgb", "P(", 'S"#102030"', "P,", "T ", "D50%", "P)"];
-  const dark = read(
-    "K#",
-    "Kset",
-    "T ",
-    "Fpage",
-    "P(",
-    "Nflipped",
-    "P:",
-    "T ",
-    "Ntrue",
-    "P,",
-    "T ",
-    ...fill,
-    "P,",
-    "T\n  ",
-    "Nmargin",
-    "P:",
-    "T ",
-    "D1cm",
-    "P)"
-  );
-  expect(worker.withoutPageRules(dark.src, dark.tokens)).toEqual({
-    src: `#set page(${blank("flipped: true, ")}fill: rgb("#102030", 50%)${blank(",\n  margin: 1cm")})`,
-    filled: true,
-  });
-  const none = read("K#", "Kset", "T ", "Fpage", "P(", "Nfill", "P:", "T ", "Nnone", "P)");
-  expect(worker.withoutPageRules(none.src, none.tokens)).toEqual({ src: "#set page(          )", filled: false });
-});
-
-test("the paper's words are its prose as Typst reads it: no code, math, raw text or comment", () => {
-  const src = "= A *bold* head\nDon't count 1,240 marks // not these\n$ sum $\n```py\ncode words\n```\n東京 end.";
-  const at = (text: string) => [src.indexOf(text), src.indexOf(text) + text.length];
-  const tokens = [
-    [...at("= A *bold* head"), "heading", 0],
-    [...at("A"), "text", 0],
-    [...at("bold"), "text", 1],
-    [...at("head"), "text", 0],
-    [...at("Don't count 1,240 marks"), "text", 0],
-    [...at("// not these"), "comment", 0],
-    // (Math: text with the mark of it.)
-    [...at("sum"), "text", 4],
-    [...at("```py\ncode words\n```"), "raw", 0],
-    [...at("code words"), "text", 0],
-    [...at("東京"), "text", 0],
-    [...at("end."), "text", 0],
-  ];
-  // A, bold, head; Don't, count, 1,240, marks; two characters of Japanese; end.
-  expect(worker.wordsIn(src, tokens)).toBe(10);
-});
-
 test("a dropped file in the source: an image is a figure in a paragraph of its own, a .bib file the bibliography, beside the ones that are there", () => {
   const figure = engine.names("", 'images/my "chart".png');
   expect(figure).toEqual({
@@ -168,12 +79,47 @@ test("a dropped file in the source: an image is a figure in a paragraph of its o
   expect(engine.names(two.src, "files/third.bib").src).toContain('#bibliography(("refs.bib", "files/more.bib", "files/third.bib"), style');
 });
 
+test("a file whose upload was cancelled leaves the source as it was put there: the figure's paragraph, the bibliography's line or the file's place in its list; not a line that someone changed", () => {
+  const src = "= Title\n\nOne.\n\nTwo.\n";
+  const figure = engine.names("", "images/a.png").line;
+  for (const at of [0, 7, 13, src.length]) {
+    const put = files.withLine(src, at, figure);
+    const out = engine.unnames(put.src, "images/a.png");
+    // (At the text's start the paper had no blank line to keep; anywhere else the source is as it was.)
+    expect([at, out.src.trim(), out.from <= put.from, put.src.length - out.src.length]).toEqual([at, src.trim(), true, out.cut]);
+  }
+  expect(engine.unnames(files.withLine(src, 13, figure).src, "images/a.png").src).toBe(src);
+  // A caption that was typed, or another file's figure: the line stays.
+  expect(engine.unnames(src + '\n#figure(image("images/a.png"), caption: [Tides])\n', "images/a.png")).toBeNull();
+  expect(engine.unnames(files.withLine(src, 13, figure).src, "images/b.png")).toBeNull();
+  expect(engine.unnames(src, "notes.txt")).toBeNull();
+  // The paper's only bibliography leaves whole; one that joined others leaves their list.
+  expect(engine.unnames(`${src}\n#bibliography("files/refs.bib")\n`, "files/refs.bib").src).toBe(src);
+  const one = `${src}\n#bibliography("refs.bib", style: "ieee")\n`;
+  const two = engine.names(one, "files/more.bib").src;
+  expect(engine.unnames(two, "files/more.bib")).toEqual({
+    src: `${src}\n#bibliography(("refs.bib"), style: "ieee")\n`,
+    from: two.indexOf(', "files/more'),
+    cut: 18,
+  });
+  // (Also the first of the list, and one in its middle.)
+  expect(engine.unnames(two, "refs.bib").src).toBe(`${src}\n#bibliography(("files/more.bib"), style: "ieee")\n`);
+  const three = engine.names(two, "files/last.bib").src;
+  expect(engine.unnames(three, "files/more.bib").src).toBe(engine.names(one, "files/last.bib").src);
+  // A list of the person's own that ends with the file's name is not a bibliography's: it stays as it is.
+  const own = `#let more = ("a.bib", "files/more.bib")\n${src}`;
+  expect(engine.unnames(`${own}\n#bibliography("files/more.bib")\n`, "files/more.bib").src).toBe(own);
+});
+
 test("files dropped on the paper go into its source: each image after the one before, a .bib file into the bibliography, any other file nowhere; the engine has their bytes first", () => {
   const w = g.window as {
     innerHeight?: number;
     ergaDrop?: (ask: object) => { box: object; label: string; take(f: object, bytes: unknown): unknown } | null;
+    addEventListener?: (type: string, f: (e: { detail: object }) => void) => void;
   };
   w.innerHeight = 800;
+  let filesChanged!: (e: { detail: object }) => void;
+  w.addEventListener = (_type, f) => (filesChanged = f);
   let src = '= Title\n\nOne.\n\nTwo.\n\n#bibliography("refs.bib")\n',
     sel = -1,
     on = true;
@@ -190,7 +136,7 @@ test("files dropped on the paper go into its source: each image after the one be
     querySelectorAll: () => [],
     addEventListener: (_type: string, f: typeof pasted) => (pasted = f),
   };
-  const typst = { names: engine.names, give: (path: string, bytes: unknown) => given.push([path, bytes]) };
+  const typst = { names: engine.names, unnames: engine.unnames, give: (path: string, bytes: unknown) => given.push([path, bytes]) };
   const paper = {
     shadow,
     path: "main.typ",
@@ -236,6 +182,24 @@ test("files dropped on the paper go into its source: each image after the one be
   // The caret goes into each figure's caption, and after the bibliography's new file; each is a step of its own for
   // Undo, as no key is.
   expect(puts).toEqual(["[]", "))", "[]"]);
+  // The first image's upload is cancelled: its figure leaves the source, and the caret, which was in "Two.", is
+  // there still. Not while nobody edits; and a file that the paper does not name changes nothing.
+  sel = src.indexOf("wo.");
+  on = false;
+  filesChanged({ detail: { paths: ["images/a.png"], cancelled: ["images/a.png"] } });
+  on = true;
+  filesChanged({ detail: { paths: ["images/zz.png"], cancelled: ["images/zz.png"] } });
+  filesChanged({ detail: { paths: ["images/b c.png"] } });
+  expect(puts.length).toBe(3);
+  filesChanged({ detail: { paths: ["images/a.png"], cancelled: ["images/a.png"] } });
+  expect(src).toBe(
+    '= Title\n\nOne.\n\n#figure(image("images/b c.png"), caption: [])\n\nTwo.\n\n#bibliography(("refs.bib", "files/more.bib"))\n'
+  );
+  expect(puts.splice(3)).toEqual(["Tw"]);
+  // A caret before the figure that leaves does not move.
+  sel = src.indexOf("ne.");
+  filesChanged({ detail: { paths: ["images/b c.png"], cancelled: ["images/b c.png"] } });
+  expect([src.includes("b c.png"), puts.splice(3)]).toEqual([false, ["On"]]);
   // With no block under the pointer the caret's block is the place; with no caret, the paper's end. A paper with no
   // bibliography gets one as its last line, wherever the file was dropped.
   src = "= Title\n\nOne.\n";
@@ -265,63 +229,6 @@ test("files dropped on the paper go into its source: each image after the one be
   let kept = 0;
   pasted({ clipboardData: { files: [{}], types: ["Files", "text/plain"] }, preventDefault: () => kept++ });
   expect(kept).toBe(0);
-});
-
-test("the folder keeps a file under the path that Typst asks for, and asks for it at its address", () => {
-  // A name's characters are its own: no address's. From a chapter's folder, and from the paper's.
-  expect(worker.pathOf("my fig.jpg")).toBe("/my fig.jpg");
-  expect(worker.pathOf("50%20#1.png")).toBe("/50%20#1.png");
-  expect(worker.pathOf("../images/./a.png", "/chapters/")).toBe("/images/a.png");
-  expect(worker.pathOf("/refs.bib", "/chapters/")).toBe("/refs.bib");
-  expect(worker.pathOf("fig.png", "/chapters/")).toBe("/chapters/fig.png");
-  expect(worker.addressOf("/my figs/50%#1?.png", "http://x/d/doc/").href).toBe("http://x/d/doc/my%20figs/50%25%231%3F.png");
-});
-
-test("a picture whose file is not in the folder has a stand-in, in the same place; one that is there, a name in prose and a computed name stay", () => {
-  const { src, tokens } = read(
-    ...["K#", "Ffigure", "P(", "Fimage", "P(", 'S"gone.png"', "P,", "T ", "Nwidth", "P:", "T ", "D50%", "P)", "P)", "T\n"],
-    ...["K#", "Fimage", "P(", "T ", 'S"here.png"', "P)", "T\n"],
-    ...["TAn image", "T(", 'T"gone.png"', "T) in prose.\n"],
-    ...["K#", "Fimage", "P(", "Ndir", "T ", "O+", "T ", 'S"gone.png"', "P)", "T\n"],
-    ...["K#", "Fimage", "P(", 'S"my fig.jpg"', "P)"]
-  );
-  const out = worker.withoutMissing(src, tokens, (path: string) => path == "/gone.png" || path == "/my fig.jpg");
-  expect(out.src).toBe(src.replace('image("gone.png", width', 'ergai("gone.png", width').replace('image("my fig', 'ergai("my fig'));
-  expect(out.missing).toEqual([
-    { path: "/gone.png", at: src.indexOf('"gone.png"') },
-    { path: "/my fig.jpg", at: src.indexOf('"my fig.jpg"') },
-  ]);
-});
-
-test("Typst's messages are the paper's problems: errors first, each with its hint, its file and the file's own line", () => {
-  const d = (severity: string, range: string, message: string, path = "/main.typ") => ({ package: "", path, range, severity, message });
-  const text = 'shape\n= T\n#mark\n#include "chapter.typ"\n$ foo $';
-  // (Typst's line 2 only holds a mark: the lines after it are one less in the file.)
-  const lineOf = (l: number) => (l >= 2 ? l - 1 : l);
-  const list = worker.problemsOf(
-    [
-      d("warning", "1:2-1:3", "unknown font family: nope"),
-      d("error", "4:2-4:5", 'unknown variable: foo, hints: try adding spaces: `f o o`, or try quotes:\n`"foo"`'),
-      d("error", "4:2-4:5", 'unknown variable: foo, hints: try adding spaces: `f o o`, or try quotes:\n`"foo"`'),
-      d("error", "3:9-3:22", "failed to load file (access denied), hints: cannot read file outside of project root"),
-      d("error", "0:4-0:9", "unclosed delimiter.", "/chapter.typ"),
-      d("error", "1:0-1:1", `expected ${Array.from({ length: 12 }, (_, i) => `"a${i}"`).join(", ")}, or "b"`),
-    ],
-    text,
-    lineOf
-  );
-  expect(list).toEqual([
-    { bad: true, message: "unknown variable: foo", hint: 'try adding spaces: `f o o`, or try quotes: `"foo"`', file: "main.typ", line: 3 },
-    { bad: true, message: "file not found", hint: `"chapter.typ" is not in the paper's folder`, file: "main.typ", line: 2 },
-    { bad: true, message: "unclosed delimiter", hint: "", file: "chapter.typ", line: 1 },
-    { bad: true, message: 'expected "a0", "a1", "a2", "a3" or one of 9 more', hint: "", file: "main.typ", line: 1 },
-    { bad: false, message: "unknown font family: nope", hint: "", file: "main.typ", line: 1 },
-  ]);
-  // A PDF that was not made says the first: with its line in the paper's own file, and another file's place in words.
-  const says = (e: Error & { line?: number }) => [e.message, e.line];
-  expect(says(worker.failure(list))).toEqual(["unknown variable: foo", 3]);
-  expect(says(worker.failure(list.slice(2)))).toEqual(["chapter.typ, line 1: unclosed delimiter", 0]);
-  expect(says(worker.failure([]))).toEqual(["the Typst doesn't compile", 0]);
 });
 
 type Problem = { bad: boolean; message: string; hint: string; file: string; line: number };

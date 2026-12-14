@@ -144,7 +144,7 @@ const EXPECTED: Record<OwnMode, Record<string, unknown>> = {
       1,
       2,
     ],
-    removed: [true, true, true, true, '[{"paths":["images/pic.png"]}]'],
+    removed: [true, true, true, true, '[{"paths":["images/pic.png"],"cancelled":["images/pic.png"]}]'],
     caret: null,
   },
   "drop-files-and-page-place": {
@@ -430,7 +430,7 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
         textOf(room, "index.html") === "<p>x</p>",
         textOf(room, "notes/note.txt") === DOC_HTML_IMG,
         shown() === textOf(room),
-        // (A page that took the file itself hears that it changed, and reads it again.)
+        // (A page that took the file itself hears that it will not come: it reads it again, and takes out what it put in.)
         JSON.stringify(harness.events.filter((e) => e.type == "erga-files-changed").map((e) => e.detail)),
       ];
       // (A commenter's caret is not shown to the others.)

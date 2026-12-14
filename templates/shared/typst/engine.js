@@ -7,8 +7,8 @@
 // typefaces (fonts/), all from this folder: nothing comes from another server. The compiler is 28 MB, so the folder
 // holds it as gzip (11 MB), in three parts of 4 MB at most, and the browser joins and unpacks them while they
 // arrive. No server needs to compress it, every host takes the files, and Erga's own view of a page for agents takes
-// them too: it gives a page no file over 8 MB (worker/render.ts). NOTICE.md says where each file is from. To use
-// other typefaces, add their files to fonts/ and to FONTS in worker.js.
+// them too: it gives a page no file over 8 MB (worker/render.ts). NOTICE.md says where each file is from. A paper
+// has other typefaces from font files of its own folder, which its source names (worker.js: typefaces).
 //
 // An engine is a plug for typeset.js: it puts itself in the list window.ergaEngines, and sends the event erga-engine
 // on the window. Its parts are at the end of this file. In short, it gives typeset.js the page for a source and a
@@ -249,6 +249,30 @@ function names(src, path) {
   return { kind: "bibliography", src: src.slice(0, at) + list + src.slice(at + has[1].length), caret: at + list.length };
 }
 
+/**
+ * The source without what `names` put there for the file (its upload was cancelled): { src, from, cut }, the place of
+ * what left and how many characters shorter the source is. Null: it is not there as it was put (a caption was typed,
+ * the line was changed), and stays the person's to take out.
+ */
+function unnames(src, path) {
+  const how = names("", path);
+  if (!how) return null;
+  const whole = (line) => {
+    const at = `\n${src}\n`.indexOf(`\n${line}\n`);
+    if (at < 0) return null;
+    const head = src.slice(0, at).replace(/\s+$/, ""),
+      rest = src.slice(at + line.length).replace(/^\s+/, ""),
+      out = head && rest ? `${head}\n\n${rest}` : head ? `${head}\n` : rest;
+    return { src: out, from: head.length, cut: src.length - out.length };
+  };
+  if (how.kind == "figure") return whole(how.line);
+  // (A bibliography of this file alone is its whole line; put beside others, the file leaves their list.)
+  const name = how.line.slice("#bibliography(".length, -1),
+    i = [`, ${name}`, `${name}, `].map((s) => src.indexOf(s)).find((i) => i >= 0 && /#bibliography\(\s*\([^()]*$/.test(src.slice(0, i)));
+  if (i == null) return whole(how.line);
+  return { src: src.slice(0, i) + src.slice(i + name.length + 2), from: i, cut: name.length + 2 };
+}
+
 /** The plug: what typeset.js knows of this engine. */
 export const engine = {
   name: "Typst",
@@ -293,6 +317,8 @@ export const engine = {
   },
   /** names(src, path): how the source names a file of the document that came by a drop or a paste. */
   names,
+  /** unnames(src, path): the source without it, when the file's upload was cancelled. */
+  unnames,
   /** A file's bytes ("/images/figure.png", a File), before the document has them: the next page shows it. */
   give(path, file) {
     if (worker && !failure) worker.postMessage({ job: "give", args: [path, file] });
