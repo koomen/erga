@@ -726,7 +726,13 @@ describe("dev/oracles/gaps AST instrumentation and CLI", () => {
       let answers = "";
       const look = () => {
         answers ||= /each fault's answer as it ends: (\S+)/.exec(err)?.[1] ?? "";
-        if (answers && existsSync(answers)) seen = Math.max(seen, readFileSync(answers, "utf8").split("\n").filter(Boolean).length);
+        // (Read, not looked for first: the run removes the file at its end, between a look and a read.)
+        if (answers)
+          try {
+            seen = Math.max(seen, readFileSync(answers, "utf8").split("\n").filter(Boolean).length);
+          } catch (e) {
+            if ((e as NodeJS.ErrnoException).code != "ENOENT") throw e;
+          }
         return proc.exitCode != null;
       };
       while (!look()) await Bun.sleep(20);
