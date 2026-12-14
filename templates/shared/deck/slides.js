@@ -115,16 +115,17 @@ let [at, part] = hashAt(),
   editor = null;
 
 /**
- * A slide's builds: a block of it with data-step (a whole number from 1) waits for its step; blocks with the same
- * number come together, in the numbers' order. So a slide has one part more than builds, and each part is a step
- * (3.1, 3.2). None while the deck is edited: everything shows.
+ * A slide's builds: a block of it with data-step waits for its step (the talk template's word too). With a whole
+ * number from 1: in the numbers' order, and blocks with the same number together. With none: together, after the
+ * numbered ones. So a slide has one part more than builds, and each part is a step (3.1, 3.2). None while the deck is
+ * edited: everything shows.
  */
 const builds = (slide) =>
   want()
     ? []
     : [...new Set([...(slide?.querySelectorAll("[data-step]") ?? [])].map((e) => e.dataset.step))]
-        .filter((v) => /^[1-9]\d*$/.test(v))
-        .sort((a, b) => a - b);
+        .filter((v) => /^([1-9]\d*)?$/.test(v))
+        .sort((a, b) => (a || Infinity) - (b || Infinity));
 /** Each step's slide and its part (from 0). */
 const steps = () => slides().flatMap((s, i) => [0, ...builds(s)].map((_, p) => [i, p]));
 /** A style rule that keeps a slide's builds after the first `p` out of sight (their room stays). `pre`: the slide's selector. */

@@ -7,7 +7,7 @@
 // once a hand moved it (and "#s3@all@1280,640,0.5" once a hand moved it in the overview). A stop with no id of its own
 // is named by its number ("#3"): an address written so opens too. A stop of class "skip" stays on the canvas, and
 // the talk passes over it and over the zoom-ins in it: the editor alone shows them, pale. A block in a stop that says
-// data-build is a build: a reader's talk shows the stop without it first, and each build at a step of its own after
+// data-step is a build: a reader's talk shows the stop without it first, and each build at a step of its own after
 // that ("#s3.2": s3 with its first build, which the steps' list counts 3.2). The editor has no such steps.
 //
 // In the editor the text is the editor's, as on any page. The stops are the talk's: a drag on a stop's frame moves
@@ -46,8 +46,8 @@ const erga = window.ergaEditor ?? null;
 erga?.register({ text: true });
 let own = false;
 const editing = () => (erga ? !!erga.editing : own);
-/** A stop's builds: its blocks that say data-build. Each comes at a step of its own in a reader's talk, in their order. */
-const builds = (el) => [...(el?.querySelectorAll("[data-build]") ?? [])];
+/** A stop's builds: its blocks that say data-step. Each comes at a step of its own in a reader's talk, in their order. */
+const builds = (el) => [...(el?.querySelectorAll("[data-step]") ?? [])];
 /** How many steps a stop's builds add to the talk: none in the editor, which shows them all. */
 const built = (el) => (editing() ? 0 : builds(el).length);
 

@@ -281,9 +281,9 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
     expect(none).toMatch(/no slide 9: the deck has slides 1 to 4/);
     expect(wrong).toBe("move_slide's input is wrong: to is required. document_api lists its input's schema.");
     // Builds: an agent writes data-step on two paragraphs of slide 4 (no control sets it). In the editor both show,
-    // and the slide is one step. On stage they wait: a click shows the one with the lower number (the second
-    // paragraph), which is the slide's second part, 4.2. Back in the editor the slide starts over.
-    const steps = { oldText: "<p>Fast</p><p>A &amp; B</p>", newText: '<p data-step="2">Fast</p><p data-step="1">A &amp; B</p>' };
+    // and the slide is one step. On stage they wait: a click shows the one with a number (the second paragraph)
+    // before the one with none, and that is the slide's second part, 4.2. Back in the editor the slide starts over.
+    const steps = { oldText: "<p>Fast</p><p>A &amp; B</p>", newText: '<p data-step>Fast</p><p data-step="1">A &amp; B</p>' };
     await t.ok("edit", { path: "index.html", edits: [steps] });
     const builds = () =>
       ed.frame<unknown[]>(
@@ -301,9 +301,9 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
     // (Each part's small picture, for the list of steps: without the builds that come after it.)
     expect(
       await ed.frame<string[]>(
-        `Promise.all([3, 4, 5].map((n) => ${F}.defaultView.ergaSteps.image(n, { width: 160, height: 90 }))).then((all) => all.map((u) => (decodeURIComponent(u).match(/\\[data-step="\\d+"\\]/g) ?? []).join("")))`
+        `Promise.all([3, 4, 5].map((n) => ${F}.defaultView.ergaSteps.image(n, { width: 160, height: 90 }))).then((all) => all.map((u) => (decodeURIComponent(u).match(/\\[data-step="\\d*"\\]/g) ?? []).join("")))`
       )
-    ).toEqual(['[data-step="1"][data-step="2"]', '[data-step="2"]', ""]);
+    ).toEqual(['[data-step="1"][data-step=""]', '[data-step=""]', ""]);
     await escape(ed.page);
     await expect.poll(builds).toEqual(["visible,visible", "#4", 4]);
     await runOldDeckChecks(ed, (a, b) => t.ok("edit", { path: "api.js", edits: [{ oldText: a, newText: b }] }));

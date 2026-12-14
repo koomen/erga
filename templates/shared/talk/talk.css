@@ -106,10 +106,10 @@ html:is(.stage-pan, .dragging), html:is(.stage-pan, .dragging) * { cursor: grabb
 .stage:not(.editing, .overview) .stop:not(.current, .host) { opacity: .3; }
 .stage:not(.editing, .overview) .stop.host > * { opacity: 0; }
 .stage:not(.editing, .overview):has(.stop.host) .stop:not(.current, .host) { opacity: 0; }
-/* A build (a block that says data-build) comes at a step of its own in a reader's talk: talk.js gives it the class
+/* A build (a block that says data-step) comes at a step of its own in a reader's talk: talk.js gives it the class
    "built" from then on. The editor, the overview and the paper show every build. */
-.stop [data-build] { transition: opacity .3s, visibility .3s; }
-.stage:not(.editing, .overview) .stop [data-build]:not(.built) { visibility: hidden; opacity: 0; }
+.stop [data-step] { transition: opacity .3s, visibility .3s; }
+.stage:not(.editing, .overview) .stop [data-step]:not(.built) { visibility: hidden; opacity: 0; }
 /* A stop that the talk passes over: no part of a reader's talk, and pale in the editor. */
 .stage:not(.editing) .stop.out { display: none; }
 .stage.editing .stop.out { opacity: .4; }
@@ -142,7 +142,7 @@ html:is(.stage-pan, .dragging), html:is(.stage-pan, .dragging) * { cursor: grabb
   .stage:not(.editing, .dragging) .stop:not(.current):hover, .stage.overview:not(.editing, .dragging) .stop:hover { box-shadow: 0 0 0 calc(2px * var(--inv, 1)) color-mix(in srgb, var(--erga-caret) 55%, transparent); }
   .stage:not(.editing, .overview, .dragging) .stop:not(.current, .host):hover { opacity: .6; }
 }
-@media (prefers-reduced-motion: reduce) { .stop, .stop > *, .stop [data-build], .path { transition: none; } .stop > *, .path > path { animation: none !important; } }
+@media (prefers-reduced-motion: reduce) { .stop, .stop > *, .stop [data-step], .path { transition: none; } .stop > *, .path > path { animation: none !important; } }
 /* On paper (or a PDF): one 16:9 stop on each page, in the talk's order. */
 @page { size: 1280px 720px; margin: 0; }
 @media print {
@@ -150,7 +150,7 @@ html:is(.stage-pan, .dragging), html:is(.stage-pan, .dragging) * { cursor: grabb
   .stage, .canvas { position: static; width: auto; height: auto; overflow: visible; transform: none !important; }
   .path, .stage::before, .stage > [data-depth], .stop::before, .stop.out, erga-steps, talk-tools, talk-back { display: none !important; }
   .stop { position: relative; left: 0 !important; top: 0 !important; width: 100vw !important; height: 100vh; border-radius: 0; rotate: none !important; opacity: 1 !important; outline: none !important; box-shadow: none !important; break-inside: avoid; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
-  .stop > *, .stop [data-build] { opacity: 1 !important; visibility: visible !important; }
+  .stop > *, .stop [data-step] { opacity: 1 !important; visibility: visible !important; }
   .stop::after { box-shadow: none; }
   .stop.open::after { content: ""; background: var(--paper); }
   .stop ~ .stop { break-before: page; }

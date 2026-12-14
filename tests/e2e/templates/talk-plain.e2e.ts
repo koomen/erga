@@ -1,5 +1,5 @@
 // The Canvas Slides template on a plain server, with no viewer: the same files are a talk there. The bar shows the
-// stops, a line that says data-build comes at a step of its own, the page's own editor (?edit) moves an image, gives
+// stops, a line that says data-step comes at a step of its own, the page's own editor (?edit) moves an image, gives
 // it a shape, lays the stops in rows (Tidy) and skips one, and a pill brings the stop back after a drag on the ground.
 // (In Erga's viewer and editor: talk.e2e.ts.)
 //
@@ -26,7 +26,7 @@ test("served as it is, with no viewer: the bar shows the stops; → goes to the 
   // lines of stops 1 and 5 are builds.)
   await servedAsItIs(page, s, SITE, (html) =>
     html
-      .replace(/<p>(?=What one|It adds)/g, "<p data-build>")
+      .replace(/<p>(?=What one|It adds)/g, "<p data-step>")
       .replace("  </div>\n</main>", `    ${image}\n  </div>\n</main>`)
       .replace('<section class="stop" id="s3"', '<section class="stop split" id="s3"')
       .replace(
@@ -46,7 +46,7 @@ test("served as it is, with no viewer: the bar shows the stops; → goes to the 
   /** Whether the build of stop 1, and that of stop 5, shows (v or h), and its class. */
   const built = () =>
     page.evaluate(() =>
-      [...document.querySelectorAll("[data-build]")].map((b) => getComputedStyle(b).visibility[0] + (b.getAttribute("class") ?? "-")).join()
+      [...document.querySelectorAll("[data-step]")].map((b) => getComputedStyle(b).visibility[0] + (b.getAttribute("class") ?? "-")).join()
     );
   const step = async (key: string, at: string, hash: string, shows: string) => {
     await (key == "ArrowRight" ? rawKey(page, key) : page.keyboard.press(key));
