@@ -6,7 +6,7 @@
 
 import { layoutVars, load, NARROW, sideOf, windowView } from "../agent/layout";
 import { pageDoc, panelOpen } from "../common/agent-panel";
-import { keptZoom } from "../../shared/browser/zoom";
+import { keptZoom, PHONE } from "../../shared/browser/zoom";
 import { TOP_ROOM } from "../../shared/browser/top-room";
 
 export default function viewerLayoutEarly(): void {
@@ -32,7 +32,8 @@ export default function viewerLayoutEarly(): void {
       const z = keptZoom(
         localStorage.getItem("erga:zoom:v1:" + document.querySelector<HTMLMetaElement>('meta[name="erga-doc"]')!.content)
       ).level;
-      if (z != 1) {
+      // (A phone keeps no level: client/viewer/zoom.ts.)
+      if (z != 1 && !matchMedia(PHONE).matches) {
         // (As a column page, as most are: its 100% width, magnified around its middle, its top under the bars below
         // 100%: shared/browser/zoom.ts.)
         const s = document.documentElement.style;

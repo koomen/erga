@@ -183,6 +183,8 @@ export function fitLevel(keep: Keep, band: Band | null, w: number, h: number): n
   return 1;
 }
 
+/** A phone: a narrow window whose pointer is a finger. It keeps no level (client/viewer/zoom.ts). */
+export const PHONE = "(max-width: 759.98px) and (pointer: coarse)";
 /** What this browser keeps of a document's zoom: its level, and Fit ("fit:" and the level it had). */
 export const keptZoom = (v: string | null) => ({ fit: !!v?.startsWith("fit:"), level: clampZoom(Number(v?.replace(/^fit:/, "") || 1)) });
 export const keepZoom = (s: { fit: boolean; level: number }) =>

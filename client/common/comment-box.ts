@@ -70,9 +70,10 @@ const str = (v: unknown, max: number) => (typeof v == "string" && v.length <= ma
 const num = (v: unknown): v is number => typeof v == "number" && Number.isFinite(v) && Math.abs(v) < 1e6;
 
 /** The page's word for a box, if it is one: a card, what it is for, and where. */
-function askOf(m: Record<string, unknown>): { ask: Ask | null; place: Place | null; dark: boolean; focus: boolean } | null {
+const NONE = { ask: null, place: null, dark: false, focus: false, sheet: false };
+function askOf(m: Record<string, unknown>): { ask: Ask | null; place: Place | null; dark: boolean; focus: boolean; sheet: boolean } | null {
   const b = m.box as Record<string, unknown> | null;
-  if (b === null) return { ask: null, place: null, dark: false, focus: false };
+  if (b === null) return NONE;
   if (typeof b != "object") return null;
   const at = b.place as Record<string, unknown> | undefined;
   if (!at || !num(at.x) || !num(at.y) || !num(at.w) || at.w <= 0) return null;
@@ -90,7 +91,7 @@ function askOf(m: Record<string, unknown>): { ask: Ask | null; place: Place | nu
   else if (b.act == "reply" && id("thread") && b.card === b.thread) ask = { card: id("thread")!, act: "reply", thread: id("thread")! };
   else if (b.act == "edit" && id("comment") && b.card === `e:${b.comment}`)
     ask = { card: b.card as string, act: "edit", comment: id("comment")! };
-  return ask && { ask, place, dark: b.dark === true, focus: b.focus === true };
+  return ask && { ask, place, dark: b.dark === true, focus: b.focus === true, sheet: b.sheet === true };
 }
 
 /**
@@ -124,6 +125,8 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
 
   let state = initial;
   let place: Place | null = null;
+  /** The box's card is a sheet (a phone): the box and its note are the sheet's end. */
+  let sheet = false;
   /** The height last told to the page, and whether the box had the focus. */
   let told = "";
   /** Each comment's text, as the server last gave it to this window: an edit's box opens with it. */
@@ -273,8 +276,11 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
   function draw(frame = false) {
     const ask = state.ask;
     box.hidden = !ask || !place;
-    // (The trap above: the frame's end stays put while the box has the keys.)
-    document.documentElement.classList.toggle("erga-commenting", !box.hidden && root.activeElement == area);
+    // (The trap above: the frame's end stays put while the box has the keys. In a sheet, the agent's circle is not
+    // under the box and its note then: agent.css.)
+    const keys = !box.hidden && root.activeElement == area;
+    document.documentElement.classList.toggle("erga-commenting", keys);
+    document.documentElement.classList.toggle("erga-commenting-sheet", keys && sheet);
     if (!ask || !place) return;
     area.placeholder = LABEL[ask.act];
     const says = hintOf(ask);
@@ -356,13 +362,14 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
       return;
     }
     if (m.type != "erga-comment-box") return;
-    const a = on() ? askOf(m.raw) : { ask: null, place: null, dark: false, focus: false };
+    const a = on() ? askOf(m.raw) : NONE;
     if (!a) return;
     const text = a.ask?.act == "edit" ? texts.get(a.ask.comment) : undefined;
     // (An edit of a comment that this window never gave the page: not the page's to ask for. A page has a comment,
     // and so its ✎, only from an answer that went through keep.)
     if (a.ask?.act == "edit" && text == null) return;
     place = a.place;
+    sheet = a.sheet;
     area.style.caretColor = "";
     look.classList.toggle("dark", a.dark);
     // (Over the frame: a load of the page again puts a new frame in its place.)

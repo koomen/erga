@@ -10,9 +10,11 @@
 // (#zoom-said), and tells the page
 // ("erga-zoom-aim": the point that stays where it is as the page is laid out again, before its frame gets the new size;
 // "erga-zoomed": the levels, and the part of it in sight). Each
-// document keeps its level on this browser (from the first frame: viewer-layout-early.ts). A page that zooms itself
-// (window.ergaZoom: a canvas's camera) gets the gestures instead, and is drawn at 100%, and its kept level goes; so is
-// the page in full screen.
+// document keeps its level on this browser (from the first frame: viewer-layout-early.ts), but on a phone (zoom.ts,
+// PHONE): there it opens at 100%, and a zoom lasts until the page loads again, as the browser's own pinch does. (A
+// phone kept one pinch's 62% for good: small text between wide margins, and the level only in the corner, under the
+// keyboard.) A page that zooms itself (window.ergaZoom: a canvas's camera) gets the gestures instead, and is drawn at
+// 100%, and its kept level goes; so is the page in full screen.
 // A page that fits itself to its window (a deck) keeps its layout and is drawn larger, and the wheel moves around in it.
 // Editing, the page keeps its width (zoom.ts, Keep): the readers' layout, magnified; the wheel moves it across.
 // A column page over the whole window (a paper: html.erga-whole) has for its place the part beside the agent's panel
@@ -42,6 +44,7 @@ import {
   keptZoom,
   layOf,
   padOf,
+  PHONE,
   pictureOf,
   REST_MS,
   zoomAim,
@@ -62,9 +65,11 @@ import {
 export function mountZoom(): void {
   const root = document.documentElement;
   const KEY = `erga:zoom:v1:${document.querySelector<HTMLMetaElement>('meta[name="erga-doc"]')!.content}`;
+  const handheld = matchMedia(PHONE);
   let saved = { fit: false, level: 1 };
   try {
-    saved = keptZoom(localStorage.getItem(KEY));
+    if (handheld.matches) localStorage.removeItem(KEY);
+    else saved = keptZoom(localStorage.getItem(KEY));
   } catch {}
   const editing = () => document.body.classList.contains("erga-editing") && !document.body.classList.contains("erga-closing");
   // (What it keeps, and its place across: keep(), as it starts.)
@@ -221,11 +226,12 @@ export function mountZoom(): void {
         }, REST_MS);
       } else if (effect == "save") {
         if (said) said.textContent = `Zoom ${zoom.fit ? "Fit" : `${Math.round(zoom.level * 100)}%`}`;
-        try {
-          const v = keepZoom(zoom);
-          if (v == null) localStorage.removeItem(KEY);
-          else localStorage.setItem(KEY, v);
-        } catch {}
+        if (!handheld.matches)
+          try {
+            const v = keepZoom(zoom);
+            if (v == null) localStorage.removeItem(KEY);
+            else localStorage.setItem(KEY, v);
+          } catch {}
       } else window.dispatchEvent(new CustomEvent("erga-zoom-level", { detail: { level: zoom.level } }));
   }
 

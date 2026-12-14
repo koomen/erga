@@ -5,7 +5,7 @@
 // stand by the room that shows (all measures on the screen, after the zoom): with room beside the text's column, in a
 // rail there, each beside its text; with less, a click on a highlight opens its thread under its text; on a phone
 // (a narrow place), in a sheet at the bottom of the part that shows, and the page scrolls its text over the sheet. The
-// sheet's box is the last thing in it, its note over it: a phone lifts the field that has the keys over its own bars.
+// sheet ends with its box and the note under it while the box has the keys (comments-look.ts).
 // In the rail, the card in use (the new comment's, or the open thread's) stands at its text, and the others make room
 // over and under it (comments-place.ts); the page scrolls its text into view as it opens, and has room to scroll to
 // the lowest card's end. Every card has its thread's ✓, and ✎ on each of the person's own comments.
@@ -273,7 +273,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
   let boxTold = "";
   let boxOpen = false;
   let boxFocus = false;
-  function tellBox(word: (Box & { place: unknown; dark: boolean }) | null) {
+  function tellBox(word: (Box & { place: unknown; dark: boolean; sheet: boolean }) | null) {
     boxOpen = !!word;
     if (said.asked != (word?.card ?? null)) said = { asked: word?.card ?? null, up: false, height: 0, focus: false };
     const json = JSON.stringify(word);
@@ -293,9 +293,11 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
   /** The box's place in the open card, where it is now (px of the page's window): the window draws its box there. */
   function askBox() {
     const b = state.shown ? boxOf(state) : null;
-    const r = slotOf(b)?.getBoundingClientRect();
+    const slot = slotOf(b),
+      r = slot?.getBoundingClientRect();
     if (!r?.width) boxFocus = false;
-    tellBox(b && r?.width ? { ...b, place: { x: r.left, y: r.top, w: r.width }, dark: box.classList.contains("dark") } : null);
+    const dark = box.classList.contains("dark");
+    tellBox(b && r?.width ? { ...b, place: { x: r.left, y: r.top, w: r.width }, dark, sheet: !!slot!.closest(".sheet") } : null);
   }
   /**
    * The box in its card, as the window's box over it is: as high, and in the caret's colour while that has the keys.

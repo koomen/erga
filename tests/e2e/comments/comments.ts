@@ -213,18 +213,22 @@ export async function slotOnScreen(ed: Editor) {
 }
 
 /** The phone's own bars over its keyboard, px (Pete's iPhone, 2026-12-14: the address pill and the keyboard's bar). */
-const BARS = 98;
+const BARS = 98,
+  PAN = 100;
 
 /**
  * A phone's keyboard over the tab, `keys` px high, as an iPhone has it: the window keeps its size, and only the part
  * in sight gets shorter (visualViewport) and pans; an element's rect is from the part in sight (Safari: WebKit bug
  * 257375), so every place read in the tab is one on the phone's screen; and the phone's bars lie over the last BARS px
  * above the keys.
- * `show`: the phone pans until the field with the keys is clear of its bars, or back with none. `sees`: where the
- * sheet's parts are on the screen, each 0 when right: how far the box is from its place in the sheet (across, down),
- * how much of it is under the bars while it has the keys, how much of the card's note is not over the box, how much of the sheet is off the
- * screen or under the keys, and how far its end is from where it belongs (the keys' top; with the keys in its box,
- * as far over that as the phone has panned). `off`: the tab as it was.
+ * `show`: the phone pans PAN px while the field with the keys is under its bars or near them (Pete's iPhone did, in
+ * both his pictures of 2026-12-13), and back with none. `sees`: where the sheet's parts are on the screen, each 0 when
+ * right: how far the box is from its place in the sheet (across, down); how much of it or of the card's note is under
+ * the bars while it has the keys; how much of the note is not under the box; how much of the sheet is off the screen
+ * or under the keys; how far its end is from where it belongs (the keys' top; with the keys in its box, as far over
+ * that as the phone has panned); the room under the note that is too much with the keys in its box, or too little for
+ * the agent's circle with the keys elsewhere; and 1 when the circle shows with the keys in the box, or not without.
+ * `off`: the tab as it was.
  */
 export async function phoneKeyboard(ed: Editor, keys: number) {
   await ed.eval(`(() => {
@@ -250,7 +254,7 @@ export async function phoneKeyboard(ed: Editor, keys: number) {
         .poll(async () => {
           const b = await theBox(ed),
             pan = await ed.eval<number>("visualViewport.offsetTop");
-          const to = b?.focused ? Math.max(0, Math.min(keys, pan + b.rect.top + b.rect.height + 4 - (sees - BARS))) : 0;
+          const to = b?.focused && pan + b.rect.top + b.rect.height + 50 > sees - BARS ? PAN : 0;
           await ed.eval(`window.__phone.pan(${to})`);
           return to - pan;
         })
@@ -260,19 +264,23 @@ export async function phoneKeyboard(ed: Editor, keys: number) {
       const box = await theBox(ed),
         b = box?.rect,
         slot = await slotOnScreen(ed);
-      const r = await ed.comments<{ note: number; top: number; bottom: number; z: number }>(`(() => {
-        const c = C.querySelector(".card.sheet"), r = c.getBoundingClientRect();
-        return { note: c.querySelector(".hint").getBoundingClientRect().bottom, top: r.top, bottom: r.bottom, z: window.ergaFrame.zoom };
+      const r = await ed.comments<{ note: number; noteEnd: number; top: number; bottom: number; z: number }>(`(() => {
+        const c = C.querySelector(".card.sheet"), r = c.getBoundingClientRect(), n = c.querySelector(".hint").getBoundingClientRect();
+        return { note: n.top, noteEnd: n.bottom, top: r.top, bottom: r.bottom, z: window.ergaFrame.zoom };
       })()`);
       const y = (await ed.frameAt()).y,
         on = (v: number) => Math.round(y + v * r!.z);
       if (!b) return null;
+      const end = on(r!.bottom) - on(r!.noteEnd);
       return {
         box: [b.left - slot.left, b.top - slot.top],
-        bars: box!.focused ? Math.max(0, b.top + b.height - (sees - BARS)) : 0,
-        note: Math.max(0, on(r!.note) - slot.top),
+        bars: box!.focused ? Math.max(0, Math.max(b.top + b.height, on(r!.noteEnd)) - (sees - BARS)) : 0,
+        note: Math.max(0, b.top + b.height - on(r!.note)),
         sheet: Math.max(0, -on(r!.top)) + Math.max(0, on(r!.bottom) - sees),
         gap: sees - on(r!.bottom) - (box!.focused ? await ed.eval<number>("visualViewport.offsetTop") : 0),
+        // (The sheet's own 8 px and its edge; with the keys elsewhere, the circle's 72 px.)
+        end: Math.max(0, box!.focused ? end - 10 : 72 - end),
+        circle: Number(box!.focused == ((await ed.eval(`getComputedStyle(document.querySelector(".agent")).visibility`)) != "hidden")),
       };
     },
     off: () => ed.eval("window.__phone.off()"),

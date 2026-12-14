@@ -8,13 +8,17 @@
 // card, or the open thread's, stands under the others or off the screen; the page cannot scroll to the last card's
 // end. A card shows without ✓ or ✎. A box closes as its last letter goes, or a press loses words that are not sent
 // with no question. A second send button shows behind the box's. On a phone with its keyboard up, the box stands
-// apart from its sheet, or the sheet's box and note are under the phone's bars or the keyboard.
+// apart from its sheet, or the sheet's box and note are under the phone's bars or the keyboard, or the note is over
+// the box, or the sheet has empty room or the agent's circle under them.
 import { expect, journey, servers, test, until } from "../helpers/fixtures";
 import { openEditor, type Editor } from "../helpers/editor";
 import { runTool } from "../helpers/tools";
 import { boxFocused, cards, clickBox, conversation, phoneKeyboard, theBox, threadsOf } from "./comments";
 
 const s = await servers.main();
+
+/** Whether the agent's circle shows, and whether its panel is open. */
+const CIRCLE = `[getComputedStyle(document.querySelector(".agent")).visibility, document.body.classList.contains("agent-open")]`;
 
 const LINES = [
   "Alpha is the first line.",
@@ -140,6 +144,8 @@ journey("where the comments' cards stand, and what closes one", () => {
     await ed.press("Backspace");
     await expect.poll(async () => (await theBox(ed))?.value).toBe("");
     await boxFocused(ed, "Comment");
+    // (Beside a card in the rail, the agent's circle stays: it goes only from under a sheet's box.)
+    expect(await ed.eval<unknown[]>(CIRCLE)).toEqual(["visible", false]);
     expect((await layout(ed)).cards.some((c) => c.id == "")).toBe(true);
     await ed.press("Escape");
     await expect.poll(async () => (await cards(ed))?.length).toBe(4);
@@ -272,13 +278,13 @@ journey("where the comments' cards stand, and what closes one", () => {
     expect((await threadsOf(s.root, id)).length).toBe(4);
   });
 
-  test("on a phone with its keyboard up, the box stays over its place in the sheet as the phone pans to it, clear of the phone's bars, with the note over it; sent, it is the thread's Reply box, in its place; a reply the same", async ({
+  test("on a phone with its keyboard up, the box stays over its place in the sheet as the phone pans to it, clear of the phone's bars, with the note under it at the sheet's end and no circle; sent, it is the thread's Reply box, in its place; a reply the same", async ({
     tab,
   }) => {
     // Pete's iPhone: a loose box with his words stood over the page's text, far over the sheet; the sheet's own box
     // and its note were under the phone's bars; and the typed "@agent" was marked with the line. (His page was
-    // drawn smaller than 100%.)
-    const right = { box: [0, 0], bars: 0, note: 0, sheet: 0, gap: 0 };
+    // drawn smaller than 100%.) Then, 2026-12-13: the note was over the box, and 72 px of empty sheet under it.
+    const right = { box: [0, 0], bars: 0, note: 0, sheet: 0, gap: 0, end: 0, circle: 0 };
     await ed.clickEnd("p:nth-of-type(5)");
     await ed.idle();
     await ed.press("ControlOrMeta+Minus");

@@ -81,12 +81,11 @@ svg { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: 
   border: 1px solid var(--panel-border); background: var(--bg); }
 .cbtn svg { width: 16px; height: 16px; stroke-width: 1.8; }
 .pill .u { color: var(--caret); font-weight: 600; padding: 2px 4px; border-radius: 6px; }
-/* (Its bottom leaves room for the shell's agent circle, which floats over the page's bottom left.) */
 .under { width: ${UNDER}px; }
+/* (Its bottom leaves room for the shell's agent circle, which floats over the page's bottom left. While its box has
+   the keys, the shell shows no circle, client/styles/agent.css: the box and its note are the sheet's end.) */
 .sheet { bottom: 0; border-radius: 16px 16px 0 0; padding: 8px 14px 72px; overflow-y: auto; overscroll-behavior: contain; }
-/* (Its box is the last thing in it: a phone shows the field that has the keys over its own bars, and nothing under it.) */
-.sheet > :is(.err, .ask, .slot) { order: 1; }
-.sheet > .hint { margin: 6px 2px 2px 11px; }
+.sheet:has(.reply.focus) { padding-bottom: 8px; }
 .grab { width: 36px; height: 4px; border-radius: 2px; background: var(--rule); margin: 0 auto 10px; }
 .th:not(.sheet) .grab { display: none; }
 ::highlight(erga-find) { background-color: rgba(250, 204, 21, 0.38); color: inherit; }

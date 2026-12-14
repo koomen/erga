@@ -4,8 +4,9 @@
 //
 // S2, budget 13 s (tests/e2e/budget.ts). The risk it covers: A panel or a bar covers the text, or a control is out of
 // reach on a phone or at a zoom. A pinch moves the page from under the pointer; a zoomed page has an edge out of reach;
-// the browser's own zoom of the window has no way back. A page with no editor of its own does not get the text editor,
-// or gets it twice when it names it itself; Erga's inline scripts in a page are more than one.
+// the browser's own zoom of the window has no way back. A phone opens a page at a zoom kept before. A page with no
+// editor of its own does not get the text editor, or gets it twice when it names it itself; Erga's inline scripts in a
+// page are more than one.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright-core";
@@ -471,7 +472,7 @@ journey("the panels and the bars over a page", () => {
     await soon(() => ed.controls<boolean>(`!!C.querySelector(".dark")`)).toBe(true);
   });
 
-  test("a reload at a phone's width keeps the zoom; the agent starts closed; a page that names erga/text itself gets it once", async () => {
+  test("a reload at a phone's width keeps the zoom, and on a phone opens the page at 100% and keeps none; the agent starts closed; a page that names erga/text itself gets it once", async () => {
     await ed.press("ControlOrMeta+Equal");
     await soon(scale).toBeCloseTo(1.1, 2);
     // The page names the text editor itself: its address only asks for it, and room sync imports the build, one time.
@@ -510,20 +511,37 @@ journey("the panels and the bars over a page", () => {
     await page.reload();
     await ed.loaded();
     expect(await ed.eval<boolean>(`document.body.classList.contains("agent-open")`), "on a phone the agent starts closed").toBe(false);
+    // (A narrow window on a desk keeps the zoom: only a phone, whose pointer is a finger, keeps none.)
+    await soon(scale).toBeCloseTo(1.1, 2);
     // Was a bug (Pete's, 2026-12-10): in a window this narrow, the agent opened, and a moment later the tab loaded again
     // for a new release (client/live/live.ts, at the next quiet moment, with location.reload()): the agent was closed
     // again, as on a page opened afresh. Now a tab loaded again comes back as it was, the agent open.
     await clickOn("#agent-fab");
+    // A phone keeps no zoom (Pete's phone, 2026-12-13: one pinch's 62% came back at each load, small text between
+    // wide margins): loaded there, the page is at 100% from its first frame (viewer-layout-early.ts: whether the
+    // window ever has the zoom's class as it loads), and the level kept before is gone.
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    // (Trap: without Page.enable, Chromium takes the script and never runs it.)
+    await cdp.send("Page.enable");
+    const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: `if (top == window) new MutationObserver(() => (window.__zoomed ||= document.documentElement?.classList.contains("erga-zoomed"))).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["class"] })`,
+    });
     await page.reload();
     await ed.loaded();
+    await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    expect(await ed.eval("!!window.__zoomed"), "loaded on a phone, the page was drawn at the zoom kept before").toBe(false);
     expect(await ed.eval<boolean>(`document.body.classList.contains("agent-open")`), "loaded again, the agent stays open").toBe(true);
     await clickOn("#agent-close");
-    // The zoom is kept for the document across a reload; zoomed out on a phone in Edit mode, the page keeps its 100%
-    // line breaks, smaller, in the middle (a column page: shared/browser/zoom.ts).
-    await soon(scale).toBeCloseTo(1.1, 2);
-    await ed.press("ControlOrMeta+Minus");
+    const kept = `localStorage.getItem("erga:zoom:v1:" + document.querySelector('meta[name="erga-doc"]').content)`;
+    await soon(async () => [await scale(), await ed.eval(kept)]).toEqual([1, null]);
+    // Zoomed out on a phone in Edit mode, the page keeps its 100% line breaks, smaller, in the middle (a column page:
+    // shared/browser/zoom.ts); and that level is not kept.
     await ed.press("ControlOrMeta+Minus");
     await soon(scale).toBeCloseTo(0.9, 2);
+    expect(await ed.eval(kept), "a phone's zoom is not kept").toBe(null);
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    await cdp.detach();
     expect(
       await ed.eval<number[]>(
         `(() => { const r = document.getElementById("frame").getBoundingClientRect(); return [Math.round(r.left), Math.round(r.width)]; })()`
