@@ -79,6 +79,7 @@ describe("the Slides template's edits", () => {
       "duplicate_box",
       "order_box",
       "move_box",
+      "align_boxes",
       "delete_box",
       "split_box",
       "add_image",
@@ -118,6 +119,86 @@ describe("the Slides template's edits", () => {
     const noId = (box = "") => box.replace(/ id="[^"]+"/, "");
     expect(noId(boxes(slides(copied)[1])[0])).toBe(noId(boxes(slides(html)[0])[1]));
     expect(edit(html, "duplicate_box", { box: sub, onto: 1 })).toBe(edit(html, "duplicate_box", { box: sub }));
+  });
+
+  test("boxes line up on an edge or on their middle, or with even room between them; what cannot line up says why", () => {
+    const html = edits(starter, [
+      ["add_slide", { after: 1, layout: "blank" }],
+      ["add_box", { slide: 2, text: "A", x: 10, y: 20, w: 20 }],
+      ["add_box", { slide: 2, text: "B", x: 35, y: 30, w: 30 }],
+      ["add_box", { slide: 2, text: "C", x: 80, y: 60, w: 10 }],
+    ]);
+    const [a, b, c] = idsOf(html)[1].slice(1);
+    /** Each box's left and top on slide 2, in percent, after the edit (or why it was refused). */
+    const places = (to: string, which: unknown[] = [a, b, c], slide?: number) => {
+      const out = edit(html, "align_boxes", { boxes: which, to, ...(slide ? { slide } : {}) });
+      if (out.startsWith("REFUSED")) return out;
+      return boxes(slides(out)[1]).map((open) => [/left: ([-\d.]+)%/.exec(open)![1], /top: ([-\d.]+)%/.exec(open)![1]].map(Number));
+    };
+    // (The boxes take 10 to 90 of the slide's width; their tops are at 20, 30 and 60.)
+    expect(places("left")).toEqual([
+      [10, 20],
+      [10, 30],
+      [10, 60],
+    ]);
+    expect(places("right")).toEqual([
+      [70, 20],
+      [60, 30],
+      [80, 60],
+    ]);
+    expect(places("center")).toEqual([
+      [40, 20],
+      [35, 30],
+      [45, 60],
+    ]);
+    expect(places("top")).toEqual([
+      [10, 20],
+      [35, 20],
+      [80, 20],
+    ]);
+    // The same gap between them (10), and the same distance from top to top (20), in the room they took.
+    expect(places("columns", [c, b, a])).toEqual([
+      [10, 20],
+      [40, 30],
+      [80, 60],
+    ]);
+    expect(places("rows", [c, a, b])).toEqual([
+      [10, 20],
+      [35, 40],
+      [80, 60],
+    ]);
+    // By number, on the slide that is named; two of the three leave the third where it is.
+    expect(places("left", [2, 3], 2)).toEqual([
+      [10, 20],
+      [35, 30],
+      [35, 60],
+    ]);
+    // A box's width, its words and its other styles are as they were.
+    expect(edit(html, "align_boxes", { boxes: [a, b], to: "top" }).replace(/top: 30%/, "top: 20%")).toBe(
+      html.replace(/top: 30%/, "top: 20%")
+    );
+    expect(places("left", [a])).toBe("REFUSED: boxes is two or more boxes of one slide: their numbers there, or their ids.");
+    expect(places("left", [a, a])).toBe("REFUSED: Box 1 of slide 2 is named twice: each box one time.");
+    expect(places("bottom")).toBe("REFUSED: Boxes line up to one of left, center, right, top, columns, rows.");
+    expect(places("left", [1, 2])).toBe("REFUSED: A box by its number needs slide: the slide's number or its id.");
+    expect(places("left", [1, 4], 2)).toBe("REFUSED: There's no box 4 on slide 2: it has boxes 1 to 3.");
+    expect(places("left", [a, idsOf(html)[0][1]])).toBe(
+      "REFUSED: align_boxes lines up the boxes of one slide: these are on slides 2 and 1."
+    );
+    expect(places("left", [a, "box-none"])).toBe(
+      "REFUSED: No box has the id \"box-none\": the page's HTML has each box's id, or give the slide's and the box's numbers."
+    );
+    expect(places("columns", [a, c])).toBe("REFUSED: The boxes of slide 2 are lined up like that already.");
+    // Boxes that overlap have no room for a gap: they are not piled up.
+    expect(edit(html.replace("width: 20%", "width: 60%"), "align_boxes", { boxes: [a, b, c], to: "columns" })).toBe(
+      "REFUSED: The boxes are wider together than the room they take on slide 2: set_box makes one narrower, or moves one out."
+    );
+    // A place that is not in percent is not one that this edit reads.
+    const px = html.replace("left: 35%", "left: 120px");
+    expect(edit(px, "align_boxes", { boxes: [a, b], to: "left" })).toBe(
+      "REFUSED: Box 2 of slide 2 has no left and width in percent in its style: set_box gives it a place (x, y, w)."
+    );
+    expect(edit(px, "align_boxes", { boxes: [a, b], to: "top" })).not.toMatch(/^REFUSED/);
   });
 
   test("slides: add, duplicate, move, delete", () => {

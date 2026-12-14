@@ -1,10 +1,10 @@
 // A deck's edits: slides (add, duplicate, delete, move, give a layout), the boxes on them (add, place, style,
-// duplicate, order, move to another slide, delete, split in two slides, an image) and the deck's theme. Each deck's own api.js imports them from here (<meta name="erga-api"
+// duplicate, order, line up, move to another slide, delete, split in two slides, an image) and the deck's theme. Each deck's own api.js imports them from here (<meta name="erga-api"
 // content="api.js">, templates/slides/api.js), so every deck has the newest. The deck's editor calls them for every
 // button and every drag (erga/deck/editor.js), Erga calls add_image when a person drops an image on a slide, and agents
 // call them (call_edit). So what a person does by hand, an agent can do. Not all of the reverse: order_box, move_box,
-// duplicate_box's `onto` and set_box's `tone` and `fill` have no button, as an agent does what is more than typing
-// and moving a box by hand.
+// align_boxes, duplicate_box's `onto` and set_box's `tone` and `fill` have no button, as an agent does what is more
+// than typing and moving a box by hand.
 // This file imports nothing: where an agent's call runs it (worker/sandbox.ts), a page's module has the shared modules
 // that it names, and not what those import.
 //
@@ -22,6 +22,8 @@
 
 const ROLES = ["title", "heading", "body"];
 const ALIGNS = ["left", "center", "right"];
+/** How align_boxes lines boxes up: on an edge, on their middle, or with even room between them. */
+const LINES = ["left", "center", "right", "top", "columns", "rows"];
 /** A box's ink and its fill, in the theme's colours: what set_box writes in its style (null: nothing, the slide's own). */
 const TONES = { ink: null, muted: "var(--muted)", accent: "var(--accent)", paper: "var(--paper)" };
 const FILLS = { none: null, tint: "color-mix(in srgb, var(--accent) 12%, var(--paper))", accent: "var(--accent)", ink: "var(--ink)" };
@@ -404,6 +406,29 @@ const EDITS = [
     input: { type: "object", properties: { slide: SLIDE, box: BOX, onto: ONTO }, required: ["box", "onto"] },
   },
   {
+    name: "align_boxes",
+    description: "Lines up two or more boxes of a slide on one edge, or spaces them evenly.",
+    input: {
+      type: "object",
+      properties: {
+        slide: SLIDE,
+        boxes: {
+          type: "array",
+          minItems: 2,
+          items: { anyOf: [{ type: "integer", minimum: 1 }, { type: "string" }] },
+          description: "The boxes: each one's number on the slide, or its id (with ids, slide is not needed).",
+        },
+        to: {
+          type: "string",
+          enum: LINES,
+          description:
+            "left, right, top: on that edge of the one furthest out. center: on the middle of the room they take, left to right. columns: the same gap between them, left to right, in the room they take now. rows: their top edges the same distance apart, from the highest to the lowest. (A box's height fits its content: the source has no bottom edge to line up.)",
+        },
+      },
+      required: ["boxes", "to"],
+    },
+  },
+  {
     name: "delete_box",
     description: "Deletes a box.",
     input: { type: "object", properties: { slide: SLIDE, box: BOX }, required: ["box"] },
@@ -455,7 +480,7 @@ const EDITS = [
 export default {
   name: "slides",
   description:
-    "The deck: its slides (add, duplicate, delete, move, layout), the boxes on them (add, place, style, duplicate, order, move, delete, split) and its theme. A box that runs off its slide is cut on stage: eval_in_page with editor: true and `return await deckOverflow()` lists each one, with the size (set_box) and the lines to keep (split_box) that mend text.",
+    "The deck: its slides (add, duplicate, delete, move, layout), the boxes on them (add, place, style, duplicate, order, line up, move, delete, split) and its theme. A box that runs off its slide is cut on stage: eval_in_page with editor: true and `return await deckOverflow()` lists each one, with the size (set_box) and the lines to keep (split_box) that mend text.",
   edits: EDITS,
   apply(html, edit, input) {
     const slides = read(html),
@@ -482,15 +507,20 @@ export default {
         };
       input[key] = found[0];
     }
+    /** A box by its id: its slide's number and its own (else why not, in `refused`). */
+    const byId = (id) => {
+      const found = slides.flatMap((s, i) => s.boxes.flatMap((b, k) => (b.id == id ? [[i + 1, k + 1]] : [])));
+      if (found.length == 1) return found[0];
+      return {
+        refused: found.length
+          ? `${found.length} boxes have the id "${id}": give the slide's and the box's numbers.`
+          : `No box has the id "${id}": the page's HTML has each box's id, or give the slide's and the box's numbers.`,
+      };
+    };
     if (typeof input.box == "string") {
-      const found = slides.flatMap((s, i) => s.boxes.flatMap((b, k) => (b.id == input.box ? [[i + 1, k + 1]] : [])));
-      if (found.length != 1)
-        return {
-          refused: found.length
-            ? `${found.length} boxes have the id "${input.box}": give the slide's and the box's numbers.`
-            : `No box has the id "${input.box}": the page's HTML has each box's id, or give the slide's and the box's numbers.`,
-        };
-      [input.slide, input.box] = found[0];
+      const found = byId(input.box);
+      if (found.refused) return found;
+      [input.slide, input.box] = found;
     }
     const noSlide = (n) =>
       !Number.isInteger(n) || n < 1 || n > count
@@ -732,6 +762,66 @@ export default {
       if (noBox(n, k) || noSlide(onto)) return { refused: noBox(n, k) || noSlide(onto) };
       if (onto == n) return { refused: `Box ${k} is on slide ${n} already: order_box changes its order there, set_box its place.` };
       return [{ op: "move", el: boxSel(n, k), into: slideSel(onto) }];
+    }
+    if (edit == "align_boxes") {
+      const { slide, to } = input;
+      if (!LINES.includes(to)) return { refused: `Boxes line up to one of ${LINES.join(", ")}.` };
+      if (!Array.isArray(input.boxes) || input.boxes.length < 2)
+        return { refused: "boxes is two or more boxes of one slide: their numbers there, or their ids." };
+      if (slide == null && input.boxes.some((b) => typeof b != "string"))
+        return { refused: "A box by its number needs slide: the slide's number or its id." };
+      const at = [];
+      for (const b of input.boxes) {
+        const found = typeof b == "string" ? byId(b) : [slide, b];
+        if (found.refused) return found;
+        at.push(found);
+      }
+      const on = [...new Set([...(slide == null ? [] : [slide]), ...at.map(([n]) => n)])];
+      if (on.length != 1) return { refused: `align_boxes lines up the boxes of one slide: these are on slides ${on.join(" and ")}.` };
+      const [n] = on,
+        ks = at.map(([, k]) => k),
+        twice = ks.find((k, i) => ks.indexOf(k) != i);
+      for (const k of ks) if (noBox(n, k)) return { refused: noBox(n, k) };
+      if (twice) return { refused: `Box ${twice} of slide ${n} is named twice: each box one time.` };
+      // Each box's place as written: percent of the slide (what these edits and a hand write).
+      const across = to != "top" && to != "rows",
+        boxes = ks.map((k) => {
+          const style = styleOf(attrOf(slides[n - 1].boxes[k - 1].open, "style")),
+            pc = (name) => (/^-?[\d.]+%$/.test(style.get(name) ?? "") ? Number.parseFloat(style.get(name)) : null);
+          return { k, style, x: pc("left"), y: pc("top"), w: pc("width") };
+        }),
+        unplaced = boxes.find((b) => (across ? b.x == null || b.w == null : b.y == null));
+      if (unplaced)
+        return {
+          refused: `Box ${unplaced.k} of slide ${n} has no ${across ? "left and width" : "top"} in percent in its style: set_box gives it a place (x, y, w).`,
+        };
+      const left = Math.min(...boxes.map((b) => b.x)),
+        right = Math.max(...boxes.map((b) => b.x + b.w)),
+        top = Math.min(...boxes.map((b) => b.y)),
+        last = boxes.length - 1;
+      if (to == "left") for (const b of boxes) b.x = left;
+      if (to == "right") for (const b of boxes) b.x = right - b.w;
+      if (to == "center") for (const b of boxes) b.x = (left + right - b.w) / 2;
+      if (to == "top") for (const b of boxes) b.y = top;
+      if (to == "columns") {
+        const gap = (right - left - boxes.reduce((sum, b) => sum + b.w, 0)) / last;
+        if (gap < 0)
+          return {
+            refused: `The boxes are wider together than the room they take on slide ${n}: set_box makes one narrower, or moves one out.`,
+          };
+        let x = left;
+        for (const b of [...boxes].sort((a, b) => a.x - b.x)) (b.x = x), (x += b.w + gap);
+      }
+      if (to == "rows") {
+        const step = (Math.max(...boxes.map((b) => b.y)) - top) / last;
+        [...boxes].sort((a, b) => a.y - b.y).forEach((b, i) => (b.y = top + i * step));
+      }
+      const ops = boxes.flatMap((b) => {
+        const before = styleText(b.style);
+        b.style.set(across ? "left" : "top", pct(across ? b.x : b.y));
+        return styleText(b.style) == before ? [] : [{ op: "attr", el: boxSel(n, b.k), name: "style", value: styleText(b.style) }];
+      });
+      return ops.length ? ops : { refused: `The boxes of slide ${n} are lined up like that already.` };
     }
     if (edit == "delete_box") {
       const { slide: n, box: k } = input;

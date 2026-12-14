@@ -205,7 +205,7 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
     await expect
       .poll(() => ed.source())
       .toMatch(
-        /<p>For the team<\/p><\/div>\n  <\/section>\n  <section class="slide" data-layout="content" id="slide-\w+">\n    <div class="box heading" id="box-\w+" data-hint="Title" style="left: 6%; top: 10%; width: 88%"><h2>Why<\/h2><\/div>/
+        /<p>For the team<\/p><\/div>\n {2}<\/section>\n {2}<section class="slide" data-layout="content" id="slide-\w+">\n {4}<div class="box heading" id="box-\w+" data-hint="Title" style="left: 6%; top: 10%; width: 88%"><h2>Why<\/h2><\/div>/
       );
     await expect.poll(() => ed.disk(), { timeout: DISK_MS }).toContain("<h2>Why</h2>");
     expect(await ed.frame<number>(`${F}.defaultView.ergaSteps.current()`)).toBe(1);
@@ -231,22 +231,8 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
     const t = (await (await person(s, "tester")).tools()).on(await idOf(ed.address));
     const apis = await apisOf(t);
     expect(apis.map((a) => a.api)).toEqual(["slides", "erga/text"]);
-    expect(apis[0].edits.map((e) => e.name)).toEqual([
-      "add_slide",
-      "duplicate_slide",
-      "delete_slide",
-      "set_layout",
-      "set_theme",
-      "move_slide",
-      "add_box",
-      "set_box",
-      "duplicate_box",
-      "order_box",
-      "move_box",
-      "delete_box",
-      "split_box",
-      "add_image",
-    ]);
+    // (Each edit by name, with its schema: tests/unit/templates/slides-template.test.ts.)
+    expect(apis[0].edits.map((e) => e.name)).toContain("add_slide");
     expect(apis[1].edits.map((e) => e.name)).toContain("replace_text");
     const before = await shown();
     expect(
