@@ -5,10 +5,12 @@
 // which reads off the real machine alone that no file a person adds is lost without a sign or goes twice. What the
 // uploads show in words (alerts, rows, the page's files) is in ./shared-browser-uploads-shown.ts.
 //
-// Survivors: 544 of the 547 faults that gaps.ts plants in uploads.ts are caught.
+// Survivors: 595 of the 599 faults that gaps.ts plants in uploads.ts are caught.
 //   - `sends.length ? { ...s, files } : s` (1): a copy of the state with the same files in it.
 //   - `"id" in e ? ... : undefined` (1): an event without an id finds no file either way: every file has an id.
 //   - `bytes < 10 * MB` as <= (1): exactly 10 MB is "10 MB" with one decimal or with none.
+//   - `u.size <= e.maxMb * MB` dropped from `fixed` (1): the histories' largest file is 60 MB and their smallest raised
+//     limit 60 MB, so no file is still too large after a raise. (Before 2026-12-14 a random history caught it by chance.)
 
 import { Arbitrary, Schema } from "effect";
 import { droppedFiles, placeIn } from "../../../shared/browser/dropped.ts";
@@ -277,7 +279,8 @@ function modelUploadStep(s: State, e: Event): [State, Effect[]] {
       );
       const checks = added.filter((u) => u.state.t === "checking").map((u): Effect => ({ t: "check", id: u.id }));
       const ids = new Set(added.map((u) => u.id));
-      return [{ ...s, files: [...s.files.filter((u) => !ids.has(u.id)), ...added] }, [...checks, { t: "show" }]];
+      const stops = s.files.filter((u) => ids.has(u.id) && u.state.t === "sending").map((u): Effect => ({ t: "abort", id: u.id }));
+      return [{ ...s, files: [...s.files.filter((u) => !ids.has(u.id)), ...added] }, [...stops, ...checks, { t: "show" }]];
     }
     case "checked":
       if (!old || old.state.t === "cancelled") return [s, [{ t: "remove", id: e.id }]];
@@ -425,7 +428,7 @@ function lostOrTwice(events: Event[], trace: Array<[State, Effect[]]>): string[]
     const e = events[i];
     const say = (what: string) => bad.push(`step ${i} (${e.t}): ${what}`);
     const was = new Map(before.files.map((u) => [u.id, u.state.t]));
-    // (The shell gives each new file a path that no file of the list has: an add of one that is there starts it anew.)
+    // (An add of a file that is there starts it anew: the page's drop can name a path that the tree's file has on its way.)
     if (e.t == "add") for (const f of e.files) was.delete(f.id);
     const is = new Map(after.files.map((u) => [u.id, u.state.t]));
     const told = (t: Effect["t"]) => fx.flatMap((f) => (f.t == t && "id" in f ? [f.id] : [])).sort();
@@ -487,6 +490,24 @@ function lostOrTwice(events: Event[], trace: Array<[State, Effect[]]>): string[]
 const add = (id: (typeof IDS)[number], sizeMb: 1 | 50 | 60 = 1, batch: 1 | 2 = 1): UploadAction => ({ t: "add", id, sizeMb, batch });
 // The steps where a file can be lost or go twice, each as a history of its own.
 const uploadHistories: readonly { name: string; enters: string[]; history: UploadHistory }[] = [
+  {
+    // Main's random seed (2026-12-14): the same path added again while it sent. Its first send ran on, and its old
+    // bytes could land over the new file's. Now it stops; another file's send, and a file added again while it is
+    // checked, stop nothing. A failure told of a file that is done changes nothing.
+    name: "an-add-of-a-file-that-sends-stops-its-send",
+    enters: ["sending", "done"],
+    history: {
+      actions: [
+        add("a.png"),
+        { t: "checked", id: "a.png", have: false },
+        add("b.png"),
+        add("b.png"),
+        { t: "checked", id: "b.png", have: true },
+        { t: "failed", id: "b.png", gone: false },
+        add("a.png"),
+      ],
+    },
+  },
   {
     name: "slots-retry-offline-fixed-and-views",
     enters: ["sending", "pausing", "offline", "done"],

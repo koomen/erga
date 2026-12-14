@@ -157,9 +157,11 @@ export function step(s: State, e: Event): [State, Effect[]] {
         return { ...f, batch: e.batch, state, received: 0, samples: [], tries: 0 };
       });
       const checks = added.filter((u) => u.state.t == "checking").map((u): Effect => ({ t: "check", id: u.id }));
-      // (A file of the same path that is over makes room for the new one.)
+      // A file of the same path makes room for the new one; one that still sends stops, so its old bytes do not land
+      // over the new ones. (The page names its files by the document's paths and its own, not by the tree's on their way.)
       const ids = new Set(added.map((u) => u.id));
-      return [{ ...s, files: [...s.files.filter((u) => !ids.has(u.id)), ...added] }, [...checks, show]];
+      const stops = s.files.filter((u) => ids.has(u.id) && u.state.t == "sending").map((u): Effect => ({ t: "abort", id: u.id }));
+      return [{ ...s, files: [...s.files.filter((u) => !ids.has(u.id)), ...added] }, [...stops, ...checks, show]];
     }
     case "checked": {
       // Cancelled while the server was asked (and out of the state, if its batch is over): the write that waits there
