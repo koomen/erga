@@ -187,14 +187,14 @@ export async function clickTextEnd(page: Page, selector: string, back = 2) {
 }
 
 /**
- * A drag from one point of the tab to another, on a talk: on a chip of the strip, on a stop off its text, on an image.
- * `framed`: the talk is in Erga's frame, which has the pointer first.
+ * A drag from one point of the tab to another, on a talk (on a chip of the strip, on a stop off its text, on an image)
+ * or a deck. `framed`: the page is in Erga's frame, which has the pointer first. It does not wait for the page after it.
  */
-export async function dragTo(page: Page, from: { x: number; y: number }, to: { x: number; y: number }, framed = true) {
+export async function dragTo(page: Page, from: { x: number; y: number }, to: { x: number; y: number }, framed = true, steps = 4) {
   if (framed) await pointerOnPage(page, from.x, from.y);
   else await page.mouse.move(from.x, from.y);
   await page.mouse.down();
-  await page.mouse.move(to.x, to.y, { steps: 4 });
+  await page.mouse.move(to.x, to.y, { steps });
   await page.mouse.up();
 }
 

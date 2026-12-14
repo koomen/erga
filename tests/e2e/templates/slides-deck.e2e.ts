@@ -20,7 +20,7 @@
 import { DISK_MS, F, openEditor, type Editor } from "../helpers/editor";
 import { expect, journey, servers, test } from "../helpers/fixtures";
 import { idOf } from "../helpers/tools";
-import { touch } from "./templates";
+import { dragTo, touch } from "./templates";
 import { pointerOnPage } from "../helpers/press";
 import { apisOf, person } from "../agent/panel";
 
@@ -111,6 +111,13 @@ async function deckPress(ed: Editor, selector: string) {
   await ed.page.mouse.click(f.x + r!.x, f.y + r!.y);
   pressed = { size, f, selector };
 }
+
+/**
+ * A drag (with one place: a press) on the page, for a line that polls for its result next: it does not wait for the
+ * page's next frames first, as `ed.drag` and `ed.click` do.
+ */
+const hand = (ed: Editor, x1: number, y1: number, x2 = x1, y2 = y1, steps = 1) =>
+  dragTo(ed.page, { x: x1, y: y1 }, { x: x2, y: y2 }, true, steps);
 
 journey("a deck: its editor's buttons, the keys and the agent's add_slide", () => {
   let ed: Editor;
@@ -311,7 +318,7 @@ async function runDeckKeysChecks(ed: Editor): Promise<void> {
       );
     return [f.x + r.x, f.y + r.y] as const;
   };
-  await ed.drag(...(await middle(".box.body p")), ...(await middle("section.slide .box > *")), 2);
+  await hand(ed, ...(await middle(".box.body p")), ...(await middle("section.slide .box > *")), 2);
   await expect.poll(() => ed.frame<string>(`String(${F}.getSelection())`)).toMatch(/^For \w+$/);
   // A second line in the title: the box under it goes down with it, in the deck when the typing there ends (Tab),
   // and the caret stays in the box it went to. The deck's Undo takes that move back first, then the line.
@@ -375,7 +382,7 @@ async function runDeckKeysChecks(ed: Editor): Promise<void> {
   const shiftTitle = async () => {
     // (As a hand presses: the caret is in the text before the button is up.)
     await ed.page.keyboard.down("Shift");
-    await ed.drag(title.x, title.y, title.x, title.y, 1);
+    await hand(ed, title.x, title.y);
     await ed.page.keyboard.up("Shift");
   };
   /** The middle of a box's edge (the box's number from 0, the edge's side), in the page. */
@@ -389,10 +396,10 @@ async function runDeckKeysChecks(ed: Editor): Promise<void> {
     ),
     upper = await edge(0, "n"),
     lower = await edge(1, "s");
-  await ed.drag(f.x + sl[0]! + 12, f.y + sl[1]! + 12, f.x + sl[0]! + sl[2]! / 2, f.y + upper[1]! + 6, 1);
+  await hand(ed, f.x + sl[0]! + 12, f.y + sl[1]! + 12, f.x + sl[0]! + sl[2]! / 2, f.y + upper[1]! + 6);
   await expect.poll(marks).toEqual(["fr sel", "fr"]);
   await ed.page.keyboard.down("Shift");
-  await ed.drag(f.x + sl[0]! + 12, f.y + sl[1]! + sl[3]! - 12, f.x + sl[0]! + sl[2]! / 2, f.y + lower[1]! - 6, 1);
+  await hand(ed, f.x + sl[0]! + 12, f.y + sl[1]! + sl[3]! - 12, f.x + sl[0]! + sl[2]! / 2, f.y + lower[1]! - 6);
   await ed.page.keyboard.up("Shift");
   await expect.poll(marks).toEqual(["fr sel many", "fr sel many"]);
   await shiftTitle();
@@ -417,7 +424,7 @@ async function runDeckKeysChecks(ed: Editor): Promise<void> {
   // The title dragged by its edge takes the other with it, and both stay selected (Erga makes the boxes anew for that
   // edit): ⌘D copies both. The copies are selected: ⌘X takes them away and ⌘V puts them back, selected. A press on
   // one of them, with no drag, selects it alone.
-  await ed.drag(f.x + upper[0]!, f.y + upper[1]!, f.x + upper[0]! - sl[2]! * 0.02, f.y + upper[1]!, 1);
+  await hand(ed, f.x + upper[0]!, f.y + upper[1]!, f.x + upper[0]! - sl[2]! * 0.02, f.y + upper[1]!);
   // (To the left, where the slide's margin takes the title: 6.)
   await expect.poll(lefts).toEqual([6, 6]);
   await ed.press("ControlOrMeta+d");
@@ -427,7 +434,7 @@ async function runDeckKeysChecks(ed: Editor): Promise<void> {
   await ed.press("ControlOrMeta+v");
   await expect.poll(marks).toEqual(["fr", "fr", "fr sel many", "fr sel many"]);
   const copy = await edge(3, "s");
-  await ed.click(f.x + copy[0]!, f.y + copy[1]!);
+  await hand(ed, f.x + copy[0]!, f.y + copy[1]!);
   await expect.poll(marks).toEqual(["fr", "fr", "fr", "fr sel"]);
   // The clipboard, outside the text: ⌘C keeps the selected box (the text's copy), and its words go to the clipboard:
   // in the box's text ⌘V is the text's, and adds those words (no box). Outside it, ⌘V puts the copy beside the box.
@@ -584,7 +591,7 @@ async function runPhoneChecks(ed: Editor): Promise<void> {
   // The first small slide dragged onto the place beside it lands there (in a column it could not); Undo, in the row, puts it back.
   const f = await pageAt(ed),
     [a, b] = await places(".thumb .pick");
-  await ed.drag(f.x + a[0] + a[2] / 2, f.y + a[1] + a[3] / 2, f.x + b[0] + b[2] / 2, f.y + b[1] + b[3] / 2, 3);
+  await hand(ed, f.x + a[0] + a[2] / 2, f.y + a[1] + a[3] / 2, f.x + b[0] + b[2] / 2, f.y + b[1] + b[3] / 2, 3);
   await expect.poll(first).toBe("box heading");
   await deckPress(ed, '.dock [data-act="undo"]');
   await expect.poll(first).toBe("box title");
