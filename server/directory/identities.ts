@@ -102,11 +102,10 @@ interface Row {
   last_used: number | null;
   groups?: string | null;
 }
-/** The groups kept on an identity (a JSON list); [] for none, or for anything else. */
+/** The groups kept on an identity (a JSON list); [] for none, or for anything else: what is no JSON list has no `map`. */
 export const groupsOf = (raw: string | null | undefined): string[] => {
   try {
-    const v = raw ? JSON.parse(raw) : null;
-    return Array.isArray(v) ? v.map(String) : [];
+    return (JSON.parse(String(raw)) as unknown[]).map(String);
   } catch {
     return [];
   }
@@ -140,16 +139,17 @@ export class Identities {
   async find(provider: SignInProvider, subject: string): Promise<(Identity & { sessionsEnded: number }) | null> {
     const [row] = await this.sql.all<
       Row & {
-        u_login?: string | null;
-        u_name?: string | null;
-        u_role?: UserRole | null;
-        u_access?: string | null;
-        u_created?: number | null;
-        u_added_by?: string | null;
-        u_added_via?: string | null;
-        u_last_seen?: number | null;
-        u_avatar?: string | null;
-        u_sessions?: number | null;
+        // (The account's row, or null in each when the account is gone: a LEFT JOIN.)
+        u_login: string | null;
+        u_name: string | null;
+        u_role: UserRole | null;
+        u_access: string | null;
+        u_created: number | null;
+        u_added_by: string | null;
+        u_added_via: string | null;
+        u_last_seen: number | null;
+        u_avatar: string | null;
+        u_sessions: number | null;
         sign_in: string | null;
       }
     >(
@@ -164,18 +164,18 @@ export class Identities {
     );
     if (!row) return null;
     this.signInRead(row.sign_in);
-    const sessionsEnded = Number(row.u_sessions ?? 0);
-    if (row.u_login != null && row.u_role != null && row.u_created != null) {
+    const sessionsEnded = Number(row.u_sessions);
+    if (row.u_login != null) {
       this.users.rememberRow({
         login: row.u_login,
         name: row.u_name ?? row.u_login,
-        role: row.u_role,
-        access: row.u_access ?? null,
+        role: row.u_role!,
+        access: row.u_access,
         created: Number(row.u_created),
-        added_by: row.u_added_by ?? null,
-        added_via: row.u_added_via ?? null,
+        added_by: row.u_added_by,
+        added_via: row.u_added_via,
         last_seen: row.u_last_seen == null ? null : Number(row.u_last_seen),
-        avatar: row.u_avatar ?? null,
+        avatar: row.u_avatar,
         sessions: sessionsEnded,
       });
     } else {
@@ -329,7 +329,7 @@ export class Identities {
         + (SELECT COUNT(*) FROM slug_history WHERE owner = ?1) AS n`,
       login
     );
-    return Number(row?.n ?? 0) > 0;
+    return Number(row?.n) > 0;
   }
 
   /**

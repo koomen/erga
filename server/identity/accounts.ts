@@ -139,11 +139,11 @@ export const vouchedSignIn = Effect.fnUntraced(function* (
     const dir = platform.directory;
     const [rule, facts] = yield* call(() => Promise.all([dir.config.get("usernames"), usernameFacts(platform)]));
     const name = assigned(rule, facts, v);
-    const made = name && name == outcome.suggestion ? yield* makeAccount(platform, name, v) : null;
+    const made = name == outcome.suggestion ? yield* makeAccount(platform, name, v) : null;
     if (typeof made == "string") return { identity } as Ended;
     const taken = name && (yield* call(() => dir.identities.inUse(name))) ? name : undefined;
     // On to the username step, with its cookie: who they are, signed, for half an hour.
-    const value = yield* call(() => Join.seal(platform.secret, { v, next: safeNext(next), ...(taken ? { taken } : {}) }));
+    const value = yield* call(() => Join.seal(platform.secret, { v, next: safeNext(next), taken }));
     return { identity, next: "/auth/username", cookies: [setCookie(request, JOIN, value, JOIN_SECONDS, "/auth")] } as Ended;
   }
   const admin = yield* call(() => platform.directory.users.isAdmin(outcome.login));
@@ -207,10 +207,7 @@ function refusedPage(v: Vouched) {
   const title = "You need permission to join";
   if (!v.handle)
     return page(title, `Ask an admin of this Erga server to add you, and give them your sign-in ID: <b>${esc(v.subject)}</b>.`, 403);
-  const another =
-    Object.hasOwn(SIGN_IN_PROVIDERS, v.provider) && SIGN_IN_PROVIDERS[v.provider]?.only
-      ? ""
-      : ' Or <a href="/auth/sign-in">sign in with another account</a>.';
+  const another = SIGN_IN_PROVIDERS[v.provider]?.only ? "" : ' Or <a href="/auth/sign-in">sign in with another account</a>.';
   return page(
     title,
     `You signed in with ${signedInWith(v.provider, v.handle)}. Ask an admin of this Erga server to add you, then sign in again.${another}`,
@@ -259,9 +256,10 @@ async function pendingOf(platform: Platform, request: Request): Promise<Pending 
 export const usernameStep: Route = Effect.gen(function* () {
   const { platform, request, url } = yield* ctx;
   const pending = yield* call(() => pendingOf(platform, request));
-  if (request.method == "GET" && url.searchParams.has("check")) {
+  const check = url.searchParams.get("check");
+  if (request.method == "GET" && check != null) {
     if (!pending) return plainJson({ problem: "This sign-in expired: sign in again." }, 400);
-    const problem = yield* call(() => platform.directory.identities.usernameProblem(url.searchParams.get("check") ?? ""));
+    const problem = yield* call(() => platform.directory.identities.usernameProblem(check));
     return json(problem ? { problem } : { ok: true });
   }
   if (!pending)
@@ -273,7 +271,7 @@ export const usernameStep: Route = Effect.gen(function* () {
     // A POST that didn't make the account came back here (flash.ts): its name, and why not.
     const note = yield* call(() => noteOf(platform, request));
     const shown = note?.error
-      ? usernamePage(v, note.value ?? "", note.error, pending.taken)
+      ? usernamePage(v, note.value, note.error, pending.taken)
       : usernamePage(v, yield* call(() => platform.directory.identities.suggest(v)), null, pending.taken);
     return readOnce(shown, request);
   }
@@ -321,7 +319,7 @@ export const devSignIn: Route = Effect.gen(function* () {
   const { platform, request, url } = yield* ctx;
   if (!platform.dev(url)) return notFound();
   const q = url.searchParams;
-  const provider = q.get("provider") ?? "";
+  const provider = String(q.get("provider"));
   const info = Object.hasOwn(SIGN_IN_PROVIDERS, provider) ? SIGN_IN_PROVIDERS[provider] : null;
   const subject = q.get("subject")?.trim();
   // (handle= with nothing: a sign-in that names nobody, as a gate's in front with no email address.)

@@ -1,4 +1,6 @@
 // Erga Oracles for System 7 (Users, People, Identities & ServerConfig).
+// Survivors: identities.ts createAccount, the access word "user" made "": every reader asks only whether users.access
+// is null (users.ts), so a person with "" is on the list of people as one with "user" is.
 import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { Directory } from "../../../server/directory/directory.ts";

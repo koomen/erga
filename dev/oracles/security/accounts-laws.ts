@@ -1,5 +1,7 @@
 // Erga Security Oracle 4a: Account Resolution, Username Step & Dev Sign-In.
 // Owns: server/identity/accounts.ts.
+// Survivors: accounts.ts, the join cookie's purpose "join" made "": the purpose only keeps one kind of signed value
+// from being read as another (server/signed.ts), and no other kind has the purpose "".
 
 import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";

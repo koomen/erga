@@ -129,6 +129,18 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
         JSON.stringify(seen.at(-1)) === JSON.stringify({ kind: "in", login: "koomen", admin: true }),
       "identityOf keeps verified email+name and tested receives exact {kind:'in', login, admin:true}"
     );
+    // A provider that's off (onlyAdmins: an admin's test sign-in) still signs in an admin, and nobody else.
+    const off = (subject: string, handle: string) =>
+      runOn(
+        vouchedSignIn(platform, req, { provider: "github", subject, handle, name: null, emails: [] }, "/docs", { onlyAdmins: true }),
+        req,
+        platform
+      );
+    const offAda = toWeb(ended(await off("100", "ada"), req, "/docs"));
+    check(
+      "identity" in (await off("1", "koomen")) && offAda.status === 403 && (await offAda.text()).includes("GitHub sign-in is off"),
+      "a provider that's off signs in an admin, and answers 403 to another account"
+    );
 
     const endEmpty = await runOn(
       vouchedSignIn(platform, req, { provider: "github", subject: "100", handle: "ada", name: null, emails: [] }, "/docs", {
@@ -238,6 +250,8 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
     // real code MUST NOT auto-create "freebird" (must go to /auth/username without taken hint)!
     const origSuggest = dir.identities.suggest.bind(dir.identities);
     dir.identities.suggest = async () => "freebird-alt";
+    let fbJoin = "";
+    const fbCaller: Proven = { kind: "person", p: "github", sub: "fb-1", email: "", name: "Free", i: NOW_T, e: NOW_T / 1000 + 3600 };
     try {
       const endMismatch = await runOn(
         vouchedSignIn(platform, req, { provider: "github", subject: "fb-1", handle: "freebird", name: "Free", emails: [] }, "/after-fb", {
@@ -253,16 +267,7 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
           JSON.stringify(seen.at(-1)) === JSON.stringify({ kind: "new", handle: "freebird" }),
         "vouchedSignIn must not auto-create when name != outcome.suggestion and emits tested {kind:'new'}"
       );
-      const fbJoin = cookiePairOf(toWeb(ended(endMismatch, req, "/after-fb")).headers, "erga_join=");
-      const fbCaller: Proven = {
-        kind: "person",
-        p: "github",
-        sub: "fb-1",
-        email: "",
-        name: "Free",
-        i: NOW_T,
-        e: NOW_T / 1000 + 3600,
-      };
+      fbJoin = cookiePairOf(toWeb(ended(endMismatch, req, "/after-fb")).headers, "erga_join=");
       const rFbGet = await runRoute(
         usernameStep,
         withCaller(new Request(`${ORIGIN}/auth/username`, { headers: { cookie: fbJoin } }), fbCaller),
@@ -447,6 +452,15 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
         rGetFlash.headers.getSetCookie().some((c) => c.startsWith("erga_flash=") && c.includes("Max-Age=0")),
       "GET /auth/username with flash error returns 400, shows flash error over taken hint, and clears flash cookie"
     );
+    const rGetFlashFree = await runRoute(
+      usernameStep,
+      withCaller(new Request(`${ORIGIN}/auth/username`, { headers: { cookie: `${fbJoin}; ${flashCookie}` } }), fbCaller),
+      platform
+    );
+    check(
+      rGetFlashFree.status === 400 && (await rGetFlashFree.text()).includes('class="hint error"'),
+      "an error has the error's look also when no name was taken"
+    );
 
     // 3e. Revoking mayJoin while user is at /auth/username MUST block both GET (403 refusedPage) and POST (303, no account created)!
     await Effect.runPromise(dir.setSignIn(ADMIN, "people"));
@@ -628,17 +642,22 @@ export async function checkAccountsSecurityBoundaries(): Promise<void> {
       "devSignIn honors verified=0 (does not store unverified email) and handles missing name="
     );
 
-    // OIDC provider (no info.groups.kind!) with group=ignored and no name= -> groups must be [] and name null!
+    // OIDC provider (no info.groups.kind!) with group=ignored and an empty name= -> groups must be [] and name null!
     await Effect.runPromise(dir.setSignIn(ADMIN, "anyone"));
     await Effect.runPromise(dir.config.set(ADMIN, "usernames", "choose"));
     const rOidc = await runRoute(
       devSignIn,
-      new Request("http://localhost:4712/auth/dev?provider=oidc&subject=dev-oidc-1&handle=o@example.com&group=ignored&email=o@example.com"),
+      new Request(
+        "http://localhost:4712/auth/dev?provider=oidc&subject=dev-oidc-1&handle=o@example.com&group=ignored&name=&email=o@example.com"
+      ),
       platform
     );
+    // (The join cookie, with the port in its name on localhost, is `<claims>.<mac>`, the claims base64url JSON: signed.ts.)
+    const claims = cookiePairOf(rOidc.headers, "erga_join_4712=").split("=")[1]!.split(".")[0]!;
+    const joined = JSON.parse(Buffer.from(claims, "base64url").toString()).v.v as Vouched;
     check(
-      rOidc.status === 302 && rOidc.headers.get("location") === "/auth/username",
-      "devSignIn on provider without groups kind ignores group= and handles missing name="
+      rOidc.status === 302 && rOidc.headers.get("location") === "/auth/username" && joined.groups?.length === 0 && joined.name === null,
+      "devSignIn on a provider without groups ignores group=, and an empty name= is no name"
     );
   }
 
