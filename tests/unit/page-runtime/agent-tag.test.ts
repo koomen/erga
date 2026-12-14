@@ -153,16 +153,6 @@ test("the comment of a tag alone on its line is on the line itself: empty, throu
   expect(r.kind == "found" && other.getText("page").toString().slice(r.from, r.to)).toBe("<h2>Hats");
 });
 
-test("the empty line deleted: its comment's place is deleted, as a comment's whose text is deleted; the lines around it are not it", () => {
-  const { text, now, at } = emptyLine();
-  text.delete(at("<p><br></p>"), "<p><br></p>\n".length);
-  expect(text.toString()).toBe("<p>Trip costs rise.</p>\n<p>Next</p>");
-  expect(now()).toBeNull();
-  // Another empty line made beside the place: not the comment's.
-  text.insert(at("<p>Next"), "<p><br></p>\n");
-  expect(now()).toBeNull();
-});
-
 test("the line after it joined to the empty line (its first tag stays): the comment is at the joined line's start", () => {
   const { text, now, at } = emptyLine();
   const from = at("<br>");

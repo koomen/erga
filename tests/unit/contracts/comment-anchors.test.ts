@@ -90,18 +90,6 @@ test("an agent's write that takes a paragraph out before the anchor and puts one
   expect(shown(t, anchor)).toEqual({ text: QUOTE, renewed: false });
 });
 
-test("a delete of the anchored text gives deleted, even with the same words elsewhere", () => {
-  const { t, anchor } = setup("<p>We go to Lisbon in May, before the crowds.</p><p>Lisbon in May is warm.</p>");
-  t.delete(t.toString().indexOf(QUOTE), QUOTE.length);
-  expect(shown(t, anchor)).toBe("deleted");
-});
-
-test("a delete of part of the anchor keeps the rest, and the quote", () => {
-  const { t, anchor } = setup();
-  t.delete(t.toString().indexOf(" in May"), " in May".length);
-  expect(shown(t, anchor)).toEqual({ text: "Lisbon", renewed: false });
-});
-
 test("the editor's undo puts the text back as new characters: the quote finds it at the old place", () => {
   const { t, anchor } = setup();
   const at = t.toString().indexOf(QUOTE);

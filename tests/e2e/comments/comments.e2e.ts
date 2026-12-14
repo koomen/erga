@@ -145,6 +145,20 @@ journey("comments in the editor", () => {
     await ed.shows(`
       We go to {Lisbon in May}|, before the crowds.
     `);
+    // The text deleted with the space before it (as Pete's Backspace on a paragraph's last word does): an undo puts
+    // it back with its comment, though the undo's text starts before the comment's.
+    for (let i = 0; i < 14; i++) await ed.press("Shift+ArrowLeft");
+    await ed.press("Backspace");
+    await ed.shows(`
+      We go to|, before the crowds.
+    `);
+    await expect.poll(() => cards(ed)).toEqual([]);
+    await ed.press("ControlOrMeta+z");
+    await expect.poll(() => cards(ed)).toEqual(["T tester now June is cheaper?"]);
+    await ed.shows(`
+      We go to[ {Lisbon in May}], before the crowds.
+    `);
+    await ed.press("ArrowRight");
     // A reply, in the thread's own box (a click on the box's edge gives its text the keys): the same.
     await tab.page.locator("erga-comment-box #box").click({ position: { x: 2, y: 12 } });
     await boxFocused(ed, "Reply");

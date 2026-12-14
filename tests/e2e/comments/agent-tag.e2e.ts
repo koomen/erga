@@ -3,7 +3,8 @@
 // its words, and the typed tag is out of the text, with the space before it. Not sent (Esc, a click elsewhere), the
 // text keeps a plain "@agent". An address opens nothing. With an agent of the person's own connected to the document
 // (the bridge), that agent gets the comment. A tag at a line's start: its comment is on the words after it. A tag alone
-// on its line: its comment is on the empty line that it leaves, which has a mark that opens the thread.
+// on its line: its comment is on the empty line that it leaves, which has a mark that opens the thread. An undo brings
+// a deleted line's mark back.
 import { ErgaBridgeClient } from "../../../bridge/core/bridge-client";
 import type { ToBridge } from "../../../contracts/bridge/protocol";
 import { expect, journey, servers, test, until } from "../helpers/fixtures";
@@ -137,7 +138,7 @@ journey("@agent in the page's text", () => {
     }
   });
 
-  test("a comment on an empty line has a mark at the line, which opens its thread; it stays through an edit before it, a reload, Enter and words on the line, and goes with the line", async () => {
+  test("a comment on an empty line has a mark at the line, which opens its thread; it stays through an edit before it, a reload, Enter and words on the line, goes with the line, and is back with an undo", async () => {
     const thread = (await threadsOf(s.root, id)).find((t) => t.quote == EMPTY)!;
     /** The marks of the comments on lines with no text: each one's thread, whether that is open, and how far the mark's left, top and height are from the empty line's (px). */
     const marks = () =>
@@ -204,5 +205,8 @@ journey("@agent in the page's text", () => {
       quote: EMPTY,
       comments: [{ text: "@agent add the tax" }, {}],
     });
+    // Undo puts the line back, and its mark with it.
+    await ed.press("ControlOrMeta+z");
+    await expect.poll(marks).toEqual(mark(false));
   });
 });

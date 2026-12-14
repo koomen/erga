@@ -5,6 +5,7 @@
 // `Survivors:` at its top.
 
 import "../page/merge-tree-laws.ts";
+import "../page/anchors-laws.ts";
 import "../page/contracts-laws.ts";
 import "../page/ops-laws.ts";
 import "../page/board-laws.ts";
