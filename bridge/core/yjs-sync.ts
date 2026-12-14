@@ -48,7 +48,7 @@ import {
 } from "../../document/model/content.ts";
 import { rebaseOnce, rebaseWithDrops, withShared } from "../../document/model/merge.ts";
 import { cleanPath } from "../../document/model/pages.ts";
-import { applyStart, decodeStart, PING, PONG } from "../../contracts/room/socket.ts";
+import { applyStart, PING, PONG, wholeStart } from "../../contracts/room/socket.ts";
 import { COALESCE_DEBOUNCE_MS, COALESCE_MAX_WAIT_MS, createCoalescer, type Coalescer } from "../../shared/coalesce.ts";
 import { isBridgeGeneratedText } from "../../shared/instructions.ts";
 import {
@@ -360,15 +360,18 @@ export class YjsDiskSync {
 
   // ---------------------------------------------------------------- network
 
-  /** The document as Erga holds it now. */
-  private async askStart(): Promise<{ hello: { epoch?: string }; parts: Uint8Array[] }> {
-    const token = await this.opts.token();
-    const res = await fetch(`${this.opts.origin}/d/${this.opts.docId}/api/start`, {
-      headers: { Authorization: `Bearer ${token}`, "User-Agent": "erga-bridge" },
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!res.ok) throw new Refused(`GET /d/${this.opts.docId}/api/start failed (${res.status}): ${await res.text()}`, res.status);
-    return decodeStart<{ epoch?: string }>(new Uint8Array(await res.arrayBuffer()));
+  /** The document as Erga holds it now (all its answers). */
+  private async askStart() {
+    const ask = async (next?: Uint8Array) => {
+      const res = await fetch(`${this.opts.origin}/d/${this.opts.docId}/api/start`, {
+        headers: { Authorization: `Bearer ${await this.opts.token()}`, "User-Agent": "erga-bridge" },
+        ...(next && { method: "POST", body: next as Uint8Array<ArrayBuffer> }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) throw new Refused(`/d/${this.opts.docId}/api/start failed (${res.status}): ${await res.text()}`, res.status);
+      return new Uint8Array(await res.arrayBuffer());
+    };
+    return wholeStart<{ epoch?: string }>(await ask(), ask);
   }
 
   private async fetchStart(): Promise<void> {

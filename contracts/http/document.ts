@@ -269,7 +269,14 @@ export const ACTIONS: readonly Action[] = [
   {
     method: "GET",
     path: "/d/<id>/api/start",
-    action: "Open the editor: the document's name, pages and text in one answer (editor)",
+    action: "Open the editor: the document's name, pages and text, or as much text as one answer holds (editor)",
+    domain: "document",
+    tool: "read",
+  },
+  {
+    method: "POST",
+    path: "/d/<id>/api/start",
+    action: "Open the editor of a large document: the rest of its text, after the state the body names (editor)",
     domain: "document",
     tool: "read",
   },

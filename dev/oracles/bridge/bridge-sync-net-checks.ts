@@ -653,7 +653,8 @@ export async function runSyncNetworkAndEpochChecks(): Promise<void> {
             assetFetchHook = null;
             await hook();
           }
-          if (url.includes("/api/start")) {
+          // (A start's first answer: a start may ask for more, POST.)
+          if (url.includes("/api/start") && init?.method != "POST") {
             startCalls++;
             if (startMode === "err-error") throw new Error("err-boom");
             if (startMode === "err-string") throw "raw-boom";
@@ -875,7 +876,7 @@ export async function runSyncNetworkAndEpochChecks(): Promise<void> {
         } catch (e) {
           errMsg = e instanceof Error ? e.message : String(e);
         }
-        assert(errMsg.includes("GET /d/doc-fail/api/start failed (500): server error"), "askStart 500 rejects with status & body");
+        assert(errMsg.includes("/d/doc-fail/api/start failed (500): server error"), "askStart 500 rejects with status & body");
       }
     );
   });

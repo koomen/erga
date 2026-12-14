@@ -17,6 +17,7 @@ import { checkFile, isCheckablePath } from "../../shared/syntax-check.ts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { HttpApiBuilder, HttpApiMiddleware } from "effect/http-api";
@@ -54,8 +55,9 @@ import type { ViewRequest, ViewResult } from "../../shared/view-page";
 import { liveWait, type LiveAnswer, type LiveRequest } from "../../shared/live-page";
 import { aimEdits, applySpans } from "../../shared/text-edits";
 import type { RenderJob } from "../life/document";
-import { startParts, statePages } from "../../contracts/room/socket";
+import { nextStart, startParts } from "../../contracts/room/socket";
 import { blobPointer } from "../store/blobs";
+import * as Y from "yjs";
 
 export interface HostOptions {
   readonly room: Room;
@@ -421,6 +423,14 @@ export function makeHttp(opts: HostOptions) {
       ...(recent && Object.keys(recent).length ? { recentExternalSaves: recent } : {}),
     };
   };
+  /** An answer of /api/start: `hello` (a later answer's: the room's epoch), and what a reader that holds `have` lacks of the room, as much as one answer holds. */
+  const startAnswer = (hello: Hello | { epoch: string }, have: Uint8Array) => {
+    const { parts, next } = nextStart(room.doc, have);
+    return HttpServerResponse.stream(Stream.fromIteratorSucceed(startParts(hello, parts, next), 1), {
+      contentType: "application/octet-stream",
+      headers: { "Cache-Control": "no-store" },
+    });
+  };
   /** What the operations call (server/operations/editor.ts, through the Durable Object): the person checked already. */
   const calls: EditorCalls = {
     tree: () => ({ entries: entries(), moved: [...moves], single: opts.only != null }),
@@ -448,18 +458,30 @@ export function makeHttp(opts: HostOptions) {
     },
   };
   const routes: Array<HttpRouter.Route<unknown>> = [
-    // An editor's start: its hello and the room's whole state, written a page at a time as the answer goes out
-    // (contracts/room/socket.ts, statePages): the room never holds its whole state in one more buffer.
+    // An editor's start: its hello and the room's state, as much as one answer holds (contracts/room/socket.ts,
+    // nextStart), written a part at a time as the answer goes out; POST /api/start, with the answer's `next`, for the rest.
     HttpRouter.route(
       "GET",
       "/api/start",
       Effect.gen(function* () {
         const req = yield* HttpServerRequest.HttpServerRequest;
         const hello = yield* Effect.promise(() => helloFor(opts.personOf(req), opts.mayPut?.(req) ?? true));
-        return HttpServerResponse.stream(Stream.fromIteratorSucceed(startParts(hello, statePages(room.doc)), 1), {
-          contentType: "application/octet-stream",
-          headers: { "Cache-Control": "no-store" },
-        });
+        return startAnswer(hello, new Uint8Array());
+      })
+    ),
+    HttpRouter.route(
+      "POST",
+      "/api/start",
+      Effect.gen(function* () {
+        const req = yield* HttpServerRequest.HttpServerRequest;
+        // A state vector is a few bytes for each who ever edited: one larger than this is none (the object has 128 MB).
+        const tooLarge = HttpServerResponse.text("Too large", { status: 413 });
+        if (Number(req.headers["content-length"] ?? 0) > 1 << 20) return tooLarge;
+        const have = new Uint8Array(yield* Effect.orDie(req.arrayBuffer));
+        if (have.length > 1 << 20) return tooLarge;
+        return Result.isSuccess(Result.try(() => Y.decodeStateVector(have)))
+          ? startAnswer({ epoch: room.epoch }, have)
+          : HttpServerResponse.text("Not a state vector", { status: 400 });
       })
     ),
     // What storage holds (not the room): lets a test see the room's writes

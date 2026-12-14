@@ -145,7 +145,8 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
         await withFetchStub(
           (input, init) => {
             const url = String(input);
-            if (url.includes("/api/start")) {
+            // (A start's first answer: a start may ask for more, POST.)
+            if (url.includes("/api/start") && init?.method != "POST") {
               startCalls++;
               if (failStartOnce) return new Response("err", { status: 500 });
               if (staleStartRemaining > 0) {

@@ -2,6 +2,7 @@
 // zero edit keys, zero document bytes, zero cookies). All document APIs and editor runtime assets live on the app origin.
 
 import { expect, test } from "bun:test";
+import * as Y from "yjs";
 import { decodeStart } from "../../../contracts/room/socket.ts";
 import type { Hello } from "../../../contracts/http/document.ts";
 import { person, ROOT, server, signedOut } from "../../helpers/app.ts";
@@ -57,9 +58,20 @@ test("the editor's start: an editor's hello may edit, a viewer's may not, and no
     const r = await other.get(`/d/${id}/api/start`);
     return r.ok ? decodeStart<Hello>(new Uint8Array(await r.arrayBuffer())).hello.tree?.canEdit : r.status;
   };
+  // The rest of a large document's start: POST, with the state vector that the reader holds.
+  const rest = async () => {
+    const r = await other.get(`/d/${id}/api/start`, {
+      method: "POST",
+      headers: { Origin: ROOT },
+      body: Y.encodeStateVector(new Y.Doc()) as Uint8Array<ArrayBuffer>,
+    });
+    return r.ok ? decodeStart(new Uint8Array(await r.arrayBuffer())).next : r.status;
+  };
   expect(await start(), "not shared with").toBe(403);
+  expect(await rest(), "not shared with").toBe(403);
   await owner.share(id, other.login, "editor");
   expect(await start()).toBe(true);
+  expect(await rest(), "all of it, nothing after").toBe(null);
   await owner.share(id, other.login, "viewer");
   expect(await start()).toBe(false);
   await owner.share(id, other.login, "none");

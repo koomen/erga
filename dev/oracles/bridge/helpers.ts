@@ -15,7 +15,7 @@ import type {
   ModelOption,
   OpenSessionOptions,
 } from "../../../bridge/drivers/stdio.ts";
-import { encodeStart, PING, PONG } from "../../../contracts/room/socket.ts";
+import { nextStart, PING, PONG, startParts } from "../../../contracts/room/socket.ts";
 import {
   Decoder,
   Encoder,
@@ -359,9 +359,12 @@ export class VirtualYjsRoom {
       const status = this.startStatus;
       this.httpLog.push({ method, path: url.pathname, status });
       if (status != 200) return new Response(`start error ${status}`, { status });
-      const state = Y.encodeStateAsUpdate(this.doc);
-      const body = encodeStart({ epoch: this.epoch }, state);
-      return new Response(new Uint8Array(body), { status: 200 });
+      // As the host answers (document/api/http.ts), in answers of a few structs: a start of many answers.
+      const have = method == "POST" ? (init!.body as Uint8Array) : new Uint8Array();
+      const { parts, next } = nextStart(this.doc, have, 64, 16);
+      const e = new Encoder();
+      for (const bytes of startParts({ epoch: this.epoch }, parts, next)) e.writeRaw(bytes);
+      return new Response(e.toBytes(), { status: 200 });
     }
     const docAssetPrefix = `${prefix}/doc/`;
     if (method == "GET" && url.pathname.startsWith(docAssetPrefix)) {

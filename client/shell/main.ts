@@ -21,6 +21,7 @@ import { live } from "../live/client";
 import { restoredFor } from "../live/restore";
 import { fastClick } from "../common/fast-click";
 import { asUser } from "../common/tools";
+import { encodeStart, wholeStart } from "../../contracts/room/socket";
 import { mountLayout } from "../agent/layout";
 import { BASE, $, type Shell } from "./shell";
 import { mountEditor } from "./editor";
@@ -46,7 +47,7 @@ declare global {
     ergaShell?: { ready(): void; ended(): void };
     /** The shell's socket, opened as the page parsed (client/inline/viewer-editing-head.ts, ergaConnect). */
     ergaSocket?: EarlySocket;
-    /** The editor's start, asked for as the page parsed (the same script): the hello and the room's whole state. */
+    /** The editor's start's first answer, asked for as the page parsed (the same script): the hello and the room's state, or its first part. */
     ergaStart?: Promise<ArrayBuffer | null>;
   }
 }
@@ -117,7 +118,19 @@ const TITLE_NOT_SAVED = {
   const pending: SocketEvent[] = [];
   const early = window.ergaSocket;
   window.ergaSocket = undefined;
-  const start = window.ergaStart;
+  // The start's first answer, asked for as the page parsed, and the rest of a large document's (POST /api/start).
+  const start = window.ergaStart?.then((first) =>
+    first
+      ? wholeStart(new Uint8Array(first), async (next) => {
+          const r = await fetch(`${BASE}/api/start${as}`, { method: "POST", body: next as Uint8Array<ArrayBuffer> });
+          if (!r.ok) throw new Error(`the start's next answer: ${r.status}`);
+          return new Uint8Array(await r.arrayBuffer());
+        }).then(
+          ({ hello, parts }) => encodeStart(hello, ...parts).buffer,
+          () => null
+        )
+      : null
+  );
   window.ergaStart = undefined;
   // Checked only if the socket is refused: whether the host says there's no such document (404).
   const checkMissing = () =>

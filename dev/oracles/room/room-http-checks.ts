@@ -277,6 +277,27 @@ async function checkDirectHttpHelpers(): Promise<void> {
     const start2 = await handleFast(h1.handler(new Request("https://example.com/api/start")));
     const dec2 = decodeStart<Hello>(new Uint8Array(await start2.arrayBuffer()));
     assertTrue(!("recentExternalSaves" in dec2.hello), "start recentExternalSaves omitted when empty");
+    // POST /api/start: the rest after the state vector in the body (none here: all of it), with the epoch; else 400.
+    const rest = await handleFast(
+      h1.handler(
+        new Request("https://example.com/api/start", { method: "POST", body: Y.encodeStateVector(new Y.Doc()) as Uint8Array<ArrayBuffer> })
+      )
+    );
+    const decRest = decodeStart<{ epoch?: string }>(new Uint8Array(await rest.arrayBuffer()));
+    const fromRest = new Y.Doc();
+    applyStart(fromRest, decRest.parts);
+    const fromStart = new Y.Doc();
+    applyStart(fromStart, dec2.parts);
+    assertTrue(decRest.hello.epoch === dec2.hello.epoch && decRest.next === null, "start's rest: the epoch, nothing after it");
+    assertTrue(Y.equalSnapshots(Y.snapshot(fromRest), Y.snapshot(fromStart)), "start's rest: the whole state");
+    const notVector = await handleFast(
+      h1.handler(new Request("https://example.com/api/start", { method: "POST", body: new Uint8Array([200]) }))
+    );
+    assertEq(notVector.status, 400, "start's rest refuses a body that is no state vector");
+    const tooLarge = await handleFast(
+      h1.handler(new Request("https://example.com/api/start", { method: "POST", body: new Uint8Array((1 << 20) + 1) }))
+    );
+    assertEq(tooLarge.status, 413, "start's rest refuses a body over 1 MB");
 
     // open_page without naming -> fallback "/<owner>/<slug>/plain"
     const openFallback = await handleFast(

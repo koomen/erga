@@ -1,13 +1,17 @@
-// Oracle for a tab's start in parts (contracts/room/socket.ts: statePages, startParts, decodeStart, applyStart): a large document's
-// start must never hold its whole state in one buffer (Erga Development, 2026-12-13: a 22 MB state, built in one
-// buffer, put its document's object over 128 MB and no editor started), and must give the reader every character.
+// Oracle for a tab's start in answers and parts (contracts/room/socket.ts: nextStart, startParts, decodeStart, wholeStart,
+// applyStart): a large document's start must hold no answer larger than an agent's view takes, nor its whole state in
+// one buffer (Erga Development, 2026-12-13: a 22 MB start in one answer; a render takes 8 MiB, worker/render.ts, so no
+// agent's view of its editor started), and must give the reader every character.
 // Model: Yjs's own whole state (Y.encodeStateAsUpdate), applied to a new doc.
 //
-// Survivors: none.
+// Survivors: three, of no harm. Going on to the next client while one's structs are not all out (`k++` at each turn) only
+// makes an answer smaller; the next answer, reckoned from the reader's state vector, sends the rest. A text reckoned
+// shorter before it is written (`bytesOf`) lets one more struct in, which the law allows. `continue` for `break` after a
+// part with no struct: there is one only when the answer is full, and both end it.
 
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
-import { applyStart, decodeStart, startParts, statePages } from "../../../contracts/room/socket.ts";
+import { applyStart, decodeStart, encodeStart, nextStart, startParts, wholeStart } from "../../../contracts/room/socket.ts";
 import { pathsById, putText, textsById } from "../../../document/model/content.ts";
 import { defineOracle, differs, pass, type OracleTarget } from "../index.ts";
 
@@ -26,6 +30,7 @@ const PlanSchema = Schema.Struct({
   ops: Schema.Array(Op).check(Schema.isMinLength(1), Schema.isMaxLength(24)),
   between: Schema.Array(Op).check(Schema.isMaxLength(6)),
   budget: Schema.Literals([1, 16, 64, 1_000_000]),
+  answer: Schema.Literals([1, 40, 1_000_000]),
   undo: Schema.Boolean,
 });
 type Plan = typeof PlanSchema.Type;
@@ -96,28 +101,53 @@ const freshFrom = (state: readonly Uint8Array[], held: readonly Uint8Array[]) =>
 type Out = {
   texts: Record<string, string>;
   sameHistory: boolean;
+  caughtUp: boolean;
   converged: Record<string, string>;
   convergedHistory: boolean;
-  partsBounded: boolean;
+  answersBounded: boolean;
   refusesBadEnds: boolean;
+};
+
+/** An answer of the room's, as the host gives it (document/api/http.ts): what a reader holding `have` lacks. */
+const answerOf = (doc: Y.Doc, have: Uint8Array, plan: Plan) => {
+  const { parts, next } = nextStart(doc, have, plan.answer, plan.budget);
+  return [...startParts(have.length ? { epoch: "e1" } : { type: "hello", epoch: "e1" }, parts, next)];
+};
+const joined = (parts: readonly Uint8Array[]) => Uint8Array.from(parts.flatMap((p) => [...p]));
+
+/** The reader's whole start from `doc`, with `between` (an op each) played on it after each answer but the last. */
+const startFrom = async (doc: Y.Doc, plan: Plan, between: () => void) => {
+  let bounded = true,
+    asked = 0;
+  const ask = (have: Uint8Array) => {
+    if (++asked > 1000) throw new Error("a start that never ends");
+    // (The doc's largest struct as of this answer: the edits between may add one.)
+    let largest = 0;
+    for (const structs of doc.store.clients.values()) for (const s of structs) largest = Math.max(largest, s.length);
+    const bound = 3 * (plan.budget + largest) + 64;
+    const parts = answerOf(doc, have, plan);
+    const last = decodeStart(joined(parts)).next == null;
+    // An answer with more after it: parts of about a page, about `answer` in all. The last is what is left, whole.
+    if (!last)
+      bounded &&=
+        parts.slice(1, -1).every((p) => p.length <= bound) &&
+        parts.slice(1, -1).reduce((n, p) => n + p.length, 0) <= Math.max(plan.answer, 3 * largest + 8) + 64 * (parts.length - 2);
+    return joined(parts);
+  };
+  const first = ask(new Uint8Array());
+  const got = await wholeStart<{ type: string; epoch?: string }>(first, async (next) => (between(), ask(next)));
+  return { got, bounded };
 };
 
 const realTarget: OracleTarget<Plan> = {
   name: "real",
   kind: "real",
-  drive(plan, observe) {
-    // Still: the parts, read with nothing between, are the whole state.
+  async drive(plan, observe) {
+    // Still: the answers, read with nothing between, are the whole state.
     const server = roomDoc(plan.undo);
     const held = play(server, newClients(), plan.ops);
-    let largest = 0;
-    for (const structs of server.store.clients.values()) for (const s of structs) largest = Math.max(largest, s.length);
-    const parts = [...startParts({ type: "hello" }, statePages(server, plan.budget))];
-    const bound = 3 * (plan.budget + largest) + 64;
-    // The delete set and what waits pending go whole, as Yjs holds them (ranges, and a live room's few edits): the
-    // pages of structs before them are bounded.
-    const partsBounded = parts.slice(1, -2).every((p) => p.length <= bound);
-    const answer = Uint8Array.from(parts.flatMap((p) => [...p]));
-    const still = decodeStart<{ type: string }>(answer);
+    const still = await startFrom(server, plan, () => {});
+    const answer = joined(answerOf(server, new Uint8Array(), plan));
     const throws = (bytes: Uint8Array) => {
       try {
         decodeStart(bytes);
@@ -126,31 +156,40 @@ const realTarget: OracleTarget<Plan> = {
         return true;
       }
     };
-    const refusesBadEnds = throws(answer.subarray(0, -1)) && throws(Uint8Array.from([...answer, 0]));
-    const reader = freshFrom(still.parts, []);
-    const sameHistory = Y.equalSnapshots(Y.snapshot(reader), Y.snapshot(server)) && still.hello.type == "hello";
+    // An answer of another history after the first (the room started a new epoch between the two) is refused.
+    const otherHistory = encodeStart({ epoch: "e2" }, Y.encodeStateAsUpdate(server));
+    const firstOfMore = joined([...startParts({ type: "hello", epoch: "e1" }, [], () => Y.encodeStateVector(new Y.Doc()))]);
+    const refusesOtherHistory = await wholeStart(firstOfMore, async () => otherHistory).then(
+      () => false,
+      () => true
+    );
+    const refusesBadEnds = throws(answer.subarray(0, -1)) && throws(Uint8Array.from([...answer, 0])) && refusesOtherHistory;
+    const reader = freshFrom(still.got.parts, []);
+    const sameHistory = Y.equalSnapshots(Y.snapshot(reader), Y.snapshot(server)) && still.got.hello.type == "hello";
     for (const u of held) Y.applyUpdate(reader, u);
-    // Moving: edits land between the parts; the reader's sync step 1 brings what the parts missed.
+    // Moving: edits land between the answers; the reader holds the room as of the last answer.
     const moving = roomDoc(plan.undo);
     const movers = newClients();
     const heldMoving = play(moving, movers, plan.ops);
-    const got: Uint8Array[] = [];
     let i = 0;
-    for (const p of startParts({ type: "hello" }, statePages(moving, plan.budget))) {
-      got.push(p);
+    const went = await startFrom(moving, plan, () => {
       if (i < plan.between.length) play(moving, movers, [plan.between[i++]], heldMoving);
-    }
+    });
+    const late = freshFrom(went.got.parts, []);
+    const caughtUp = Y.equalSnapshots(Y.snapshot(late), Y.snapshot(moving));
+    // The rest, after it, as the reader's sync step 1 brings it.
     play(moving, movers, plan.between.slice(i), heldMoving);
-    const late = freshFrom(decodeStart(Uint8Array.from(got.flatMap((p) => [...p]))).parts, heldMoving);
+    for (const u of heldMoving) Y.applyUpdate(late, u);
     Y.applyUpdate(late, Y.encodeStateAsUpdate(moving, Y.encodeStateVector(late)));
     const whole = freshFrom([Y.encodeStateAsUpdate(moving)], heldMoving);
     const convergedHistory = Y.equalSnapshots(Y.snapshot(late), Y.snapshot(whole));
     observe("out", {
       texts: textsOf(reader),
       sameHistory,
+      caughtUp,
       converged: textsOf(late),
       convergedHistory,
-      partsBounded,
+      answersBounded: still.bounded && went.bounded,
       refusesBadEnds,
     } satisfies Out);
   },
@@ -162,7 +201,7 @@ defineOracle<Plan, Plan, Out>({
   law: {
     id: "room.start-parts",
     statement:
-      "A start in parts gives the reader the room's whole state (every file's text, the same history and deletions, what waits pending), each part of its structs at most about its budget plus one struct, and a cut or overlong answer is refused; with edits between the parts, one sync step after it the reader holds the room's text and history.",
+      "A start in answers gives the reader the room's whole state (every file's text, the same history and deletions, what waits pending); each answer but the last holds parts of at most about a page plus one struct, and at most its budget in all (or one struct); a cut or overlong answer, or a later one of another history, is refused; with edits between the answers, the reader holds the room as of the last answer, and one sync step after it, its text and history.",
     authority: "contracts/room/socket.ts",
   },
   arbitrary: Arbitrary.schema(PlanSchema),
@@ -183,6 +222,7 @@ defineOracle<Plan, Plan, Out>({
           ],
           between: [{ client: 1, file: 0, at: 30, del: 40, ins: "a", drop: false, sync: true, hold: false }],
           budget: 1,
+          answer: 40,
           undo: true,
         },
       },
@@ -197,6 +237,7 @@ defineOracle<Plan, Plan, Out>({
           ],
           between: [],
           budget: 16,
+          answer: 1,
           undo: true,
         },
       },
@@ -217,6 +258,7 @@ defineOracle<Plan, Plan, Out>({
             { client: 1, file: 0, at: 0, del: 0, ins: "", drop: true, sync: true, hold: false },
           ],
           budget: 1,
+          answer: 1,
           undo: false,
         },
       },
@@ -232,9 +274,10 @@ defineOracle<Plan, Plan, Out>({
     return {
       texts: textsOf(freshFrom([Y.encodeStateAsUpdate(server)], held)),
       sameHistory: true,
+      caughtUp: true,
       converged: textsOf(freshFrom([Y.encodeStateAsUpdate(moving)], heldMoving)),
       convergedHistory: true,
-      partsBounded: true,
+      answersBounded: true,
       refusesBadEnds: true,
     };
   },
