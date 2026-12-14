@@ -280,7 +280,7 @@ journey("a new document from the picker", () => {
         `performance.getEntriesByType("resource").map((e) => e.name).filter((n) => /\\.woff2$/.test(n) && !n.startsWith(location.origin + "/"))`
       )
     ).toEqual([]);
-    await page.locator("#btn-edit").click();
+    await pressOn(page, "#btn-edit");
     await viewerBack(page);
     // A page without steps has no step controls.
     expect((await bar(page)).shown).toBe(false);
@@ -578,7 +578,7 @@ journey("a page with steps: its controls, viewing and editing, and full screen",
   });
 
   test("editing: forward and → outside the text go to a step; ← in the heading's text stays; an edit gives the list a new label and new pictures", async () => {
-    await page.locator(".erga-edit-button").click();
+    await pressOn(page, ".erga-edit-button");
     await editorReady(page);
     await expect.poll(async () => (await bar(page)).shown && (await inPage<number>(page, "ergaSteps.current()")) == 1).toBe(true);
     // The editor's notes (a confirmation, the alerts) sit over the steps bar, not on it.
@@ -621,7 +621,7 @@ journey("a page with steps: its controls, viewing and editing, and full screen",
   });
 
   test("editing: in full screen the controls show over the page; the arrows step, not the caret; the way out leaves at the same step", async () => {
-    await page.locator("#btn-full").click();
+    await pressOn(page, "#btn-full");
     await expect.poll(() => full(page)).toBe("page");
     // The focus is off the heading's text, in the page: the editor in the page hears of full screen after the viewer.
     await expect.poll(() => inPage<boolean>(page, `!document.activeElement?.closest("[contenteditable]")`)).toBe(true);
@@ -747,7 +747,7 @@ journey("full screen in the editor, on a deck that steps by its own keys", () =>
 
       The arrows move between slides.
     `);
-    await page.locator("#btn-full").click();
+    await pressOn(page, "#btn-full");
     await expect.poll(() => full(page)).toBe("page");
     await escape(page);
     await expect.poll(() => full(page)).toBe("");
@@ -768,7 +768,7 @@ journey("full screen in the editor, on a deck that steps by its own keys", () =>
 
       The arrows move between slides.
     `);
-    await page.locator("#btn-full").click();
+    await pressOn(page, "#btn-full");
     await expect.poll(() => full(page)).toBe("page");
     expect(await fills(page)).toBe(true);
     // The focus is off the text, in the page.

@@ -19,7 +19,7 @@ import { expect, journey, servers, test, until, type Page } from "../helpers/fix
 import { agentPrompt } from "../../../client/common/agent-prompt";
 import { runTool } from "../helpers/tools";
 import { bars, editorUp, follow, GLASS, headerJourney, openViewer, site, styled, way, where, type Box } from "./viewer";
-import { clickOn } from "../helpers/press";
+import { clickOn, pressOn } from "../helpers/press";
 import { agentOn, answered, paneOpen, say, script } from "../agent/panel";
 
 const s = await servers.main();
@@ -138,10 +138,10 @@ journey("Erga's bars over a document, for its owner, a reader and someone signed
     const atRest = (await bars(page, "view")).parts;
     const me = atRest.me;
     // Tapping the avatar opens only the account menu; tapping it again closes it. Quick actions stay open.
-    await page.mouse.click((me.l + me.r) / 2, (me.t + me.b) / 2);
+    await pressOn(page, ".erga-account-btn");
     expect(await page.evaluate(() => !document.querySelector<HTMLElement>(".erga-account-menu")!.hidden)).toBe(true);
     expect((await bars(page, "view")).parts.me, "the avatar stays where it is").toEqual(me);
-    await page.mouse.click((me.l + me.r) / 2, (me.t + me.b) / 2);
+    await pressOn(page, ".erga-account-btn");
     expect(await page.evaluate(() => document.querySelector<HTMLElement>(".erga-account-menu")!.hidden)).toBe(true);
     expect(await shown("view")).toEqual(["left", "right", "edit", "more", "me"]);
     // ?edit opens the editor as the page loads, with quick actions open.

@@ -28,6 +28,7 @@ import type { Frame } from "playwright-core";
 import { expect, settle, until, type Page, type Server } from "../helpers/fixtures";
 import { newToken } from "../helpers/new-token";
 import { runTool, textOf } from "../helpers/tools";
+import { pressOn } from "../helpers/press";
 
 /** A scripted step: an edit of the page's file, exact text to new text. */
 export const edit = (oldText: string, newText: string, path = "index.html") => ({
@@ -183,7 +184,7 @@ export async function halfInSecondTab(page: Page) {
   const phone = await page.context().newPage();
   await phone.setViewportSize({ width: 390, height: 844 });
   await phone.goto(page.url());
-  await phone.click("#agent-fab");
+  await pressOn(phone, "#agent-fab");
   await agentOn(phone);
   await expect.poll(() => typed(phone)).toBe(half);
   await phone.click("#agent-input");

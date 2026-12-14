@@ -9,7 +9,7 @@ import { ROOT } from "../helpers/env";
 import { expect, journey, servers, test, until } from "../helpers/fixtures";
 import { holdLoads } from "../helpers/hold";
 import { newToken } from "../helpers/new-token";
-import { clickInPage, clickOn, pointerOnPage } from "../helpers/press";
+import { clickInPage, clickOn, pointerOnPage, pressOn } from "../helpers/press";
 import { idOf, runTool, textOf } from "../helpers/tools";
 import {
   agentTurn,
@@ -207,7 +207,7 @@ journey("a document that is slow to open", () => {
     at = await more();
     await soon(() => page.evaluate<number>("ergaPage.socket.others().length")).toBe(1);
     const out = await views(page, async () => {
-      await page.locator("#btn-edit").click();
+      await pressOn(page, "#btn-edit");
       await soon(() => viewing(page)).toBe(true);
     });
     expect(out, "no frame with another view, none without the page").toMatchObject({ moved: [], empty: 0 });
@@ -281,7 +281,7 @@ journey("a document that is slow to open", () => {
     page.on("request", asked);
     try {
       const back = await views(page, async () => {
-        await page.locator(".erga-edit-button").click();
+        await pressOn(page, ".erga-edit-button");
         await soon(() => editorUp(page)).toBe(true);
       });
       expect(starts, "it asks the room for nothing").toEqual([]);
@@ -421,7 +421,7 @@ journey("a page that keeps its view in its address, in the viewer and in the edi
     await page.locator(".erga-edit-button").hover();
     await soon(() => page.evaluate(() => document.body.classList.contains("erga-editor-ready")), 10_000).toBe(true);
     expect(`${await viewing(page)} ${await where(page)}`, "still the viewer").toBe(`true ${new URL(address).pathname}`);
-    await page.locator(".erga-edit-button").click();
+    await pressOn(page, ".erga-edit-button");
     await soon(() => editorUp(page), 10_000).toBe(true);
     expect(await page.evaluate(() => (window as any).__same), "no reload").toBe(true);
     expect(`${await where(page)}${hash()}`).toBe(`${new URL(address).pathname}?edit#cloudflare`);
@@ -548,7 +548,7 @@ journey("a document of several pages: the pencil, Back, and an agent's open_page
     fail = true;
     await openPage(page, `${address}#place`);
     await soon(() => h1Of(page)).toBe("Field guide");
-    await page.locator(".erga-edit-button").click();
+    await pressOn(page, ".erga-edit-button");
     // The viewer again, the address without ?edit, and a note by the pencil.
     await soon(() => viewing(page)).toBe(true);
     await soon(() => where(page)).toBe(path());
@@ -564,13 +564,13 @@ journey("a document of several pages: the pencil, Back, and an agent's open_page
     tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/net::ERR_FAILED/.test(e)));
     // The pencil again, the network back: the editor opens.
     fail = false;
-    await page.locator(".erga-edit-button").click();
+    await pressOn(page, ".erga-edit-button");
     await soon(async () => `${await where(page)} ${await editorUp(page)}`, 10_000).toBe(`${path()}?edit true`);
   });
 
   // Before, Back showed the first page with the pencil pressed and the editor's controls, but the page was the viewer's.
   test("editor, pencil off, a link to another page, then Back: the first page in the viewer, not editable, the pencil off", async () => {
-    await page.locator("#btn-edit").click();
+    await pressOn(page, "#btn-edit");
     await soon(() =>
       page.evaluate(
         () => !!document.querySelector(".erga-crumbs > .erga-here")?.checkVisibility({ visibilityProperty: true, opacityProperty: true })
@@ -586,7 +586,7 @@ journey("a document of several pages: the pencil, Back, and an agent's open_page
     const h1 = page.frameLocator("#frame").locator("h1");
     await h1.click();
     await page.keyboard.type("X");
-    await page.locator(".erga-edit-button").click();
+    await pressOn(page, ".erga-edit-button");
     await soon(() => editorUp(page)).toBe(true);
     await h1.click();
     await page.keyboard.press("End");
@@ -601,7 +601,7 @@ journey("a document of several pages: the pencil, Back, and an agent's open_page
     // In the editor, About opens in place: a new entry. The eye adds none, and the link in the viewer is the frame's own.
     await link("About");
     await soon(async () => `${await where(page)} ${await h1Of(page)} ${await editorUp(page)}`).toBe(`${path()}/about?edit About us true`);
-    await page.locator("#btn-edit").click();
+    await pressOn(page, "#btn-edit");
     await soon(() => viewing(page)).toBe(true);
     await link("Contact");
     await soon(async () => `${await where(page)} ${await h1Of(page)}`).toBe(`${path()}/contact Contact`);
@@ -768,7 +768,7 @@ journey("a deck in the editor", () => {
 
   test("full screen: the page's editor stops, and the arrows step the deck; out of full screen it runs again", async () => {
     await watch();
-    await ed.page.locator("#btn-full").click();
+    await pressOn(ed.page, "#btn-full");
     await soon(() => ed.eval<boolean>(`document.documentElement.classList.contains("erga-full")`)).toBe(true);
     expect(await said()).toEqual(["standby"]);
     await soon(runs).toBe(false);

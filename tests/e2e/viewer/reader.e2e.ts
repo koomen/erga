@@ -32,7 +32,7 @@ import {
   where,
   type Box,
 } from "./viewer";
-import { clickInPage, clickOn, pointerOnPage } from "../helpers/press";
+import { clickInPage, clickOn, pointerOnPage, pressOn } from "../helpers/press";
 import { pagesFetch } from "../helpers/pages-fetch";
 
 const s = await servers.main();
@@ -211,7 +211,7 @@ journey("a reader opens a document with several pages", () => {
     const size = page.viewportSize()!;
     await page.setViewportSize({ width: 560, height: 844 });
     const check = await recordSlide(page, "close");
-    await page.locator("#btn-edit").click();
+    await pressOn(page, "#btn-edit");
     await expect.poll(async () => `${await where(page)} ${await viewing(page)}`).toBe(`${doc.path}/blog true`);
     await check();
     await tabOrder(page, "view");

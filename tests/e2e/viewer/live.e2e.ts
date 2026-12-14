@@ -13,7 +13,7 @@ import { editor, type Editor } from "../helpers/editor";
 import { ROOT } from "../helpers/env";
 import { expect, journey, servers, test, until, type Page } from "../helpers/fixtures";
 import { newToken } from "../helpers/new-token";
-import { clickInPage, pointerOnPage } from "../helpers/press";
+import { clickInPage, pointerOnPage, pressOn } from "../helpers/press";
 import { idOf, runTool, textOf } from "../helpers/tools";
 import { moved, painted, still, views, watch, type Spot } from "./frames";
 import { barOpacity, docFrame, inDoc, openViewer, signIn, viewing } from "./viewer";
@@ -481,7 +481,7 @@ journey("a document's page loads one time, for a reader and in the editor", () =
     await expect.poll(() => viewing(page)).toBe(true);
     await expect.poll(count).toEqual(times(1));
     const run = await mark();
-    await page.locator(".erga-edit-button").click();
+    await pressOn(page, ".erga-edit-button");
     await typed();
     expect(await mark(), "the same page").toBe(run);
     expect(count(), "the viewer, then the editor").toEqual(times(1));
@@ -536,10 +536,10 @@ journey("a document's page loads one time, for a reader and in the editor", () =
     test(`${what}: loaded again in the editor, the same; out of the editor and back in by the pencil, it is the same page where it was`, async () => {
       still(await open("reload", want, up), want, `${what}, reload`);
       const run = await mark();
-      await page.locator("#btn-edit").click();
+      await pressOn(page, "#btn-edit");
       await expect.poll(() => viewing(page)).toBe(true);
       expect(new URL(page.url()).search, "the viewer's address").toBe("");
-      await page.locator(".erga-edit-button").click();
+      await pressOn(page, ".erga-edit-button");
       await typed();
       expect(new URL(page.url()).search, "the editor's address").toBe("?edit");
       expect(await mark(), "the same page").toBe(run);
@@ -620,7 +620,7 @@ journey("a document's page loads one time, for a reader and in the editor", () =
       "viewing, loaded again"
     );
     // Into the editor: the pane as wide, with its one grip, and the document where it was.
-    await page.locator(".erga-edit-button").click();
+    await pressOn(page, ".erga-edit-button");
     await up();
     expect(await page.evaluate(() => document.getElementById("agent")!.getBoundingClientRect().width), "the pane, editing").toBe(500);
     expect(await page.locator(".agent-resize").count(), "one grip").toBe(1);

@@ -90,8 +90,6 @@ const PRESSES: Record<string, number> = {
   "tests/e2e/templates/templates.ts": 3,
   "tests/e2e/versions/versions.e2e.ts": 1,
   // (A drag of the agent pane's grip, held while the pointer moves: the step waits until the page says it resizes.)
-  // (Two clicks on the avatar's middle, moved from reader.e2e.ts with the grip's step.)
-  "tests/e2e/viewer/bars.e2e.ts": 2,
   "tests/e2e/viewer/live.e2e.ts": 1,
   "tests/e2e/viewer/reader.e2e.ts": 1,
 };

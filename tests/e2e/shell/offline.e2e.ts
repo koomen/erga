@@ -16,6 +16,7 @@ import { GRACE_MS } from "../../../shared/browser/unsaved";
 import { act, openCard } from "../documents/tree-rows";
 import { barOpacity } from "../viewer/viewer";
 import { soon } from "./shell";
+import { pressOn } from "../helpers/press";
 
 const s = await servers.main();
 
@@ -231,12 +232,12 @@ journey("offline, and back; then sign-out", () => {
     // caret in the page: the red x stays.
     expect((await ed.alerts()).view).toBe("none");
     expect(await card(ed)).toBeNull();
-    await ed.page.click("#save-state .save-mark");
+    await pressOn(ed.page, "#save-state .save-mark");
     await ed.page.mouse.move(10, 400);
     await soon(() => card(ed), 10_000).toBe(`${TITLE_NOT_SAVED}\n\n${NOT_SAVED}`);
     await ed.clickEnd("main p");
     await soon(() => card(ed)).toBeNull();
-    await ed.page.click("#save-state .save-mark");
+    await pressOn(ed.page, "#save-state .save-mark");
     await ed.page.mouse.move(10, 400);
     await ed.press("Escape");
     await soon(() => card(ed)).toBeNull();

@@ -10,7 +10,7 @@ import { commentsScript, theBox } from "../comments/comments";
 import { DISK_MS, editor } from "../helpers/editor";
 import { expect, journey, servers, test, until, type Page } from "../helpers/fixtures";
 import { hold, holdLoads } from "../helpers/hold";
-import { clickOn, pointerOnPage } from "../helpers/press";
+import { clickOn, pointerOnPage, pressOn } from "../helpers/press";
 import { asTester, fixtureWith, soon } from "../shell/shell";
 import { docFrame, editorUp, openViewer } from "./viewer";
 
@@ -64,7 +64,7 @@ journey("an editor slow to start", () => {
     // slow way back is the page's own join, which no hold here makes slow: the step checks the page's word itself.)
     const said = () => page.evaluate(() => (window as any).__on as boolean[]);
     expect(await said()).toEqual([true]);
-    await page.locator("#btn-edit").click();
+    await pressOn(page, "#btn-edit");
     await soon(said).toEqual([true, false]);
   });
 

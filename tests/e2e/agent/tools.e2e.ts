@@ -16,6 +16,7 @@ import { apisOf, edit, person, pixel, toolsOf, valueOf, type DocTools, type Pers
 import { runAgentPageProblemsChecks } from "./problems-journey";
 import { eventsOf, joinRoom, type Joined } from "./room";
 import { CODE, PLAYER, PNG, probe, SITE, tone, viewButton, type LiveFacts } from "./samples";
+import { pressOn } from "../helpers/press";
 
 const s = await servers.main();
 
@@ -576,7 +577,7 @@ test("the agent reads the person's live page and clicks play: the audio plays, a
   expect(await p.locator("#agent-control").count()).toBe(0);
 
   // The person clicks into the agent's box, to ask: a real click in the tab (the user activation that the page's media may play on).
-  if (await p.locator("#agent-input").isHidden()) await p.locator("#agent-fab").click();
+  if (await p.locator("#agent-input").isHidden()) await pressOn(p, "#agent-fab");
   await p.locator("#agent-input").click();
 
   // The agent clicks play, through the editor's handlers: untrusted, so no activation of its own, but the audio plays.

@@ -209,8 +209,8 @@ journey("the panels and the bars over a page", () => {
     // A step in, and 100% in the action's menu.
     await ed.press("ControlOrMeta+Equal");
     await soon(zoomAction).toBe("110%");
-    await page.click("#btn-zoom");
-    await page.click('#zoom-menu [data-level="1"]');
+    await pressOn(page, "#btn-zoom");
+    await pressOn(page, '#zoom-menu [data-level="1"]');
     await soon(scale).toBe(1);
     await soon(zoomAction).toBe("100%");
     expect(await ed.frame("window.__kept === true"), "the page did not load again").toBe(true);

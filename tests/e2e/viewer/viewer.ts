@@ -367,10 +367,10 @@ export async function headerJourney(page: Page, url: string, server: Server) {
   const avatar = page.locator("#me .avatar.me");
   await avatar.hover();
   expect(await state()).toEqual(closed);
-  await avatar.click();
+  await pressOn(page, "#me .avatar.me");
   await page.locator("#account").waitFor();
   expect(await state()).toEqual(closed);
-  await avatar.click();
+  await pressOn(page, "#me .avatar.me");
   await page.locator(right).hover();
   expect(await state()).toEqual(closed);
   await clickOn(page, right);

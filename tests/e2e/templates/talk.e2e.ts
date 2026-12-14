@@ -26,6 +26,7 @@ import { selectText } from "../comments/comments";
 import { dragTo as dragFiles, onDisk } from "../helpers/drops";
 import { editor } from "../helpers/editor";
 import { agentClosed, expect, goto, journey, servers, settle, test, type Page } from "../helpers/fixtures";
+import { pressOn } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
 import {
   atStep,
@@ -570,7 +571,7 @@ journey("the Canvas Slides template: a talk of five stops", () => {
       // The pencil off, the phone upright again: a reader's page. One finger across the stop goes to the next one.
       // Two fingers bring that one closer; one finger then moves across it, and the talk stays on it (it went on).
       await page.setViewportSize({ width: 390, height: 844 });
-      await page.locator(".erga-edit-button").click();
+      await pressOn(page, ".erga-edit-button");
       await expect
         .poll(
           async () => !(await inPage<boolean>(page, `document.querySelector(".stage").classList.contains("editing")`)) && (await rests(2))

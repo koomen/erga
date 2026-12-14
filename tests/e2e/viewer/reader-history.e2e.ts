@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, journey, servers, test, until, type Page } from "../helpers/fixtures";
 import { holdLoads, holdRoomSockets } from "../helpers/hold";
-import { clickInPage, clickOn, pointerOnPage } from "../helpers/press";
+import { clickInPage, clickOn, pointerOnPage, pressOn } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
 import { asTester, fixtureWith, soon } from "../shell/shell";
 import { diff, layout, layoutOk, type Layout } from "./band";
@@ -42,7 +42,7 @@ journey("the editor's on and off in a reader's history", () => {
   test("the pencil and ⌘⇧E add no entry: one Back shows the page before; the viewer does not load again", async () => {
     const at = (to: string) =>
       expect.poll(async () => `${await where(page)} ${(await styled(page))?.h1} ${await viewing(page)}`).toBe(doc.path + to);
-    await page.locator("#btn-edit").click();
+    await pressOn(page, "#btn-edit");
     await at("/blog The blog true");
     await expect.poll(() => page.getAttribute(".erga-edit-button", "aria-pressed")).toBe("false");
     await page.keyboard.press("ControlOrMeta+Shift+e");

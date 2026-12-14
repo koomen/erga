@@ -14,6 +14,7 @@ import type { Author } from "../../../shared/author";
 import { editor, TIMESCALE, type Editor } from "../helpers/editor";
 import { agentClosed, until, type Tab } from "../helpers/fixtures";
 import { Replica, roomUrl } from "../helpers/room";
+import { pressOn } from "../helpers/press";
 
 export interface Room {
   /** The document's address (no ?edit): its API is under it. */
@@ -183,7 +184,7 @@ export async function secondPage(
         `${first.address}${who || "?"}${who ? "&" : ""}${edit}erga-page=`
       );
     await until(() => kept(""), 10_000, "the viewer's page in the browser's copy");
-    await page.locator(".erga-edit-button").click();
+    await pressOn(page, ".erga-edit-button");
     await ed.loaded();
     if (await kept("edit=&")) throw new Error("the browser's copy has the page at ?edit: the pencil made no such copy before");
   } else await ed.loaded();

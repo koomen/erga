@@ -18,6 +18,7 @@ import { newToken } from "../helpers/new-token";
 import { idOf, runTool, textOf } from "../helpers/tools";
 import { keysOf, looksAsItsFile, pressKeys } from "./keys-helpers";
 import { backspaceAt, burst, editable, html, joins, list, moves, textNow, weight } from "./typing-helpers";
+import { pressOn } from "../helpers/press";
 
 const s = await servers.main();
 
@@ -690,7 +691,7 @@ test("typing 50 characters on a 100 KB page and typing/scrolling a 2,000-item ag
 
   // Open the shell's agent pane with the 2,000-item transcript loaded and verify virtualization, typing, scrolling,
   // coalesced localStorage draft writes, and bounded sessionStorage snapshots.
-  await page.click("#agent-fab");
+  await pressOn(page, "#agent-fab");
   await expect.poll(() => page.evaluate(() => document.body.classList.contains("agent-open"))).toBe(true);
   await expect.poll(() => page.evaluate(() => document.querySelectorAll("#agent-log > *").length > 3)).toBe(true);
 

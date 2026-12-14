@@ -36,7 +36,7 @@ import { ROOT } from "../helpers/env";
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { dragAt, onDisk, SIGN } from "../helpers/drops";
 import { hold } from "../helpers/hold";
-import { clickInPage, pointerOnPage } from "../helpers/press";
+import { clickInPage, pointerOnPage, pressOn } from "../helpers/press";
 import { cost } from "../helpers/cost";
 import { idOf, runTool } from "../helpers/tools";
 import { editorReady, ergaScripts, exportPdfCheck, inPage, newDoc, openTab, pageFrame } from "./templates";
@@ -351,10 +351,10 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     await expect.poll(() => paper<boolean>(`!r.querySelector(".master svg").textContent.includes("Last part")`)).toBe(true);
     // Export -> Download as PDF invokes window.ergaPdf() to download the real paginated Typst PDF; server-side
     // export_document -> GET /d/<id>/export.pdf runs the same hook in headless Chrome.
-    await page.click("#btn-export");
+    await pressOn(page, "#btn-export");
     // (Named for what it does: the page's own PDF, a download.)
     await expect.poll(() => page.locator('#export-menu [data-export="pdf"] b').textContent()).toBe("Download as PDF");
-    const [download] = await Promise.all([page.waitForEvent("download"), page.click('#export-menu [data-export="pdf"]')]);
+    const [download] = await Promise.all([page.waitForEvent("download"), pressOn(page, '#export-menu [data-export="pdf"]')]);
     expect(download.suggestedFilename()).toBe("Thesis.pdf");
     expect(
       readFileSync(await download.path())
@@ -572,8 +572,8 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
       .poll(async () => (await onScreen(".strip .mk")).x, { message: "the caret's mark, px from the window's left edge" })
       .toBeGreaterThanOrEqual(24);
     // The level's menu: 75%. Then a key down, and ⌘0.
-    await page.click("#btn-zoom");
-    await page.click('#zoom-menu [data-level="0.75"]');
+    await pressOn(page, "#btn-zoom");
+    await pressOn(page, '#zoom-menu [data-level="0.75"]');
     await magnified("75%", 0.75);
     await zoomKey("Minus");
     await magnified("67%", 0.67);
@@ -585,7 +585,7 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     // The agent's panel opens over the paper, which at 125% is wider than the part that the panel leaves clear: the
     // paper's left edge comes to that part's, with the gutter that a document keeps beside its text (28 px of that
     // part's 688), and the paper's bar to its middle.
-    await page.click("#agent-fab");
+    await pressOn(page, "#agent-fab");
     /** The part that the panel leaves clear, in px of the screen: its left edge and its middle. */
     const clear = async () => {
       const left = await page.evaluate(() => document.getElementById("agent")!.getBoundingClientRect().right + 16);
@@ -608,8 +608,8 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     await magnified("100%", 1, beside);
     // Fit: the paper as wide as the part that the panel leaves clear, less its gutter at each side (28 px of 688, 44 of
     // the window's 1100); again as the panel closes and opens; never typeset again. Then 100%.
-    await page.click("#btn-zoom");
-    await page.click('#zoom-menu [data-level="fit"]');
+    await pressOn(page, "#btn-zoom");
+    await pressOn(page, '#zoom-menu [data-level="fit"]');
     await expect.poll(level).toBe("Fit");
     const fitEdges = async () => {
       const b = await onScreen(".paper");
@@ -619,11 +619,11 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     await expect.poll(fitEdges, { message: "Fit beside the panel: the paper's edges" }).toEqual([part + 28, 1100 - 28]);
     await page.click("#agent-close");
     await expect.poll(fitEdges, { message: "Fit, the panel closed" }).toEqual([44, 1100 - 44]);
-    await page.click("#agent-fab");
+    await pressOn(page, "#agent-fab");
     await expect.poll(fitEdges, { message: "Fit, the panel open again" }).toEqual([part + 28, 1100 - 28]);
     expect(await laidOut(), "Fit: the paper is not laid out or typeset again").toEqual(wideLayout);
-    await page.click("#btn-zoom");
-    await page.click('#zoom-menu [data-level="1"]');
+    await pressOn(page, "#btn-zoom");
+    await pressOn(page, '#zoom-menu [data-level="1"]');
     await magnified("100%", 1, beside);
     await zoomKey("Equal");
     await zoomKey("Equal");

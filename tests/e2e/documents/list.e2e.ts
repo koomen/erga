@@ -15,7 +15,7 @@ import { ROOT } from "../helpers/env";
 import { agentClosed, expect, journey, servers, settle, test, until, type Page } from "../helpers/fixtures";
 import { hold, type Hold } from "../helpers/hold";
 import { listenNews, middle, pane, person, quietLogin, type Agent, type Person } from "./people";
-import { clickOn } from "../helpers/press";
+import { clickOn, pressOn } from "../helpers/press";
 
 const s = await servers.main();
 
@@ -758,7 +758,7 @@ journey("the admin: / opens the documents, ⌘K finds Erga's pages, the Home pag
     await expect
       .poll(() => page.evaluate(() => document.querySelector(".erga-crumbs .erga-here")?.textContent ?? ""))
       .toBe("Erga Homepage");
-    await Promise.all([page.waitForURL((u) => u.pathname == "/documents"), page.click(".erga-view-buttons .erga-documents-button")]);
+    await Promise.all([page.waitForURL((u) => u.pathname == "/documents"), pressOn(page, ".erga-view-buttons .erga-documents-button")]);
   });
 
   test("signed out, / stays the homepage, and the homepage project is there to view", async () => {

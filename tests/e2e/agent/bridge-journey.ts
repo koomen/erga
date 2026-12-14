@@ -11,7 +11,7 @@ import { openEditor } from "../helpers/editor";
 import { expect, settle, until, type Server, type Tab } from "../helpers/fixtures";
 import { newToken } from "../helpers/new-token";
 import { answered, answers, atPlace, logPlace, newConversation, paneOpen, say } from "./panel";
-import { clickOn } from "../helpers/press";
+import { clickOn, pressOn } from "../helpers/press";
 
 /**
  * With them, the panel's menu from its first state to its last: Connected agents with no agent, Connect an agent (which
@@ -212,7 +212,7 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
     expect(await paneOpen(tab.page)).toBe(false);
     bridge.sendEvent(docId, { ...ask2, status: "done" });
 
-    await tab.page.click("#agent-fab");
+    await pressOn(tab.page, "#agent-fab");
     // A message half typed for the agent's first thread is not in its second one.
     await tab.page.focus("#agent-input");
     await tab.page.keyboard.type("for the first thread");
