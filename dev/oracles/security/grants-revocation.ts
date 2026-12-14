@@ -3,6 +3,24 @@
 //      live bridge & document room WebSockets while leaving other grants and human tabs open.
 //   2. Browser sign-out invalidates browser sessions while leaving agent grants and sockets alive.
 //   3. Every grant is named (clean non-empty label) and recorded in history (`whoOf`, `byLine`, `server_config_versions`).
+// Survivors: faults in grants.ts that change no answer today. The guards stay.
+// - maxDays, `fresh: true` made false: an oracle has one isolate here; with two, a unit test holds it
+//   (tests/unit/server/grant-lifecycle.test.ts: lowering sign_in_days on one isolate caps new grants on another).
+// - good and forAccessClient, `|| !SCOPES.includes(row.scope)` taken out: the table's CHECK lets no other scope in. It
+//   stays for a row of other code: never a wider scope in its place.
+// - good, `agent.x ?? null` without its fallback, and `row.exchange == null && x != null` with a part taken out or made
+//   ||: undefined is as null in each test after, and the statement run more often writes what is there already.
+// - good and forAccessClient, `row.last_used == null ||` taken out: Number(null) is 0, long ago.
+// - forAccessClient, `if (!row)` made true: the INSERT does nothing where the row is (ON CONFLICT), and it is read
+//   again. `!row ||` taken out after: a row just made, or found, is never deleted.
+// - forAccessClient, the second look after a renewal that another request took: `!row ||`, `Number(row.expires) <= now`
+//   (or `<`), and the account and scope tests after it, taken out. It is the row that passed them above, renewed since:
+//   only a revoke can have changed, and that one is a law (two requests at once).
+// - handoffOutcome, `if (!challenge || !redirectUri) return null` with a part or all taken out: claimHandoff refuses an
+//   empty one before it writes, so none is stored to find.
+// - claimHandoff, `prev ?? outcome` without its fallback: no earlier outcome only if the handoff ended between the
+//   two statements.
+// - sha256Url, the "-" and "_" of base64url made "": the hash is only compared with itself.
 
 import { Arbitrary, Effect, Schema } from "effect";
 import { PersonAgents } from "../../../agents/person/sessions.ts";

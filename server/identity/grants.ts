@@ -106,7 +106,7 @@ const fromRow = (r: Row): Grant => ({
   login: r.login,
   label: r.label,
   scope: r.scope as Scope,
-  docId: r.doc_id ?? null,
+  docId: r.doc_id,
   expires: Number(r.expires),
   created: Number(r.created),
   lastUsed: r.last_used == null ? null : Number(r.last_used),
@@ -355,7 +355,7 @@ export class Grants {
       ),
       this.sql.all<{ n: number }>(`SELECT COUNT(*) AS n FROM agent_grants WHERE ${mine}`, login.toLowerCase(), now),
     ]);
-    return { grants: rows.map(fromRow), total: Number(count?.n ?? 0) };
+    return { grants: rows.map(fromRow), total: Number(count!.n) };
   }
 
   /**

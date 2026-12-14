@@ -8,10 +8,19 @@ import { PING, PONG } from "../../../contracts/room/socket.ts";
 import { Participants, type Tab, type TabSocket } from "../../../document/room/participants.ts";
 import type { Proven } from "../../../gate/caller.ts";
 import { ACCESS_SIGN_OUT, ASK } from "../../../gate/core.ts";
+import type { Param } from "../../../server/directory/index.ts";
 import { NotAllowed } from "../../../server/directory/users.ts";
 import { text } from "../../../server/http.ts";
 import { accessAgentLabel, actingAdmin, refusedAgent, sessionOf, signedOut, viewRequest } from "../../../server/identity/admit.ts";
-import { CODE_USED_TWICE, HANDOFF_TTL_MS, type Maker, ScopeError } from "../../../server/identity/grants.ts";
+import {
+  CODE_USED_TWICE,
+  type Grant,
+  Grants,
+  HANDOFF_TTL_MS,
+  type Maker,
+  NOT_FOR_AGENTS,
+  ScopeError,
+} from "../../../server/identity/grants.ts";
 import { VIA } from "../../../shared/attribution.ts";
 import { objectSql } from "../../../tests/helpers/memory-sql.ts";
 import { APP_HOST, asCaller, makeHttpsApp, PLAN_NOW_MS, PLAN_NOW_S } from "../https-app.ts";
@@ -30,6 +39,13 @@ async function throwsOf(fn: () => Promise<unknown>, ctor: new (...args: never[])
     return e instanceof ctor;
   }
 }
+
+/** Whether a grant is refused (a ScopeError) with these words. */
+const refused = (made: Effect.Effect<unknown, ScopeError>, words: string) =>
+  Effect.runPromise(made).then(
+    () => false,
+    (e) => e instanceof ScopeError && e.message.includes(words)
+  );
 
 /** Exercises Grants (make/check/maxDays/good/live/revoke/list/setScope/forAccessClient/handoffs) and Admit + Users invariants. */
 export async function checkGrantsAdmitAndUsers(scope: "document" | "documents" | "admin", failures: string[]): Promise<void> {
@@ -63,21 +79,15 @@ export async function checkGrantsAdmitAndUsers(scope: "document" | "documents" |
     const maxD = await h.grants.maxDays();
     const capped = await Effect.runPromise(h.grants.check(bobMaker, { scope: "documents", expires: now + 90 * 86_400_000 }, now));
     const shortExp = await Effect.runPromise(h.grants.check(bobMaker, { scope: "documents", expires: now + 60_000 }, now));
-    const badScope = await throwsOf(() => Effect.runPromise(h.grants.check(bobMaker, { scope: "bogus" as never }, now)), ScopeError);
-    const pastExp = await throwsOf(
-      () => Effect.runPromise(h.grants.check(bobMaker, { scope: "documents", expires: now - 1 }, now)),
-      ScopeError
-    );
-    const eqExp = await throwsOf(() => Effect.runPromise(h.grants.check(bobMaker, { scope: "documents", expires: now }, now)), ScopeError);
-    const nonAdminAdm = await throwsOf(() => Effect.runPromise(h.grants.check(bobMaker, { scope: "admin" }, now)), ScopeError);
-    const noDocId = await throwsOf(() => Effect.runPromise(h.grants.check(bobMaker, { scope: "document" }, now)), ScopeError);
-    const unownedDoc = await throwsOf(
-      () => Effect.runPromise(h.grants.check(bobMaker, { scope: "document", docId: "docada01" }, now)),
-      ScopeError
-    );
-    const agentMake = await throwsOf(
-      () => Effect.runPromise(h.grants.make({ ...adaMaker, via: "a shared agent (Bot)" }, "Bad", { scope: "documents" })),
-      ScopeError
+    const badScope = await refused(h.grants.check(bobMaker, { scope: "bogus" as never }, now), "isn't a scope");
+    const pastExp = await refused(h.grants.check(bobMaker, { scope: "documents", expires: now - 1 }, now), "must be in the future");
+    const eqExp = await refused(h.grants.check(bobMaker, { scope: "documents", expires: now }, now), "must be in the future");
+    const nonAdminAdm = await refused(h.grants.check(bobMaker, { scope: "admin" }, now), "Only an admin can make an admin token");
+    const noDocId = await refused(h.grants.check(bobMaker, { scope: "document" }, now), "needs a document you may open");
+    const unownedDoc = await refused(h.grants.check(bobMaker, { scope: "document", docId: "docada01" }, now), "you may open");
+    const agentMake = await refused(
+      h.grants.make({ ...adaMaker, via: "a shared agent (Bot)" }, "Bad", { scope: "documents" }),
+      NOT_FOR_AGENTS
     );
 
     published.length = 0;
@@ -170,13 +180,10 @@ export async function checkGrantsAdmitAndUsers(scope: "document" | "documents" |
     // 3. list(), setScope(), revoke(), forAccessClient(), and OAuth handoffs.
     const listed1 = await h.grants.list("bob", 1, 0, now);
     const listedAll = await h.grants.list("bob", 10, 0, now);
-    const scopeViaErr = await throwsOf(
-      () => Effect.runPromise(h.grants.setScope({ ...adaMaker, via: "agent" }, gAdm.id, "documents", now)),
-      ScopeError
-    );
-    const scopeBadErr = await throwsOf(() => Effect.runPromise(h.grants.setScope(adaMaker, gAdm.id, "bogus" as never, now)), ScopeError);
-    const scopeNonAdm = await throwsOf(() => Effect.runPromise(h.grants.setScope(bobMaker, gBlank.id, "admin", now)), ScopeError);
-    const scopeWidenDoc = await throwsOf(() => Effect.runPromise(h.grants.setScope(bobMaker, gDoc.id, "documents", now)), ScopeError);
+    const scopeViaErr = await refused(h.grants.setScope({ ...adaMaker, via: "agent" }, gAdm.id, "documents", now), NOT_FOR_AGENTS);
+    const scopeBadErr = await refused(h.grants.setScope(adaMaker, gAdm.id, "bogus" as never, now), "isn't a scope");
+    const scopeNonAdm = await refused(h.grants.setScope(bobMaker, gBlank.id, "admin", now), "give an agent admin power");
+    const scopeWidenDoc = await refused(h.grants.setScope(bobMaker, gDoc.id, "documents", now), "can't be widened");
     const scopeMiss = await Effect.runPromise(h.grants.setScope(adaMaker, "nope", "documents", now));
     const logBeforeSame = (await h.sql.all("SELECT rowid FROM server_config_versions")).length;
     const scopeSame = await Effect.runPromise(h.grants.setScope(adaMaker, gAdm.id, "admin", now));
@@ -198,10 +205,14 @@ export async function checkGrantsAdmitAndUsers(scope: "document" | "documents" |
     // forAccessClient: empty client -> null, auto-create, TOUCH_MS, exact expiry renewal, never recreate after revoke.
     const accEmpty = await h.grants.forAccessClient({ p: "access", sub: bob.sub, c: "   " }, "bob", "CLI", now);
     const acc1 = await h.grants.forAccessClient({ p: "access", sub: bob.sub, c: "cli-1" }, "bob", "Claude", now);
+    const told = () => published.filter((p) => p.key === `token:${acc1?.id}`).length;
+    const toldMade = told();
     const acc2 = await h.grants.forAccessClient({ p: "access", sub: bob.sub, c: "cli-1" }, "bob", "Claude", now + 5 * 60_000);
     const accTouched = await h.grants.forAccessClient({ p: "access", sub: bob.sub, c: "cli-1" }, "bob", "Claude", now + 5 * 60_000 + 1);
+    const [accRow] = await h.sql.all<{ last_used: number }>("SELECT last_used FROM agent_grants WHERE id = ?1", acc1!.id);
     const accWrongLogin = await h.grants.forAccessClient({ p: "access", sub: bob.sub, c: "cli-1" }, "ada", "Claude", now);
     const accRenewed = await h.grants.forAccessClient({ p: "access", sub: bob.sub, c: "cli-1" }, "bob", "Claude", acc1?.expires ?? now);
+    const toldRenewed = told();
     await h.grants.revoke("bob", acc1!.id, null, (acc1?.expires ?? now) + 2000);
     const accAfterRev = await h.grants.forAccessClient(
       { p: "access", sub: bob.sub, c: "cli-1" },
@@ -251,6 +262,9 @@ export async function checkGrantsAdmitAndUsers(scope: "document" | "documents" |
         acc2.expires === acc1.expires &&
         acc2.lastUsed === now &&
         accTouched?.lastUsed === now + 5 * 60_000 + 1 &&
+        accRow?.last_used === now + 5 * 60_000 + 1 &&
+        toldMade === 1 &&
+        toldRenewed === 2 &&
         accWrongLogin === null &&
         accRenewed?.id === acc1.id &&
         (accRenewed?.expires ?? 0) > acc1.expires &&
@@ -271,6 +285,44 @@ export async function checkGrantsAdmitAndUsers(scope: "document" | "documents" |
         clExpired.claimed &&
         hoDenied === "denied",
       "grants list/setScope/revoke/forAccessClient/handoff checks failed"
+    );
+
+    // Two requests of one Access client at once: `other` runs between this one's read and its write (`at`).
+    const racing = (at: string, other: () => Promise<unknown>) => {
+      let ran = false;
+      const all = async <T>(q: string, ...p: Param[]) => {
+        if (!ran && q.startsWith(at)) {
+          ran = true;
+          await other();
+        }
+        return h.sql.all<T>(q, ...p);
+      };
+      return new Grants({ ...h.sql, all }, h.dir);
+    };
+    const cli = { p: "access", sub: bob.sub, c: "cli-race" };
+    const theirs: (Grant | null)[] = [];
+    const once = async (t: number) => void theirs.push(await h.grants.forAccessClient(cli, "bob", "Race", t));
+    // First of both: the other's grant.
+    const first = await racing("INSERT INTO agent_grants", () => once(now)).forAccessClient(cli, "bob", "Race", now);
+    // It ended, and the other renewed it first: this one has it, as renewed.
+    const t2 = first?.expires ?? now;
+    const lost = await racing("UPDATE agent_grants SET expires", () => once(t2)).forAccessClient(cli, "bob", "Race", t2);
+    // It ended again; the other renewed it, and it was revoked, in between: nothing.
+    const t3 = lost?.expires ?? now;
+    const gone = await racing("UPDATE agent_grants SET expires", async () => {
+      await once(t3);
+      await h.sql.run("UPDATE agent_grants SET revoked = ?2 WHERE id = ?1", first?.id ?? "", t3);
+    }).forAccessClient(cli, "bob", "Race", t3);
+    await h.sql.run("DELETE FROM agent_grants WHERE oauth_client_id = 'cli-race'");
+    check(
+      failures,
+      first != null &&
+        first.id === theirs[0]?.id &&
+        lost?.id === first.id &&
+        lost.expires === theirs[1]?.expires &&
+        lost.expires > first.expires &&
+        gone === null,
+      "two requests of an Access client at once: one grant, one renewal, and none once it is revoked"
     );
 
     // 4. Admit boundaries: scope admin/onlyDoc, agents=off vs privateHost, Access agent, viewRequest, exact-eq sign-out, unknown sub, memoization.
