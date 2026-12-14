@@ -1,7 +1,7 @@
-// Helpers for the agent's journeys (turn.e2e.ts, tools.e2e.ts): the person's agent panel on a page (a message sent,
-// the answers, the turn's line), and a person who runs tools with a token.
+// Helpers for the agent's journeys (turn.e2e.ts, documents.e2e.ts, tools.e2e.ts): the person's agent panel on a page
+// (a message sent, the answers, the turn's line), and a person who runs tools with a token.
 //
-// The risks that G1 (turn.e2e.ts, which has no room for them under the size limit) covers: The agent's turn is not
+// The risks that G1 (turn.e2e.ts, the editor) and G3 (documents.e2e.ts, Documents) cover: The agent's turn is not
 // shown, cannot be undone, or acts without the person's Approve. The agent's steps do not show as they come, do not
 // fold behind their line when the reply lands, or cannot be opened; a line has no time. A sent message shows nothing
 // until the model's first word. A file attached comes back twice when the tab loads again. An answer's Markdown shows
@@ -168,7 +168,7 @@ export const agentOn = (page: Page) =>
 export const typed = (page: Page) => page.inputValue("#agent-input");
 
 /**
- * A step of turn.e2e.ts. Pete's report (erga.dev, 1 December): "When I have a partially typed message to the embedded
+ * A step of documents.e2e.ts. Pete (erga.dev, 1 December): "When I have a partially typed message to the embedded
  * agent, it seems to persist across tabs, between different agent sessions. That doesn't make any sense. It should
  * persist only in the session it was typed in." (One value in the browser's storage, for every thread.)
  *
