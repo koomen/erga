@@ -1,4 +1,4 @@
-// The Canvas Slides talk's own edits (templates/canvas-slides/api.js): add, delete, move, place, split, copy,
+// The Canvas Slides talk's own edits (templates/shared/talk/api.js): add, delete, move, place, split, copy,
 // restyle and skip a stop, the stops in rows, an image (add, place, delete), and a start from one empty stop. An oracle, because a fault here loses a person's work: a delete that takes
 // another stop, a split that drops a line, an edit that names one stop and changes another. The model is the talk as
 // a list of stops (id, the stop it is in, its box, its blocks); each edit of a random history runs on the real page
@@ -10,7 +10,7 @@ import { applyChanges, planPageOps } from "../../../contracts/page/ops.ts";
 import { defineOracle, type Observation, pass, type Verdict, violation } from "../index.ts";
 
 type Api = { apply(html: string, edit: string, input: unknown): unknown };
-const api: Api = (await import("../../../templates/canvas-slides/api.js" as string)).default;
+const api: Api = (await import("../../../templates/shared/talk/api.js" as string)).default;
 
 const EDITS = [
   "add_stop",
@@ -994,12 +994,12 @@ const fixed: { name: string; history: History }[] = [
 
 defineOracle<History>({
   id: "page.talk-edits",
-  owns: ["templates/canvas-slides/api.js"],
+  owns: ["templates/shared/talk/api.js"],
   law: {
     id: LAW,
     statement:
       "An edit of the talk changes the stop it names and the stops in it, and no other: the other stops' source, their order and the page around them stay; an id that is one stop's names that stop wherever it is; a deleted stop takes its zoom-ins and nothing else; a split keeps every block once; a new stop lies on no other; a refused edit changes nothing.",
-    authority: "templates/canvas-slides/api.js",
+    authority: "templates/shared/talk/api.js",
   },
   arbitrary: Arbitrary.schema(historySchema),
   histories: { fixedSeeds: [3, 11], runs: 40, fixed },

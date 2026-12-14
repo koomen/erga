@@ -534,6 +534,7 @@ function paint() {
 /**
  * In the editor: a caret in another stop's text goes to the end of this stop's first text. Typing is where the camera
  * is. `first`: also a caret in this stop's later text (a new stop with no words: Erga's caret is in its last text).
+ * Answers true when it moved the caret.
  */
 function caretTo(el, first = false) {
   const sel = document.getSelection(),
@@ -543,6 +544,7 @@ function caretTo(el, first = false) {
   if (own) text.focus({ preventScroll: true });
   sel.selectAllChildren(text);
   sel.collapseToEnd();
+  return true;
 }
 /** Goes to stop i: the camera glides to it. */
 function show(i, animate = true) {
@@ -959,12 +961,19 @@ function edit(kind, name, input, then) {
   // Not after a new stop or a copy: the caret is in its title.)
   const back = kind == "add" || kind == "copy" ? null : tools.focus(),
     at = mineAt;
-  void erga.call(name, input).then((r) => {
-    // (An edit made since is the one that says where the keys go: also one made before the next frame.)
-    if (at != mineAt) return;
-    if (r?.ok === false) mine = next = null;
-    if (back) requestAnimationFrame(() => at == mineAt && back());
-  });
+  const call = () =>
+    void erga.call(name, input).then((r) => {
+      // (An edit made since is the one that says where the keys go: also one made before the next frame.)
+      if (at != mineAt) return;
+      if (r?.ok === false) mine = next = null;
+      if (back) requestAnimationFrame(() => at == mineAt && back());
+    });
+  // The caret is in the hand's stop before the edit: undo puts the caret back where it was, in this stop, and the talk
+  // stays. (On a phone the caret is in another stop until a tap on this one's text: in the first, at the start.) Erga
+  // hears of a caret that the page placed at the next selectionchange (its listener is older than this one, and so
+  // before it): the edit waits for that.
+  if (caretTo(cur)) document.addEventListener("selectionchange", call, { once: true });
+  else call();
 }
 /** What the editor's tools (edit.js) use of the talk. */
 const talk = {

@@ -9,7 +9,8 @@ import { button, icons, menuKey, openMenu, sep } from "../controls.js";
 import { applyOps, downloadHtml, editorHistory, esc, loadApi } from "../local.js";
 import { snapMove } from "../place.js";
 import { turn } from "../stage.js";
-import { hands, LEAST, MOST } from "./hands.js";
+import { ITEM_WIDTH, LEAST } from "./api.js";
+import { hands } from "./hands.js";
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
@@ -151,8 +152,8 @@ export async function makeTools(talk) {
     hold: (el) => (isImage(el) ? hostOf(el) && talk.caretTo(hostOf(el)) : talk.caretTo(el)),
     moving: () => (talk.drawPath(), seatMarks(), seatBar()),
     carry: (el) => (isImage(el) ? [] : within(el)),
-    // An image's least and most width: as the edit place_item has them (api.js).
-    range: (el) => (!isImage(el) ? null : hostOf(el) ? [hostOf(el).clientWidth / 100, hostOf(el).clientWidth * 4] : [8, MOST]),
+    // An image's least and most width: the edit place_item's (api.js).
+    range: (el) => (!isImage(el) ? null : hostOf(el) ? ITEM_WIDTH["%"].map((p) => (hostOf(el).clientWidth * p) / 100) : ITEM_WIDTH.px),
     commit(el, to, kind) {
       const i = stops().indexOf(el);
       if (i >= 0) return edit("place", "place_stop", { stop: talk.name(el), x: to.x, y: to.y, width: to.w }, i);

@@ -4,10 +4,11 @@
 // it and deletes it, a drag moves a stop, or an image of it, the image's bar gives it a shape, an image dropped on
 // it takes its place, an agent's edit turns one by its id, which the camera turns to meet, and a stop
 // with more text than it holds is split. Each change is in the page's source, and undo takes it
-// back. The same files run as a talk on a plain server, with no viewer: there Tidy lays the stops in rows, a skipped
-// stop is no step of a reader's talk, and a pill brings the stop back after a drag on the ground.
+// back, with the talk on the stop that it changed: also on a phone. The same files run as a talk on a plain server,
+// with no viewer: there Tidy lays the stops in rows, a skipped stop is no step of a reader's talk, and a pill brings
+// the stop back after a drag on the ground.
 import { dragTo as dragFiles, onDisk } from "../helpers/drops";
-import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
+import { agentClosed, expect, goto, journey, servers, settle, test, type Page } from "../helpers/fixtures";
 import { pointerOnPage } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
 import {
@@ -61,7 +62,7 @@ async function dragTo(page: Page, from: { x: number; y: number }, to: { x: numbe
 }
 
 journey("the Canvas Slides template: a talk of five stops", () => {
-  let page: Page, id: string;
+  let page: Page, id: string, address: string;
   const TOOLS = `document.querySelector("talk-tools")?.shadowRoot`;
   /** The talk, as the page shows it. */
   const talk = () =>
@@ -121,7 +122,8 @@ journey("the Canvas Slides template: a talk of five stops", () => {
     page = tab.page;
     const made = await newDoc(s, "canvas-slides");
     expect(made.status).toBe(302);
-    id = await idOf(made.address);
+    address = made.address;
+    id = await idOf(address);
     await openTab(tab, `${made.address}?edit`, { width: 1200, height: 800 }); // the journey's one page load
     await editorReady(page);
     // The page has an editor of its own and asks for Erga's text editor too (ergaEditor.register({ text: true })).
@@ -383,11 +385,19 @@ journey("the Canvas Slides template: a talk of five stops", () => {
     await dragTo(page, { x: f.x + p.x, y: f.y + p.y }, { x: f.x + p.x - size / 10, y: f.y + p.y + (size * 9) / 160 });
     await expect.poll(async () => near((await image()) ?? [], [50, -2, 20])).toBe(true);
     expect(await moved()).toBe(true);
-    const corner = (await inPage<{ x: number; y: number }>(
-      page,
-      `((r) => ({ x: r.left + r.width / 2, y: r.top + r.height / 2 }))(${TOOLS}.querySelector('.erga-handle[data-handle="se"]').getBoundingClientRect())`
-    ))!;
-    await dragTo(page, { x: f.x + corner.x, y: f.y + corner.y }, { x: f.x + corner.x + size / 10, y: f.y + corner.y + size / 10 });
+    const corner = () =>
+      inPage<{ x: number; y: number }>(
+        page,
+        `((r) => ({ x: r.left + r.width / 2, y: r.top + r.height / 2 }))(${TOOLS}.querySelector('.erga-handle[data-handle="se"]').getBoundingClientRect())`
+      );
+    let c = await corner();
+    await dragTo(page, { x: f.x + c.x, y: f.y + c.y }, { x: f.x + c.x + size / 10, y: f.y + c.y + size / 10 });
+    await expect.poll(async () => near((await image()) ?? [], [50, -2, 30])).toBe(true);
+    // (The corner, dragged in past the image's other side: the image keeps the least width of the edit, 1%.)
+    c = await corner();
+    await dragTo(page, { x: f.x + c.x, y: f.y + c.y }, { x: f.x + c.x - size / 2, y: f.y + c.y - size / 2 });
+    await expect.poll(async () => near((await image()) ?? [], [50, -2, 1])).toBe(true);
+    await page.keyboard.press("ControlOrMeta+z");
     await expect.poll(async () => near((await image()) ?? [], [50, -2, 30])).toBe(true);
     await expect.poll(controls).toBe("shape,item-delete");
     const q = (await mid())!;
@@ -501,6 +511,33 @@ journey("the Canvas Slides template: a talk of five stops", () => {
     const pdf = await exportPdfCheck(s, id);
     expect([pdf.status, pdf.contentType, pdf.header, pdf.eof, pdf.pages]).toEqual([200, "application/pdf", "%PDF-", true, 7]);
     expect(pdf.box!.map(Math.round)).toEqual([960, 540]);
+  });
+
+  test("on a phone the text has no caret until a tap on it: undo of a stop's tone leaves the talk on that stop", async () => {
+    const desk = page,
+      phone = await page
+        .context()
+        .browser()!
+        .newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    try {
+      page = await phone.newPage();
+      await agentClosed(page);
+      // (The talk opens at stop 3: Erga's caret is in stop 1, unseen.)
+      await goto(page, `${address}?edit#s3`);
+      await editorReady(page);
+      await expect.poll(async () => (await rests(2)) && (await talk())!.chips.length).toBe(7);
+      const tone = () => inPage<string>(page, `document.querySelector("#s3").dataset.tone ?? ""`);
+      await pick("tone", "ink");
+      await expect.poll(tone).toBe("ink");
+      await page.keyboard.press("ControlOrMeta+z");
+      await expect.poll(tone).toBe("");
+      await settle(page);
+      // (And the caret is in that stop's text: the next key types where the camera is.)
+      expect(((t) => [t.current, t.caret])((await talk())!)).toEqual([2, "s3 h2"]);
+    } finally {
+      page = desk;
+      await phone.close();
+    }
   });
 });
 

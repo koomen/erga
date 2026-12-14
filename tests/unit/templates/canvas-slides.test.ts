@@ -1,13 +1,15 @@
-// The Canvas Slides template's own edits (templates/canvas-slides/api.js): each answer, made one change to the page's
+// The Canvas Slides template's own edits (templates/shared/talk/api.js): each answer, made one change to the page's
 // source as Erga makes it (contracts/page/ops.ts). The talk's strip, its drags and agents all call these. Here: the
 // source that an edit writes, the place a new stop takes, and what a refusal says. Which stops an edit changes is the
 // oracle's law (dev/oracles/page/talk-edits-laws.ts).
 import { readFileSync } from "node:fs";
 import { expect, test } from "bun:test";
 import { applyChanges, planPageOps } from "../../../contracts/page/ops";
+import { describePageApi } from "../../../document/api/page-api";
+import { testSandbox } from "../../helpers/sandbox";
 
 type Api = { edits: { name: string }[]; apply(html: string, edit: string, input: unknown): unknown };
-const api: Api = (await import("../../../templates/canvas-slides/api.js" as string)).default;
+const api: Api = (await import("../../../templates/shared/talk/api.js" as string)).default;
 const starter = readFileSync(new URL("../../../templates/canvas-slides/index.html", import.meta.url), "utf8");
 /** A talk of four stops, one a zoom-in of stop 2. */
 const page = `<main class="stage">
@@ -54,13 +56,16 @@ const START = [
   "Where it leads #s4 {left: 900px; top: 900px; width: 960px}",
 ];
 
-test("the starter is an example of five stops, each with its id, one a zoom-in of stop 3; its canvas says how many stops and letters it has", () => {
+test("the starter is an example of five stops, each with its id, one a zoom-in of stop 3; its canvas says how many stops and letters it has; its api.js gives Erga's talk edits, which import nothing", async () => {
   const sections = [...starter.matchAll(/<section class="stop[^"]*" id="(s\d)"( data-in="s3")?[^>]*>([\s\S]*?)<\/section>/g)];
   expect(sections.map((m) => m[1] + (m[2] ?? ""))).toEqual(["s1", "s2", "s3", 's4 data-in="s3"', "s5"]);
   // (As the editor counts them, to offer Start blank only while the talk is the example: edit.js.)
   const letters = sections.reduce((n, m) => n + m[3].replace(/<[^>]+>|\s/g, "").length, 0);
   expect(starter).toContain(`<div class="canvas" data-example="5 ${letters}">`);
-  expect(api.edits.map((e) => e.name)).toEqual([
+  // (The sandbox gives a page's module only the modules it names: /erga/talk/api.js.)
+  const own = await describePageApi(testSandbox, readFileSync(new URL("../../../templates/canvas-slides/api.js", import.meta.url), "utf8"));
+  expect(readFileSync(new URL("../../../templates/shared/talk/api.js", import.meta.url), "utf8")).not.toMatch(/^\s*import\b/m);
+  expect(own.edits.map((e) => e.name)).toEqual([
     "add_stop",
     "delete_stop",
     "move_stop",

@@ -29,11 +29,9 @@
 //                      page whose editor has the keys in its text (Erga's): its undo keys go on there.
 
 import { turn } from "../stage.js";
+import { LEAST, MOST } from "./api.js";
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-/** A box's least and most width, in the canvas's px: as the talk's edits have them (api.js). */
-export const LEAST = 40;
-export const MOST = 20000;
 
 export function hands(cam, layer, on) {
   let sel = null,
