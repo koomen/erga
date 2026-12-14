@@ -61,21 +61,30 @@ export function innermost(
   return null;
 }
 
+/** The elements that hold words and no block: a paragraph and a heading. */
+const WORDS_ONLY = /^(p|h[1-6])$/;
+/** The blocks: the elements that HTML allows in no paragraph and no heading (the start of one ends an open paragraph). */
+const BLOCK =
+  /^(address|article|aside|blockquote|details|div|dl|fieldset|figcaption|figure|footer|form|h[1-6]|header|li|main|nav|ol|p|pre|section|table|ul)$/;
+
 /**
  * How many tags of a text are loose: one that closes nothing that is open, one that never closes, a bracket that is
  * part of no tag ("<hr/h2>" is two, and so is "</p more>": a tag that closes holds its name alone). The number says
  * nothing alone (a doctype, a comment and a ">" in a script count too): the merge compares it with the texts it
- * merges.
+ * merges. With `blocks`, each block that starts in a paragraph or a heading is one more: HTML allows none there, and
+ * a browser ends the paragraph of `<p>one <p>two</p>three</p>` at the second one's start.
  */
-export function looseTags(text: string): number {
+export function looseTags(text: string, blocks = false): number {
   const open: string[] = [];
   let n = 0;
   for (const [tag, opens, closes] of text.matchAll(/<(?:([a-z][^\s/<>]*)(?:\s[^<>]*?)?\/?|\/([a-z][^\s/<>]*)\s*)>|[<>]/gi)) {
     const name = (opens ?? closes)?.toLowerCase();
     if (!name) n++;
     else if (VOID.test(name) || tag.endsWith("/>")) continue;
-    else if (opens) open.push(name);
-    else if (open.at(-1) == name) open.pop();
+    else if (opens) {
+      if (blocks && BLOCK.test(name) && open.some((o) => WORDS_ONLY.test(o))) n++;
+      open.push(name);
+    } else if (open.at(-1) == name) open.pop();
     else n++;
   }
   return n + open.length;

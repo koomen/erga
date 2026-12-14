@@ -466,3 +466,29 @@ test("rebaseWithDrops leaves no tag half made, also in a page with a doctype, a 
     1, 1, 2, 3, 2,
   ]);
 });
+
+test("two blocks joined by one person and one of them cut in two by another: no block goes in a paragraph", () => {
+  // (The reported case: `<p>one <p>two</p>three four</p>`, with nothing reported. A browser ends the first paragraph
+  // at the second one's start, and the last `</p>` makes an empty paragraph.)
+  const base = "<p>one two</p><p>three four</p>",
+    joined = "<p>one two three four</p>",
+    cut = "<p>one</p><p>two</p><p>three four</p>";
+  for (const [current, incoming] of [
+    [joined, cut],
+    [cut, joined],
+  ]) {
+    const { changes, dropped } = rebaseWithDrops(base, current, incoming, true);
+    expect([apply(current, changes), dropped.length]).toEqual(["<p>one</p><p>two three four</p>", 0]);
+    expect(apply(current, rebaseOnce(base, current, incoming))).toBe("<p>one</p><p>two three four</p>");
+  }
+  // A block put in where the other joined has no place left. Where the caller tells its person, it stays out and is
+  // reported; where not, it goes in the joined paragraph as before (a change left out there takes typed words with it).
+  const put = '<p>one two</p><p class="a">new</p><p>three four</p>';
+  const told = rebaseWithDrops(base, joined, put, true);
+  expect([apply(joined, told.changes), told.dropped.length]).toEqual([joined, 1]);
+  expect(apply(joined, rebaseWithDrops(base, joined, put).changes)).toBe('<p>one two <p class="a">new</p>three four</p>');
+  // (A block that starts in a paragraph or a heading is one more loose tag, where the caller asks for them.)
+  const nested = "<p>a <p>b</p>c</p>";
+  expect([looseTags(nested), looseTags(nested, true), looseTags("<h2>a <p>b</p></h2>", true)]).toEqual([0, 1, 1]);
+  expect(looseTags("<div><p>a <b>b</b></p><ul><li><p>c</p></li></ul></div>", true)).toBe(0);
+});

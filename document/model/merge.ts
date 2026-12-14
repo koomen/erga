@@ -89,6 +89,9 @@ function tight(base: string, ours: ChangeSet, theirs: ChangeSet, only = (_from: 
   return ChangeSet.of(hunks, base.length);
 }
 
+/** The end of an element and the start of the next, with space between at most: what a join of the two takes out. */
+const JOIN = /^<\/[^<>]*>\s*<[a-z][^<>]*>$/i;
+
 /**
  * The changes that bring `current` up to date with `incoming`, where both started from `base` (the last text the
  * editor and the disk agreed on), and the changes of `incoming` that did not go in. The editor's unsaved edits are
@@ -119,13 +122,17 @@ export function rebaseWithDrops(
   // touches the tags around the next paragraph, which the join keeps.)
   const wordRanges: [number, number][] = [];
   words.iterChangedRanges((from, to) => wordRanges.push([from, to]));
+  // (A join of two elements is no change of the tags around their change: the element around it is whole still,
+  // with the first one's start and the second one's end. Read as a break, their cut stayed as the word diff has it,
+  // a whole block put in at the place that the join took out, and went in the joined paragraph: merge.test.ts.)
+  const touching = wordRanges.filter(([f, t]) => !JOIN.test(base.slice(f, t)));
   /**
    * Whether `ours` breaks an unsound change of theirs at from..to, as a paragraph cut in two with "</p>\n<p>": it
    * overlaps it, or touches the tags of the element around it, which the change needs whole.
    */
   const breaks = (from: number, to: number) =>
     ourRanges.some(([cf, ct]) => (from < to ? cf < to && ct > from : cf < from && from < ct)) ||
-    enclosingTagTouched(base, tags, from, to, wordRanges);
+    enclosingTagTouched(base, tags, from, to, touching);
   /** Where `ours` put words in, and whether an element that `theirs` takes out keeps its tags for them. */
   const ourWords: number[] = [];
   ours.iterChanges((from, _to, _fb, _tb, text) => void (WORD.test(text.toString()) && ourWords.push(from)));
@@ -223,12 +230,15 @@ export function rebaseWithDrops(
     return { changes: apart(current, safe.apply(Text.of(base.split("\n"))).toString(), safe, ours), dropped };
   };
   // (No more loose tags than `current` has, and those that `incoming` has more than `base`.)
-  const bound = looseTags(current) + Math.max(0, looseTags(incoming) - looseTags(base)),
+  // (And no more blocks in a paragraph, where the caller tells its person what stayed out: not told, a change left out
+  // for it would take typed words with it, and a block in a paragraph is the smaller harm.)
+  const loose = (text: string) => looseTags(text, told);
+  const bound = loose(current) + Math.max(0, loose(incoming) - loose(base)),
     mine = Text.of(current.split("\n"));
   const keeps = told ? keepsWords(base, current, incoming, theirs) : () => true;
   const fine = (m: { changes: ChangeSet }) => {
     const text = m.changes.apply(mine).toString();
-    return looseTags(text) <= bound && keeps(text);
+    return loose(text) <= bound && keeps(text);
   };
   // More of their changes stay out, by number, until the text is fine: the last that has to, found by halves, then
   // the last before it. Few merges, also of a long page. (Each time round the text is fine without the first `hi`
