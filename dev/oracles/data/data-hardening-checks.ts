@@ -55,8 +55,9 @@ export async function checkPeopleIdentitiesUsersHardening(): Promise<string | nu
   if (!eEmptyEmail || eEmptyEmail.msg !== "Give the account's email address.") return fail(`empty email msg: ${eEmptyEmail?.msg}`);
   const eBadEmail = errMsg(() => Effect.runSync(personHandle("google", "not-an-email", ["google"])));
   if (!eBadEmail || eBadEmail.cls !== "NotAllowed") return fail("bad email rejected");
-  const pNoProfile = Effect.runSync(personHandle("google", "Ada@Example.com", ["google"]));
-  if (pNoProfile.provider !== "google" || pNoProfile.handle !== "ada@example.com") return fail("google email normalized");
+  // Google has no profile URL to take a login from: the address stays as typed, also one that holds the word "undefined".
+  const pNoProfile = Effect.runSync(personHandle("google", "Undefined@Example.com", ["google"]));
+  if (pNoProfile.provider !== "google" || pNoProfile.handle !== "undefined@example.com") return fail("google email normalized");
 
   // 2. vouchedEmails filtering (verified, lowercase, dedup, excludes noreply & invalid)
   const ve = vouchedEmails({
@@ -118,9 +119,18 @@ export async function checkPeopleIdentitiesUsersHardening(): Promise<string | nu
     ],
   });
   if (!matchedMulti || matchedMulti.id !== pB.id || matchedMulti.subject !== "g-sub-b") return fail("people.match multi-email");
-  // Bound match on second call hits subject directly even with empty emails
+  // A sign-in with no verified address is matched by the provider's id alone, in one read and no write: a person bound
+  // to that id (the second call), and nobody.
+  const asked: string[] = [];
+  const { all, run } = sql;
+  sql.all = (q, ...p) => (asked.push(q), all(q, ...p));
+  sql.run = (q, ...p) => (asked.push(q), run(q, ...p));
   const matchedBound = await dir.people.match({ provider: "google", subject: "g-sub-b", handle: "", name: null, emails: [] });
+  await dir.people.match({ provider: "google", subject: "g-nobody", handle: "", name: null, emails: [] });
+  Object.assign(sql, { all, run });
   if (!matchedBound || matchedBound.id !== pB.id) return fail("people.match bound subject");
+  if (asked.length !== 2 || asked.some((q) => !q.startsWith("SELECT")))
+    return fail(`people.match by the id alone asked: ${asked.join(" | ")}`);
   // Non-matching email returns null
   if (
     (await dir.people.match({

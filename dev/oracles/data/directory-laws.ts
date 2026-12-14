@@ -1,8 +1,6 @@
 // Dual-target Erga Oracles for System 7 (Storage & Data): SQLite directory & access rules.
-// Survivors: `by.via ?? null` -> `by.via` where a write records who made it (access.ts, users.ts): the test database
-// stores an undefined value as NULL, so both give the same row.
-//   - model.ts roleMay, `role != null &&` taken out: RANK[null] is undefined, and the comparison false, so the answer
-//     is the same.
+// Survivors: model.ts roleMay, `role != null &&` taken out: RANK[null] is undefined, and the comparison false, so the
+// answer is the same.
 import * as Effect from "effect/Effect";
 import { Database } from "bun:sqlite";
 import { readdirSync, readFileSync } from "node:fs";

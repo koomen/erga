@@ -74,7 +74,7 @@ const fromRow = (r: Row): Person => ({
   id: Number(r.id),
   provider: r.provider,
   handle: r.handle,
-  subject: r.subject ?? null,
+  subject: r.subject,
   role: r.role,
   created: Number(r.created),
   addedBy: r.added_by,
@@ -90,9 +90,7 @@ export const personHandle = Effect.fnUntraced(function* (
   raw: unknown,
   providers: readonly SignInProvider[]
 ): Effect.fn.Return<{ provider: SignInProvider; handle: string }, NotAllowed> {
-  const p = String(provider ?? "")
-    .trim()
-    .toLowerCase();
+  const p = String(provider).trim().toLowerCase();
   const info = providers.includes(p) ? SIGN_IN_PROVIDERS[p] : undefined;
   if (!info) return yield* new NotAllowed({ message: `"${provider}" isn't a provider here: ${providers.join(" or ")}.` });
   let h = String(raw ?? "")
@@ -352,10 +350,4 @@ const HANDLE_KEY = emailKeySql("handle");
 
 /** The changelog's entry, as a user's change is logged (its `login`: the provider account). */
 const logged = (by: Actor, at: number, login: string, event: "added" | "role" | "removed", role?: string): Statement =>
-  changeLogEntry(
-    at,
-    by.login,
-    by.via,
-    [{ key: "user", from: null, to: null, user: { login, event, ...(role ? { role } : {}) } }],
-    by.grant
-  );
+  changeLogEntry(at, by.login, by.via, [{ key: "user", from: null, to: null, user: { login, event, role } }], by.grant);

@@ -10,8 +10,12 @@ const MIGRATIONS = new URL("../../server/migrations/", import.meta.url).pathname
 /** The most bytes of a LIKE or GLOB pattern that D1 takes (its SQLITE_LIMIT_LIKE_PATTERN_LENGTH); SQLite's own is 50,000. */
 export const D1_LIKE_MAX = 50;
 
-/** Refuses what D1 refuses and bun's SQLite takes: a LIKE or GLOB pattern over D1_LIKE_MAX bytes (a 500 on Cloudflare). */
+/**
+ * Refuses what D1 refuses and bun's SQLite takes: a LIKE or GLOB pattern over D1_LIKE_MAX bytes (a 500 on Cloudflare),
+ * and a value that is undefined (bun stores it as NULL).
+ */
 function asD1(q: string, params: Param[]) {
+  if (params.some((p) => p === undefined)) throw new Error(`D1_TYPE_ERROR: Type 'undefined' not supported for value 'undefined': ${q}`);
   for (const m of q.matchAll(/\b(?:LIKE|GLOB)\s+(?:\?(\d+)|'((?:[^']|'')*)')/gi)) {
     const pattern = m[1] != null ? params[Number(m[1]) - 1] : m[2]!.replace(/''/g, "'");
     if (typeof pattern == "string" && new TextEncoder().encode(pattern).length > D1_LIKE_MAX)
