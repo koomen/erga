@@ -6,10 +6,12 @@
 // no words of two frames. A mock that is longer than its frame is cut: the board says so, scrolls nothing, and fits
 // the frame to it. An agent gives a frame a whole mock, built from the page's kit, a note under its mock, which a
 // person types in, and arrows that the page draws from a button to the frame it names; it reads what a frame cuts. A
-// frame's id in the address opens the board on that frame. A row's menu moves it. Loaded again on a phone, the words
-// are there, the board opens on its first frame, and a drag moves the camera.
+// frame's id in the address opens the board on that frame. Shift+1 and Shift+2 show the whole board and the selected
+// frame, a double click fits a frame, and the names stay readable from far. A
+// row's menu moves it. Loaded again on a phone, the words are there, the board opens on its first frame, and a drag
+// moves the camera.
 //
-// T8, budget 7 s (tests/e2e/budget.ts). The risk it covers: A design board's mocks overlap, or keep no even gaps after
+// T8, budget 8 s (tests/e2e/budget.ts). The risk it covers: A design board's mocks overlap, or keep no even gaps after
 // a frame is added or resized; words typed in a mock are lost at a reload; the board does not get Erga's text editor
 // beside its own tools; Enter in a frame's name makes a second name; the frame's bar covers its name; a drag selects
 // words of two frames; a mock longer than its frame is cut without a word, Fit height moves the caret, a Delete stands
@@ -22,7 +24,10 @@
 // the page's kit are not drawn; an arrow does not lead from the element that names a frame to that frame's mock; an
 // agent's note is not under its frame's mock, Backspace at its start joins it with the mock's words, or words typed in
 // it are lost; an agent reads another number than the bar's for what a frame cuts; a link to a frame does not go to it,
-// or the board does not open on it; a row's menu does not move it; a row with no frame is gone or takes no frame; with a
+// or the board does not open on it; Shift+1 or Shift+2 moves no camera, also not a reader's; a double click fits no
+// frame; from far a row's title or a frame's name is too small to read, or a frame's name or handles cover the frames;
+// the middle button over words moves no board, or places a caret; a frame added from far stays too small to name; a
+// row's menu does not move it; a row with no frame is gone or takes no frame; with a
 // finger for a pointer the bar is no dock of 44 px targets, the caret goes under Erga's strip of keys or under the dock, or a
 // caret in a cut part moves the board away; on a phone it does not open on a frame, or a drag does not move it.
 import { expect, goto, journey, servers, settle, test, type Page } from "../helpers/fixtures";
@@ -84,14 +89,22 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
   };
   type Point = { x: number; y: number };
   /** A press at a point of the window; with `to`, a drag there, and `held` looks before the release. */
-  const press = async (at: Point, to?: Point, held?: () => Promise<void>) => {
+  const press = async (at: Point, to?: Point, held?: () => Promise<void>, button: "left" | "middle" = "left") => {
     await pointerOnPage(page, at.x, at.y);
-    await page.mouse.down();
+    await page.mouse.down({ button });
     if (to) await page.mouse.move(to.x, to.y, { steps: 4 });
     await held?.();
-    await page.mouse.up();
+    await page.mouse.up({ button });
   };
   const clickGround = async (frame: string) => press(await groundOf(frame));
+  /** Control and the wheel at the window's middle, `times`: the camera goes farther. */
+  const farther = async (times = 1) => {
+    const f = await frameAt(page);
+    await pointerOnPage(page, f.x + 600, f.y + 400);
+    await page.keyboard.down("Control");
+    for (let i = 0; i < times; i++) await page.mouse.wheel(0, 100);
+    await page.keyboard.up("Control");
+  };
 
   test("/new?template=design-board makes a board of six mocks in two rows; the editor opens on the first row whole, with the frames side by side and the text editor in the page", async ({
     tab,
@@ -346,6 +359,96 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
     await expect.poll(async () => [Math.round((await at()).x - was.x), Math.round((await at()).y - was.y)]).toEqual([-40, 0]);
   });
 
+  test("at the whole board a row's title is 15 px on the screen, a frame's name 13 px; farther, under 20%, the names and the handles go, and two clicks on a mock's words fit its frame; Shift+1 shows the whole board; Shift+2 fits the selected frame; a double click on a frame's ground fits it, on its words not, and a drag's click is no first click; the middle button's drag over words moves the board and places no caret", async () => {
+    // (No move takes time: each is there at once.)
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    /**
+     * The zoom, the font's size on the screen of the first row's title and of f2's name (0: it does
+     * not show), whether the selected frame's handles show, whether the row's menu stands at its title's end, and
+     * whether every mock is in the window.
+     */
+    const view = () =>
+      inPage<{ zoom: number; title: number; name: number; handles: boolean; menu: boolean; all: boolean }>(
+        page,
+        `(() => { const t = document.querySelector("board-tools").shadowRoot, c = document.querySelector("#f2 > figcaption"), h = document.querySelector("#r1 > h2"),
+            px = (el, line) => Math.round(el.getBoundingClientRect().height / line * 10) / 10, zoom = +document.querySelector(".board").style.transform.match(/scale\\(([\\d.]+)\\)/)[1];
+          return { zoom, menu: Math.abs(t.querySelector('.rowmore[data-rowmenu="r1"]').getBoundingClientRect().left - h.getBoundingClientRect().right - 16 * zoom) <= 1.5,
+            title: px(h, 1.2), name: getComputedStyle(c).visibility == "visible" ? px(c, 1.4) : 0,
+            handles: !!t.querySelector(".erga-handle")?.getClientRects().length,
+            all: [...document.querySelectorAll(".frame > .screen")].every((m) => ((b) => b.left >= 0 && b.top >= 0 && b.right <= innerWidth && b.bottom <= innerHeight)(m.getBoundingClientRect())) }; })()`
+      );
+    /** A frame's mock: whether it is whole in the window, and its middle across. */
+    const mock = async (frame: string) => {
+      const b = (await screens()).flat().find((b) => b.id == frame)!;
+      return { whole: b.x >= 0 && b.y >= 0 && b.x + b.w <= 1200 && b.y + b.h <= 800, mid: Math.round(b.x + b.w / 2) };
+    };
+    await clickGround("f2");
+    await expect.poll(chosen).toBe("f2");
+    // (The whole board, since the last test.)
+    const far = await view();
+    expect(far.zoom).toBeLessThan(0.3);
+    expect(far).toEqual({ ...far, title: 15, name: 13, handles: true, menu: true, all: true });
+    // Farther, under 20%: the frames' names go, and the handles.
+    await farther();
+    await expect.poll(async () => (await view()).zoom).toBeLessThan(0.2);
+    const least = await view();
+    expect(least).toEqual({ ...least, title: 15, name: 0, handles: false, menu: true });
+    // From far two clicks on a mock's words fit its frame as well: they are too small to read.
+    const small = (await page.frameLocator("#frame").locator("#f2 h1").boundingBox())!,
+      tiny = { x: small.x + small.width / 2, y: small.y + small.height / 2 };
+    await press(tiny);
+    await press(tiny);
+    await expect.poll(async () => (await mock("f2")).whole && (await view()).zoom > 0.5).toBe(true);
+    await clickGround("f2");
+    await page.keyboard.press("Shift+Digit1");
+    await expect.poll(async () => (await view()).zoom).toBe(far.zoom);
+    await page.keyboard.press("Shift+Digit2");
+    await expect.poll(async () => (await mock("f2")).whole && (await view()).zoom > 0.5).toBe(true);
+    const near = await view(),
+      mid = (await mock("f2")).mid;
+    expect(near.zoom).toBeLessThan(0.65);
+    expect([near.name, near.handles]).toEqual([13, true]);
+    // (The frame it fits stands where the last one stood: in the middle.)
+    // (A click on f2 and one on f3 are two clicks, far apart: f3 is chosen, and the board stays.)
+    const ground = await groundOf("f3");
+    await clickGround("f2");
+    await press(ground);
+    await expect.poll(chosen).toBe("f3");
+    await rest();
+    expect((await mock("f2")).mid).toBe(mid);
+    await press(ground);
+    await expect.poll(() => mock("f3")).toEqual({ whole: true, mid });
+    // (The click selected the frame under it before the fit moved the frames.)
+    await rest();
+    expect(await chosen()).toBe("f3");
+    // The middle button over the heading's words.
+    const at = async () => (await screens()).flat().find((b) => b.id == "f3")!,
+      from = await at(),
+      words = (await page.frameLocator("#frame").locator("#f3 h1").boundingBox())!;
+    const on = { x: words.x + words.width / 2, y: words.y + words.height / 2 };
+    await press(on, { x: on.x - 60, y: on.y + 30 }, undefined, "middle");
+    await expect.poll(async () => [Math.round((await at()).x - from.x), Math.round((await at()).y - from.y)]).toEqual([-60, 30]);
+    expect(await inPage<number>(page, "getSelection().rangeCount")).toBe(0);
+    // Two clicks on the words are the text's: the caret is in them, and the board stays.
+    const word = { x: on.x - 60, y: on.y + 30 };
+    await press(word);
+    await press(word);
+    await expect.poll(() => inPage<boolean>(page, `!!getSelection().anchorNode?.parentElement?.closest("#f3 h1")`)).toBe(true);
+    await rest();
+    expect(Math.round((await at()).x - from.x)).toBe(-60);
+    // The click that ends a drag is no first click of two: the board stays where the drag left it.
+    const beside = await groundOf("f2");
+    await press(beside, { x: beside.x + 10, y: beside.y });
+    await press({ x: beside.x + 10, y: beside.y });
+    await expect.poll(chosen).toBe("f2");
+    await rest();
+    expect(Math.round((await at()).x - from.x)).toBe(-50);
+    // (The whole board, as it was, for the steps after this.)
+    await page.keyboard.press("Shift+Digit1");
+    await expect.poll(async () => (await view()).zoom).toBe(far.zoom);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+  });
+
   test("an agent gives f8 a whole mock from the page's kit, and the page shows it: a switch that is on, and a sheet at the mock's end, as wide as the mock", async () => {
     const html = `<ul class="list">\n  <li>Reminders <input class="toggle" type="checkbox" checked></li>\n</ul>\n<div class="sheet">\n  <h2>Sign out?</h2>\n</div>`;
     const r = await runTool(s.root, "call_edit", { document: id, path: "index.html", edit: "set_frame", input: { frame: "f8", html } });
@@ -487,9 +590,15 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
       await expect.poll(order).toEqual([...want]);
       await expect.poll(rest).toBe(true);
     }
+    // (From so far that no frame's name shows: the camera comes to the new frame, as close as shows its name.)
+    const zoom = () => inPage<number>(page, `+document.querySelector(".board").style.transform.match(/scale\\(([\\d.]+)\\)/)[1]`);
+    await farther(2);
+    await expect.poll(zoom).toBeLessThan(0.2);
     await clickInPage(page, tools().locator('.add[data-row="r2"]'));
     await expect.poll(async () => (await rows())[1]).toEqual(["f10 phone"]);
+    await expect.poll(zoom).toBe(0.2);
     await expect.poll(rest).toBe(true);
+    expect(await inPage<string>(page, `getComputedStyle(document.querySelector("#f10 > figcaption")).visibility`)).toBe("visible");
     // (The page's frame is a process of its own: the finger is set there.)
     const cdp = await page.context().newCDPSession(page.frames().find((f) => f != page.mainFrame() && /[?&]erga-edit/.test(f.url()))!);
     await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
@@ -604,5 +713,15 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
     await goto(page, `${address}#f2`);
     await settle(page);
     await expect.poll(() => whole("f2")).toBe(true);
+    // Shift+1 is a reader's too, after a click in the page (the keys are the page's then): the whole board is in the
+    // window.
+    const all = () =>
+      inPage<boolean>(
+        page,
+        `[...document.querySelectorAll(".frame > .screen")].every((m) => ((b) => b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight)(m.getBoundingClientRect()))`
+      );
+    await press({ x: 195, y: 422 });
+    await page.keyboard.press("Shift+Digit1");
+    await expect.poll(all).toBe(true);
   });
 });
