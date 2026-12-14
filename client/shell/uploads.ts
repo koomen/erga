@@ -51,8 +51,9 @@ export function mountUploads(shell: Shell) {
   /** Each file's bytes and, once known, their sha-256, by its path. */
   const blobs = new Map<string, File>(),
     hashes = new Map<string, string>();
+  /** The requests on their way: each file's send, and the file each path's check is for. */
   const sends = new Map<string, XMLHttpRequest>(),
-    asked = new Set<string>();
+    asked = new Map<string, File>();
   /** The files whose write waits on the server for their bytes. */
   const waits = new Set<string>();
   /** The alerts in the card, as they were raised last; and the problems the person closed (they stay on their files). */
@@ -112,7 +113,8 @@ export function mountUploads(shell: Shell) {
       .catch(() => null);
     hashing = next;
     return next.then((h) => {
-      if (h) hashes.set(id, h);
+      // (Not when the path was added again meanwhile: the hash is the first file's, and the new one has its own.)
+      if (h && blobs.get(id) == file) hashes.set(id, h);
       return h;
     });
   };
@@ -120,10 +122,16 @@ export function mountUploads(shell: Shell) {
   /** The server's check: the write that names the file by its sha-256 and size. */
   async function check(id: string) {
     const file = blobs.get(id);
-    if (!file || asked.has(id)) return;
-    asked.add(id);
-    const answer = (e: U.Event) => {
+    if (!file || asked.get(id) == file) return;
+    asked.set(id, file);
+    /** `waiting`: the write waits on the server for the bytes. */
+    const answer = (e: U.Event, waiting = false) => {
+      // The path was added again while it was asked about (the page's drop can name a path that the tree's file has on
+      // its way), or the new file's own answer came: this one is the first file's, out of date. (A cancel leaves the
+      // file asked: its late answer still takes its write back.)
+      if (asked.get(id) != file) return;
       asked.delete(id);
+      if (waiting) waits.add(id);
       send(e);
     };
     const hash = file.size ? await hashOf(id, file) : "";
@@ -149,8 +157,7 @@ export function mountUploads(shell: Shell) {
     const no = body.result.refused?.find((x) => x.path == id);
     if (!no) {
       const have = !body.result.waiting?.includes(id);
-      if (!have) waits.add(id);
-      return answer({ t: "checked", id, have });
+      return answer({ t: "checked", id, have }, !have);
     }
     const l = no.limit;
     answer({

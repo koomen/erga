@@ -5,12 +5,10 @@
 // which reads off the real machine alone that no file a person adds is lost without a sign or goes twice. What the
 // uploads show in words (alerts, rows, the page's files) is in ./shared-browser-uploads-shown.ts.
 //
-// Survivors: 595 of the 599 faults that gaps.ts plants in uploads.ts are caught.
+// Survivors: 596 of the 599 faults that gaps.ts plants in uploads.ts are caught.
 //   - `sends.length ? { ...s, files } : s` (1): a copy of the state with the same files in it.
 //   - `"id" in e ? ... : undefined` (1): an event without an id finds no file either way: every file has an id.
 //   - `bytes < 10 * MB` as <= (1): exactly 10 MB is "10 MB" with one decimal or with none.
-//   - `u.size <= e.maxMb * MB` dropped from `fixed` (1): the histories' largest file is 60 MB and their smallest raised
-//     limit 60 MB, so no file is still too large after a raise. (Before 2026-12-14 a random history caught it by chance.)
 
 import { Arbitrary, Schema } from "effect";
 import { droppedFiles, placeIn } from "../../../shared/browser/dropped.ts";
@@ -352,11 +350,12 @@ function modelUploadStep(s: State, e: Event): [State, Effect[]] {
 
 const IDS = ["a.png", "b.png", "c.png", "d.png"] as const;
 const UploadActionSchema = Schema.Union([
-  // (50 MB is the limit of these histories: a file of 50 MB goes in, one of 60 MB is too large.)
+  // (50 MB is the limit of these histories: a file of 50 MB goes in, one of 60 MB is too large, and one of 90 MB is
+  // still too large when the limit is raised to 60.)
   Schema.Struct({
     t: Schema.Literal("add"),
     id: Schema.Literals(IDS),
-    sizeMb: Schema.Literals([1, 50, 60]),
+    sizeMb: Schema.Literals([1, 50, 60, 90]),
     batch: Schema.Literals([1, 2]),
   }),
   Schema.Struct({ t: Schema.Literal("checked"), id: Schema.Literals(IDS), have: Schema.Boolean }),
@@ -487,9 +486,15 @@ function lostOrTwice(events: Event[], trace: Array<[State, Effect[]]>): string[]
   return bad;
 }
 
-const add = (id: (typeof IDS)[number], sizeMb: 1 | 50 | 60 = 1, batch: 1 | 2 = 1): UploadAction => ({ t: "add", id, sizeMb, batch });
+const add = (id: (typeof IDS)[number], sizeMb: 1 | 50 | 60 | 90 = 1, batch: 1 | 2 = 1): UploadAction => ({ t: "add", id, sizeMb, batch });
 // The steps where a file can be lost or go twice, each as a history of its own.
 const uploadHistories: readonly { name: string; enters: string[]; history: UploadHistory }[] = [
+  {
+    // A raise of the limit sends again only the files it now takes: one of 90 MB stays too large under 60 MB.
+    name: "a-raise-sends-only-what-now-fits",
+    enters: ["refused", "sending"],
+    history: { actions: [add("a.png", 60), add("b.png", 90), { t: "fixed", maxMb: 60 }, { t: "checked", id: "a.png", have: false }] },
+  },
   {
     // Main's random seed (2026-12-14): the same path added again while it sent. Its first send ran on, and its old
     // bytes could land over the new file's. Now it stops; another file's send, and a file added again while it is
