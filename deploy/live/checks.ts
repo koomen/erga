@@ -767,14 +767,13 @@ export async function liveChecks(host: string, o: { browsers: string[]; only: st
         // Trap: Playwright's Firefox intermittently stalls 11-30+ s against Cloudflare after upgrading via
         // Alt-Svc: h3=":443" (reproduced 3/18 runs with HTTP/3 on vs 0/23 runs with HTTP/3 off on staging-members).
         ...(name == "firefox" ? { firefoxUserPrefs: { "network.http.http3.enable": false } } : {}),
-        // Trap: Chromium takes HTTP/3 at a sign-in's third request (the callback), and on this Mac the QUIC
-        // session's UDP path then goes silent now and then (1 of 200 sign-ins; twice in one night's rounds). The
-        // kept netlog of one: the handshake ended, and the page's headers and body came; from the next millisecond
-        // no packet came; six retransmissions in 3 s got no answer; 6.5 s after the last packet Chromium closed the
-        // session itself with QUIC_TOO_MANY_RTOS ("Network blackhole detected", not from the peer), and the page
-        // failed with net::ERR_QUIC_PROTOCOL_ERROR. Cloudflare sent no close and no 5xx; the page's other files
-        // started again over TCP, and a reload showed the page over HTTP/2.
-        ...(name == "chromium" ? { args: ["--disable-quic"] } : {}),
+        // Trap: Chromium keeps HTTP/3: do not turn it off as for Firefox. On this Mac a young connection's flow
+        // goes silent now and then, right after a sign-in. Over HTTP/3 (1 of 200 sign-ins; twice in one night's
+        // rounds) Chromium closes the QUIC session itself 6.5 s after the last packet (QUIC_TOO_MANY_RTOS, "Network
+        // blackhole detected", not from the peer; Cloudflare sent no close and no 5xx) and starts its requests
+        // again over TCP: at most the page under way fails (net::ERR_QUIC_PROTOCOL_ERROR), one check, and a
+        // second run by hand passes. With --disable-quic (ten rounds passed, then this) the profile's one HTTP/2
+        // connection held every request for 39 s: five checks failed at once, and a second run failed the same way.
       }));
     const plan = liveConcurrency(!!run.aws);
     const runBrowsers = BROWSER_CHECKS.some(only) ? o.browsers : [];
