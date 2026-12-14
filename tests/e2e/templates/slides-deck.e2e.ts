@@ -365,9 +365,7 @@ async function runDeckKeysChecks(ed: Editor): Promise<void> {
   await expect.poll(copies).toEqual(["7.5", "10"]);
   await ed.press("ControlOrMeta+x");
   await expect.poll(copies).toEqual(["7.5"]);
-  // ⌘C and ⌘V on the second slide in the list: a copy of the slide after it, with an id of its own, shown. (Undo,
-  // below, then shows the first slide again, where the cut box comes back: a step on a box has no caret of Erga's to
-  // show its slide.)
+  // ⌘C and ⌘V on the second slide in the list: a copy of the slide after it, with an id of its own, shown.
   await press('.thumb[data-i="1"] .pick');
   await ed.press("ControlOrMeta+c");
   await ed.press("ControlOrMeta+v");
@@ -376,6 +374,8 @@ async function runDeckKeysChecks(ed: Editor): Promise<void> {
   // Undo, until no step is left: the deck is as it was opened, Undo is off and Redo is on; a typed letter turns Redo off.
   for (let i = 0; i < 40 && (await can())[0]; i++) await press('.deckbar [data-act="undo"]');
   await expect.poll(can).toEqual([false, true]);
+  // The first slide shows again: Undo shows the slide of a step on a box (the cut one came back there).
+  await expect.poll(shown).toEqual([true, false]);
   expect(await ed.source()).toContain(
     `<h1>Launch plan</h1></div>\n    <div class="box body" data-hint="Subtitle" style="left: 6%; top: 52%; width: 88%; text-align: center"><p>For the team</p></div>`
   );

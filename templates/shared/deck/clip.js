@@ -10,7 +10,7 @@
 
 const LINES = "h1, h2, h3, h4, h5, h6, p, li, pre, td, th";
 /** The words of a box or a slide: its lines, apart as paragraphs are (so a paste in a box's text makes each a line again). */
-export const wordsOf = (el) =>
+const wordsOf = (el) =>
   [...el.querySelectorAll(LINES)]
     .filter((line) => !line.querySelector(LINES))
     .map((line) => line.textContent.trim())

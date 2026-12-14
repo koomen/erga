@@ -647,7 +647,8 @@ export default {
       if (!ALIGNS.includes(align)) return { refused: `A box's text lines up ${ALIGNS.join(", ")}.` };
       if (typeof text != "string") return { refused: "text is plain text." };
       const style = styleOf(given && attrOf(given.open, "style")),
-        was = (name) => (given ? Number.parseFloat(style.get(name)) || 0 : null);
+        // (Its own place, where its style has one as a number.)
+        was = (name) => (given && !Number.isNaN(Number.parseFloat(style.get(name))) ? Number.parseFloat(style.get(name)) : null);
       const w = place("w", 8, 100) ?? was("width") ?? 30;
       let x = place("x", 4 - w, 96) ?? was("left") ?? (100 - w) / 2,
         y = place("y", -50, 96) ?? was("top") ?? 44;
@@ -660,6 +661,7 @@ export default {
       if (given) {
         style.set("left", pct(x));
         style.set("top", pct(y));
+        if (was("width") == null) style.set("width", pct(w));
         const open = withAttr(withAttr(given.open, "style", styleText(style)), "id", ids("box"));
         return [{ op: "insert", html: open + input.html.slice(given.from + given.open.length, given.to), into: slideSel(n) }];
       }

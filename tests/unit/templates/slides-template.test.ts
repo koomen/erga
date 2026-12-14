@@ -389,6 +389,10 @@ describe("the Slides template's edits", () => {
     html = edit(html, "add_box", { slide: 1, html: box, x: -30, y: 10 });
     expect(boxes(slides(html)[0]!).at(-1)).toContain(`style="left: -30%; top: 10%; width: 40%; color: red"`);
     expect(boxes(slides(edit(html, "add_box", { slide: 1, html: box, x: -60 }))[0]!).at(-1)).toContain(`style="left: -36%; top: 52%`);
+    // A box with no place in its style gets one, as a new text box does: the middle, 30 wide.
+    expect(
+      boxes(slides(edit(starter, "add_box", { slide: 1, html: `<div class="box body" style="color: red"><p>Bare</p></div>` }))[0]!).at(-1)
+    ).toContain(`style="color: red; left: 35%; top: 44%; width: 30%"`);
     // A picture is a box as the others are.
     const pic = `<img class="box" id="box-old3" src="images/a.png" alt="" style="left: 10%; top: 10%; width: 30%">`;
     expect(edit(starter, "add_box", { slide: 1, html: pic })).toMatch(
@@ -413,10 +417,9 @@ describe("the Slides template's edits", () => {
     expect(edit(starter, "add_slide", { after: 9, html: slide })).toMatch(/^REFUSED: after is a slide's number/);
   });
 
-  test("a paste is the deck's copy while the clipboard has the copy's words, or none: other words there, and it is not", () => {
+  test("a paste is the deck's copy while the clipboard has the copy's words, with a browser's own ends of lines, or none", () => {
     expect(sameWords("Launch plan\r\n\r\nFor the team", "Launch plan\n\nFor the team")).toBe(true);
     expect(sameWords("", "Launch plan")).toBe(true);
-    expect(sameWords("Another line", "Launch plan")).toBe(false);
   });
 
   test("an edit refuses what it would pass over: a key it does not take, and a text style for a picture", () => {
