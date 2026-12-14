@@ -194,13 +194,14 @@ journey("who may sign in, on a server of its own", () => {
     await page.goto(`${root}/admin/access?user=tester`);
     expect(await page.$(waiting)).toBeNull();
     await page.locator(ann(PEOPLE)).waitFor();
-    // Add admin, with her address in yet another spelling (googlemail.com, dotted): her row goes to the admins. Remove there: she is a listed person again.
+    // Add admin, with her address in yet another spelling (googlemail.com, dotted): her row comes to the admins, and
+    // stays among the people who may sign in, where nobody removes an admin. Remove among the admins: she is a listed person again.
     await add(ADMINS, "google", `an.n${id}@googlemail.com`);
     await page.locator(ann(ADMINS)).waitFor();
-    await page.locator(ann(PEOPLE)).waitFor({ state: "detached" });
+    await page.locator(`${ann(PEOPLE)} .remove:disabled`).waitFor();
     await page.hover(ann(ADMINS));
     await page.click(`${ann(ADMINS)} .remove`);
-    await page.locator(ann(PEOPLE)).waitFor();
+    await page.locator(`${ann(PEOPLE)} .remove:enabled`).waitFor();
     await page.locator(ann(ADMINS)).waitFor({ state: "detached" });
     // The last admin stays one: tester's Remove is off, and the row says why.
     expect(await page.isDisabled(`${ADMINS} ol.users > li[data-login="tester"] .remove`)).toBe(true);
@@ -303,10 +304,10 @@ journey("who may sign in, on a server of its own", () => {
       5000,
       "the people's option"
     );
-    // Amy and Dee came in through their groups: no row. Ann is listed; tester is among the admins.
+    // Amy and Dee came in through their groups: no row. Ann is listed; tester, an admin, may sign in too.
     const logins = (list: string) =>
       page.$$eval(`${list} ol.users > li[data-login]`, (ls) => ls.map((l) => (l as HTMLElement).dataset.login));
-    expect(await logins("section.signin")).toEqual([`ann${id}`]);
+    expect(await logins("section.signin")).toEqual([`ann${id}`, "tester"]);
     expect(await logins("section.admins")).toEqual(["tester"]);
     // Ann signs in again; off the list (her row's Remove), she is refused.
     await signIn(`provider=google&subject=a${id}&handle=ann.${id}@example.net&email=ann.${id}@example.net`);

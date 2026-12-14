@@ -65,7 +65,7 @@ defineOracle({
   law: {
     id: "admin-access-users",
     statement:
-      "The Access page renders Sign-in as one choice (anyone, the one group with its field, the listed people) or, with single sign-on, one row; lists only the listed users and invited users under the people option and only the admins and invited admins under Admins, each row with Remove and no role control; enforces DEV_LOGIN and last-admin locks; switches wording/controls between OAuth and gate modes; and forgets cached rules/config before building the live sign-in state and each list's live rows.",
+      "The Access page renders Sign-in as one choice (anyone, the one group with its field, the listed people) or, with single sign-on, one row; lists the listed users, the invited users and the admins under the people option and only the admins and invited admins under Admins, each row with Remove and no role control; enforces DEV_LOGIN and last-admin locks; switches wording/controls between OAuth and gate modes; and forgets cached rules/config before building the live sign-in state and each list's live rows.",
     authority: "server/admin/access.ts",
   },
   arbitrary: Arbitrary.schema(AccessProbe),

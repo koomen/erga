@@ -1,7 +1,7 @@
-// The script of the Access page's people (/admin/access, server/admin/users.ts): the listed people (under Sign-in's
-// option "Only these people") and the admins, each a list with a form that adds to it; a row has Remove. Each change
-// goes to the server, which checks it (admins only, and never the last admin), and the rows show it as it is now: a
-// person who stops being an admin goes to the listed people.
+// The script of the Access page's people (/admin/access, server/admin/users.ts): the people who may sign in (under
+// Sign-in's option "Only these people": the listed people and the admins) and the admins, each a list with a form
+// that adds to it; a row has Remove. Each change goes to the server, which checks it (admins only, and never the last
+// admin), and the rows show it as it is now: a person who stops being an admin stays a listed person.
 
 import type { ToolArgs } from "../../contracts/tools/index";
 import { runTool, say } from "../common/admin-post";

@@ -48,7 +48,7 @@ test("one request and one approval add all six allowed users", {
   expect(await errors.allInnerTexts()).toEqual([]);
   const approval = await ask.innerText();
   for (const email of emails) expect(approval).toContain(email);
-  const rows = page.locator('ol.users[data-live-view="people"] > li');
+  const rows = page.locator('ol.users[data-live-view="people"] > li.waiting');
   expect(await rows.count()).toBe(0);
   await ask.getByRole("button", { name: "Approve" }).click();
   await expect.poll(() => rows.count(), { timeout: 30_000 }).toBe(emails.length);

@@ -179,7 +179,8 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
         );
       if (err) return err;
 
-      // Each list holds its own people only: the listed users and the invited users; the admins and the invited admins.
+      // The people who may sign in: the listed users, the invited users, and the admins (tests/unit/server/access.test.ts);
+      // the admins' list holds the admins and the invited admins only.
       const people = listOf(body, "people"),
         admins = listOf(body, "admins");
       const errLists =
@@ -197,11 +198,7 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
           ],
           "oauth people list"
         ) ??
-        mustNotContain(
-          people,
-          [`data-login="ada"`, `data-login="tester"`, `eve-dev`, `from the admins`, ` disabled`],
-          "oauth people list"
-        ) ??
+        mustNotContain(people, [`title="Remove from the admins"`], "oauth people list") ??
         mustContain(
           admins,
           [
@@ -276,7 +273,7 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
         ) ?? mustNotContain(htmlSelf, [`· Joined `, `GitHub`, `<select class="role"`, `<option value="admin"`], "single admin self");
       if (errSelf) return errSelf;
 
-      // An admin is in the admins' list alone, also one who was listed before: the people's list has no row of theirs.
+      // Among the people who may sign in, the last admin's row doesn't say so.
       const htmlPeople = await peopleList(soloPlatform, selfSession);
       const errPeople =
         mustContain(
@@ -288,7 +285,7 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
             `data-login="cy" data-live="user:cy" data-sort="cy">`,
           ],
           "single admin people"
-        ) ?? mustNotContain(htmlPeople, [`data-login="ada"`, ` disabled`, `last admin`], "single admin people");
+        ) ?? mustNotContain(htmlPeople, [`last admin`], "single admin people");
       if (errPeople) return errPeople;
 
       // Another viewer session (not ada) viewing ada as the sole admin -> "The last admin"
@@ -466,7 +463,7 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
     if (cleared?.html != `<li hidden data-live="signin:rule" data-sort="0" data-rule="group" data-kind="" data-value=""></li>`)
       return fail(`accessRows did not show the group taken away: ${JSON.stringify(cleared)}`);
 
-    // peopleRows and adminsRows: each list answers its own rows, and null for a row of the other list, an account
+    // peopleRows and adminsRows: each list answers its own rows (an admin's in both), and null for an account
     // that isn't listed (it came in through the group or while anyone signs in), and unknown keys.
     const keys = ["user:ada", "user:bob", "user:carol", "user:nobody", `person:${invited.id}`, `person:${invitedAdmin.id}`, "person:99999"];
     const pRows = await Effect.runPromise(peopleRows(s.platform, session, keys, ROOT));
@@ -475,7 +472,6 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
       return fail("peopleRows/adminsRows must answer every key that was asked for, and no other");
     if (!dRows["user:ada"] || dRows["user:ada"].sort != "ada" || !dRows["user:ada"].html.includes(`data-login="ada"`))
       return fail("adminsRows missing user:ada");
-    if (pRows["user:ada"] !== null) return fail("peopleRows must return null for an admin");
     if (!pRows["user:carol"] || pRows["user:carol"].sort != "carol" || !pRows["user:carol"].html.includes(`data-login="carol"`))
       return fail("peopleRows missing the listed user carol");
     if (dRows["user:carol"] !== null) return fail("adminsRows must return null for a listed user");
@@ -488,7 +484,6 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
     const dRow = dRows[`person:${invitedAdmin.id}`];
     if (!dRow || dRow.sort != "~github:grace-dev" || !dRow.html.includes(`data-person="${invitedAdmin.id}"`))
       return fail("adminsRows missing invited admin row");
-    if (pRows[`person:${invitedAdmin.id}`] !== null) return fail("peopleRows must return null for an invited admin");
     if (pRows["person:99999"] !== null || dRows["person:99999"] !== null) return fail("an unknown person has a row in neither list");
 
     // Taken off the list, a user's row goes from the people's list (and comes to no other).

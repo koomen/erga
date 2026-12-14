@@ -275,7 +275,7 @@ journey("an admin on the admin pages", () => {
       for (const l of document.querySelectorAll<HTMLElement>("ol.users")) l.dataset.mark = "same";
     });
     const login = unique("u");
-    /** Their row as shown (someone added who hasn't signed in yet): its live key and its list, or "" when there's none. */
+    /** Their rows as shown (someone added who hasn't signed in yet): each one's live key and its list (an admin is in both), or "" when there's none. */
     const row = () =>
       page.evaluate(
         (login) =>
@@ -294,7 +294,7 @@ journey("an admin on the admin pages", () => {
     const person = added.person.person;
     await soon(row).toBe(`person:${person} user`);
     await agent("set_user", { action: "role", person, role: "admin" });
-    await soon(row).toBe(`person:${person} admin`);
+    await soon(row).toBe(`person:${person} user,person:${person} admin`);
     // Someone who waits comes after every account in the list, as the page shows them when it loads.
     const after = () =>
       page.evaluate((person) => {

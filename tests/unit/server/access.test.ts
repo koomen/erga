@@ -9,7 +9,9 @@ import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import { allTools, runTool } from "../../../agents/tools.ts";
 import { Directory, SIGN_IN_KEY, SIGN_IN_RULES, type SignInRule, type UserRole, type Vouched } from "../../../server/directory/index.ts";
+import { peopleList } from "../../../server/admin/users.ts";
 import { resolve } from "../../../server/identity/accounts.ts";
+import type { Platform } from "../../../server/platform.ts";
 import { memory } from "../../helpers/memory-sql.ts";
 import { quietConsole } from "../../helpers/quiet.ts";
 import { ADMIN, fresh, github, google, group, lookup } from "../../helpers/sign-in.ts";
@@ -601,4 +603,28 @@ test("Add user: GitHub's rate limit is said as such; with the sign-in app, a pas
   } finally {
     globalThis.fetch = real;
   }
+});
+
+test("the server's own admin is an admin only while the server names them", async () => {
+  const sql = memory();
+  expect((await new Directory(sql, { admins: ["root"] }).users.signedIn("root"))?.role).toBe("admin");
+  expect((await new Directory(sql, {}).users.get("root"))?.role).toBe("user");
+});
+
+test("the Access page's list of the people who may sign in has the admins too, whom nobody removes there", async () => {
+  const dir = fresh();
+  await joined(dir, "ann", github(5, "ann"));
+  await joined(dir, "lu", github(2, "lu"));
+  await Effect.runPromise(dir.users.setRole(ADMIN, "ann", "admin"));
+  await Effect.runPromise(dir.users.setRole(ADMIN, "lu", "user"));
+  await Effect.runPromise(dir.people.add(ADMIN, { provider: "github", handle: "eve", subject: "72" }, "admin"));
+  const rows = (await peopleList({ directory: dir } as Platform, { login: "koomen", name: "koomen", admin: true })).split("<li ").slice(1);
+  expect(
+    rows.map((r) => [/data-sort="([^"]+)"/.exec(r)?.[1], r.includes(`<span class="badge">Admin</span>`), r.includes(" disabled>")])
+  ).toEqual([
+    ["ann", true, true],
+    ["koomen", true, true],
+    ["lu", false, false],
+    ["~github:eve", true, true],
+  ]);
 });

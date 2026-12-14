@@ -15,7 +15,8 @@
 // server's first one is written into its database when it is set up, and an admin
 // makes the others. No deploy names an admin. Only locally, DEV_LOGIN is always
 // an admin and may always sign in (a bootstrap admin), and gets their row the first
-// time they do; they can't be demoted here.
+// time they do; they can't be demoted here. Their row says user: they are an admin
+// only while the server names them.
 //
 // Reads that every request makes (whether someone may still sign in, whether
 // they're an admin) are remembered for a few seconds, so a document's many
@@ -313,11 +314,10 @@ export class Users {
     await this.sql.batch([
       // Local development, where everyone may sign in: a new row gets explicit user access.
       [
-        `INSERT INTO users (login, name, role, access, created, added_by, last_seen) VALUES (?1, COALESCE(?2, ?1), ?3, ?5, ?4, NULL, ?4)
-       ON CONFLICT (login) DO UPDATE SET name = COALESCE(?2, name), last_seen = ?4`,
+        `INSERT INTO users (login, name, role, access, created, added_by, last_seen) VALUES (?1, COALESCE(?2, ?1), 'user', ?4, ?3, NULL, ?3)
+       ON CONFLICT (login) DO UPDATE SET name = COALESCE(?2, name), last_seen = ?3`,
         login,
         given,
-        this.isBootstrapAdmin(login) ? "admin" : "user",
         now,
         opts.create ? "user" : null,
       ],

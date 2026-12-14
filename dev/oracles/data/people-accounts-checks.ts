@@ -296,7 +296,7 @@ async function checkUsersBoundaries(failures: string[]): Promise<void> {
     const [rowAfterSync] = await sql.all<{ last_seen: number }>("SELECT last_seen FROM users WHERE login = 'ghost-wait'");
     assert(failures, syncRes?.lastSeen === fakeNow && rowAfterSync?.last_seen === fakeNow, "signedIn awaits write without background");
 
-    // Bootstrap admin first sign-in (created === 0 -> creates row as admin, access: false, pagesChanged, NO accessChanged)
+    // Bootstrap admin first sign-in (created === 0 -> creates their row, access: false, pagesChanged, NO accessChanged)
     accessEvents.length = 0;
     pageEvents.length = 0;
     const bootSigned = await users.signedIn("root", "Root Name");
@@ -311,12 +311,12 @@ async function checkUsersBoundaries(failures: string[]): Promise<void> {
         accessEvents.filter((x) => x === undefined).length === 0,
       "signedIn bootstrap admin first sign-in"
     );
-    // Their row says admin (a server that no longer names them still has them as one), and it is made with no name given too.
+    // Their row is made with no name given too.
     const zzSigned = await users.signedIn("zzboot", null);
     assert(
       failures,
-      (await new Users(sql, []).get("root"))?.role === "admin" && zzSigned != null && zzSigned.created > 0 && zzSigned.name === "zzboot",
-      "a bootstrap admin's first sign-in makes their row, as an admin, with a name or without"
+      zzSigned != null && zzSigned.created > 0 && zzSigned.name === "zzboot",
+      "a bootstrap admin's first sign-in makes their row, with a name or without"
     );
 
     // create:true new user -> role user, access true, accessChanged(), pagesChanged(["user:newdev"]), 100-char truncation
