@@ -429,7 +429,7 @@ async function mount(host) {
       if (ta && ta.value != text && !composing) ta.value = text;
       const err = el.querySelector(".err");
       const say = (mine || []).map((p) => words(p, fileName, text.includes("\n"))).join("\n");
-      err.hidden = !mine;
+      if (err.hidden != !mine) err.hidden = !mine;
       if (err.textContent != say) err.textContent = say;
     });
 
@@ -793,7 +793,8 @@ async function mount(host) {
       }
     }
     const draft = st.editing && store?.home == "browser" && store.changed();
-    draftEl.hidden = !draft;
+    // (Only when it changes: hidden again, the line is styled again, at each draw.)
+    if (draftEl.hidden != !draft) draftEl.hidden = !draft;
     if (draft) {
       const small = root.classList.contains("tall");
       const kept = !store.kept()

@@ -23,6 +23,7 @@ const { partsOf } = await import("../../../templates/shared/typeset/layout.js" a
 const { openFile } = await import("../../../templates/shared/typeset/store.js" as string);
 const { problemsFor, words } = await import("../../../templates/shared/typeset/problems.js" as string);
 const { sightOf } = await import("../../../templates/shared/typeset/sight.js" as string);
+const { pagesFor } = await import("../../../templates/shared/typeset/pages.js" as string);
 
 const blocksOf = (src: string) => (engine.split(src) as Block[]).map((b) => src.slice(b.from, b.to));
 /** A text after one replacement (a step of undo or redo): null with none. */
@@ -850,5 +851,48 @@ test("the room over Erga's card of problems is what Erga's viewer says, as the c
   } finally {
     Object.assign(w, { addEventListener: before.addEventListener, __ergaReader: undefined });
     top.parent = before.parent;
+  }
+});
+
+test("the pages' answer writes the bar's count only when it changes: the same count again is no new node", async () => {
+  let writes = 0,
+    text = "";
+  const count = {
+    get textContent() {
+      return text;
+    },
+    set textContent(t: string) {
+      writes++;
+      text = t;
+    },
+  };
+  const sheet = () => ({ className: "", style: {}, setAttribute() {} });
+  const kids: { className?: string }[] = [];
+  const el = {
+    appendChild: <K extends { className?: string }>(k: K) => (kids.push(k), k),
+    querySelectorAll: () => kids.filter((k) => k.className == "sheet"),
+    addEventListener() {},
+  };
+  const dom = globalThis as unknown as { document?: unknown; IntersectionObserver?: unknown };
+  dom.document = { createElementNS: () => ({ setAttribute() {} }), createElement: sheet };
+  dom.IntersectionObserver = class {
+    observe() {}
+    unobserve() {}
+  };
+  try {
+    const engine = () => ({ pages: async () => ({ sheets: [[595, 842]], problems: [] }) });
+    const pages = pagesFor({ el, beside: {}, count, engine, whole: () => false, glide() {} });
+    pages.words(19);
+    await pages.proof("= One");
+    expect([text, writes]).toEqual(["1 page · 19 words", 2]);
+    // The source changed and its pages and words did not: nothing is written.
+    pages.words(19);
+    await pages.proof("= Two");
+    expect(writes).toBe(2);
+    pages.words(20);
+    expect([text, writes]).toEqual(["1 page · 20 words", 3]);
+  } finally {
+    delete dom.document;
+    delete dom.IntersectionObserver;
   }
 });

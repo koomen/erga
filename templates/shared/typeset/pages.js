@@ -27,7 +27,10 @@ export function pagesFor({ el, beside, count, engine, whole, glide }) {
   const sheets = () => [...el.querySelectorAll(".sheet")];
   const say = () => {
     const n = (k, word) => `${k.toLocaleString("en-US")} ${word}${k == 1 ? "" : "s"}`;
-    count.textContent = [sizes.length ? n(sizes.length, "page") : "", words == null ? "" : n(words, "word")].filter(Boolean).join(" · ");
+    const text = [sizes.length ? n(sizes.length, "page") : "", words == null ? "" : n(words, "word")].filter(Boolean).join(" · ");
+    // Trap: only a count that changed. The same words written again are a new node, and the browser lays the bar out
+    // again: at each answer of the engine, which comes when it comes (a zoom step then cost more, one run in ten).
+    if (count.textContent != text) count.textContent = text;
   };
   /** The sheet `s` holds the page `i`'s part of the picture, or nothing. */
   const fill = (s, i, shown) => {

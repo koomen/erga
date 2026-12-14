@@ -16,6 +16,10 @@
 // Trap: a step starts when both processes have done no styling and no layout for three looks in a row, and while it
 // runs the animations stand still (the caret's blink styles 8 elements at each of its steps). Without either, a count
 // was one of two or three values.
+// Trap: an answer that the page waits for (its worker's) comes inside the step or after it, as the machine goes.
+// What the page writes at that answer must change nothing when nothing changed: the same text written again is a
+// new node, laid out again, and `hidden` set again on a hidden element is styled again (the paper's count and its
+// draft line, templates/shared/typeset/pages.js and typeset.js: 48 and 13 for 46 and 8, one gate run in ten).
 
 import { appendFileSync } from "node:fs";
 import type { CDPSession, Frame, Page } from "playwright-core";
