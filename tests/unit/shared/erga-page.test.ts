@@ -1,7 +1,7 @@
 // window.erga (contracts/page/address.ts): frozen page contract with live getters for slug renames and clean public URL resolution.
 
 import { expect, test } from "bun:test";
-import { makeErgaPage, resolvePageUrl } from "../../../contracts/page/address.ts";
+import { makeErgaPage, prefixAt, resolvePageUrl } from "../../../contracts/page/address.ts";
 
 test("makeErgaPage returns a frozen object with live address and page getters", () => {
   let addr = "https://example.com/ada/notes/";
@@ -47,4 +47,13 @@ test("resolvePageUrl canonicalizes HTML pages, preserves non-HTML files, queries
   expect(resolvePageUrl(site, "index.html", "blog/post.html")).toBe(`${site}/blog/post`);
   expect(resolvePageUrl(site, "blog/post.html", "../about.html")).toBe(`${site}/about`);
   expect(resolvePageUrl(site, "blog/post.html", "/contact")).toBe(`${site}/contact`);
+});
+
+test("a page in a frame at the document's old address has its files under that address, not under the new one", () => {
+  // (Seen in WebKit: a paper's title changed its address as it loaded; the page then said it was index.html of
+  // "/ada/thesis/" at "/ada/untitled-paper/notes/a.html".)
+  expect(prefixAt("/ada/untitled-paper/notes/a.html", "/ada/thesis/")).toBe("/ada/untitled-paper/");
+  expect(prefixAt("/ada/untitled-paper/", "/ada/thesis/")).toBe("/ada/untitled-paper/");
+  expect(prefixAt("/ada/thesis/notes/a.html", "/ada/thesis/")).toBe("/ada/thesis/");
+  expect(prefixAt("/_home/index.html", "/_home/")).toBe("/_home/");
 });

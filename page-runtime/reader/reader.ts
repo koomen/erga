@@ -31,7 +31,7 @@ import { mountPageFiles } from "./page-files";
 import { patchDocumentHtml } from "./viewer-patch";
 import { catchZoomGestures, zoomKey, type ZoomAim, type Zoomed } from "../../shared/browser/zoom";
 import { makeErgaLLM, type LlmAnswer, type LlmOp } from "../../contracts/page/llm";
-import { makeErgaPage } from "../../contracts/page/address";
+import { makeErgaPage, prefixAt } from "../../contracts/page/address";
 import { handPortToWorker, watchParentFetchPort } from "./parent-fetch";
 import { watchPageEdges } from "./page-edges";
 import { keepScrollBack } from "./scroll-back";
@@ -59,7 +59,9 @@ export default function reader(C: ReaderConfig): void {
   if (parent == window || parent != top) return;
   const P = parent,
     root = document.documentElement;
-  let page = location.pathname.indexOf(C.prefix) == 0 ? location.pathname.slice(C.prefix.length) : "";
+  // (Its own, after a rename too.)
+  C.prefix = prefixAt(location.pathname, C.prefix);
+  let page = location.pathname.slice(C.prefix.length);
   try {
     page = decodeURIComponent(page);
   } catch {}

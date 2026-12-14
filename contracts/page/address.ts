@@ -18,6 +18,20 @@ declare global {
 }
 
 /**
+ * The path that the document's files are under, for a page in the viewer's frame at `pathname`. The server says the
+ * document's address as it is now (`prefix`: "/ada/notes/"); the frame is at the address that the viewer loaded it
+ * with, and a rename since (a new title) made that the old one. The page's files are under the frame's own: as many
+ * parts of its path as the address has.
+ */
+export const prefixAt = (pathname: string, prefix: string): string =>
+  pathname.indexOf(prefix) == 0
+    ? prefix
+    : `${pathname
+        .split("/")
+        .slice(0, prefix.split("/").length - 1)
+        .join("/")}/`;
+
+/**
  * Resolves `rel` against `page` (a file path inside the document) under `address` (the document's public address).
  * - Full URLs (`https://...`, `mailto:...`) and protocol-relative URLs (`//...`) resolve directly.
  * - Root-relative paths (`/documents`) resolve against `address`'s origin.
