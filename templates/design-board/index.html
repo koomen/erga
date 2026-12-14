@@ -29,8 +29,12 @@
      class="last" puts a block, and those after it, at the mock's end. A mock with class="screen dark" is dark.
      The board's theme is in the rule of .board below: --tint (buttons and marks), --round (the corners: 0 square,
      1, 2 round) and --font. One mock's own: style="--tint: #2563eb" on its div.screen.
+     A frame's note is an aside.note at the frame's end (data-erga-apart; its words in paragraphs): a remark for the
+     people who review the board. It goes where its frame goes. An arrow is an attribute: data-to="f3" on an element
+     of a mock (a button, a tab) names the frame that it leads to, and board.js draws it from the layout, for readers
+     too. Nothing stores where an arrow is.
      Each part keeps its text apart: no key joins a frame's name, a mock or a title with the text of another (a
-     figure and its figcaption by themselves, the titles by data-erga-apart). data-last on the board is api.js's: the
+     figure and its figcaption by themselves, the titles and a note by data-erga-apart). data-last on the board is api.js's: the
      last number it gave to a frame and to a row.
      The board's ground and names follow erga.css's tokens (--bg, --ink, --muted, --line, --accent): light and dark
      follow the reader's system, and data-theme="dark" on <html> holds dark. The mocks keep their own colours.
@@ -60,6 +64,13 @@
   .board > h1:is(:empty, :has(> br:only-child))::before { content: "Untitled board"; }
   .row > h2:is(:empty, :has(> br:only-child))::before { content: "Untitled row"; }
   .frame > figcaption:is(:empty, :has(> br:only-child))::before { content: "Untitled screen"; }
+  /* A frame's note, under its mock. An emptied one stays, and says what it is. */
+  .frame > .note { box-sizing: border-box; align-self: flex-start; max-width: min(100%, 480px); display: flex; flex-direction: column;
+    gap: 8px; padding: 16px 20px 18px; border-radius: 3px; background: #fff1a8; color: #3f3608; font: 500 20px/1.4 var(--erga-ui);
+    box-shadow: 0 12px 20px -14px rgb(0 0 0 / .4); }
+  .frame > .note p { margin: 0; }
+  .frame > .note:is(:empty, :has(> p:only-child:is(:empty, :has(> br:only-child))))::before { content: "Note"; position: absolute; opacity: .55; pointer-events: none; }
+  .frame > .note:empty { min-height: 1.4em; min-width: 3em; }
   .frame { --w: 800px; --h: 600px; }
   .frame.phone { --w: 390px; --h: 844px; --r: 48px; }
   .frame.tablet { --w: 820px; --h: 1180px; --r: 28px; }
@@ -152,6 +163,7 @@
     .frame { break-inside: avoid; break-after: page; gap: 8px; }
     .row:last-of-type .frame:last-of-type { break-after: auto; }
     .frame > figcaption { font-size: 13px; color: #52555e; }
+    .frame > .note { font-size: 12px; padding: 8px 10px; box-shadow: none; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
     .frame { width: auto; }
     /* (A mock fits its page: 9.9in by 6.6in at most, whatever its size. atan2 of two lengths, then tan: their ratio.) */
     .screen { zoom: min(1, tan(atan2(9.9in, var(--w))), tan(atan2(6.6in, var(--h)))); box-shadow: 0 0 0 1px rgb(0 0 0 / .14);
@@ -172,7 +184,7 @@
         <h1>Plan trips together</h1>
         <p class="muted">One place for the dates, the bookings and the ideas everyone sends in the group chat.</p>
         <p class="btn">Get started</p>
-        <p class="btn quiet">I have an account</p>
+        <p class="btn quiet" data-to="f2">I have an account</p>
       </div>
     </figure>
     <figure class="frame phone" id="f2">
@@ -183,9 +195,12 @@
         <p class="muted">Sign in to see your trips.</p>
         <p class="field">Email</p>
         <p class="field">Password</p>
-        <p class="btn">Sign in</p>
+        <p class="btn" data-to="f3">Sign in</p>
         <p class="muted last" style="text-align: center">New here? Make an account</p>
       </div>
+      <aside class="note" data-erga-apart>
+        <p>Ask for the email only, then send a link?</p>
+      </aside>
     </figure>
     <figure class="frame phone" id="f3">
       <figcaption>Your trip</figcaption>

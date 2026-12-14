@@ -1,13 +1,14 @@
 // Erga Oracle for the Design Board's own edits (`templates/design-board/api.js`), as Erga makes them
 // (`contracts/page/ops.ts`).
 // Law: any run of the board's edits leaves the board that a small model of it has: the same rows and frames, in
-// their order, each with its size and whether its mock is dark; an id is one element's and is given one time; an edit
+// their order, each with its size, whether its mock is dark, its note and the frames that its arrows lead to; an id is one element's and is given one time; an edit
 // that the model refuses is refused; no edit changes the name of a frame, or the mock of a frame that it does not
-// delete or give a new mock; a new mock is the HTML given; and a copy has the mock of the frame it copies. Its failure loses a person's work (a frame gone with another, a mock
+// delete or give a new mock; a new mock is the HTML given; and a copy has the mock of the frame it copies, with its note, and its arrows lead where the frame's do, or to the copy of a frame that was copied with it. Its failure loses a person's work (a frame gone with another, a mock
 // written over) or points a link at the wrong frame.
 import { readFileSync } from "node:fs";
 import { Arbitrary, Schema } from "effect";
 import { applyChanges, planPageOps } from "../../../contracts/page/ops.ts";
+import { decodeAttr } from "../../../contracts/page/source.ts";
 import * as M from "../../../shared/manuscript.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
 
@@ -16,28 +17,32 @@ type Api = { apply(html: string, edit: string, input: unknown): unknown };
 const api: Api = (await import("../../../templates/design-board/api.js" as string)).default;
 // (One element of a mock has an id, so that a copy must give its own.)
 const START = readFileSync(new URL("../../../templates/design-board/index.html", import.meta.url), "utf8").replace(
-  '<p class="btn quiet">',
-  '<p class="btn quiet" id="go">'
+  '<p class="btn quiet" data-to="f2">',
+  '<p class="btn quiet" id="go" data-to="f2">'
 );
+if (!START.includes('id="go"')) throw new Error("the board's sample has no quiet button with an arrow to f2");
 
 const DIMS: Record<string, { w: number; h: number }> = {
   phone: { w: 390, h: 844 },
   tablet: { w: 820, h: 1180 },
   laptop: { w: 1440, h: 900 },
 };
-type Frame = { id: string; size: string; w: number; h: number; dark: boolean };
+/** `note`: its note's paragraphs (null: it has none); `to`: the frames that the arrows of its mock lead to, in order. */
+type Frame = { id: string; size: string; w: number; h: number; dark: boolean; note: string[] | null; to: string[] };
 type Row = { id: string; frames: Frame[] };
 /** `go`: the frame whose mock has the element with id="go", if one has. */
 type Board = { rows: Row[]; f: number; r: number; go: string | null };
-/** Mocks to give a frame: one that is whole, one with the id "go", and four that are refused. */
+/** Mocks to give a frame: one that is whole (with an arrow to f2 and one to f5), one with the id "go", and four that are refused. */
 const MOCKS = [
-  '<h1>Hi</h1>\n<p class="btn">On</p>',
+  '<h1 data-to="f5">Hi</h1>\n<p class="btn" data-to="f2">On</p>',
   '<p id="go">x</p>',
   "<p>x",
   '<p id="f1">x</p>',
   "  ",
   '<p id="a">x</p><p id="a">y</p>',
 ];
+/** A note's text: words, two paragraphs with marks to escape among blank lines, none (the note goes), and no text. */
+const NOTES: unknown[] = ["Why?", ' One & <b>"two"</b> \n\n  Three.\n', "", " \n ", 7];
 
 const Pick = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 15 }));
 const SizeSchema = Schema.Literals(["phone", "tablet", "laptop", "free", "none"]);
@@ -56,6 +61,8 @@ const StepSchema = Schema.Union([
     dark: Schema.Literals(["none", "dark", "light"]),
     size: SizeSchema,
   }),
+  // (note: set_note with one of NOTES.)
+  Schema.Struct({ edit: Schema.Literal("note"), frame: Pick, text: Pick }),
   Schema.Struct({ edit: Schema.Literal("move_frame"), frame: Pick, row: Pick, after: Pick }),
   Schema.Struct({ edit: Schema.Literal("duplicate_frame"), frame: Pick, after: Pick }),
   Schema.Struct({ edit: Schema.Literal("delete_frame"), frame: Pick }),
@@ -96,6 +103,7 @@ function inputOf(b: Board, s: Step): Record<string, unknown> {
       ...(s.dark == "none" ? {} : { dark: s.dark == "dark" }),
       ...size,
     };
+  if (s.edit == "note") return { frame: frameAt(b, s.frame), text: NOTES[s.text % NOTES.length] };
   if (s.edit == "duplicate_frame") return { frame: frameAt(b, s.frame), ...after(frameAt(b, s.after)) };
   if (s.edit == "move_row") return { row: rowAt(b, s.row), ...after(rowAt(b, s.after)) };
   if (s.edit == "move_frame")
@@ -107,7 +115,7 @@ function inputOf(b: Board, s: Step): Record<string, unknown> {
 
 /** The model: the board after an edit, or null where the edit is refused. */
 function step(b: Board, edit: string, i: Record<string, unknown>): Board | null {
-  const rows = b.rows.map((r) => ({ id: r.id, frames: r.frames.map((f) => ({ ...f })) })),
+  const rows = b.rows.map((r) => ({ id: r.id, frames: r.frames.map((f) => ({ ...f, to: [...f.to] })) })),
     next = { rows, f: b.f, r: b.r, go: b.go },
     row = (id: unknown) => rows.find((r) => r.id == id),
     home = (id: unknown) => rows.find((r) => r.frames.some((f) => f.id == id)),
@@ -135,6 +143,8 @@ function step(b: Board, edit: string, i: Record<string, unknown>): Board | null 
       w: s == "free" ? (w ?? own.w) : DIMS[s].w,
       h: h ?? (s == "free" ? own.h : DIMS[s].h),
       dark: false,
+      note: null,
+      to: [],
     });
     return next;
   }
@@ -150,23 +160,40 @@ function step(b: Board, edit: string, i: Record<string, unknown>): Board | null 
       if (!html.trim() || !/<\/p>$/.test(html) || ids.some((id, n) => /^[fr]\d+$/.test(id) || ids.indexOf(id) != n)) return null;
       if (ids.includes("go") && b.go && b.go != f.id) return null;
       next.go = ids.includes("go") ? f.id : b.go == f.id ? null : b.go;
+      f.to = [...html.matchAll(/data-to="([^"]*)"/g)].map((m) => m[1]);
     }
     Object.assign(f, { size: s, w: s == "free" ? (w ?? f.w) : DIMS[s].w, h: h ?? (size != null && s != "free" ? DIMS[s].h : f.h) });
     if (i.dark != null) f.dark = i.dark as boolean;
     return next;
   }
+  if (edit == "set_note") {
+    const f = home(i.frame)?.frames.find((f) => f.id == i.frame);
+    if (!f || typeof i.text != "string") return null;
+    const lines = i.text
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+    // (No words: the note goes; a frame with none has none to take away.)
+    if (!lines.length && !f.note) return null;
+    f.note = lines.length ? lines : null;
+    return next;
+  }
+  /** A copy's arrows: one that led to a frame copied with it (`made`: that frame's id, and its copy's) leads to the copy. */
+  const led = (f: Frame, made: Map<string, string>) => f.to.map((t) => made.get(t) ?? t);
   if (edit == "duplicate_frame") {
     const f = home(i.frame)?.frames.find((f) => f.id == i.frame),
       to = home(i.after ?? i.frame);
     if (!f || !to) return null;
-    to.frames.splice(to.frames.findIndex((x) => x.id == (i.after ?? i.frame)) + 1, 0, { ...f, id: `f${++next.f}` });
+    const id = `f${++next.f}`;
+    to.frames.splice(to.frames.findIndex((x) => x.id == (i.after ?? i.frame)) + 1, 0, { ...f, id, to: led(f, new Map([[f.id, id]])) });
     return next;
   }
   if (edit == "move_row" || edit == "duplicate_row") {
     const at = rows.findIndex((r) => r.id == i.row);
     if (at < 0) return null;
     if (edit == "duplicate_row") {
-      rows.splice(at + 1, 0, { id: `r${++next.r}`, frames: rows[at].frames.map((f) => ({ ...f, id: `f${++next.f}` })) });
+      const made = new Map(rows[at].frames.map((f, n) => [f.id, `f${next.f + 1 + n}`]));
+      rows.splice(at + 1, 0, { id: `r${++next.r}`, frames: rows[at].frames.map((f) => ({ ...f, id: `f${++next.f}`, to: led(f, made) })) });
       return next;
     }
     if (i.after == i.row || (i.after != null && !row(i.after)) || rows.length == 1) return null;
@@ -206,7 +233,15 @@ function step(b: Board, edit: string, i: Record<string, unknown>): Board | null 
   return next;
 }
 function added(b: Board, at: number, s: string): Board {
-  const f = { id: `f${++b.f}`, size: s, w: s == "free" ? 800 : DIMS[s].w, h: s == "free" ? 600 : DIMS[s].h, dark: false };
+  const f = {
+    id: `f${++b.f}`,
+    size: s,
+    w: s == "free" ? 800 : DIMS[s].w,
+    h: s == "free" ? 600 : DIMS[s].h,
+    dark: false,
+    note: null,
+    to: [],
+  };
   b.rows.splice(at + 1, 0, { id: `r${++b.r}`, frames: [f] });
   return b;
 }
@@ -218,8 +253,8 @@ const kids = (el: M.ElementNode, tag: string, cls: string, src: string) =>
       c.kind == "element" && c.tag == tag && ` ${attrOf(src.slice(c.from, c.openTo), "class")} `.includes(` ${cls} `)
   );
 /**
- * The page's board as its HTML has it, each frame with what is in it (but its ids and whether it is dark), every id
- * of the page, and the board's data-last.
+ * The page's board as its HTML has it, each frame with what is in it (but its ids, whether it is dark, the frames that
+ * its arrows name, and its note, which the frame has apart), every id of the page, and the board's data-last.
  */
 function read(src: string) {
   const root = M.parseHtml(src),
@@ -240,15 +275,30 @@ function read(src: string) {
         id = attrOf(open, "id");
       const screen = kids(f, "div", "screen", src)[0],
         dark = !!screen && attrOf(src.slice(screen.from, screen.openTo), "class").split(/\s+/).includes("dark");
+      const note = kids(f, "aside", "note", src)[0],
+        whole = (el: M.ElementNode) => src.slice(el.from, el.to);
       inner.set(
         id,
-        src
-          .slice(f.openTo, f.closeFrom)
+        (note ? src.slice(f.openTo, note.from) + src.slice(note.to, f.closeFrom) : src.slice(f.openTo, f.closeFrom))
           .replace(/\s+/g, " ")
-          .replace(/ id="[^"]*"/g, "")
+          .replace(/ (?:id|data-to)="[^"]*"/g, "")
           .replace(/<div class="screen(?: dark)?"/, '<div class="screen"')
       );
-      return { id, size, w: size == "free" ? px("--w", 800) : DIMS[size].w, h: px("--h", size == "free" ? 600 : DIMS[size].h), dark };
+      return {
+        id,
+        size,
+        w: size == "free" ? px("--w", 800) : DIMS[size].w,
+        h: px("--h", size == "free" ? 600 : DIMS[size].h),
+        dark,
+        // (A note is an aside with data-erga-apart, and its words are in paragraphs, as they were given.)
+        note: note
+          ? [
+              ...(/^<aside class="note" data-erga-apart>/.test(whole(note)) ? [] : ["not apart"]),
+              ...[...whole(note).matchAll(/<p>([^<]*)<\/p>/g)].map((m) => decodeAttr(m[1])),
+            ]
+          : null,
+        to: screen ? [...whole(screen).matchAll(/ data-to="([^"]*)"/g)].map((m) => m[1]) : [],
+      };
     }),
   }));
   const ids = all.map((el) => attrOf(src.slice(el.from, el.openTo), "id")).filter(Boolean);
@@ -283,11 +333,22 @@ defineOracle<History, History, { ok: true }>({
   law: {
     id: LAW,
     statement:
-      "Any run of the Design Board's edits (add, resize, shade, move, duplicate and delete a frame, and give it a new mock; add, move, duplicate and delete a row), with rows and frames that are there or not, leaves the rows and frames of a small model in their order, sizes and shades, refuses what the model refuses (also a mock that is empty, has a tag that does not close, or an id that is another element's, two times in it, or of the board's kind), gives each id to one element, and a frame's or a row's one time (data-last keeps the last numbers), changes no name, and no mock of a frame that stays but the one that gets a new mock, which is the HTML given, gives a copy the mock of its frame, and takes the caret only for a new frame or row (a copy, a move and a Delete say that it stays).",
+      "Any run of the Design Board's edits (add, resize, shade, move, duplicate and delete a frame, give it a new mock, and give it a note, change it or take it away; add, move, duplicate and delete a row), with rows and frames that are there or not, leaves the rows and frames of a small model in their order, sizes and shades, each with its note (its lines as paragraphs, apart from the mock's text) and the frames that its mock's arrows lead to (a copy's arrow to a frame copied with it leads to that frame's copy), refuses what the model refuses (also a mock that is empty, has a tag that does not close, or an id that is another element's, two times in it, or of the board's kind; a note's text that is no string; no words for a frame with no note), gives each id to one element, and a frame's or a row's one time (data-last keeps the last numbers), changes no name, and no mock of a frame that stays but the one that gets a new mock, which is the HTML given, gives a copy the mock of its frame, and takes the caret only for a new frame or row (a copy, a move, a Delete and a note say that it stays).",
     authority: "templates/design-board/api.js, templates/design-board/index.html",
   },
   arbitrary: Arbitrary.schema(HistorySchema),
-  states: ["row-emptied", "id-not-given-again", "refused", "long-phone", "copied", "mock-replaced", "id-of-a-mock-that-went"],
+  states: [
+    "row-emptied",
+    "id-not-given-again",
+    "refused",
+    "long-phone",
+    "copied",
+    "mock-replaced",
+    "id-of-a-mock-that-went",
+    "note-set",
+    "note-taken-away",
+    "arrow-between-copies",
+  ],
   histories: {
     fixedSeeds: [0, 1, 2, 3],
     runs: 80,
@@ -366,6 +427,30 @@ defineOracle<History, History, { ok: true }>({
         }),
       },
       {
+        name: "a-note-comes-changes-and-goes-and-arrows-go-with-their-copies",
+        enters: ["note-set", "note-taken-away", "arrow-between-copies", "copied", "refused"],
+        build: () => ({
+          steps: [
+            // (f1 has no note to take away; text that is no string.)
+            { edit: "note", frame: 0, text: 2 },
+            { edit: "note", frame: 0, text: 4 },
+            { edit: "note", frame: 0, text: 0 },
+            { edit: "note", frame: 0, text: 1 },
+            { edit: "note", frame: 14, text: 0 },
+            // (The row's copy: f7's arrow leads to f8, f8's to f9, and f8 has f2's note.)
+            { edit: "duplicate_row", row: 0 },
+            { edit: "note", frame: 0, text: 3 },
+            { edit: "note", frame: 0, text: 2 },
+            // (A frame's copy: its arrow leads where the frame's does. A new mock has its own arrows.)
+            { edit: "duplicate_frame", frame: 1, after: 15 },
+            { edit: "mock", frame: 2, mock: 0, dark: "none", size: "none" },
+            { edit: "duplicate_frame", frame: 2, after: 5 },
+            { edit: "move_frame", frame: 1, row: 1, after: 15 },
+            { edit: "delete_frame", frame: 2 },
+          ],
+        }),
+      },
+      {
         name: "a-long-phone-and-a-wide-one",
         enters: ["long-phone"],
         build: () => ({
@@ -403,9 +488,10 @@ defineOracle<History, History, { ok: true }>({
         };
         for (const s of h.steps) {
           const input = inputOf(board, s),
-            edit = s.edit == "shade" || s.edit == "mock" ? "set_frame" : s.edit,
-            answer = api.apply(src, edit, input),
-            want = step(board, edit, input);
+            edit = s.edit == "shade" || s.edit == "mock" ? "set_frame" : s.edit == "note" ? "set_note" : s.edit,
+            // (The model first: an edit that changed its input would show the model the changed one.)
+            want = step(board, edit, input),
+            answer = api.apply(src, edit, input);
           if (!Array.isArray(answer)) {
             if (want) seen.refusals.push({ step: s, input, refused: (answer as { refused?: string }).refused });
             else observe("reach", "refused");
@@ -437,7 +523,7 @@ defineOracle<History, History, { ok: true }>({
             old = given ? was.inner.get(given)! : "",
             asked = `${old.slice(0, old.indexOf('<div class="screen"'))}<div class="screen"> ${String(input.html)
               .replace(/\s+/g, " ")
-              .replace(/ id="[^"]*"/g, "")} </div> `;
+              .replace(/ (?:id|data-to)="[^"]*"/g, "")} </div> `;
           if (given && now.inner.get(given) != asked) seen.mocks.push(`${given}: ${now.inner.get(given)}`);
           if (given) observe("reach", "mock-replaced");
           // (An id that went with a mock is free: another frame's new mock may have it.)
@@ -458,6 +544,14 @@ defineOracle<History, History, { ok: true }>({
             if (fresh.length != from.length) seen.copies.push(`${s.edit}: ${fresh.length} new frames, not ${from.length}`);
           }
           if (now.last != `f${want.f} r${want.r}`) seen.last.push(`${s.edit}: ${now.last}, not f${want.f} r${want.r}`);
+          if (s.edit == "note")
+            observe("reach", want.rows.some((r) => r.frames.some((f) => f.id == input.frame && f.note)) ? "note-set" : "note-taken-away");
+          // (A copy with an arrow to another copy: both were frames of the row copied.)
+          if (
+            from &&
+            fresh.some((f) => want.rows.some((r) => r.frames.some((x) => x.id == f.id && x.to.some((t) => fresh.some((y) => y.id == t)))))
+          )
+            observe("reach", "arrow-between-copies");
           if (want.rows.some((r) => !r.frames.length)) observe("reach", "row-emptied");
           // (An add after the frame with the last number went: the new frame has the number after it.)
           if (s.edit.startsWith("add") && board.f > Math.max(0, ...board.rows.flatMap((r) => r.frames.map((f) => Number(f.id.slice(1))))))
@@ -494,7 +588,7 @@ defineOracle<History, History, { ok: true }>({
       differs(LAW, "mocks", out.touched, [], "an edit changed the name or the mock of a frame that stays") ??
       differs(LAW, "copies", out.copies, [], "a copy has not the name and the mock of its frame") ??
       differs(LAW, "new mocks", out.mocks, [], "a frame's new mock is not the HTML given, or its name changed") ??
-      differs(LAW, "carets", out.carets, [], "a copy, a move or a Delete takes the caret, or a new frame or row leaves it") ??
+      differs(LAW, "carets", out.carets, [], "a copy, a move, a Delete or a note takes the caret, or a new frame or row leaves it") ??
       pass
     );
   },

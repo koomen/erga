@@ -1,14 +1,18 @@
 // The board's own edits (<meta name="erga-api" content="api.js">): add, resize, move, duplicate and delete a frame or
-// a row, and replace a frame's mock whole. The board's tools in the editor call them (/erga/board/board.js), and agents do (call_edit). The
+// a row, replace a frame's mock whole, and give a frame a note. The board's tools in the editor call them (/erga/board/board.js), and agents do (call_edit). The
 // words in a mock are text, which people type and agents change with erga/text's edits, as in any page.
 // The board is the element with class="board". A row is a <section class="row" id="r1"> in it, with its title in an
 // h2; a frame is a <figure class="frame phone" id="f1"> in a row, with its name in a figcaption and the mock in a
 // div.screen (class="screen dark": a dark mock). Each is named by its id. A frame's size is its class (phone, tablet, laptop; with --h in its style if
 // its height is its own), or none of them and --w and --h in its style. Nothing has a place to give: the page lays the rows and frames out (index.html), and makes
 // room for a change. A section or a figure deeper in the page (in a mock) is neither a row nor a frame.
+// A frame's note is an <aside class="note" data-erga-apart> at its end, with its words in paragraphs: a remark for the
+// people who review the board, which goes where its frame goes. An arrow is an attribute: data-to="f3" on an element of
+// a mock (a button) names the frame that it leads to, and the page draws the arrow (board.js).
 // An id is given one time: the board keeps the last number of each kind (data-last="f7 r2"), so that a link or a
 // comment on a frame that is gone never names a new one. A copy has ids of its own: its frames the next numbers, and
-// each other element with an id that id and "-2" (or the next number that is free).
+// each other element with an id that id and "-2" (or the next number that is free). An arrow in a copy that led to a
+// frame copied with it leads to that frame's copy.
 //
 // apply() is pure: it reads the page's HTML and answers operations on it. It imports no other file.
 
@@ -105,7 +109,7 @@ function boardOf(html) {
 /**
  * A copy of a row or a frame, as HTML. `given` has the new id of the row and of each frame; every other id in the copy
  * is new too (its own, and "-2" or the next number that is free), in the attributes that name one (href="#…", for,
- * aria-labelledby, …). Its name, in its figcaption or its h2, says that it is a copy.
+ * data-to, aria-labelledby, …). Its name, in its figcaption or its h2, says that it is a copy.
  */
 function copyOf(html, el, els, given, ids) {
   const to = new Map(given),
@@ -138,7 +142,7 @@ function copyOf(html, el, els, given, ids) {
     .replace(/<[a-z][\w:-]*(?:"[^"]*"|'[^']*'|[^'">])*>/gi, (tag) =>
       tag
         .replace(
-          /(\s(?:id|for|list|headers|aria-(?:labelledby|describedby|controls|owns|details|activedescendant))\s*=\s*["'])([^"']*)/gi,
+          /(\s(?:id|for|list|headers|data-to|aria-(?:labelledby|describedby|controls|owns|details|activedescendant))\s*=\s*["'])([^"']*)/gi,
           (_, a, v) => a + esc(each(unesc(v)))
         )
         .replace(/(\shref\s*=\s*["']#)([^"']*)/gi, (_, a, v) => a + esc(each(unesc(v))))
@@ -184,7 +188,7 @@ const DARK = { type: "boolean", description: 'A dark mock (class="screen dark"),
 
 export default {
   name: "board",
-  description: "The board's rows and frames: add, resize, move, duplicate, delete. The board lays them out itself.",
+  description: "The board's rows and frames: add, resize, move, duplicate, delete, and a frame's note. The board lays them out itself.",
   edits: [
     {
       name: "add_frame",
@@ -221,6 +225,18 @@ export default {
           },
         },
         required: ["frame"],
+      },
+    },
+    {
+      name: "set_note",
+      description: "Gives a frame a note under its mock (a remark for the people who review the board), changes it, or takes it away.",
+      input: {
+        type: "object",
+        properties: {
+          frame: FRAME,
+          text: { type: "string", description: 'The note\'s words; each line is a paragraph. "": the frame has no note.' },
+        },
+        required: ["frame", "text"],
       },
     },
     {
@@ -393,6 +409,21 @@ export default {
         { op: "attr", el: sel(f.id), name: "style", value: look.style || null },
         ...shaded,
       ];
+    }
+    if (edit == "set_note") {
+      const f = frameOf(i.frame);
+      if (!f) return { refused: noFrame(i.frame) };
+      if (typeof i.text != "string") return { refused: 'text is the note\'s words; "" takes the note away.' };
+      const note = els.find((e) => e.up == f.el && has(e, "aside", "note")),
+        lines = i.text
+          .split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean),
+        el = `${sel(f.id)} > aside.note`;
+      if (!lines.length) return note ? [{ op: "remove", el }, stay] : { refused: `Frame ${f.id} has no note to take away.` };
+      // (Its words are a part of their own, data-erga-apart: no key joins them with the mock's.)
+      const made = `<aside class="note" data-erga-apart>\n  ${lines.map((l) => `<p>${esc(l)}</p>`).join("\n  ")}\n</aside>`;
+      return [note ? { op: "replace", el, html: made } : { op: "insert", html: made, into: sel(f.id) }, stay];
     }
     if (edit == "move_frame") {
       const f = frameOf(i.frame);
