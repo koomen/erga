@@ -11,7 +11,7 @@
 // row's menu moves it. Loaded again on a phone, the words are there, the board opens on its first frame, and a drag
 // moves the camera.
 //
-// T8, budget 8 s (tests/e2e/budget.ts). The risk it covers: A design board's mocks overlap, or keep no even gaps after
+// T8, budget 8.5 s (tests/e2e/budget.ts). The risk it covers: A design board's mocks overlap, or keep no even gaps after
 // a frame is added or resized; words typed in a mock are lost at a reload; the board does not get Erga's text editor
 // beside its own tools; Enter in a frame's name makes a second name; the frame's bar covers its name; a drag selects
 // words of two frames; a mock longer than its frame is cut without a word, Fit height moves the caret, a Delete stands
