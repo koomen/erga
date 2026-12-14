@@ -1,6 +1,7 @@
 // deck/keys.js: the keys of the deck editor (deck/editor.js), outside the text and in it.
 //
-// With a box selected the arrows move it, Delete removes it, Enter and a letter go into its text. With a slide of the
+// With a box selected the arrows move it, Delete removes it, Enter and a letter go into its text (with several
+// selected, the arrows and Delete are for them all, and no key types). With a slide of the
 // list in the focus the arrows go through the slides, and with the modifier key they move it. Tab goes through the
 // slide: a box, its bar, the next box, then the deck's bar. In text the keys are the text's, but three: Escape leaves
 // it, Tab goes to the next box (in a list it moves the item, as the text has it), and Backspace at the start of a
@@ -38,7 +39,7 @@ function atHeadStart(box) {
 /**
  * A key pressed while the deck editor is on. `c` is what it works on: the editor's parts (root, ed, menu, boxbar,
  * deckbar), the store, the deck, the list of slides (film), what a person does (act), and the selection: sel, phone
- * and drag as they are now, boxes(), inText(), setSel, objectMode, clearSel, textMode, closeMenu and say.
+ * and drag as they are now, boxes(), picked() (every box selected), inText(), setSel, objectMode, clearSel, textMode, closeMenu and say.
  */
 export function onKey(e, c) {
   const { root, ed, menu, boxbar, deckbar, store, deck, film, act, boxes, inText, setSel, objectMode, clearSel, textMode, closeMenu, say } =
@@ -149,6 +150,7 @@ export function onKey(e, c) {
   else if (k == "Delete" || k == "Backspace") take(), act.delBox();
   else if (k == "Escape") take(), clearSel();
   else if (mod && k.toLowerCase() == "d") take(), act.dupBox();
+  else if (c.picked().length > 1) return;
   else if (k == "Enter" && isText(c.sel.el)) take(), textMode(c.sel.el, "all");
   // A letter typed with a box selected goes into its text, at its end.
   else if (k.length == 1 && !mod && !e.altKey && !e.ctrlKey && !e.metaKey && isText(c.sel.el)) textMode(c.sel.el, "end");

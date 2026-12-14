@@ -5,8 +5,8 @@
 // T3, budget 4.5 s (tests/e2e/budget.ts). The risk it covers: A new deck does not open in its editor with boxes to type
 // in; a slide cannot be added; the editor that the pencil turns on does not take Erga's zoom for the slide; Present
 // does not take the window, does not come back, or leaves the zoom with the editor that is away; the list of slides
-// shows old words; an image dropped on a slide lands away from the pointer; the deck does not get Erga's text editor
-// beside its own.
+// shows old words; an image dropped on a slide lands away from the pointer, or its corner does not size it in its
+// shape; the deck does not get Erga's text editor beside its own.
 import { dragTo, onDisk } from "../helpers/drops";
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { idOf } from "../helpers/tools";
@@ -17,12 +17,14 @@ import {
   clickAway,
   clickOn,
   clickTextEnd,
+  dragTo as dragBy,
   editorReady,
   ergaScripts,
   escape,
   expected,
   exportPdfCheck,
   fills,
+  frameAt,
   full,
   inPage,
   newDoc,
@@ -308,6 +310,32 @@ journey("the Slides template: a new deck", () => {
     ).toEqual([true, true, true]);
     expect(image).toMatchObject({ src: "images/chart.png", in: "slide" });
     expect(image.style).toMatch(/^left: [\d.]+%; top: [\d.]+%; width: [\d.]+%;?$/);
+    // The picture under a hand: a press selects it, with a handle on each corner and none on its sides. Its upper
+    // left corner dragged in by a twentieth of the slide makes it that much narrower, in its shape, and its lower right
+    // corner stays where it is.
+    const [x, y, w, h] = image.box;
+    await clickAway(page, x + w / 2, y + h / 2);
+    expect(
+      await inPage<string>(
+        page,
+        `[...document.querySelector("deck-editor").shadowRoot.querySelectorAll(".fr.sel .h")].filter((e) => e.getClientRects().length).map((e) => e.dataset.side).join()`
+      )
+    ).toBe("nw,ne,sw,se");
+    const f = await frameAt(page),
+      by = slide.w / 20;
+    await dragBy(page, { x: f.x + x, y: f.y + y }, { x: f.x + x + by, y: f.y + y });
+    await expect
+      .poll(async () => {
+        const [now] = (await pictures(page)).filter((i) => i.box[2] > 0),
+          b = now.box;
+        return [
+          Math.abs(b[0] + b[2] - x - w) < 1.5,
+          Math.abs(b[1] + b[3] - y - h) < 1.5,
+          Math.abs(b[2] - w + by) < slide.w / 100,
+          Math.abs(b[2] / b[3] - w / h) < 0.02,
+        ];
+      })
+      .toEqual([true, true, true, true]);
     expect(await textOf("section:nth-of-type(2) h2")).toBe("Second!");
     expect(await inPage<number>(page, "ergaSteps.count()")).toBe(2);
     // An image pasted is a box of the slide too, not a part of a text's line.

@@ -137,6 +137,20 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 .touch .h[data-side="w"] { left: -5.5px; }
 .touch .h[data-side="e"] { right: -5.5px; }
 .touch .fr.text .h { display: none; }
+/* A picture has four corner handles, which keep its shape, and no side handles. Several boxes selected have none. */
+.h.c { top: auto; margin: 0; }
+.fr.sel .h.c, .fr.sel.pic .h:not(.c), .fr.sel.many .h { display: none; }
+.fr.sel.pic:not(.many) .h.c { display: block; }
+.h.c[data-side^="n"] { top: -5px; }
+.h.c[data-side^="s"] { bottom: -5px; }
+.h.c[data-side$="w"] { left: -5px; }
+.h.c[data-side$="e"] { right: -5px; }
+.h[data-side="nw"], .h[data-side="se"] { cursor: nwse-resize; }
+.h[data-side="ne"], .h[data-side="sw"] { cursor: nesw-resize; }
+.touch .h.c::after { inset: -13px; }
+/* The marquee: what it touches is selected. */
+.lasso { position: absolute; border: 1px solid var(--erga-caret); border-radius: 1px; background: color-mix(in srgb, var(--erga-caret) 10%, transparent); }
+.lasso[hidden] { display: none; }
 
 .erga-menu { pointer-events: auto; }
 .dock .erga-btn.strong { color: var(--erga-link); font-weight: 600; }

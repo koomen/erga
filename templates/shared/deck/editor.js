@@ -4,11 +4,14 @@
 //
 //   const editor = await (await import("/erga/deck/editor.js")).mount(deck);   // later: editor.unmount()
 //
-// Every Erga server gives this file out at that address, with the files beside it (acts.js, bars.js, clip.js, film.js,
-// hands.js, keys.js, store.js, editor.css). A plain server does too, if it holds this folder as "erga/deck". It shows the slides at the side, the
+// Every Erga server gives this file out at that address, with the files beside it (acts.js, bars.js, clip.js, drags.js,
+// film.js, hands.js, keys.js, store.js, view.js, editor.css). A plain server does too, if it holds this folder as
+// "erga/deck". It shows the slides at the side, the
 // deck's bar, and hands on the boxes of the slide that shows (select, type, move, set the width, snap, nudge,
-// duplicate, delete). On a phone the same tools sit in one bar (a row under the slide; on its side a column beside it:
-// hands.js, slidePlace), a tap selects a box and a second tap types in it. A zoom is of the slide alone (zoomBy).
+// duplicate, delete). Shift-click and a marquee from the empty slide select several boxes, which move, copy and go
+// together, each in one step (the deck's edit `several`: a deck without it selects one box at a time). A picture has
+// four corner handles, which keep its shape. On a phone the same tools sit in one bar (a row under the slide; on its side a column beside it:
+// hands.js, slidePlace), a tap selects a box and a second tap types in it. A zoom is of the slide alone (view.js).
 //
 // It draws only in a shadow root of its own on <html> (editor.css), over the slide: the outlines, handles and hints
 // are not in the deck. A box over the slide's edge keeps its mark, selected or not, and so does its slide in the
@@ -25,7 +28,8 @@
 // after an edit the focus goes back where this editor's state says it is (settle).
 
 import { openMenu } from "../controls.js";
-import { clamp, flowTop, isLong, isOver, moveBox, panTo, placeIn, r1, resizeBox, slidePlace, snapLines, under, zoomed } from "./hands.js";
+import { makeDrags } from "./drags.js";
+import { clamp, flowTop, isLong, isOver, placeIn, r1, under } from "./hands.js";
 import { makeActs } from "./acts.js";
 import { alignOf, bars, hintLook, isText, ROLE, roleOf, slideItems } from "./bars.js";
 import { makeFilm } from "./film.js";
@@ -33,14 +37,14 @@ import { makeClip } from "./clip.js";
 import { onKey } from "./keys.js";
 import { layoutItems, themeItems } from "./looks.js";
 import { makeStore, pointAt } from "./store.js";
+import { makeView } from "./view.js";
 
 const ALIGNS = ["left", "center", "right"];
-/** The slide's margins, where a box snaps: percent of its width, and of its height. */
-const MARGIN = { x: 6, y: 10 };
-const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 const FRAME =
   '<div class="fr"><div class="hint" aria-hidden="true"></div><i class="grab"></i><i class="edge n"></i><i class="edge s"></i><i class="edge w"></i><i class="edge e"></i>' +
-  '<i class="h" data-side="w"></i><i class="h" data-side="e"></i><span class="flag">Off the slide' +
+  '<i class="h" data-side="w"></i><i class="h" data-side="e"></i>' +
+  ["nw", "ne", "sw", "se"].map((c) => `<i class="h c" data-side="${c}"></i>`).join("") +
+  '<span class="flag">Off the slide' +
   '<button type="button" data-act="fit" title="Make its text smaller, until it fits">Fit</button>' +
   '<button type="button" data-act="split" title="Move what is over the edge to a new slide">Split</button></span></div>';
 
@@ -55,7 +59,7 @@ export async function mount(deck) {
     `<div class="ed desktop" tabindex="-1" role="application" aria-label="Deck editor" hidden>
 <div class="curtains"></div>
 <nav class="film" aria-label="Slides"><ol></ol></nav>
-<div class="stagewin"><div class="shield"></div><div class="blank" hidden></div><div class="frames"></div><div class="guides"></div></div>
+<div class="stagewin"><div class="shield"></div><div class="blank" hidden></div><div class="frames"></div><div class="guides"></div><div class="lasso" hidden></div></div>
 <div class="boxbar erga-pop bar" role="toolbar" aria-label="Box" hidden></div>
 <div class="deckbar erga-glass bar" role="toolbar" aria-label="Deck"></div>
 <div class="dock erga-glass bar" role="toolbar" aria-label="Deck"></div>
@@ -71,6 +75,7 @@ export async function mount(deck) {
     blank = $(".blank"),
     frames = $(".frames"),
     guides = $(".guides"),
+    lasso = $(".lasso"),
     curtains = $(".curtains"),
     deckbar = $(".deckbar"),
     dock = $(".dock"),
@@ -86,38 +91,28 @@ export async function mount(deck) {
 
   /** The selection: none, a box (keys move it), or a box's text (keys type). */
   let sel = null,
-    /** The layout is a phone's (one bar of tools: a row under the slide, or a column beside it), and the pointer is a finger (a tap selects first). */
-    phone = false,
-    touch = false,
-    /** The list of slides is two wide under the tools (a phone upright), not a column at the side. */
-    grid = false,
-    /** The room at the window's top that the page's own bar takes (a plain server), or none (in Erga). */
-    topRoom = 8,
+    /** The other boxes selected with it (Shift-click, a marquee), never with a caret in a text: they move, copy and go together. */
+    more = [],
+    /** The caret came into a box's text, at `t`, when `was` was selected: a Shift-click on text in Erga, which hears its click alone. */
+    caretCame = null,
     /** The caret as it was when the text style's menu opened: the style goes on, and the caret comes back. */
     kept = null,
-    /** The slide's place in the window. */
-    geo = { side: false, film: 0, rows: 1, x: 0, y: 0, w: 0, h: 0 },
-    /** A phone, typing: how the slide is zoomed ({ s, x, y }), so the text is easy to read. */
-    zoom = null,
-    /** A person's own zoom of the slide ({ s, x, y }): the whole slide at 1. Where the mouse last was, for its middle. */
-    view = { s: 1, x: 0, y: 0 },
+    /** Where the mouse last was: the middle of a zoom by a key. */
     pointer = null,
-    /** Typing in Erga by touch: the px that Erga's own bar of text tools, and the keyboard under it, take at the window's end. */
-    strip = 0,
-    stripHost = null,
     hoverEl = null,
     /** A count of the person's presses and keys: what waits a moment to follow a step lets go when it has changed. */
     acted = 0,
     stopped = false;
 
   const store = await makeStore(deck, {
-    selection: () => (sel?.el.isConnected ? { k: kOf(sel.el), text: sel.text } : null),
+    selection: () => (sel?.el.isConnected ? { k: kOf(sel.el), text: sel.text, also: more.map(kOf) } : null),
     restored: (s) => {
       sel = null;
-      const el = s && slide()?.children[s.k - 1];
+      const at = (k) => slide()?.children[k - 1],
+        el = s && at(s.k);
       film.draw();
-      if (el && s.text && isText(el) && !touch) textMode(el, "end");
-      else if (el) objectMode(el);
+      if (el && s.text && isText(el) && !v.touch) textMode(el, "end");
+      else if (el) objectMode(el, s.also.map(at).filter(Boolean));
       else clearSel();
     },
   });
@@ -135,131 +130,27 @@ export async function mount(deck) {
       ? document.body.isContentEditable && document.activeElement == document.body
       : el.isContentEditable && document.activeElement == el;
   const inText = () => !!sel?.text && textFocused(sel.el);
+  /** The boxes that are selected, the first one first. */
+  const picked = () => (sel ? [sel.el, ...more] : []);
+  /** Several boxes go together by the deck's edit `several`: a deck made before it has one box selected at a time. */
+  const many = store.has("several");
 
-  // ------------------------------------------------------------------ the layout
-  const sheet = new CSSStyleSheet();
-  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-  function ergaBar() {
-    const host = document.querySelector("erga-controls");
-    // (Erga writes the bar's height on its controls: the slide follows when it comes, goes, or the keyboard does.)
-    if (host && host != stripHost) stripWatch.observe((stripHost = host), { attributes: true, attributeFilter: ["style"] });
-    return (sel?.text && host && parseFloat(host.style.getPropertyValue("--dock-h"))) || 0;
-  }
-  const keysWithErga = () => !!document.activeElement?.localName.startsWith("erga-");
-  const stripWatch = new MutationObserver(() => {
-    const now = ergaBar();
-    if (now == strip) return;
-    // (Gone on a phone as the keys left the text, by its own key that puts the keyboard away: the typing is over, and
-    // the box stays. Not when the keys went to Erga's own box on the page, its link bar: they stay there.)
-    if (!now && phone && sel?.text && !keysWithErga()) objectMode(sel.el);
-    else layout();
+  // ------------------------------------------------------------------ the slide's place in the window, and its zoom (view.js)
+  const v = makeView({
+    deck,
+    ed,
+    stagewin,
+    curtains,
+    drawFrames,
+    objectMode,
+    get sel() {
+      return sel;
+    },
+    get stopped() {
+      return stopped;
+    },
   });
-  function layout() {
-    const W = innerWidth,
-      H = innerHeight,
-      top = deck.inErga ? 8 : 58;
-    strip = ergaBar();
-    ({ phone, ...geo } = slidePlace(W, H, top, strip));
-    // A phone, typing under Erga's bar: that bar is the one bar (its Done lets go of the text), and the deck's is away;
-    // also while the keys are in Erga's own box on the page (its link bar), which hides that bar for the while.
-    const typing = phone && (strip > 0 || (!!sel?.text && keysWithErga()));
-    const { x, y, w } = geo;
-    touch = matchMedia("(pointer: coarse)").matches;
-    topRoom = top;
-    grid = phone && !geo.side;
-    ed.className = `ed ${phone ? "phone" : "desktop"} ${grid ? "grid" : "col"}${geo.side ? " side" : ""}${touch ? " touch" : ""}${W < 780 ? " tight" : ""}${typing ? " typing" : ""}`;
-    ed.style.setProperty("--top", top + "px");
-    ed.style.setProperty("--film", Math.max(0, geo.film - 4) + "px");
-    ed.style.setProperty("--dock-top", geo.y + geo.h + 10 + "px");
-    ed.style.setProperty("--film-top", geo.y + geo.h + (typing ? 10 : 68) + "px");
-    ed.style.setProperty("--rows", geo.rows);
-    Object.assign(
-      stagewin.style,
-      phone
-        ? { inset: "auto", left: x + "px", top: y + "px", width: w + "px", height: geo.h + "px" }
-        : { inset: "0", left: geo.film + "px", top: "", width: "", height: "" }
-    );
-    // A phone: what the zoomed slide would cover around its window is covered instead, in the page's own colour.
-    const desk = getComputedStyle(document.body).backgroundColor;
-    curtains.innerHTML = phone
-      ? [
-          `left:0;top:0;right:0;height:${y}px`,
-          `left:0;top:${y + geo.h}px;right:0;bottom:0`,
-          `left:0;top:${y}px;width:${x}px;height:${geo.h}px`,
-          `left:${x + w}px;top:${y}px;right:0;height:${geo.h}px`,
-        ]
-          .map((s) => `<i style="${s};background:${desk}"></i>`)
-          .join("")
-      : "";
-    view = zoomed(view, geo, 1, { x: 0, y: 0 });
-    applyZoom();
-  }
-  function paint() {
-    const z = (phone && zoom) || (view.s > 1 ? view : null);
-    sheet.replaceSync(
-      `erga-steps { display: none !important; }
-body > section > .box:focus { outline: none; }
-@media screen { html body > section { position: fixed !important; left: ${geo.x}px !important; top: ${geo.y}px !important; width: ${geo.w}px !important; margin: 0 !important;
-  border-radius: ${geo.w < innerWidth ? 6 : 0}px; box-shadow: var(--erga-pop-shadow) !important;
-  overflow: ${phone && !z ? "clip" : "visible"} !important;${phone ? "" : ` clip-path: inset(-200vh -200vw -200vh ${((geo.film - geo.x - (z?.x ?? 0)) / (z?.s ?? 1)).toFixed(1)}px);`} transform-origin: 0 0; transform: ${z ? `translate(${z.x.toFixed(1)}px, ${z.y.toFixed(1)}px) scale(${z.s.toFixed(3)})` : "none"};${phone && z != view ? " transition: transform 260ms cubic-bezier(.3, 0, .15, 1);" : ""} } }
-@media (prefers-reduced-motion: reduce) { html body > section { transition: none !important; } }`
-    );
-    drawFrames();
-    // (The frames follow the slide while it zooms.)
-    if (phone) for (const t of [90, 180, 280, 340]) setTimeout(() => !stopped && drawFrames(), t);
-  }
-
-  // A phone, typing: the slide zooms until the text is 16 px, and follows the caret.
-  function applyZoom() {
-    const el = phone && sel?.text && sel.el.isConnected ? sel.el : null;
-    if (!el) {
-      zoom = null;
-      return paint();
-    }
-    const f = parseFloat(getComputedStyle(el).fontSize) || 12,
-      s = Math.max(clamp(16 / f, 1, 3), view.s),
-      bw = el.offsetWidth * s;
-    // (The same box at the same size keeps its place: where the caret, or a tap, last put it. A pinch while typing makes
-    // the text larger, and the caret stays in sight: the box is placed again.)
-    if (zoom?.el != el || zoom.s != s)
-      zoom = { el, s, x: bw <= geo.w - 16 ? (geo.w - bw) / 2 - el.offsetLeft * s : 10 - el.offsetLeft * s, y: 14 - el.offsetTop * s };
-    followCaret(true);
-  }
-  /**
-   * A person's zoom (Erga's keys and its pinch: window.ergaZoom; two fingers; the wheel moves it): the slide alone,
-   * never the bars or the list. `at`: the point of the window that stays where it is (none: the slide's middle).
-   */
-  function zoomBy(by, at, dx = 0, dy = 0) {
-    const inside = at && at.x >= geo.x && at.x <= geo.x + geo.w && at.y >= geo.y && at.y <= geo.y + geo.h;
-    view = zoomed(view, geo, by, inside ? { x: at.x - geo.x, y: at.y - geo.y } : { x: geo.w / 2, y: geo.h / 2 }, dx, dy);
-    applyZoom();
-  }
-  function caretRect() {
-    const s = document.getSelection();
-    if (s?.rangeCount && sel.el.contains(s.focusNode)) {
-      const range = s.getRangeAt(0).cloneRange();
-      range.collapse(false);
-      const r = range.getClientRects()[0];
-      if (r?.height) return r;
-      const n = s.focusNode,
-        at = (n.nodeType == 1 ? n : n.parentElement).getBoundingClientRect();
-      const a = alignOf(sel.el);
-      return { left: a == "center" ? at.left + at.width / 2 : a == "right" ? at.right : at.left, top: at.top, bottom: at.bottom };
-    }
-    const r = sel.el.getBoundingClientRect();
-    return { left: r.left, top: r.top, bottom: r.bottom };
-  }
-  /** The zoomed slide follows the caret. `tapped`: a tap put the caret there (no key did): it goes to the window's middle, and shows what is beside it. */
-  function followCaret(always, tapped) {
-    if (!zoom || !sel?.el.isConnected) return;
-    const sr = sel.el.parentElement.getBoundingClientRect(),
-      k = sr.width / geo.w || 1,
-      c = caretRect(),
-      before = `${zoom.x},${zoom.y}`;
-    // (The caret's place on the unzoomed slide.)
-    panTo(zoom, geo, { x: (c.left - sr.left) / k, top: (c.top - sr.top) / k, bottom: (c.bottom - sr.top) / k }, tapped);
-    if (always || before != `${zoom.x},${zoom.y}`) paint();
-  }
+  const { layout, zoomBy, followCaret } = v;
 
   // ------------------------------------------------------------------ over the slide: frames, hints, guides, bars
   function drawFrames() {
@@ -271,7 +162,7 @@ body > section > .box:focus { outline: none; }
     const empty = list.length ? null : slide()?.getBoundingClientRect();
     blank.hidden = !empty;
     if (empty) {
-      blank.textContent = phone ? "Tap T to add text" : touch ? "Tap Text box to add text" : "Double-click for text, or drop an image";
+      blank.textContent = v.phone ? "Tap T to add text" : v.touch ? "Tap Text box to add text" : "Double-click for text, or drop an image";
       Object.assign(blank.style, {
         // (In the slide's own ink: it shows over the slide, whose theme may be dark on a light page.)
         color: getComputedStyle(slide()).color,
@@ -284,7 +175,7 @@ body > section > .box:focus { outline: none; }
     list.forEach((el, i) => {
       const fr = frames.children[i],
         r = el.getBoundingClientRect(),
-        here = sel?.el == el;
+        here = sel?.el == el || more.includes(el);
       fr._el = el;
       fr.style.transform = `translate(${(r.left - o.left).toFixed(1)}px, ${(r.top - o.top).toFixed(1)}px)`;
       fr.style.width = r.width + "px";
@@ -295,15 +186,17 @@ body > section > .box:focus { outline: none; }
         "fr" +
         (here ? " sel" : "") +
         (here && sel.text ? " text" : "") +
+        (here && more.length ? " many" : "") +
+        (el.matches("img, svg, video") ? " pic" : "") +
         (hoverEl == el ? " hover" : "") +
         (over ? " over" : "") +
         (over && isText(el) && isLong(p) ? " long" : "") +
         (nofit?.el == el && nofit.html == el.outerHTML ? " nofit" : "");
       // (A handle, or the mark, at the window's edge moves in: it stays in sight and in reach.)
-      const b = phone ? o : { left: geo.film, right: innerWidth, top: topRoom, bottom: innerHeight };
+      const b = v.phone ? o : { left: v.geo.film, right: innerWidth, top: v.topRoom, bottom: innerHeight };
       if (here) {
         // An edge that is far out of sight has no handle: a handle is on its edge, or nowhere.
-        const out = touch ? 5.5 : 5,
+        const out = v.touch ? 5.5 : 5,
           [west, east] = fr.querySelectorAll(".h");
         west.style.left = Math.max(-out, b.left - r.left) + "px";
         east.style.right = Math.max(-out, r.right - b.right) + "px";
@@ -325,33 +218,29 @@ body > section > .box:focus { outline: none; }
         Object.assign(hint.style, hintLook(el, r.width / el.offsetWidth || 1, alignOf(el)));
       }
     });
-    shield.classList.toggle("on", touch && !sel?.text);
+    shield.classList.toggle("on", v.touch && !sel?.text);
     placeBoxbar();
-  }
-  function showGuides(g) {
-    const o = stagewin.getBoundingClientRect(),
-      s = slide()?.getBoundingClientRect();
-    guides.innerHTML =
-      !g || !s
-        ? ""
-        : (g.v == null
-            ? ""
-            : `<i class="erga-guide" style="left:${Math.round(s.left - o.left + (g.v / 100) * s.width)}px;top:${s.top - o.top - 8}px;width:1px;height:${s.height + 16}px"></i>`) +
-          (g.h == null
-            ? ""
-            : `<i class="erga-guide" style="top:${Math.round(s.top - o.top + (g.h / 100) * s.height)}px;left:${s.left - o.left - 8}px;height:1px;width:${s.width + 16}px"></i>`);
   }
   /** The Theme button: for a deck that has the edit and the style that it writes. */
   const canTheme = () => store.has("set_theme") && document.getElementById("theme")?.localName == "style";
   let barKey = "";
   function drawBars() {
     const el = sel?.el,
-      text = el && isText(el),
+      text = el && isText(el) && !more.length,
       role = text ? roleOf(el) : "",
       align = text ? alignOf(el) : "";
-    const key = [phone, el ? "box" : "", sel?.text, role, align, store.canUndo(), store.canRedo(), deck.slides().length, canTheme()].join(
-      "|"
-    );
+    const key = [
+      v.phone,
+      el ? "box" : "",
+      more.length > 0,
+      sel?.text,
+      role,
+      align,
+      store.canUndo(),
+      store.canRedo(),
+      deck.slides().length,
+      canTheme(),
+    ].join("|");
     if (key != barKey) {
       barKey = key;
       // (A button that a key pressed keeps the focus through the bars' new HTML.)
@@ -373,7 +262,7 @@ body > section > .box:focus { outline: none; }
       dock.innerHTML = html.dock;
       if (bar) (bar.querySelector(`[data-act="${had.dataset.act}"]`) ?? ed).focus({ preventScroll: true });
     }
-    boxbar.hidden = phone || !el;
+    boxbar.hidden = v.phone || !el;
     placeBoxbar();
   }
   /** The box's bar: over its box, or under it where there is no room; it goes with the box. */
@@ -386,18 +275,17 @@ body > section > .box:focus { outline: none; }
     // Under the box while words are selected in Erga: its own bar for them (bold, a link) shows over the words.
     // (And never under the page's own bar at the top.)
     let top = r.top - bh - 9;
-    if (top < topRoom || (store.erga && sel.text && !document.getSelection()?.isCollapsed)) top = Math.min(r.bottom + 9, floor);
-    boxbar.style.transform = `translate(${Math.round(clamp(r.left - 1, geo.film, innerWidth - bw - 8))}px, ${Math.round(clamp(top, topRoom, Math.max(topRoom, floor)))}px)`;
+    if (top < v.topRoom || (store.erga && sel.text && !document.getSelection()?.isCollapsed)) top = Math.min(r.bottom + 9, floor);
+    boxbar.style.transform = `translate(${Math.round(clamp(r.left - 1, v.geo.film, innerWidth - bw - 8))}px, ${Math.round(clamp(top, v.topRoom, Math.max(v.topRoom, floor)))}px)`;
   }
   /** Everything that follows the selection. */
   function draw() {
-    if (ergaBar() != strip) layout();
-    else applyZoom();
+    v.follow();
     drawBars();
   }
 
   // ------------------------------------------------------------------ the slides at the side
-  const film = makeFilm(deck, root, filmList, () => grid);
+  const film = makeFilm(deck, root, filmList, () => v.grid);
 
   // The deck changed (a person typed, an edit, an agent, an undo): the small slides, the frames and the bars follow.
   let dirty = new Set(),
@@ -409,6 +297,7 @@ body > section > .box:focus { outline: none; }
     film.update(dirty);
     dirty = new Set();
     if (sel && (!sel.el.isConnected || sel.el.parentElement != slide())) sel = null;
+    more = sel ? more.filter((el) => el.parentElement == slide()) : [];
     flowLook();
     draw();
   }
@@ -479,10 +368,11 @@ body > section > .box:focus { outline: none; }
     if (!has?.closest(".boxbar, .deckbar, .dock, .erga-menu")) ed.focus({ preventScroll: true });
     document.getSelection()?.removeAllRanges();
   }
-  /** Selects a box, or none. An empty box with no hint, when a person leaves it, goes away. */
-  function setSel(next) {
+  /** Selects a box (and `also`, others with it), or none. An empty box with no hint, when a person leaves it, goes away. */
+  function setSel(next, also = []) {
     const prev = sel;
     sel = next;
+    more = next && !next.text && many ? also.filter((el) => el != next.el) : [];
     if (prev && prev.el != next?.el && prev.el.isConnected && isText(prev.el) && emptyText(prev.el) && !prev.el.dataset.hint) {
       const n = nOf(prev.el),
         k = kOf(prev.el);
@@ -490,13 +380,25 @@ body > section > .box:focus { outline: none; }
       const caret = caretNow();
       if (n > 0) void store.edit("delete_box", { slide: n, box: k }, { quiet: true }).then(() => !stopped && store.erga && settle(caret));
     }
-    act.endRun(next?.el);
+    act.endRun(picked());
     flowLook();
     draw();
   }
-  function objectMode(el) {
-    setSel({ el, text: false });
+  function objectMode(el, also) {
+    setSel({ el, text: false }, also);
     focusChrome();
+  }
+  /** These boxes selected, the first one first; none: no selection. */
+  function pick(list) {
+    const now = picked();
+    if (inText() || list.length != now.length || list.some((el, i) => el != now[i]))
+      list.length ? objectMode(list[0], list.slice(1)) : clearSel();
+  }
+  /** A Shift-click: the box joins the selected ones (`base`), or leaves them. */
+  function toggle(el, base) {
+    const rest = base.filter((b) => b != el && b.isConnected);
+    pick(base.includes(el) ? rest : [el, ...rest]);
+    say(picked().length == 1 ? "1 box selected" : `${picked().length} boxes selected`);
   }
   function clearSel() {
     setSel(null);
@@ -572,17 +474,19 @@ body > section > .box:focus { outline: none; }
     kOf,
     inText,
     caretNow,
+    picked,
     get sel() {
       return sel;
     },
     set sel(to) {
       sel = to;
+      more = [];
     },
     get touch() {
-      return touch;
+      return v.touch;
     },
     get phone() {
-      return phone;
+      return v.phone;
     },
     get stopped() {
       return stopped;
@@ -607,71 +511,21 @@ body > section > .box:focus { outline: none; }
     },
   });
 
-  // ------------------------------------------------------------------ moving and sizing a box, with guides
-  const lines = (el) =>
-    snapLines(
-      MARGIN,
-      boxes()
-        .filter((b) => b != el)
-        .map(placeOf)
-    );
-  function beginMove(el) {
-    const from = placeOf(el),
-      was = el.getAttribute("style"),
-      snap = lines(el);
-    let to = null;
-    const back = () => (was == null ? el.removeAttribute("style") : el.setAttribute("style", was), showGuides(null), drawFrames());
-    return {
-      move(dx, dy, e) {
-        const s = slide().getBoundingClientRect();
-        // Shift keeps it on one line; the modifier key lets it go where no line is.
-        if (e.shiftKey) Math.abs(dx) > Math.abs(dy) ? (dy = 0) : (dx = 0);
-        to = moveBox(from, (dx / s.width) * 100, (dy / s.height) * 100, snap, s.width / s.height, mac ? e.metaKey : e.ctrlKey);
-        el.style.left = to.x + "%";
-        el.style.top = to.y + "%";
-        showGuides(to.guides);
-        drawFrames();
-      },
-      async end() {
-        showGuides(null);
-        if (!to || (to.x == r1(from.x) && to.y == r1(from.y))) return back();
-        if (!(await act.place(el, { x: to.x, y: to.y }, was))) back();
-        settle();
-      },
-      cancel: back,
-    };
-  }
-  function beginPan() {
-    let x = 0,
-      y = 0;
-    return { pan: true, move: (dx, dy) => (zoomBy(1, null, dx - x, dy - y), (x = dx), (y = dy)), end() {}, cancel() {} };
-  }
-  function beginResize(el, side) {
-    const from = placeOf(el),
-      was = el.getAttribute("style"),
-      snap = lines(el),
-      caret = caretNow();
-    let to = null;
-    const back = () => (was == null ? el.removeAttribute("style") : el.setAttribute("style", was), showGuides(null), drawFrames());
-    return {
-      move(dx, _dy, e) {
-        const s = slide().getBoundingClientRect();
-        to = resizeBox(from, side, (dx / s.width) * 100, snap, mac ? e.metaKey : e.ctrlKey);
-        el.style.left = to.x + "%";
-        el.style.width = to.w + "%";
-        showGuides(to.guides);
-        drawFrames();
-        followCaret();
-      },
-      async end() {
-        showGuides(null);
-        if (!to || (to.x == r1(from.x) && to.w == r1(from.w))) return back();
-        if (!(await act.place(el, side == "e" ? { w: to.w } : { x: to.x, w: to.w }, was))) back();
-        settle(caret);
-      },
-      cancel: back,
-    };
-  }
+  const { beginMove, beginPan, beginResize, beginMarquee } = makeDrags({
+    lasso,
+    picked,
+    pick,
+    slide,
+    boxes,
+    placeOf,
+    stagewin,
+    guides,
+    drawFrames,
+    settle,
+    caretNow,
+    act,
+    view: v,
+  });
 
   // ------------------------------------------------------------------ menus
   function closeMenu(back) {
@@ -713,7 +567,7 @@ body > section > .box:focus { outline: none; }
       el = t.closest(".fr")?._el;
     if (!t.closest(".menu, [aria-haspopup]")) closeMenu();
     if (t.closest("[data-grip]") && sel) {
-      objectMode(sel.el);
+      if (!more.length) objectMode(sel.el);
       return startDrag(e, beginMove(sel.el));
     }
     if (t.closest(".h") && el) {
@@ -721,8 +575,11 @@ body > section > .box:focus { outline: none; }
       return startDrag(e, beginResize(el, t.closest(".h").dataset.side));
     }
     if (t.closest(".edge") && el) {
-      objectMode(el);
-      return startDrag(e, beginMove(el));
+      // (With Shift the click is the selection's, below. One of several selected moves them all; its click selects it alone.)
+      if (e.shiftKey && many) return;
+      const group = more.length && picked().includes(el);
+      if (!group) objectMode(el);
+      return startDrag(e, beginMove(el), () => group && objectMode(el));
     }
     if (t.closest(".grab") && el) return startDrag(e, beginMove(el), () => isText(el) && textMode(el, { x: e.clientX, y: e.clientY }));
     // (Beside the slide's window on a phone, over what the zoomed slide would show there: a press lets go.)
@@ -730,7 +587,7 @@ body > section > .box:focus { outline: none; }
     if (t.closest(".shield")) {
       const box = boxAt(e.clientX, e.clientY);
       // (A zoomed slide goes with the finger; a tap is a tap.)
-      if (view.s > 1) return startDrag(e, beginPan(), () => (box ? objectMode(box) : clearSel()));
+      if (v.s > 1) return startDrag(e, beginPan(), () => (box ? objectMode(box) : clearSel()));
       return void (tapOn = { box, x: e.clientX, y: e.clientY });
     }
     const th = t.closest(".thumb");
@@ -765,17 +622,45 @@ body > section > .box:focus { outline: none; }
       const t = e.target.nodeType == 1 ? e.target : e.target.parentElement,
         el = t?.closest?.("body > section > .box");
       if (el && el.parentElement == slide()) {
+        // (With Shift the click is the selection's, below; in the text that a person types in, it is the text's.)
+        if (e.shiftKey && many && e.pointerType != "touch" && !(sel?.text && sel.el == el)) return void e.preventDefault();
         if (!isText(el)) {
           e.preventDefault();
-          objectMode(el);
-          return startDrag(e, beginMove(el));
+          const group = more.length && picked().includes(el);
+          if (!group) objectMode(el);
+          return startDrag(e, beginMove(el), () => group && objectMode(el));
         }
         // On a plain server the box takes the focus now, and the browser puts the caret where the press is.
         if (!store.erga) store.enterText(el, () => {}), setSel({ el, text: true });
         else if (!t.closest("[data-erga-text]")) e.preventDefault(), textMode(el, { x: e.clientX, y: e.clientY });
         return;
       }
-      if (t == document.documentElement || t?.closest?.("body")) clearSel();
+      if (t != document.documentElement && !t?.closest?.("body")) return;
+      // The empty slide, or the room beside it: the selection goes, and a drag from there is a marquee. With Shift
+      // the selected boxes stay, and the marquee's join them.
+      const keep = e.shiftKey && many ? picked() : [];
+      if (!keep.length) clearSel();
+      if (many && e.pointerType != "touch" && slide()) startDrag(e, beginMarquee({ x: e.clientX, y: e.clientY }, keep));
+    },
+    true
+  );
+  // A Shift-click on a box: it joins the selected boxes, or leaves them. (The click, not the press: in Erga a press
+  // on a box's text is the text editor's, which puts the caret there, and never comes here.)
+  on(
+    window,
+    "click",
+    (e) => {
+      const came = caretCame;
+      caretCame = null;
+      if (!e.shiftKey || !many || v.touch) return;
+      const t = e.composedPath()[0],
+        el = t.closest?.(".edge") ? t.closest(".fr")._el : t.closest?.("body > section > .box");
+      if (!el || el.parentElement != slide()) return;
+      // (The caret that this press put in the box is not typing: what was selected before it counts.)
+      const before = came?.el == el && e.timeStamp - came.t < 1500 ? came.was : null;
+      // In the text that a person types in, a Shift-click is the text's: it selects up to there.
+      if (!before && sel?.text && sel.el == el) return;
+      toggle(el, before ?? picked());
     },
     true
   );
@@ -804,7 +689,7 @@ body > section > .box:focus { outline: none; }
       if (!drag || e.pointerId != drag.id) {
         // (The box under the pointer shows its outline.)
         const el =
-          drag || touch
+          drag || v.touch
             ? null
             : e.composedPath().includes(host)
               ? (e.composedPath()[0].closest?.(".fr")?._el ?? null)
@@ -857,7 +742,7 @@ body > section > .box:focus { outline: none; }
     window,
     "wheel",
     (e) => {
-      if (e.ctrlKey || view.s == 1 || (phone && zoom) || beside(e)) return;
+      if (e.ctrlKey || v.s == 1 || v.typing || beside(e)) return;
       e.preventDefault();
       const k = e.deltaMode == 1 ? 16 : e.deltaMode == 2 ? innerHeight : 1;
       zoomBy(1, null, -(e.deltaX || (e.shiftKey ? e.deltaY : 0)) * k, e.shiftKey ? 0 : -e.deltaY * k);
@@ -897,7 +782,7 @@ body > section > .box:focus { outline: none; }
     const s = slide(),
       r = s?.getBoundingClientRect();
     if (
-      touch ||
+      v.touch ||
       !s ||
       e.target.closest?.(".box") ||
       !e.target.closest?.("body") ||
@@ -919,7 +804,7 @@ body > section > .box:focus { outline: none; }
     const n = document.getSelection()?.focusNode,
       el = (n?.nodeType == 1 ? n : n?.parentElement)?.closest?.("body > section > .box");
     if (el && el.parentElement == slide() && textFocused(el)) {
-      if (!(sel?.text && sel.el == el)) setSel({ el, text: true });
+      if (!(sel?.text && sel.el == el)) (caretCame = { el, was: picked(), t: performance.now() }), setSel({ el, text: true });
       else if (!key) followCaret(false, Date.now() - typedAt > 150), placeBoxbar();
     }
   };
@@ -976,7 +861,7 @@ body > section > .box:focus { outline: none; }
       );
     } else if (a.startsWith("role-")) act.style({ role: a.slice(5) });
     else if (a == "slide-more")
-      open || pop(b, slideItems(i, deck.slides().length, { phone, grid, layouts: store.has("set_layout") }), keyed);
+      open || pop(b, slideItems(i, deck.slides().length, { phone: v.phone, grid: v.grid, layouts: store.has("set_layout") }), keyed);
     else if (a == "slide-dup") act.dupSlide(i).then(film.focus);
     else if (a == "slide-del") act.delSlide(i).then(film.focus);
     else if (a == "slide-up") act.moveSlide(i, i - 1).then(film.focus);
@@ -1002,11 +887,12 @@ body > section > .box:focus { outline: none; }
     textMode,
     closeMenu,
     say,
+    picked,
     get sel() {
       return sel;
     },
     get phone() {
-      return phone;
+      return v.phone;
     },
     get drag() {
       return drag;
@@ -1065,7 +951,7 @@ body > section > .box:focus { outline: none; }
   // gets it in its first box: there is nothing to do but type.
   document.dispatchEvent(new Event("selectionchange"));
   const first = boxes()[0];
-  if (!store.erga && !touch && first && isText(first) && !deck.slides().some((x) => x.textContent.trim())) textMode(first, "end");
+  if (!store.erga && !v.touch && first && isText(first) && !deck.slides().some((x) => x.textContent.trim())) textMode(first, "end");
 
   return {
     /** The boxes that run off their slides (film.js, over), after the fonts and with the small slides as the deck is now. */
@@ -1082,11 +968,10 @@ body > section > .box:focus { outline: none; }
       watch.disconnect();
       styles.disconnect();
       looks.disconnect();
-      stripWatch.disconnect();
       for (const off of offs) off();
       zooms();
       store.stop();
-      document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s != sheet);
+      v.stop();
       host.remove();
       deck.changed();
     },

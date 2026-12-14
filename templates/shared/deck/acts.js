@@ -2,11 +2,12 @@
 // through the store), and where the selection and the caret go after it: the editor's buttons, keys (keys.js) and
 // hands call them.
 //
-// `h` is the editor: its deck and store, its selection (h.sel) and what follows it, and what it says.
+// `h` is the editor: its deck and store, its selection (h.sel, and h.picked(): every box selected) and what follows
+// it, and what it says. What is done to several boxes is one step (the deck's edit `several`).
 
 import { LAYOUTS, THEMES } from "./api.js";
 import { alignOf, isText, roleOf } from "./bars.js";
-import { clamp, endsOn, fitSize, freeSpot, linesOf, r1 } from "./hands.js";
+import { clamp, endsOn, fitSize, freeSpot, linesOf, moveAll, r1 } from "./hands.js";
 import { countAt } from "./store.js";
 
 export function makeActs(h) {
@@ -28,6 +29,7 @@ export function makeActs(h) {
     kOf,
     inText,
     caretNow,
+    picked,
   } = h;
 
   /** One of the deck's edits. Answers whether it was made. */
@@ -40,15 +42,19 @@ export function makeActs(h) {
     return !!r.ok && !h.stopped;
   }
 
-  /** A run of arrow keys on a box: the page shows each step at once, and the deck gets one edit (one step to undo) where the run ends. */
+  /** Edits of different boxes ([name, input] each), as one step. Answers whether they were made. */
+  const together = (list) =>
+    list.length == 1 ? edit(...list[0]) : edit("several", { edits: list.map(([name, input]) => ({ edit: name, input })) });
+
+  /** A run of arrow keys on the selected boxes: the page shows each step at once, and the deck gets one edit (one step to undo) where the run ends. */
   let run = null;
-  /** Ends it (unless it is on `but`: the box that stays selected). */
-  function endRun(but) {
-    if (!run || run.el == but) return;
-    const { el, to, was, wait } = run;
+  /** Ends it (unless it is on `but`: the boxes that stay selected). */
+  function endRun(but = []) {
+    if (!run || (run.els.length == but.length && run.els.every((el, i) => el == but[i]))) return;
+    const { els, to, was, wait } = run;
     clearTimeout(wait);
     run = null;
-    return act.place(el, to, was).then(() => !h.stopped && settle());
+    return act.placeAll(els.map((el, i) => ({ el, to: to[i], was: was[i] }))).then(() => !h.stopped && settle());
   }
   const act = {
     endRun,
@@ -113,21 +119,21 @@ export function makeActs(h) {
       const el = boxes().at(-1);
       if (el) textMode(el, "end");
     },
+    /** Copies of the selected boxes, a little lower and to the right: they are selected. */
     async dupBox() {
-      const el = h.sel?.el;
-      if (!el?.isConnected) return;
-      if (!(await edit("duplicate_box", { slide: nOf(el), box: kOf(el) }))) return;
-      const copy = boxes().at(-1);
-      if (copy) objectMode(copy);
+      const els = picked().filter((el) => el.isConnected);
+      if (!els.length || !(await together(els.map((el) => ["duplicate_box", { slide: nOf(el), box: kOf(el) }])))) return;
+      const copies = boxes().slice(-els.length);
+      if (copies.length) objectMode(copies[0], copies.slice(1));
     },
-    /** A copied box (its HTML), on the slide that shows: at its place, or beside a box that is there. */
-    async pasteBox(html) {
+    /** Copied boxes (the HTML of each), on the slide that shows: each at its place, or beside a box that is there. They are selected. */
+    async pasteBoxes(list) {
       if (!slide()) return;
       setSel(null);
-      if (!(await edit("add_box", { slide: deck.at + 1, html }))) return;
-      const el = boxes().at(-1);
-      if (el) objectMode(el);
-      say("Box pasted");
+      if (!(await together(list.map((html) => ["add_box", { slide: deck.at + 1, html }])))) return;
+      const els = boxes().slice(-list.length);
+      if (els.length) objectMode(els[0], els.slice(1));
+      say(list.length > 1 ? `${list.length} boxes pasted` : "Box pasted");
     },
     /** A copied slide (its HTML), after slide i (from 0): it shows. */
     async pasteSlide(i, html) {
@@ -138,12 +144,12 @@ export function makeActs(h) {
       say(`Slide ${i + 2} pasted`);
     },
     async delBox() {
-      const el = h.sel?.el;
-      if (!el?.isConnected) return;
+      const els = picked().filter((el) => el.isConnected);
+      if (!els.length) return;
       h.sel = null;
-      await edit("delete_box", { slide: nOf(el), box: kOf(el) });
+      await together(els.map((el) => ["delete_box", { slide: nOf(el), box: kOf(el) }]));
       settle();
-      say("Box deleted");
+      say(els.length > 1 ? `${els.length} boxes deleted` : "Box deleted");
     },
     /** A box's text style or how its text lines up: the caret stays where it is. */
     async style(change) {
@@ -164,25 +170,36 @@ export function makeActs(h) {
       settle(caret, at);
     },
     /** Puts a box where a drag or a key left it. `was`: its style before, which the page's own store edits from. */
-    place(el, to, was) {
-      if (!el.isConnected) return false;
-      if (!store.erga) was == null ? el.removeAttribute("style") : el.setAttribute("style", was);
-      return edit("set_box", { slide: nOf(el), box: kOf(el), ...to });
+    place: (el, to, was) => act.placeAll([{ el, to, was }]),
+    /** The same for boxes moved together ({ el, to, was } each), as one step. */
+    async placeAll(list) {
+      list = list.filter((m) => m.el.isConnected);
+      if (!list.length) return false;
+      if (!store.erga) for (const { el, was } of list) was == null ? el.removeAttribute("style") : el.setAttribute("style", was);
+      const had = picked(),
+        ks = had.map(kOf),
+        ok = await together(list.map(({ el, to }) => ["set_box", { slide: nOf(el), box: kOf(el), ...to }]));
+      // (Erga makes a slide's boxes anew for an edit of several: the ones that were selected are selected again.)
+      if (ok && had[0] && !had[0].isConnected && !h.sel) {
+        const [el, ...also] = ks.map((k) => slide()?.children[k - 1]).filter(Boolean);
+        if (el) objectMode(el, also);
+      }
+      return ok;
     },
+    /** The arrow keys: the selected boxes move by (dx, dy) percent, or the one box gets wider by dw. */
     nudge(dx, dy, dw = 0) {
-      const el = h.sel?.el;
-      if (!el?.isConnected) return;
-      const p = placeOf(el),
-        was = el.getAttribute("style"),
-        // (A strip of the box stays on the slide, as when a pointer moves it.)
-        to = dw ? { w: r1(clamp(p.w + dw, 8, 100)) } : { x: r1(clamp(p.x + dx, 4 - p.w, 96)), y: r1(clamp(p.y + dy, 4 - p.h, 96)) };
-      if (dw ? to.w == r1(p.w) : to.x == r1(p.x) && to.y == r1(p.y)) return;
+      const els = picked().filter((el) => el.isConnected);
+      if (!els.length || (dw && els.length > 1)) return;
+      const from = els.map(placeOf),
+        was = els.map((el) => el.getAttribute("style")),
+        // (A strip of each box stays on the slide, as when a pointer moves it.)
+        to = dw ? [{ w: r1(clamp(from[0].w + dw, 8, 100)) }] : moveAll(from, dx, dy);
+      if (to.every((t, i) => (dw ? t.w == r1(from[i].w) : t.x == r1(from[i].x) && t.y == r1(from[i].y)))) return;
       // (At once on the page; in the deck when the keys stop.)
-      if (dw) el.style.width = to.w + "%";
-      else (el.style.left = to.x + "%"), (el.style.top = to.y + "%");
+      els.forEach((el, i) => (dw ? (el.style.width = to[i].w + "%") : ((el.style.left = to[i].x + "%"), (el.style.top = to[i].y + "%"))));
       drawFrames();
       clearTimeout(run?.wait);
-      run = { el, was: run ? run.was : was, to: { ...run?.to, ...to }, wait: setTimeout(() => endRun(), 400) };
+      run = { els, was: run ? run.was : was, to: to.map((t, i) => ({ ...run?.to[i], ...t })), wait: setTimeout(() => endRun(), 400) };
     },
     /** Text too long for its place: smaller, until it ends on the slide. */
     async fit(el) {
@@ -259,9 +276,9 @@ export function makeActs(h) {
         if (to >= 0) deck.show(to);
         // (The person went on, with the next Undo or elsewhere: the selection is theirs.)
         if (h.acted != mine) return;
-        const el = boxes().find((b) => !was[deck.at]?.includes(sign(b)));
+        const [el, ...also] = boxes().filter((b) => !was[deck.at]?.includes(sign(b)));
         if (h.phone) clearSel();
-        else el ? objectMode(el) : h.sel?.el.isConnected ? objectMode(h.sel.el) : clearSel();
+        else el ? objectMode(el, also) : h.sel?.el.isConnected ? objectMode(h.sel.el) : clearSel();
       });
     },
   };

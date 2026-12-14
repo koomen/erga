@@ -46,6 +46,33 @@ export function resizeBox(from, side, dx, others, free = false) {
 }
 
 /**
+ * Boxes moved together by (dx, dy) percent from where they started (`from`: their places): each one the same way,
+ * as far as every one of them keeps a strip on the slide. So they keep their places among themselves.
+ */
+export function moveAll(from, dx, dy) {
+  const x = clamp(dx, Math.max(...from.map((b) => 4 - b.w - b.x)), Math.min(...from.map((b) => 96 - b.x))),
+    y = clamp(dy, Math.max(...from.map((b) => 4 - b.h - b.y)), Math.min(...from.map((b) => 96 - b.y)));
+  return from.map((b) => ({ x: r1(b.x + x), y: r1(b.y + y) }));
+}
+
+/**
+ * A picture sized from a corner ("nw", "ne", "sw", "se") that moved by (dx, dy) percent: its new x, y and w, and the
+ * guide to draw. It keeps its shape (its height follows its width), the corner across stays where it is, and of the
+ * pointer's two ways the longer one counts.
+ */
+export function resizeCorner(from, corner, dx, dy, others, free = false) {
+  const east = corner[1] == "e",
+    wide = east ? dx : -dx,
+    high = ((corner[0] == "s" ? dy : -dy) * from.w) / from.h,
+    grow = Math.abs(wide) >= Math.abs(high) ? wide : high;
+  const { x, w, guides } = resizeBox(from, east ? "e" : "w", east ? grow : -grow, others, free);
+  return { x, y: r1(corner[0] == "n" ? from.y + from.h - (from.h * w) / from.w : from.y), w, guides };
+}
+
+/** Do two places share a part of the slide? (A marquee selects the boxes that it touches.) */
+export const touches = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+/**
  * Where a new box of width w fits with no point given: in the middle, at the first height where no box is; else a
  * little lower and to the right of the last one put there.
  */

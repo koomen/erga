@@ -4,7 +4,7 @@
 // button and every drag (erga/deck/editor.js), Erga calls add_image when a person drops an image on a slide, and agents
 // call them (call_edit). So what a person does by hand, an agent can do. Not all of the reverse: order_box, move_box,
 // align_boxes, duplicate_box's `onto` and set_box's `tone` and `fill` have no button, as an agent does what is more
-// than typing and moving a box by hand.
+// than typing and moving a box by hand. `several` makes edits of several boxes one step (the editor's, for boxes selected together).
 // This file imports nothing: where an agent's call runs it (worker/sandbox.ts), a page's module has the shared modules
 // that it names, and not what those import.
 //
@@ -475,17 +475,33 @@ const EDITS = [
       required: ["slide", "file"],
     },
   },
+  {
+    name: "several",
+    description: "Makes two or more of Erga's deck edits (not one of the deck's own) as one step, which one Undo takes back.",
+    input: {
+      type: "object",
+      properties: {
+        edits: {
+          type: "array",
+          minItems: 2,
+          items: { type: "object", properties: { edit: { type: "string" }, input: { type: "object" } }, required: ["edit"] },
+          description:
+            "Each one's name and its input, as given alone. A number is a slide's or a box's as the deck is before the first of them, and each changes another box or slide.",
+        },
+      },
+      required: ["edits"],
+    },
+  },
 ];
 
-export default {
+const deck = {
   name: "slides",
   description:
     "The deck: its slides (add, duplicate, delete, move, layout), the boxes on them (add, place, style, duplicate, order, line up, move, delete, split) and its theme. A box that runs off its slide is cut on stage: eval_in_page with editor: true and `return await deckOverflow()` lists each one, with the size (set_box) and the lines to keep (split_box) that mend text.",
   edits: EDITS,
-  apply(html, edit, input) {
+  apply(html, edit, input, ids = newIds(html)) {
     const slides = read(html),
-      count = slides.length,
-      ids = newIds(html);
+      count = slides.length;
     input = input && typeof input == "object" ? { ...input } : {};
     // What the edit does not take, it says: a key it would pass over is a change its caller thinks was made.
     const takes = Object.keys(EDITS.find((e) => e.name == edit)?.input.properties ?? input),
@@ -882,6 +898,25 @@ export default {
       const img = `<img class="box" id="${ids("box")}" src="${escAttr(file.src)}"${size} alt="${escAttr(String(file.name ?? "").replace(/\.[^.]+$/, ""))}" style="left: ${pct(x + 2.5 * step)}; top: ${pct(y + 4.5 * step)}; width: ${pct(w)}">`;
       return [{ op: "insert", html: img, into: slideSel(n) }];
     }
+    if (edit == "several") {
+      const list = Array.isArray(input.edits) ? input.edits : [],
+        all = [],
+        seen = [];
+      if (list.length < 2) return { refused: "several takes edits: two or more, each { edit, input }." };
+      for (const e of list) {
+        // (Each on the deck as it is, with ids that no other of them has made.)
+        const ops = e?.edit == "several" ? { refused: "it takes the other edits, not itself." } : deck.apply(html, e?.edit, e?.input, ids);
+        if (!Array.isArray(ops)) return { refused: `${e?.edit}: ${ops.refused}` };
+        // (What another of them changes: the same box or slide, or a box of that slide.)
+        const els = ops.flatMap((o) => (o.el ? [o.el] : []));
+        if (els.some((a) => seen.some((b) => a == b || a.startsWith(b + " ") || b.startsWith(a + " "))))
+          return { refused: "Two of these edits change the same box or slide: several takes one edit of each." };
+        seen.push(...els);
+        all.push(...ops);
+      }
+      return all;
+    }
     return { refused: `The deck has no edit "${edit}".` };
   },
 };
+export default deck;

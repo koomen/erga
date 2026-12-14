@@ -1,5 +1,5 @@
-// deck/clip.js: the clipboard of the deck editor (deck/editor.js): ⌘C, ⌘X and ⌘V on a selected box, or on the slide
-// of the list that has the focus. In a box's text the three keys are the text's.
+// deck/clip.js: the clipboard of the deck editor (deck/editor.js): ⌘C, ⌘X and ⌘V on the selected boxes, or on the
+// slide of the list that has the focus. In a box's text the three keys are the text's.
 //
 // A copy is kept here as the deck's file has it, and ⌘V puts that in: a box on the slide that shows (at its place, or
 // beside the box that is there), a slide after the one that shows. The clipboard itself gets the copy's words, so a
@@ -45,21 +45,21 @@ export function makeClip(c, on) {
       e.stopPropagation();
       const pick = c.root.activeElement,
         th = pick?.classList.contains("pick") ? +pick.closest(".thumb").dataset.i : null;
-      if (kept.slide) c.act.pasteSlide(th ?? c.deck.at, kept.html).then(() => th != null && c.film.focus());
-      else c.act.pasteBox(kept.html);
+      if (kept.slide) c.act.pasteSlide(th ?? c.deck.at, kept.html[0]).then(() => th != null && c.film.focus());
+      else c.act.pasteBoxes(kept.html);
     },
     true
   );
   return (k, i) => {
-    const el = i == null ? c.sel?.el : c.deck.slides()[i];
-    if (!el?.isConnected) return false;
-    const copy = c.deck.clean(el);
-    kept = { slide: i != null, html: copy.outerHTML, text: wordsOf(copy) || copy.getAttribute("alt") || " " };
+    const copies = (i == null ? c.picked() : [c.deck.slides()[i]]).filter((el) => el?.isConnected).map(c.deck.clean);
+    if (!copies.length) return false;
+    const words = copies.map((copy) => wordsOf(copy) || copy.getAttribute("alt")).filter(Boolean);
+    kept = { slide: i != null, html: copies.map((copy) => copy.outerHTML), text: words.join("\n\n") || " " };
     writing = true;
     document.execCommand("copy");
     writing = false;
     if (k == "x") i == null ? c.act.delBox() : c.act.delSlide(i).then(c.film.focus);
-    else c.say(i == null ? "Box copied" : `Slide ${i + 1} copied`);
+    else c.say(i != null ? `Slide ${i + 1} copied` : copies.length > 1 ? `${copies.length} boxes copied` : "Box copied");
     return true;
   };
 }

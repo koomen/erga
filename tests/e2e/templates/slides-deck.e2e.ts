@@ -16,6 +16,7 @@
 // The copy, cut and paste keys do not copy a selected box or a slide of the list, or make a box of a paste in a box's
 // text; Undo of a step on a box of another slide does not show that slide; a word that is no tone is taken in the page.
 // An agent that asks what runs off while the deck's editor still loads gets an error for an answer.
+// A Shift-click or a marquee does not select several boxes, or they do not move, copy and go together in one step.
 import { DISK_MS, F, openEditor, type Editor } from "../helpers/editor";
 import { expect, journey, servers, test } from "../helpers/fixtures";
 import { idOf } from "../helpers/tools";
@@ -226,7 +227,7 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
   test("Erga's zoom key, the wheel and two fingers zoom and move the slide alone, around the pointer: the bars and the list keep their size and place; ⌘0 shows the whole slide", () =>
     runZoomChecks(ed));
 
-  test("an agent's add_slide (call_edit) adds a slide to the deck; document_api lists the deck's own edits and erga/text's; a deck without set_layout and set_theme has no button for them", async () => {
+  test("an agent's add_slide (call_edit) adds a slide to the deck; document_api lists the deck's own edits and erga/text's; a deck without set_layout and set_theme has no button for them, and one without several no marquee", async () => {
     // (The tools with a token of the dev server's own person, "tester", who owns the fixtures' documents.)
     const t = (await (await person(s, "tester")).tools()).on(await idOf(ed.address));
     const apis = await apisOf(t);
@@ -359,17 +360,72 @@ async function runDeckKeysChecks(ed: Editor): Promise<void> {
   await expect.poll(shown).toEqual([false, true]);
   await press('.deckbar [data-act="undo"]');
   await expect.poll(shown).toEqual([true, false]);
-  // A run of arrows on a selected box is one step: one Undo puts the box back, and one Redo moves it as far again.
-  await ed.clickEnd(".box.body p");
-  await ed.press("Escape");
+  // Several boxes. A marquee from the empty slide selects the boxes that it touches. A press on one of them, with no
+  // drag, selects it alone. A Shift-click on the title's text adds the title (in Erga that press is the text editor's,
+  // which puts its caret there: the click selects, and no caret stays). Both are selected, with no handle and no text
+  // style in their bar. A run of arrows on them is one step: one Undo puts both back, and one Redo moves both as far
+  // again, still selected.
+  const marks = () => ed.frame<string[]>(`[...${root}.querySelectorAll(".fr")].map((x) => x.className.replace(" hover", ""))`);
+  const lefts = async () =>
+    [...(await ed.source()).split("</section>")[0]!.matchAll(/<div class="box \w+"[^>]* style="left: ([\d.]+)%/g)].map((m) => Number(m[1]));
+  const shiftTitle = async () => {
+    const title = await ed.rectOf("h2", 0.5);
+    // (As a hand presses: the caret is in the text before the button is up.)
+    await ed.page.keyboard.down("Shift");
+    await ed.drag(title.x, title.y, title.x, title.y, 1);
+    await ed.page.keyboard.up("Shift");
+  };
+  const f = await ed.frameAt(),
+    sl = await ed.frame<number[]>(
+      `(({ left, top, width, height }) => [left, top, width, height])(${F}.querySelector("section.slide").getBoundingClientRect())`
+    ),
+    on = (x: number, y: number) => [f.x + sl[0]! + sl[2]! * x, f.y + sl[1]! + sl[3]! * y] as const;
+  await ed.drag(...on(0.02, 0.95), ...on(0.5, 0.4), 3);
+  await expect.poll(marks).toEqual(["fr sel many", "fr sel many"]);
+  // (The middle of the title's upper edge, and of the text's lower edge.)
+  const [upper, lower] = await ed.frame<[number, number][]>(
+    `[...${root}.querySelectorAll(".fr")].map((fr, i) => (({ left, top, width, height }) => [left + width / 2, top + height / 2])(fr.querySelector(i ? ".edge.s" : ".edge.n").getBoundingClientRect()))`
+  );
+  await ed.click(f.x + lower![0], f.y + lower![1]);
+  await shiftTitle();
+  await expect
+    .poll(async () => [
+      ...(await marks()),
+      await ed.frame(`[${root}.querySelectorAll(".boxbar button").length, ${F}.getSelection().rangeCount]`),
+    ])
+    .toEqual(["fr sel many", "fr sel many", [2, 0]]);
+  // (Enter is no key of several boxes: the arrows after it move them, and no caret.)
+  await ed.press("Enter");
   for (let i = 0; i < 3; i++) await ed.press("ArrowRight");
   await press('.deckbar [data-act="undo"]');
-  await expect.poll(async () => (await place())[0]).toBe(6);
+  await expect.poll(lefts).toEqual([6, 6]);
   await press('.deckbar [data-act="redo"]');
-  await expect.poll(async () => (await place())[0]).toBe(7.5);
+  await expect.poll(lefts).toEqual([7.5, 7.5]);
+  // (Erga's caret came into the title with the step: the editor takes it out again, and the boxes stay selected.)
+  await expect.poll(() => ed.frame<number>(`${F}.getSelection().rangeCount`)).toBe(0);
+  // ⌘D copies both, and the copies are selected: ⌘X takes them away, ⌘V puts them back and Delete removes them.
+  await ed.press("ControlOrMeta+d");
+  await expect.poll(lefts).toEqual([7.5, 7.5, 10.5, 10.5]);
+  await ed.press("ControlOrMeta+x");
+  await expect.poll(lefts).toEqual([7.5, 7.5]);
+  await ed.press("ControlOrMeta+v");
+  await expect.poll(lefts).toEqual([7.5, 7.5, 10.5, 10.5]);
+  await ed.press("Delete");
+  await expect.poll(lefts).toEqual([7.5, 7.5]);
+  // A press on the title's edge selects the title, and a marquee with Shift over the text's box adds that one. The
+  // title dragged by its edge takes the other with it, and both stay selected (Erga makes the boxes anew for that
+  // edit): a Shift-click on the title lets it go, and the other stays, alone.
+  await ed.click(f.x + upper![0], f.y + upper![1]);
+  await ed.page.keyboard.down("Shift");
+  await ed.drag(...on(0.02, 0.95), on(0.5, 0)[0], f.y + lower![1] - 6, 3);
+  await ed.page.keyboard.up("Shift");
+  await expect.poll(marks).toEqual(["fr sel many", "fr sel many"]);
+  await ed.drag(f.x + upper![0], f.y + upper![1], f.x + upper![0] + sl[2]! * 0.02, f.y + upper![1], 3);
+  await expect.poll(lefts).toEqual([9.5, 9.5]);
+  await shiftTitle();
+  await expect.poll(marks).toEqual(["fr", "fr sel"]);
   // The clipboard, outside the text: ⌘C keeps the selected box, and its words go to the clipboard: in the box's text
-  // ⌘V is the text's, and adds those words (no box). Outside it, ⌘V puts the copy beside the box, selected; ⌘X takes
-  // that away.
+  // ⌘V is the text's, and adds those words (no box). Outside it, ⌘V puts the copy beside the box.
   const copies = async () =>
     [...(await ed.source()).matchAll(/<div class="box body"[^>]*style="left: ([\d.]+)%; top: ([\d.]+)%[^>]*><p>For the team<\/p>/g)].map(
       (m) => m[1]
@@ -381,16 +437,14 @@ async function runDeckKeysChecks(ed: Editor): Promise<void> {
   await expect.poll(() => ed.source()).toContain("<p>MoreFor the team</p>");
   await ed.press("Escape");
   await ed.press("ControlOrMeta+v");
-  await expect.poll(copies).toEqual(["7.5", "10"]);
-  await ed.press("ControlOrMeta+x");
-  await expect.poll(copies).toEqual(["7.5"]);
+  await expect.poll(copies).toEqual(["9.5", "12"]);
   // ⌘C and ⌘V on the second slide in the list: a copy of the slide after it, with an id of its own, shown.
   await press('.thumb[data-i="1"] .pick');
   await ed.press("ControlOrMeta+c");
   await ed.press("ControlOrMeta+v");
   await expect.poll(shown).toEqual([false, false, true]);
   expect(await ed.source()).toMatch(/<h2>Steps<\/h2>[^]*<section class="slide" id="slide-\w+">[^]*<h2>Steps<\/h2>/);
-  // Undo by its key (the button was pressed above). The pasted slide goes. Then the cut box comes back on the first
+  // Undo by its key (the button was pressed above). The pasted slide goes. Then the pasted box goes from the first
   // slide, which shows: a step on a box has no caret of Erga's to show its slide. It shows also when the person's next
   // key is down at once (Shift here).
   await ed.press("ControlOrMeta+z");
@@ -631,7 +685,10 @@ async function runPhoneChecks(ed: Editor): Promise<void> {
  * layouts and no Theme, and a slide's menu no Layout…. (`write`: an agent's edit of the deck's api.js.)
  */
 async function runOldDeckChecks(ed: Editor, write: (oldText: string, newText: string) => Promise<unknown>): Promise<void> {
-  await write("export default deck;", "export default { ...deck, edits: deck.edits.filter((e) => !/^set_(layout|theme)$/.test(e.name)) };");
+  await write(
+    "export default deck;",
+    "export default { ...deck, edits: deck.edits.filter((e) => !/^(set_(layout|theme)|several)$/.test(e.name)) };"
+  );
   await ed.page.reload();
   await ed.loaded();
   const acts = (where: string) =>
@@ -642,4 +699,11 @@ async function runOldDeckChecks(ed: Editor, write: (oldText: string, newText: st
   await deckPress(ed, ".thumb.cur .more");
   await expect.poll(() => acts(".menu")).toContain("slide-dup");
   expect(await acts(".menu")).not.toContain("slide-layout");
+  // Without the edit `several`, boxes are selected one at a time: a marquee over the slide selects none.
+  const f = await ed.frameAt(),
+    r = await ed.frame<number[]>(
+      `(({ left, top, width, height }) => [left, top, width, height])([...${F}.querySelectorAll("section.slide")].find((s) => s.getClientRects().length).getBoundingClientRect())`
+    );
+  await ed.drag(f.x + r[0] + r[2] * 0.02, f.y + r[1] + r[3] * 0.95, f.x + r[0] + r[2] * 0.9, f.y + r[1] + r[3] * 0.1, 3);
+  expect(await ed.frame<number>(`${F}.querySelector("deck-editor").shadowRoot.querySelectorAll(".fr.sel").length`)).toBe(0);
 }
