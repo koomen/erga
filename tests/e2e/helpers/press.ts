@@ -174,7 +174,11 @@ const MOVES = `(window.__moves ??= (addEventListener("mousemove", () => window._
  * stayed old for good, when the viewer changed the frame's scale and size at once: client/viewer/zoom.ts, the
  * trap.)
  */
-export async function pointerOnPage(page: Page, x: number, y: number) {
+export const pointerOnPage = (page: Page, x: number, y: number) => pointerAt(page, async () => ({ x, y }));
+
+/** The pointer at a point of the tab that is asked for again at each try (an element's middle, which may be on its way). */
+async function pointerAt(page: Page, point: () => Promise<{ x: number; y: number }>) {
+  let { x, y } = await point();
   const heard = async () => {
     const sub = page.frames().filter((f) => f != page.mainFrame());
     if (!sub.length) return 0;
@@ -186,14 +190,18 @@ export async function pointerOnPage(page: Page, x: number, y: number) {
   await until(
     async () => {
       // (Again: from beside the point, so that the pointer moves.)
-      if (tries++) await page.mouse.move(x + 1, y);
+      if (tries++) {
+        ({ x, y } = await point());
+        await page.mouse.move(x + 1, y);
+      }
       await page.mouse.move(x, y);
       return (await heard()) > was;
     },
     5000,
-    `the pointer is on the page at ${x},${y}`,
+    "the pointer is on the page",
     // What the viewer has at the point, and whether it heard the moves itself (the browser has no page there).
     async () => ({
+      at: [x, y],
       tries,
       viewerHeard: await page.evaluate<number>(MOVES),
       ...(await page.evaluate(
@@ -222,10 +230,16 @@ export async function pointerOnPage(page: Page, x: number, y: number) {
  * Clicks an element of the document's page (a locator in its frame), with the pointer on the page first (pointerOnPage).
  * Was a flaky failure: a click on the page just after something of the viewer's over the frame went away (a dialog, a
  * card) or the frame showed again went to the viewer, and did nothing.
+ *
+ * The element's place is asked for again at each try. Was a flaky failure too: a paper's bar on its way up over Erga's
+ * card of problems, its place taken two frames into the way; the card then covered that place, the viewer heard every
+ * move, and the click waited 10 s for the page there (tests/e2e/templates/typst.e2e.ts holds the bar under the card).
  */
 export async function clickInPage(page: Page, el: Locator, how?: Parameters<Locator["click"]>[0]) {
-  const b = await el.boundingBox();
-  if (!b) throw new Error("clickInPage: the element is not on the page");
-  await pointerOnPage(page, b.x + b.width / 2, b.y + b.height / 2);
+  await pointerAt(page, async () => {
+    const b = await el.boundingBox();
+    if (!b) throw new Error("clickInPage: the element is not on the page");
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  });
   await el.click(how);
 }

@@ -18,6 +18,7 @@ const own = g.window;
 const worker = await import("../../../templates/shared/typst/worker.js" as string);
 g.window = own;
 const text = await import("../../../templates/shared/typeset/text.js" as string);
+const files = await import("../../../templates/shared/typeset/files.js" as string);
 const { partsOf } = await import("../../../templates/shared/typeset/layout.js" as string);
 const { openFile } = await import("../../../templates/shared/typeset/store.js" as string);
 const { problemsFor, words } = await import("../../../templates/shared/typeset/problems.js" as string);
@@ -142,6 +143,139 @@ test("the paper's words are its prose as Typst reads it: no code, math, raw text
   expect(worker.wordsIn(src, tokens)).toBe(10);
 });
 
+test("a dropped file in the source: an image is a figure in a paragraph of its own, a .bib file the bibliography, beside the ones that are there", () => {
+  const figure = engine.names("", 'images/my "chart".png');
+  expect(figure).toEqual({
+    kind: "figure",
+    line: '#figure(image("images/my \\"chart\\".png"), caption: [])',
+    caret: figure.line.length - 2,
+  });
+  expect(["a.JPG", "b.jpeg", "c.gif", "d.svg"].map((p) => engine.names("", p)?.kind)).toEqual(Array(4).fill("figure"));
+  expect(["notes.txt", "a.heic", "paper.typ", "data.csv"].map((p) => engine.names("", p))).toEqual(Array(4).fill(null));
+  // After a block, with a blank line on each side; at the text's end, with the file's last line end.
+  const src = "= Title\n\nOne.\n\nTwo.\n";
+  expect(files.withLine(src, 7, "#fig")).toEqual({ src: "= Title\n\n#fig\n\nOne.\n\nTwo.\n", from: 9 });
+  expect(files.withLine(src, src.length, "#fig")).toEqual({ src: "= Title\n\nOne.\n\nTwo.\n\n#fig\n", from: 21 });
+  expect(files.withLine("", 0, "#fig")).toEqual({ src: "#fig\n", from: 0 });
+  expect(files.withLine("One. Two.", 4, "#fig").src).toBe("One.\n\n#fig\n\n Two.");
+  // (What follows a heading on the next line is a paragraph after the new one.)
+  expect(files.withLine("= T\nText.\n", 3, "#fig").src).toBe("= T\n\n#fig\n\nText.\n");
+  // A file joins the paper's bibliography, whose other words stay; a third joins the two. Not one in a comment.
+  const one = `${src}\n// #bibliography("old.bib")\n#bibliography("refs.bib", style: "ieee")\n`;
+  const two = engine.names(one, "files/more.bib");
+  expect(two.src).toBe(`${src}\n// #bibliography("old.bib")\n#bibliography(("refs.bib", "files/more.bib"), style: "ieee")\n`);
+  expect(engine.names(two.src, "files/third.bib").src).toContain('#bibliography(("refs.bib", "files/more.bib", "files/third.bib"), style');
+});
+
+test("files dropped on the paper go into its source: each image after the one before, a .bib file into the bibliography, any other file nowhere; the engine has their bytes first", () => {
+  const w = g.window as {
+    innerHeight?: number;
+    ergaDrop?: (ask: object) => { box: object; label: string; take(f: object, bytes: unknown): unknown } | null;
+  };
+  w.innerHeight = 800;
+  let src = '= Title\n\nOne.\n\nTwo.\n\n#bibliography("refs.bib")\n',
+    sel = -1,
+    on = true;
+  const given: unknown[] = [],
+    puts: string[] = [];
+  const rect = { left: 10, top: 20, bottom: 60, width: 300, height: 40 };
+  const blk = { dataset: { i: "1" }, closest: () => blk, getBoundingClientRect: () => rect };
+  let under: typeof blk | null = blk;
+  let pasted!: (e: { clipboardData: { files: object[]; types: string[] }; preventDefault(): void }) => void;
+  const shadow = {
+    host: { getBoundingClientRect: () => rect },
+    elementFromPoint: () => under,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener: (_type: string, f: typeof pasted) => (pasted = f),
+  };
+  const typst = { names: engine.names, give: (path: string, bytes: unknown) => given.push([path, bytes]) };
+  const paper = {
+    shadow,
+    path: "main.typ",
+    on: () => on,
+    engine: () => typst,
+    src: () => src,
+    sel: () => sel,
+    blocks: () => engine.split(src),
+    put: (s: string, at: number, typed: boolean) => ((src = s), puts.push(s.slice(at - 1, at + 1) + (typed === false ? "" : " typed"))),
+  };
+  // A paper in a folder of the document takes no file: Erga keeps a dropped file where Typst does not read.
+  files.filesIn({ ...paper, path: "papers/main.typ" });
+  expect(w.ergaDrop).toBeUndefined();
+  files.filesIn(paper);
+  const image = { kind: "image", type: "image/png" };
+  const ask = (list: object[], final = true) => w.ergaDrop!({ x: 50, y: 30, files: list, final });
+  // Not while nobody edits; before the drop, when only kinds are known, any file may have a place.
+  on = false;
+  expect(ask([image])).toBe(null);
+  on = true;
+  expect(ask([image], false)!.label).toBe("a figure after this block");
+  expect(ask([{ kind: "file", type: "" }], false)!.label).toBe("the paper’s bibliography, if it is a .bib file");
+  expect(ask([{ kind: "file", type: "text/plain", name: "notes.txt" }])).toBe(null);
+  // Two images and a .bib file dropped on the first paragraph, with a text file among them.
+  const place = ask([
+    { ...image, name: "a.png" },
+    { ...image, name: "b c.png" },
+    { kind: "file", type: "", name: "more.bib" },
+  ])!;
+  expect(place.box).toEqual({ x: 10, y: 64, width: 300, height: 100 });
+  expect(place.take({ src: "images/a.png", name: "a.png" }, "A")).toBeUndefined();
+  expect(place.take({ src: "files/notes.txt", name: "notes.txt" }, "N")).toBe("a paper takes images (PNG, JPEG, GIF, SVG) and .bib files");
+  expect(place.take({ src: "files/more.bib", name: "more.bib" }, "M")).toBeUndefined();
+  expect(place.take({ src: "images/b%20c.png", name: "b c.png" }, "B")).toBeUndefined();
+  expect(src).toBe(
+    '= Title\n\nOne.\n\n#figure(image("images/a.png"), caption: [])\n\n#figure(image("images/b c.png"), caption: [])\n\nTwo.\n\n#bibliography(("refs.bib", "files/more.bib"))\n'
+  );
+  expect(given).toEqual([
+    ["/images/a.png", "A"],
+    ["/files/more.bib", "M"],
+    ["/images/b c.png", "B"],
+  ]);
+  // The caret goes into each figure's caption, and after the bibliography's new file; each is a step of its own for
+  // Undo, as no key is.
+  expect(puts).toEqual(["[]", "))", "[]"]);
+  // With no block under the pointer the caret's block is the place; with no caret, the paper's end. A paper with no
+  // bibliography gets one as its last line, wherever the file was dropped.
+  src = "= Title\n\nOne.\n";
+  under = null;
+  sel = 3;
+  const second = ask([{ ...image, name: "c.png" }])!;
+  expect(second.label).toBe("a figure after the caret’s block");
+  second.take({ src: "images/c.png", name: "c.png" }, "C");
+  second.take({ src: "files/refs.bib", name: "refs.bib" }, "R");
+  expect(src).toBe('= Title\n\n#figure(image("images/c.png"), caption: [])\n\nOne.\n\n#bibliography("files/refs.bib")\n');
+  sel = -1;
+  const last = ask([{ ...image, name: "d.png" }])!;
+  expect(last.label).toBe("a figure at the paper’s end");
+  last.take({ src: "images/d.png", name: "d.png" }, "D");
+  expect(src).toEndWith('#bibliography("files/refs.bib")\n\n#figure(image("images/d.png"), caption: [])\n');
+  // A .bib file and an image dropped together on the bibliography's block: the figure is after the whole block.
+  src = '= Title\n\n#bibliography("refs.bib")\n';
+  under = blk;
+  const both = ask([
+    { kind: "file", type: "", name: "more.bib" },
+    { ...image, name: "e.png" },
+  ])!;
+  both.take({ src: "files/more.bib", name: "more.bib" }, "M");
+  both.take({ src: "images/e.png", name: "e.png" }, "E");
+  expect(src).toBe('= Title\n\n#bibliography(("refs.bib", "files/more.bib"))\n\n#figure(image("images/e.png"), caption: [])\n');
+  // A paste that has text beside its files (cells copied from a spreadsheet) is the text's: the paper takes no file.
+  let kept = 0;
+  pasted({ clipboardData: { files: [{}], types: ["Files", "text/plain"] }, preventDefault: () => kept++ });
+  expect(kept).toBe(0);
+});
+
+test("the folder keeps a file under the path that Typst asks for, and asks for it at its address", () => {
+  // A name's characters are its own: no address's. From a chapter's folder, and from the paper's.
+  expect(worker.pathOf("my fig.jpg")).toBe("/my fig.jpg");
+  expect(worker.pathOf("50%20#1.png")).toBe("/50%20#1.png");
+  expect(worker.pathOf("../images/./a.png", "/chapters/")).toBe("/images/a.png");
+  expect(worker.pathOf("/refs.bib", "/chapters/")).toBe("/refs.bib");
+  expect(worker.pathOf("fig.png", "/chapters/")).toBe("/chapters/fig.png");
+  expect(worker.addressOf("/my figs/50%#1?.png", "http://x/d/doc/").href).toBe("http://x/d/doc/my%20figs/50%25%231%3F.png");
+});
+
 test("a picture whose file is not in the folder has a stand-in, in the same place; one that is there, a name in prose and a computed name stay", () => {
   const { src, tokens } = read(
     ...["K#", "Ffigure", "P(", "Fimage", "P(", 'S"gone.png"', "P,", "T ", "Nwidth", "P:", "T ", "D50%", "P)", "P)", "T\n"],
@@ -150,11 +284,11 @@ test("a picture whose file is not in the folder has a stand-in, in the same plac
     ...["K#", "Fimage", "P(", "Ndir", "T ", "O+", "T ", 'S"gone.png"', "P)", "T\n"],
     ...["K#", "Fimage", "P(", 'S"my fig.jpg"', "P)"]
   );
-  const out = worker.withoutMissing(src, tokens, (path: string) => path == "/gone.png" || path == "/my%20fig.jpg");
+  const out = worker.withoutMissing(src, tokens, (path: string) => path == "/gone.png" || path == "/my fig.jpg");
   expect(out.src).toBe(src.replace('image("gone.png", width', 'ergai("gone.png", width').replace('image("my fig', 'ergai("my fig'));
   expect(out.missing).toEqual([
     { path: "/gone.png", at: src.indexOf('"gone.png"') },
-    { path: "/my%20fig.jpg", at: src.indexOf('"my fig.jpg"') },
+    { path: "/my fig.jpg", at: src.indexOf('"my fig.jpg"') },
   ]);
 });
 

@@ -65,19 +65,27 @@ export interface DropFile {
   width?: number;
   height?: number;
 }
+/** A dropped file as the page that places it has it: its address from the page, its name, an image's size. */
+export interface PlacedFile {
+  src: string;
+  name: string;
+  width?: number;
+  height?: number;
+}
 /**
  * A page's answer to `window.ergaDrop({ x, y, files, final })`: where the first file will show (`box`, in the page's
- * window, CSS px), what takes it (`into`: the editor outlines it), a few words (`label`), and the page's own edit that
- * puts it there (`edit` of its API module, with `input`: at the drop the editor runs it for each file, with
- * `file: { src, name, width, height }` and `index` added to the input).
+ * window, CSS px), what takes it (`into`: the editor outlines it), a few words (`label`), and how it goes in. Either
+ * the page's own edit that puts it there (`edit` of its API module, with `input`: at the drop the editor runs it for
+ * each file, with `file: { src, name, width, height }` and `index` added to the input). Or, for a page whose content
+ * is another file of the document than its HTML, `take(file, bytes)`: the page puts each file in itself (it has the
+ * file's bytes to show at once: they reach the document after, and the page hears `erga-files-changed` for the file
+ * then, at each change of it, and if its upload is cancelled: what it put in itself stays its own to take out); words
+ * that it answers say why not.
  */
-export interface PagePlace {
-  box: { x: number; y: number; width: number; height: number };
-  into?: Element;
-  label: string;
-  edit: string;
-  input: Record<string, unknown>;
-}
+export type PagePlace = { box: { x: number; y: number; width: number; height: number }; into?: Element; label: string } & (
+  | { edit: string; input: Record<string, unknown> }
+  | { take: (file: PlacedFile, bytes: File) => unknown }
+);
 /**
  * Asks the page where a drop at (x, y) lands: its answer, or null (no `window.ergaDrop`, "not here", or an answer
  * that is none: the page's console has why). `final`: at the drop, when the files' names and sizes are known.
@@ -90,14 +98,17 @@ export function askPage(win: Window, ask: { x: number; y: number; files: DropFil
     if (a == null) return null;
     const b = a.box,
       num = (n: unknown) => typeof n == "number" && Number.isFinite(n);
-    if (!b || ![b.x, b.y, b.width, b.height].every(num) || !(b.width > 0 && b.height > 0) || typeof a.edit != "string" || !a.edit)
-      throw new Error("it answers { box: { x, y, width, height }, label, edit, input }, or null for the editor's own rule");
+    const take = "take" in a && typeof a.take == "function" ? a.take : null,
+      edit = "edit" in a && typeof a.edit == "string" ? a.edit : "";
+    if (!b || ![b.x, b.y, b.width, b.height].every(num) || !(b.width > 0 && b.height > 0) || (!take && !edit))
+      throw new Error(
+        "it answers { box: { x, y, width, height }, label, edit, input } (or take in place of edit), or null for the editor's own rule"
+      );
     return {
       box: { x: b.x, y: b.y, width: b.width, height: b.height },
       ...(a.into instanceof (win as Window & typeof globalThis).Element ? { into: a.into } : {}),
       label: typeof a.label == "string" ? a.label.slice(0, 80) : "",
-      edit: a.edit.slice(0, 80),
-      input: a.input && typeof a.input == "object" ? a.input : {},
+      ...(take ? { take } : { edit: edit.slice(0, 80), input: "input" in a && a.input && typeof a.input == "object" ? a.input : {} }),
     };
   } catch (e) {
     (win as Window & typeof globalThis).console.error("window.ergaDrop:", e);
@@ -180,7 +191,10 @@ export function showDropSign(doc: Document, sign: DropSign | null): void {
         `width:${px(into.width - 2)};height:${px(into.height - 2)};${own ? `border-radius:${cs.borderRadius}` : ""}`
       );
     }
-    html += part("ghost", b.x, b.y, `width:${px(b.width)};height:${px(b.height)}`).replace("></div>", `>${ICON.image}</div>`);
+    html += part("ghost", b.x, b.y, `width:${px(b.width)};height:${px(b.height)}`).replace(
+      "></div>",
+      `>${sign.images ? ICON.image : ICON.link}</div>`
+    );
     const what = sign.images ? (sign.count > 1 ? `${sign.count} images` : "Image") : sign.count > 1 ? `${sign.count} files` : "File";
     html += chip(0, 0, sign.images ? ICON.image : ICON.link, what, sign.place.label);
     // Under the box, in its middle; where the window's bottom (and the page's bar there) is near, beside it, or over it.

@@ -1,0 +1,72 @@
+// The Typst template on a plain server, with no Erga: the page typesets the file beside it, says what it waits for and
+// what went wrong, and has a pencil of its own that keeps an edit in the browser. (In Erga: typst.e2e.ts.)
+//
+// T10, budget 2 s (tests/e2e/budget.ts). The risk it covers: The paper does not run on a plain server. Someone who
+// reads has the source's markup for the paper while the engine is slow to come, when it does not come or when the
+// source does not compile, with no word of what the paper waits for, no way to the source or to another try. The
+// page's own pencil does not count the pages, or loses an edit.
+// (From typst.e2e.ts, T4, when that file passed 48 KB: 1.5 s alone, 2026-12-14.)
+import { expect, journey, servers, test } from "../helpers/fixtures";
+import { servedAsItIs } from "./templates";
+
+const s = await servers.main();
+
+journey("the Typst template served as it is, on a plain server", () => {
+  const SITE = "https://site.example/";
+
+  test("the page typesets its file with a pencil of its own, and keeps an edit in the browser", async ({ tab }) => {
+    const page = tab.page;
+    await servedAsItIs(page, s, SITE);
+    const paper = <T>(expr: string) =>
+      page.evaluate(
+        `(() => { const r = document.querySelector("[data-typeset]")?.shadowRoot; return r ? (${expr}) : null; })()`
+      ) as Promise<T>;
+    // The engine is slow to come, and then a file of it is not there; with the engine, the source does not compile.
+    // Someone who reads never has the source in the paper's place: the paper says that it is being typeset (no line
+    // over the bar says it too), then that it is not, with the reason and the way to its source.
+    let come!: () => void,
+      there = false,
+      wrong = true;
+    const slow = new Promise<void>((done) => (come = done));
+    await page.route(/renderer\.wasm$/, async (r) => {
+      await slow;
+      return there ? r.fallback() : r.fulfill({ status: 404, body: "" });
+    });
+    await page.route(/typst\/main\.typ$/, (r) => (wrong ? r.fulfill({ body: "= Notes\n\nThe sum is #total.\n" }) : r.fallback()));
+    await page.goto(`${SITE}typst/index.html`);
+    const shows = () =>
+      paper<[string, boolean, string | null]>(
+        `[getComputedStyle(r.querySelector(".paper"), "::before").content, [...r.querySelectorAll(".plainb")].some((e) => e.getClientRects().length > 0), r.querySelector(".news.say").hidden ? null : r.querySelector(".news.say").textContent]`
+      );
+    const NOT = '"This paper is not typeset."';
+    await expect.poll(shows).toEqual([expect.stringMatching(/^"Typesetting the paper…/), false, null]);
+    come();
+    await expect.poll(shows).toEqual([NOT, false, "Typst did not load (renderer.wasm: 404). Try again Show source"]);
+    // Try again, and the engine's file is there.
+    there = true;
+    await page.locator("[data-typeset] .news.say .act").first().click();
+    await expect.poll(shows).toEqual([NOT, false, "Line 3: Unknown variable: total. Show source"]);
+    await page.locator("[data-typeset] .news.say .act").click();
+    expect(await shows()).toEqual(["none", true, "Line 3: Unknown variable: total."]);
+    // The paper's own file, which compiles: the paper is typeset.
+    wrong = false;
+    await page.reload();
+    await expect
+      .poll(() => paper<boolean>(`!!r.querySelector(".master svg") && !r.querySelector(".paper.plain")`), { timeout: 20_000 })
+      .toBe(true);
+    // (The file that was not there, and the error that the page said on purpose, are not the test's.)
+    tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/status of 404|main\.typ:3: /.test(e)));
+    expect(await paper<string>(`r.querySelector(".bar").textContent`)).toBe("EditPDF");
+    await page.locator("[data-typeset] .erga-btn").first().click();
+    // (The pencil's bar counts the pages, which nobody asked for while the paper was only read.)
+    await expect.poll(() => paper<string>(`r.querySelector(".count").textContent`)).toMatch(/^1 page · \d+ words$/);
+    await page.locator("[data-typeset] .blk").nth(1).click();
+    await page.keyboard.type(" Kept.");
+    await expect
+      .poll(() =>
+        page.evaluate(() => (JSON.parse(localStorage.getItem("erga-typeset:/typst/main.typ") ?? "null") as { text: string } | null)?.text)
+      )
+      .toContain("a new section. Kept.\n");
+    expect(await paper<string>(`r.querySelector(".news.draft .kept").textContent`)).toBe("Edits are kept in this browser only.");
+  });
+});

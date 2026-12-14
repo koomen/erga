@@ -427,8 +427,9 @@ export function makeHarness(pageHtml: string, o: { text?: boolean } = {}): Frame
         },
       },
       roomPort: null as unknown,
-      applyFiles: async (paths: string[]) => {
-        harness.applied.push(paths);
+      // (With the files that were on their way and came: each marked so.)
+      applyFiles: async (paths: string[], _files?: string, came: string[] = []) => {
+        harness.applied.push([...paths, ...came.map((p) => `came ${p}`)]);
         return "restyled";
       },
       placed: () => {

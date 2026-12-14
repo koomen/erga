@@ -154,3 +154,13 @@ export function makeQueue() {
   let line = Promise.resolve();
   return (fn) => (line = line.then(fn, fn));
 }
+
+/**
+ * Files as a drop on the page, at a point of its window: Erga takes the files that are dropped on a page, keeps them
+ * with the document and asks the page where they go (window.ergaDrop). So a page sends pasted and picked files here.
+ */
+export function dropFiles(files, x, y) {
+  const data = new DataTransfer();
+  for (const f of files) data.items.add(f);
+  document.body.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, clientX: x, clientY: y, dataTransfer: data }));
+}

@@ -196,6 +196,8 @@ window.addEventListener("message", (e: MessageEvent) => {
     const me = editing()?.me;
     const path = e.data.path;
     placed.delete(path);
+    // (A page that took the file itself shows it from its bytes: it reads the file again, which is not there.)
+    dispatchEvent(new CustomEvent("erga-files-changed", { detail: { paths: [path] } }));
     if (collab && me) {
       const doc = collab.doc;
       doc.transact(() => {
@@ -385,13 +387,14 @@ function join(run: number) {
     // Another file of the folder (a stylesheet, a script, an image) changed: skip files this page never loaded or
     // referenced; a used stylesheet's new rules go in place at once; for anything else used, the page reloads.
     // Not another page's text, which this page doesn't show. A file that was on its way (a drop, an agent's file) is
-    // loaded in place by the elements that show it (pending.ts).
+    // loaded in place by the elements that show it (pending.ts), and a page that fetched it hears of it.
     onFiles: (paths) => {
       if (!page) return;
-      for (const p of paths) if (awaited.has(p)) pending.arrived(p);
+      const came = paths.filter((p) => awaited.has(p));
+      for (const p of came) pending.arrived(p);
       const changed = paths.filter((p) => !isPageDoc(p) && !awaited.has(p));
-      if (!changed.length) return;
-      void (window.__ergaReader?.applyFiles?.(changed) ?? Promise.resolve("reload" as const)).then((result) => {
+      if (!changed.length && !came.length) return;
+      void (window.__ergaReader?.applyFiles?.(changed, undefined, came) ?? Promise.resolve("reload" as const)).then((result) => {
         if (result == "reload") refreshSoon();
         else if (result == "restyled") controls?.queue(), comments?.queue(), tone.queue();
       });

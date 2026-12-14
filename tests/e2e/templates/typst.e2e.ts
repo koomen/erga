@@ -1,40 +1,45 @@
 // The Typst template: a paper that Typst typesets in the browser from the file beside its page (main.typ). In the
 // editor a key in a block is an edit of that file, an agent's edit shows at once, and the PDF is a download. A reader
-// gets the typeset paper. And the same page runs on a plain server, with a pencil of its own.
+// gets the typeset paper. (The same page on a plain server, with a pencil of its own: typst-plain.e2e.ts.)
 //
-// T4, budget 13.5 s (tests/e2e/budget.ts). The risk it covers: A Typst paper is not typeset or its document title fails
+// T4, budget 12.5 s (tests/e2e/budget.ts). The risk it covers: A Typst paper is not typeset or its document title fails
 // to follow the heading before or after a manual override; a key in it does not reach its file, or an agent's edit does
-// not show; its PDF does not download, or Export calls it print; a reader gets the pencil; the paper does not run on a
-// plain server; the paper loads Erga's text editor. The document's zoom lays a paper out or typesets it again, scales
-// its bar, or puts a key at a level in the wrong block; a level is not kept over a load. Zoomed, the paper is under the
-// agent's panel or not in the middle of the part beside it, a key out of sight does not bring the paper across, or Side
-// by side is cut to one pane. What a zoom step styles and lays out in the paper differs from the counts the journey
-// holds (its root got the level: each element styled again), or Source comes in moving instead of at once where it
-// ends. Fit does not fill the part beside the panel as it opens and closes. Undo or redo does not reach the file, or
-// Backspace does not join a paragraph of two lines. The screen changes prose that looks like a page rule, shows a
-// rule's text after a bracket in a comment, leaves a block without its part of the picture under columns or a floating
-// figure, or sends a link to another page's place; Find's match is not in its block while someone edits, or print has
-// no picture. What Typst says is wrong is not on its block and under the block's source, with its line and hint, or not
-// in Erga's card with a way to each; a picture that is not in the folder stops the paper instead of a stand-in; the
-// document does not hear an error for the agent that wrote it; a card comes up over someone's typing, or stays after
-// the fix. Someone who reads has the source's markup for the paper while the engine is slow to come, when it does not
-// come or when the source does not compile, with no word of what the paper waits for, no way to the source or to
-// another try. An error that went to the agent with "Fix with agent" is not on the card again when the agent's work
-// leaves it. The screen drops a paper's own fill or puts the theme's ink on it; an equation or a table wider than the
-// page is cut or squeezed instead of scrolling in its place. Pages does not show the paper's pages as its PDF has them
-// (the header, white in a dark theme), holds the picture of sheets far out of sight, misses an agent's edit or a
-// changed file that the paper includes, or stays beside the paper; a link in a sheet goes nowhere, print from Pages has
-// the sheets, or a problem's Show from Pages shows nothing; the bar's count of pages and words is wrong, or is not
-// there when the pencil is taken up.
+// not show; its PDF does not download, or Export calls it print; a reader gets the pencil; the paper loads Erga's text
+// editor. The document's zoom lays a paper out or typesets it again, scales its bar, or puts a key at a level in the
+// wrong block; a level is not kept over a load. Zoomed, the paper is under the agent's panel or not in the middle of
+// the part beside it, a key out of sight does not bring the paper across, or Side by side is cut to one pane. What a
+// zoom step styles and lays out in the paper differs from the counts the journey holds (its root got the level: each
+// element styled again), or Source comes in moving instead of at once where it ends. Fit does not fill the part beside
+// the panel as it opens and closes. Undo or redo does not reach the file, or Backspace does not join a paragraph of two
+// lines. The screen changes prose that looks like a page rule, shows a rule's text after a bracket in a comment, leaves
+// a block without its part of the picture under columns or a floating figure, or sends a link to another page's place;
+// Find's match is not in its block while someone edits, or print has no picture. What Typst says is wrong is not on its
+// block and under the block's source, with its line and hint, or not in Erga's card with a way to each; a picture that
+// is not in the folder stops the paper instead of a stand-in; the document does not hear an error for the agent that
+// wrote it; a card comes up over someone's typing, or stays after the fix. An error that went to the agent with "Fix
+// with agent" is not on the card again when the agent's work leaves it. The screen drops a paper's own fill or puts the
+// theme's ink on it; an equation or a table wider than the page is cut or squeezed instead of scrolling in its place.
+// Pages does not show the paper's pages as its PDF has them (the header, white in a dark theme), holds the picture of
+// sheets far out of sight, misses an agent's edit or a changed file that the paper includes, or stays beside the paper;
+// a link in a sheet goes nowhere, print from Pages has the sheets, or a problem's Show from Pages shows nothing; the
+// bar's count of pages and words is wrong, or is not there when the pencil is taken up. An image dropped on the paper
+// or pasted into it is no figure in its source, lands after another block than the one under the pointer, shows only
+// when its upload ends, or stays after Undo; a file that comes after the paper asked for it does not show until the
+// paper changes.
+// (13.5 s until the journey on a plain server, 1.5 s, went to a file of its own, T10, as this file passed 48 KB, and
+// the steps for a paper's files came, about 1 s, with the step for a click on the bar on its way over Erga's card,
+// 0.3 s: 11 s alone, 2026-12-14.)
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { act, openCard } from "../documents/tree-rows";
 import { ROOT } from "../helpers/env";
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
+import { dragAt, onDisk, SIGN } from "../helpers/drops";
+import { hold } from "../helpers/hold";
 import { clickInPage, pointerOnPage } from "../helpers/press";
 import { cost } from "../helpers/cost";
 import { idOf, runTool } from "../helpers/tools";
-import { editorReady, ergaScripts, exportPdfCheck, inPage, newDoc, openTab, pageFrame, servedAsItIs } from "./templates";
+import { editorReady, ergaScripts, exportPdfCheck, inPage, newDoc, openTab, pageFrame } from "./templates";
 
 const s = await servers.main();
 
@@ -171,6 +176,48 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     ];
     expect((await runTool(s.root, "edit", { document: id, path: "main.typ", edits })).ok).toBe(true);
     await expect.poll(() => paper<string>(`r.querySelector(".blk .plainb").textContent`)).toBe("= Thesis");
+    // An image dragged from the computer over the paragraph, with the caret in a new line between the title and it:
+    // the sign says what it will be. Dropped, Erga keeps it with the document and the paper names it in a figure after
+    // that block, which shows it at once, from the file's bytes that are still on their way; the caret is in the
+    // caption. An image pasted there is a figure after the caret's block.
+    const whole = await file();
+    await click(".blk");
+    await page.keyboard.press("ControlOrMeta+ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => paper<number>(`r.querySelectorAll(".blk").length`)).toBe(4);
+    const bytes = await hold(page, { url: /\/api\/blobs\//, method: "PUT" });
+    const text = await onScreen(".blk", 2);
+    const over = await dragAt(page, { x: text.x + text.width / 2, y: text.y + text.height / 2 }, [onDisk("my chart.png")]);
+    await expect
+      .poll(async () => (await inPage<{ part: string }[]>(page, SIGN)).map((p) => p.part))
+      .toEqual(["ghost", "chip Imagea figure after this block"]);
+    await over.drop();
+    await expect.poll(file).toContain(`Now $x^2$\n\n#figure(image("images/my chart.png"), caption: [])\n\n$ e^(i pi)`);
+    await expect.poll(() => paper<number>(`r.querySelectorAll(".master svg image").length`)).toBe(1);
+    expect(await bytes.waiting()).toBe(1);
+    await bytes.end();
+    await page.keyboard.type("Sales");
+    await paper(
+      `(() => { const data = new DataTransfer(); data.items.add(new File([Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0))], "pasted.png", { type: "image/png" })); r.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true, composed: true })); })()`
+    );
+    await expect.poll(file).toContain(`caption: [Sales])\n\n#figure(image("images/pasted.png"), caption: [])\n\n$ e^(i pi)`);
+    await expect.poll(() => paper<string>(`r.querySelector(".master svg").textContent`)).toMatch(/Figure.1: Sales.*Figure.2: /);
+    expect(await paper<number>(`r.querySelectorAll(".master svg image").length`)).toBe(2);
+    const kept = () =>
+      Promise.all(["my%20chart", "pasted"].map(async (n) => (await fetch(`${s.root}/d/${id}/doc/images/${n}.png`)).status));
+    await expect.poll(kept).toEqual([200, 200]);
+    // Undo takes each out of the paper again, alone: the pasted figure, the caption, the dropped figure, the new line.
+    // The files stay.
+    for (const [gone, stays] of [
+      ["pasted.png", "caption: [Sales]"],
+      ["Sales", "#figure"],
+      ["#figure", "\n\n\n"],
+      ["\n\n\n", whole],
+    ]) {
+      await page.keyboard.press("ControlOrMeta+z");
+      await expect.poll(file).not.toContain(gone);
+      expect(await file()).toContain(stays);
+    }
     // While someone edits, a block's part of the picture has its words as text of the page, so Find shows a match
     // where it is: in the block, never in the whole picture, which is out of sight. Print still has the whole picture.
     await expect.poll(() => paper<string>(`r.querySelector(".blk .piece .words")?.textContent ?? ""`)).toBe("Thesis");
@@ -358,17 +405,27 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     // An agent's paper, longer than the window: a paper size that Typst does not know (a rule that only the PDF
     // follows), a picture whose file is not there, and a typeface that is not there.
     const text = Array.from({ length: 16 }, (_, i) => `Paragraph ${i} of the paper, about as long as a line of it.`).join("\n\n");
-    const broken = `#set page(paper: "a44")\n= Thesis\n\n${text}\n\n#figure(image("gone.png"), caption: [Lost])\n\n#text(font: "Nope")[Odd] words.\n`;
+    const broken = `#set page(paper: "a44")\n= Thesis\n\n${text}\n\n#figure(image("gone.svg"), caption: [Lost])\n\n#text(font: "Nope")[Odd] words.\n`;
+    // (The paper's bar goes up over Erga's card when the page hears of it. It stops on its way here, under the card,
+    // until the test's click below has had its first try: a slow machine's order.)
+    await paper(
+      `(window.__bar = { top: r.querySelector(".dock").getBoundingClientRect().top, go: false }, (function watch() { const d = r.querySelector(".dock"); if (window.__bar.go) return d.getAnimations().forEach((a) => a.play()); if (d.getBoundingClientRect().top < window.__bar.top - 30) d.getAnimations().forEach((a) => a.pause()); requestAnimationFrame(watch); })(), true)`
+    );
+    const asks = new Set<unknown>();
+    page.context().on("request", (q) => void (q.url().endsWith("gone.svg") && asks.add(q)));
+    page.context().on("requestfinished", (q) => void asks.delete(q));
     expect((await runTool(s.root, "write", { document: id, path: "main.typ", content: broken })).ok).toBe(true);
     // The rest of the paper is typeset, with a box that names the file. Erga's card has each problem with its line
     // and Typst's hint, the one that came last first (what the PDF alone would say); each block has its mark (the
     // warning's line is the file's own).
     await expect.poll(card).toEqual([
       [expect.stringMatching(/^Expected "a0", "a1", "a2", "a3" or one of \d+ more$/), "Editor · main.typ, line 1."],
-      ["File not found", `Editor · main.typ, line 36. "gone.png" is not in the paper's folder.`],
+      ["File not found", `Editor · main.typ, line 36. "gone.svg" is not in the paper's folder.`],
       ["Warning: unknown font family: nope", "Editor · main.typ, line 38."],
     ]);
-    expect(await paper<string>(`r.querySelector(".master svg").textContent`)).toMatch(/Missing: gone\.png[^]*Odd words/);
+    expect(await paper<string>(`r.querySelector(".master svg").textContent`)).toMatch(/Missing: gone\.svg[^]*Odd words/);
+    // (Each ask for the picture ends: the paper reads the "not found" to its end. "GET …/gone.png: no answer yet".)
+    await expect.poll(() => asks.size).toBe(0);
     expect(await marks()).toEqual(["0 bad", "18 bad", "19 warn"]);
     // The viewer told the document of each error, for the agent that saved the file.
     const heard = await page.evaluate(() =>
@@ -380,10 +437,20 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     ]);
     // Show, on the card: the block opens with its problem's words under its source, in sight over the paper's bar,
     // which stays over the card. From Pages too, which has no source: the paper is line by line again.
-    await click('.erga-choice[data-id="pages"]');
+    // (The click on the bar comes while the bar is under the card, where its first try lands on the card: the bar
+    // goes on up, and the click follows it. Was a flaky failure: the click kept the place that the bar had left, "the
+    // pointer is on the page at 638.9,739.0 didn't hold", in a gate's run on 2026-12-14: tests/e2e/helpers/press.ts.)
+    const onCard = page.evaluate(
+      () => new Promise((done) => document.querySelector("#alerts")!.addEventListener("mousemove", () => done(true), { once: true }))
+    );
+    await expect.poll(() => paper<boolean>(`r.querySelector(".dock").getAnimations().some((a) => a.playState == "paused")`)).toBe(true);
+    const pages = click('.erga-choice[data-id="pages"]');
+    await onCard;
+    await paper(`(window.__bar.go = true)`);
+    await pages;
     await page.click('#alerts .alert:nth-child(2) [data-action="show"]');
     await expect.poll(() => paper<string>(`r.querySelector(".panes").dataset.mode`)).toBe("line");
-    await expect.poll(message).toBe(`File not found. "gone.png" is not in the paper's folder.`);
+    await expect.poll(message).toBe(`File not found. "gone.svg" is not in the paper's folder.`);
     expect(await paper<string>(`r.querySelector(".blk.at").dataset.i`)).toBe("18");
     const under = async () => {
       const [words, dock] = [await onScreen(".strip .err"), await onScreen(".dock")];
@@ -391,6 +458,14 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
       return [words.y + words.height <= dock.y, dock.y + dock.height <= top];
     };
     await expect.poll(under).toEqual([true, true]);
+    // The file comes, an agent's, after the paper asked for it: the paper has the picture at once, and neither the
+    // card nor the block says any longer that it is missing.
+    const picture = `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10"/></svg>`;
+    expect((await runTool(s.root, "write", { document: id, path: "gone.svg", content: picture })).ok).toBe(true);
+    await expect
+      .poll(async () => [(await card()).map((c) => c[1]), await message()])
+      .toEqual([["Editor · main.typ, line 1.", "Editor · main.typ, line 38."], null]);
+    expect(await paper<string>(`r.querySelector(".master svg").textContent`)).not.toContain("Missing");
     // The card closed, the person types another error in the block: the block says it after a pause, and no card
     // comes up over the typing. Out of the block, the card has it, and says that the page is the older one.
     await page.click("#alerts .alerts-close");
@@ -619,65 +694,5 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     await expect.poll(level).toBe(null);
     // (At a frame's load the browser sometimes says again, with no new request, the 404 of the picture that was not there.)
     tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/status of 404/.test(e)));
-  });
-});
-
-journey("the Typst template served as it is, on a plain server", () => {
-  const SITE = "https://site.example/";
-
-  test("the page typesets its file with a pencil of its own, and keeps an edit in the browser", async ({ tab }) => {
-    const page = tab.page;
-    await servedAsItIs(page, s, SITE);
-    const paper = <T>(expr: string) =>
-      page.evaluate(
-        `(() => { const r = document.querySelector("[data-typeset]")?.shadowRoot; return r ? (${expr}) : null; })()`
-      ) as Promise<T>;
-    // The engine is slow to come, and then a file of it is not there; with the engine, the source does not compile.
-    // Someone who reads never has the source in the paper's place: the paper says that it is being typeset (no line
-    // over the bar says it too), then that it is not, with the reason and the way to its source.
-    let come!: () => void,
-      there = false,
-      wrong = true;
-    const slow = new Promise<void>((done) => (come = done));
-    await page.route(/renderer\.wasm$/, async (r) => {
-      await slow;
-      return there ? r.fallback() : r.fulfill({ status: 404, body: "" });
-    });
-    await page.route(/typst\/main\.typ$/, (r) => (wrong ? r.fulfill({ body: "= Notes\n\nThe sum is #total.\n" }) : r.fallback()));
-    await page.goto(`${SITE}typst/index.html`);
-    const shows = () =>
-      paper<[string, boolean, string | null]>(
-        `[getComputedStyle(r.querySelector(".paper"), "::before").content, [...r.querySelectorAll(".plainb")].some((e) => e.getClientRects().length > 0), r.querySelector(".news.say").hidden ? null : r.querySelector(".news.say").textContent]`
-      );
-    const NOT = '"This paper is not typeset."';
-    await expect.poll(shows).toEqual([expect.stringMatching(/^"Typesetting the paper…/), false, null]);
-    come();
-    await expect.poll(shows).toEqual([NOT, false, "Typst did not load (renderer.wasm: 404). Try again Show source"]);
-    // Try again, and the engine's file is there.
-    there = true;
-    await page.locator("[data-typeset] .news.say .act").first().click();
-    await expect.poll(shows).toEqual([NOT, false, "Line 3: Unknown variable: total. Show source"]);
-    await page.locator("[data-typeset] .news.say .act").click();
-    expect(await shows()).toEqual(["none", true, "Line 3: Unknown variable: total."]);
-    // The paper's own file, which compiles: the paper is typeset.
-    wrong = false;
-    await page.reload();
-    await expect
-      .poll(() => paper<boolean>(`!!r.querySelector(".master svg") && !r.querySelector(".paper.plain")`), { timeout: 20_000 })
-      .toBe(true);
-    // (The file that was not there, and the error that the page said on purpose, are not the test's.)
-    tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/status of 404|main\.typ:3: /.test(e)));
-    expect(await paper<string>(`r.querySelector(".bar").textContent`)).toBe("EditPDF");
-    await page.locator("[data-typeset] .erga-btn").first().click();
-    // (The pencil's bar counts the pages, which nobody asked for while the paper was only read.)
-    await expect.poll(() => paper<string>(`r.querySelector(".count").textContent`)).toMatch(/^1 page · \d+ words$/);
-    await page.locator("[data-typeset] .blk").nth(1).click();
-    await page.keyboard.type(" Kept.");
-    await expect
-      .poll(() =>
-        page.evaluate(() => (JSON.parse(localStorage.getItem("erga-typeset:/typst/main.typ") ?? "null") as { text: string } | null)?.text)
-      )
-      .toContain("a new section. Kept.\n");
-    expect(await paper<string>(`r.querySelector(".news.draft .kept").textContent`)).toBe("Edits are kept in this browser only.");
   });
 });

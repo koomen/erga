@@ -36,6 +36,8 @@
 //   colours(src), title(src)            the source's colours, and the paper's title
 //   pdf(src)                            the paper as a PDF's bytes
 //   changed(paths)                      files of the folder changed
+//   names(src, path), give(path, file)  only if it takes dropped files (typeset/files.js): how the source names a
+//                                       file, and the file's bytes before the folder has them
 // Nothing here knows Typst, and only typeset/layout.js knows the engine's picture.
 //
 // Trap: the page's top is under Erga's bars. Erga gives a page that defines window.ergaInset the whole window and
@@ -43,6 +45,7 @@
 
 import { button, chooser, icons, keyRow, quiet } from "./controls.js";
 import { blockKeys, boxKeys } from "./typeset/keys.js";
+import { filesIn } from "./typeset/files.js";
 import { partsOf, place } from "./typeset/layout.js";
 import { pagesFor } from "./typeset/pages.js";
 import { problemsFor, sentence, words } from "./typeset/problems.js";
@@ -930,6 +933,17 @@ async function mount(host) {
     commit(st.src.slice(0, b.from) + ta.value + st.src.slice(b.to), b.from + ta.selectionStart, !keys.own, true);
   });
   blockKeys(blocksEl, { at: () => shown, src: () => st.src, engine: () => engine, commit, go, keys });
+  // A file dropped on the paper or pasted into it, in Erga.
+  filesIn({
+    shadow,
+    path: docPath,
+    on: () => st.editing && store?.home == "erga",
+    engine: () => engine,
+    src: () => st.src,
+    sel: () => st.sel,
+    blocks: () => shown.list,
+    put: (src, sel, typed) => commit(src, mode() == "pages" ? -1 : sel, typed),
+  });
 
   // A phone: a row of the engine's characters over the keyboard, with undo, and a key that puts the keyboard down.
   const kbon = () => {

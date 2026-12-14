@@ -50,7 +50,7 @@ Inserted HTML must close all tags and contain no \`<script>\`, \`on*\` handlers,
 - Custom editor takeover: call \`window.ergaEditor?.register()\` on load to suppress Erga's text editor, or \`register({ text: true })\` to keep both (add \`scope: "<selector>"\` when each matching element is a text of its own: no key joins two or moves the caret between them).
 - Own Undo/Redo buttons: \`ergaEditor.history\` is \`{ undo, redo }\` (whether the editor has a step to take back, or to make again).
 - Sidecar text files: \`await ergaEditor.file(path)\` returns \`{ text, replace(from, to, insert), subscribe(fn) }\` in edit mode (or \`null\` outside; re-ask on \`erga-editing\`). Readers fetch the file normally.
-- Custom drops: define \`window.ergaDrop = ({ x, y, files, final }) => ({ box, into, label, edit, input } | null)\`.
+- Custom drops: define \`window.ergaDrop = ({ x, y, files, final }) => ({ box, into, label, edit, input } | null)\`. A page whose content is another file answers \`take(file, bytes)\` in place of \`edit\` and \`input\`, and puts each file (\`file.src\`) in itself.
 - Full-bleed viewport: define \`window.ergaInset = ({ top, right, bottom, left }) => ...\` (also \`--erga-inset-*\` CSS vars) only for pages that pan/position their own viewport.`,
 
   steps: `# Presentations (erga/steps)

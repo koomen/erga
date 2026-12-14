@@ -307,7 +307,8 @@ export default function reader(C: ReaderConfig): void {
         removeEventListener("mousedown", holdDown, true);
       },
     },
-    applyFiles: (paths: string[], files?: string) => pageFiles.applyFiles(paths, files),
+    applyFiles: (...a) => pageFiles.applyFiles(...a),
+    took: (path) => pageFiles.took(path),
     patchPage,
     // (The editor puts the page back where it was: with its room for the bars.)
     placed: () => {

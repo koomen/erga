@@ -136,8 +136,15 @@ const EXPECTED: Record<OwnMode, Record<string, unknown>> = {
   },
   "commenter-uploads-and-remove": {
     commenter: [true, 1, 1, false, "a person who may only comment makes no edit.", 0],
-    filesApplied: [[["notes/style.css"]], false, [["images/pic.png", "cancel"]], 1, 2],
-    removed: [true, true, true, true],
+    filesApplied: [
+      // (Each call of the page's first script, the last one for the file that came alone.)
+      [["notes/style.css", "came images/other.png", "came images/pic.png"], ["came images/late.png"]],
+      false,
+      [["images/pic.png", "cancel"]],
+      1,
+      2,
+    ],
+    removed: [true, true, true, true, '[{"paths":["images/pic.png"]}]'],
     caret: null,
   },
   "drop-files-and-page-place": {
@@ -147,10 +154,25 @@ const EXPECTED: Record<OwnMode, Record<string, unknown>> = {
       { x: 20, y: 30, files: [{ kind: "file", type: "application/pdf", name: "no.pdf" }], final: true },
     ],
     named: ["images/drop-2.png", "files/spec-2.pdf", "", "not today", true, 0],
+    took: [
+      ["../images/own.png", "own.png"],
+      ["../files/no.bib", "no.bib"],
+      ["../images/bad.png", "bad.png"],
+      ["../images/next.png", "next.png"],
+      [
+        ["images/own.png", undefined],
+        ["files/no.bib", "not this"],
+        ["images/bad.png", "the page could not take the file"],
+        // (The file after one that the page did not take has its own word.)
+        ["images/next.png", undefined],
+      ],
+      true,
+      ["images/own.png", "images/next.png"],
+    ],
     gone: [{ type: "erga-upload-act", path: "images/drop.png", action: "gone" }],
     twins: ["files/twin.pdf", "files/twin-2.pdf"],
-    taken: [6, true, [["images/swap.png", "the editor closed before the file went in"]], true],
-    closed: [7, [["images/late.png", "the editor closed before the file went in"]], true],
+    taken: [9, true, [["images/swap.png", "the editor closed before the file went in"]], true],
+    closed: [10, [["images/late.png", "the editor closed before the file went in"]], true],
   },
   "reload-flush-keep-pagehide-stale": {
     waitsForAgent: [0, false],
@@ -246,9 +268,13 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       await flushMicrotasks(20);
       return port.take(room, aw);
     };
-    const dropOn = (name: string, type: string) =>
+    const dropOn = (name: string, type: string, ...more: string[]) =>
       harness.fireDoc("drop", {
-        dataTransfer: { types: ["Files"], files: [new File(["x"], name, { type })], items: [{ kind: "file", type }] },
+        dataTransfer: {
+          types: ["Files"],
+          files: [name, ...more].map((n) => new File(["x"], n, { type })),
+          items: [name, ...more].map(() => ({ kind: "file", type })),
+        },
         clientX: 20,
         clientY: 30,
         preventDefault() {},
@@ -367,8 +393,9 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       const lists = told("erga-comment-op").length;
       port.deliver({ type: "text", data: `{"type":"comments"}` });
 
-      // Files on their way, the others' and this person's: when they come, their elements load them. Any other
-      // file of the folder that is no page is the page's first script's to apply; a new look needs no reload.
+      // Files on their way, the others' and this person's: when they come, their elements load them, and the page's
+      // first script hears of them apart (a page that fetched one is told). Any other file of the folder that is no
+      // page is that script's to apply; a new look needs no reload.
       say({
         type: "erga-uploads-of",
         files: { "images/other.png": { size: 10, login: "bob", name: "Bob", until: Date.now() + 5000 } },
@@ -390,6 +417,10 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       // (The viewer says that this person's file landed: its picture asks for it again, too.)
       say({ type: "erga-uploads", files: [], landed: ["images/pic.png"] });
       filesApplied.push(asks);
+      // A file that was on its way comes alone: the page's first script hears of it all the same.
+      say({ type: "erga-uploads-of", files: { "images/late.png": { size: 10, login: "bob", name: "Bob", until: Date.now() + 5000 } } });
+      remote(port, room, () => putText(room, "images/late.png", new Y.Text()));
+      await flushMicrotasks(20);
 
       // The viewer takes a file's element out of each page that shows it, by the page's own address of it.
       say({ type: "erga-upload-remove", path: "images/pic.png" });
@@ -399,6 +430,8 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
         textOf(room, "index.html") === "<p>x</p>",
         textOf(room, "notes/note.txt") === DOC_HTML_IMG,
         shown() === textOf(room),
+        // (A page that took the file itself hears that it changed, and reads it again.)
+        JSON.stringify(harness.events.filter((e) => e.type == "erga-files-changed").map((e) => e.detail)),
       ];
       // (A commenter's caret is not shown to the others.)
       harness.flushRafs();
@@ -431,8 +464,8 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
         for (let i = 0; i < 200 && told("erga-upload").length < n; i++) await flushMicrotasks(8);
         return told("erga-upload")[n - 1] as { files: { path: string; noPlace?: string }[]; point?: unknown };
       };
-      const drop = async (name: string, type: string, n: number) => {
-        dropOn(name, type);
+      const drop = async (name: string, type: string, n: number, ...more: string[]) => {
+        dropOn(name, type, ...more);
         return sent(n);
       };
       const img = (path: string) => `<p><img src="../${path}"></p>`;
@@ -454,6 +487,31 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       harness.win.ergaDrop = place("refuse");
       const up4 = await drop("no.pdf", "application/pdf", 4);
       const two = one.replace("</p>", `</p>${img("images/drop-2.png")}`);
+      // A page that takes the files itself (its content is another file than its HTML): it has each file's address
+      // and its bytes, and its own word on each; the page's text stays, and an Undo there stops no upload of these
+      // (below: only drop.png is gone).
+      const took: unknown[] = [];
+      const tookSaid: string[] = [];
+      Object.assign(harness.win.__ergaReader as object, { took: (path: string) => tookSaid.push(path) });
+      harness.win.ergaDrop = () => ({
+        box: { x: 10, y: 10, width: 100, height: 80 },
+        label: "own",
+        take(f: { src: string; name: string }, bytes: File) {
+          took.push([f.src, bytes.name]);
+          if (f.name == "bad.png") throw new Error("boom");
+          return f.name == "no.bib" ? "not this" : undefined;
+        },
+      });
+      const errors = console.error;
+      console.error = () => {};
+      const own = [await drop("own.png", "image/png", 5), await drop("no.bib", "", 6), await drop("bad.png", "image/png", 7, "next.png")];
+      console.error = errors;
+      took.push(
+        own.flatMap((u) => u.files.map((f) => [f.path, f.noPlace])),
+        shown() === two,
+        // (The reader hears which files the page took: the page hears of a later change of one, as of a file it fetched.)
+        tookSaid
+      );
       const named: unknown[] = [up2.files[0].path, up3.files[0].path, up3.files[0].noPlace, up4.files[0].noPlace, shown() === two];
       named.push(told("erga-upload-act").length);
 
@@ -464,8 +522,8 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       // Two files of one name, the second before the viewer says the first is on its way: each has a path of its own.
       harness.win.ergaDrop = undefined;
       const twins = [
-        (await drop("twin.pdf", "application/pdf", 5)).files[0].path,
-        (await drop("twin.pdf", "application/pdf", 6)).files[0].path,
+        (await drop("twin.pdf", "application/pdf", 8)).files[0].path,
+        (await drop("twin.pdf", "application/pdf", 9)).files[0].path,
       ];
 
       // Another editor takes the page's place while a dropped picture is measured (standing by, then editing again):
@@ -484,7 +542,7 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       await word({});
       const taken: unknown[] = [told("erga-upload").length, !!fh()!.page && fh()!.page !== was];
       measured();
-      const swapped = await sent(7);
+      const swapped = await sent(10);
       taken.push(
         swapped.files.map((f) => [f.path, f.noPlace]),
         textOf(room) === text
@@ -496,12 +554,12 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       await word("view");
       const closed: unknown[] = [told("erga-upload").length];
       measured();
-      const late = await sent(8);
+      const late = await sent(11);
       closed.push(
         late.files.map((f) => [f.path, f.noPlace]),
         textOf(room) === text
       );
-      out = { placed, asked: JSON.parse(JSON.stringify([asks[1], asks.at(-1)])), named, gone, twins, taken, closed };
+      out = { placed, asked: JSON.parse(JSON.stringify([asks[1], asks.at(-1)])), named, took, gone, twins, taken, closed };
     } else if (mode === "reload-flush-keep-pagehide-stale") {
       const serverDoc = makeServerDoc("ep-f4", { [PAGE]: DOC_HTML, "notes/app.js": "console.log(1)" });
       const port = await boot(serverDoc, "ep-f4");
@@ -761,7 +819,7 @@ defineOracle<FrameMode>({
   law: {
     id: "room-frame-coordinator-lifecycle-uploads-drops-and-reload",
     statement:
-      "frame.ts coordinates room sync over the shell MessagePort, exposes ergaFrame and __ergaFile, applies remote/agent edits and file restyles, enforces commenter read-only and upload removal, routes dropped files through placeAt/dropEdit/erga-upload, handles reload/flush/keep/pagehide carry state, and reacts to stale epochs per mode; with the text editor on the page, a newly typed @agent opens one draft even if comments load late, only while the writer stays at the tag. The keys held while it loads, typing, carets, comments, bars and files at the caret go through it the same way; a page served older than the room shows the room's text with no reload (it asks the shell's origin only, never another window, for the text the shell served it from, then takes the room's in place), and loads again only where the shell has no such text.",
+      "frame.ts coordinates room sync over the shell MessagePort, exposes ergaFrame and __ergaFile, applies remote/agent edits and file restyles, enforces commenter read-only and upload removal (the page hears that the file changed), routes dropped files through placeAt/dropEdit (or the page's own take)/erga-upload, tells the page's first script of files that came, handles reload/flush/keep/pagehide carry state, and reacts to stale epochs per mode; with the text editor on the page, a newly typed @agent opens one draft even if comments load late, only while the writer stays at the tag. The keys held while it loads, typing, carets, comments, bars and files at the caret go through it the same way; a page served older than the room shows the room's text with no reload (it asks the shell's origin only, never another window, for the text the shell served it from, then takes the room's in place), and loads again only where the shell has no such text.",
     authority: "page-runtime/room/frame.ts, page-runtime/room/drop-files.ts, page-runtime/room/context.ts",
   },
   arbitrary: Arbitrary.schema(FrameModeSchema),

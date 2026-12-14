@@ -14,7 +14,7 @@
 // Trap: a selector in an operation names an element of the deck as it was before the edit. pageStore finds every
 // element first, then changes the page.
 
-import { applyOps, editorHistory, loadApi, makeQueue } from "../local.js";
+import { applyOps, dropFiles, editorHistory, loadApi, makeQueue } from "../local.js";
 
 const slidesOf = () => [...document.querySelectorAll("body > section")];
 
@@ -93,17 +93,7 @@ async function ergaStore() {
           if (!files.length || !r) return;
           e.preventDefault();
           e.stopPropagation();
-          const data = new DataTransfer();
-          for (const f of files) data.items.add(f);
-          document.body.dispatchEvent(
-            new DragEvent("drop", {
-              bubbles: true,
-              cancelable: true,
-              clientX: r.left + r.width / 2,
-              clientY: r.top + r.height / 2,
-              dataTransfer: data,
-            })
-          );
+          dropFiles(files, r.left + r.width / 2, r.top + r.height / 2);
         },
         true
       );

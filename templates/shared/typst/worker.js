@@ -84,6 +84,22 @@ async function compilerModule(progress) {
   }
 }
 
+/**
+ * A file's path from the paper's folder as Typst asks for it ("/my figure.png"), for its name in a file of the
+ * folder `dir`: the name's own characters, which are no address's ("%20" is no space, "#" ends nothing). The folder
+ * keeps each file under this one path.
+ */
+export function pathOf(name, dir = "/") {
+  const parts = [];
+  for (const part of (name.startsWith("/") ? name : dir + name).split("/"))
+    if (part == "..") parts.pop();
+    else if (part && part != ".") parts.push(part);
+  return `/${parts.join("/")}`;
+}
+
+/** The address of the file at `path` in the folder at `root`. */
+export const addressOf = (path, root) => new URL(`.${path.split("/").map(encodeURIComponent).join("/")}`, root);
+
 /** A file that the source names: "figure.png", "refs.bib", "chapter.typ". */
 const NAMED = /"([^"\n@]+\.(?:png|jpe?g|gif|svg|webp|pdf|bib|ya?ml|json|csv|toml|xml|txt|typ|wasm))"/gi;
 
@@ -97,7 +113,6 @@ function folder(root, over) {
   const files = new Map(),
     asked = new Map();
   const MISS_MS = 5000;
-  const url = (path) => new URL(`.${path}`, root);
   const known = (path) => {
     const f = files.get(path);
     return f instanceof Uint8Array || (typeof f == "number" && Date.now() - f < MISS_MS);
@@ -107,7 +122,7 @@ function folder(root, over) {
     if (!asked.has(path))
       asked.set(
         path,
-        request(url(path), "no-cache")
+        request(addressOf(path, root), "no-cache")
           .then(({ bytes }) => {
             files.set(path, bytes ? new Uint8Array(bytes) : Date.now());
             // Typst keeps each file that it reads by itself, for good. So a file that is here goes to Typst from here
@@ -128,7 +143,7 @@ function folder(root, over) {
   async function prefetch(src, dir = "/", depth = 0) {
     const jobs = [];
     for (const m of src.matchAll(NAMED)) {
-      const path = new URL(m[1], `http://x${dir}`).pathname;
+      const path = pathOf(m[1], dir);
       jobs.push(
         want(path).then(() => {
           const data = files.get(path);
@@ -154,6 +169,11 @@ function folder(root, over) {
     bytes: (path) => (files.get(path) instanceof Uint8Array ? files.get(path) : null),
     /** Whether the folder has no file at `path`, as far as it was asked. */
     gone: (path) => typeof files.get(path) == "number",
+    /** A file's bytes that the folder has not yet (a person dropped it on the paper: the document gets it after). */
+    give(path, bytes) {
+      files.set(path, bytes);
+      over(path, bytes);
+    },
     /** Files of the folder changed (their paths from the folder, "/figure.png"): they are read again. */
     forget(paths) {
       for (const p of paths) if (files.delete(p)) over(p, null);
@@ -269,7 +289,7 @@ export function withoutMissing(src, tokens, gone) {
     const open = tokens[after(src, tokens, i + 1)],
       name = tokens[after(src, tokens, after(src, tokens, i + 1) + 1)];
     if (!open || src.slice(open[0], open[1]) != "(" || name?.[2] != "string") return;
-    const path = new URL(src.slice(name[0] + 1, name[1] - 1), "http://x/").pathname;
+    const path = pathOf(src.slice(name[0] + 1, name[1] - 1));
     if (!gone(path)) return;
     out = `${out.slice(0, from)}ergai${out.slice(to)}`;
     missing.push({ path, at: name[0] });
@@ -444,7 +464,7 @@ async function typeset(src, blocks, o) {
     const lost = shown.missing.map(({ path, at }) => ({
       bad: true,
       message: "file not found",
-      hint: gone(decodeURIComponent(path.slice(1))),
+      hint: gone(path.slice(1)),
       file: "main.typ",
       line: src.slice(0, at).split("\n").length,
     }));
@@ -585,7 +605,7 @@ async function wordsOf(src, tokens, dir = "/", depth = 0) {
   for (let i = 0; i < tokens.length && depth < 4; i++) {
     const name = tokens[after(src, tokens, i + 1)];
     if (tokens[i][2] != "keyword" || src.slice(tokens[i][0], tokens[i][1]) != "include" || name?.[2] != "string") continue;
-    const path = new URL(src.slice(name[0] + 1, name[1] - 1), `http://x${dir}`).pathname,
+    const path = pathOf(src.slice(name[0] + 1, name[1] - 1), dir),
       bytes = files.bytes(path);
     if (!bytes) continue;
     const text = new TextDecoder().decode(bytes);
@@ -614,6 +634,12 @@ let queue = Promise.resolve();
 self.onmessage = ({ data: { job, args } }) => {
   queue = queue.then(async () => {
     if (job == "changed") return files?.forget(args[0]);
+    // (A file that can't be read any longer is not given: the folder asks for it.)
+    if (job == "give")
+      return args[1].arrayBuffer().then(
+        (b) => files?.give(args[0], new Uint8Array(b)),
+        () => {}
+      );
     try {
       const result = await jobs[job](...args);
       self.postMessage({ result });

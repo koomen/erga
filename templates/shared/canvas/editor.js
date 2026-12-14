@@ -9,6 +9,7 @@
 
 import { createEdits } from "./editor-edits.js";
 import { createUi } from "./editor-ui.js";
+import { dropFiles } from "../local.js";
 import { away, bounds, center, inside, overlap, resize, snapMove, stretch } from "../place.js";
 
 const POINT = /^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/;
@@ -342,14 +343,8 @@ export default function start(C) {
     if (!images.length) return;
     setTool("select");
     if (C.hosted) {
-      // Erga takes files that are dropped on the page: it keeps them with the document, and asks the canvas where
-      // they go (window.ergaDrop). So picked and pasted files go to it as a drop.
-      const dt = new DataTransfer();
-      for (const f of images) dt.items.add(f);
-      document.body.dispatchEvent(
-        new DragEvent("drop", { bubbles: true, cancelable: true, clientX: at.x, clientY: at.y, dataTransfer: dt })
-      );
-      return;
+      // (Erga keeps them with the document, and asks the canvas where they go: window.ergaDrop.)
+      return dropFiles(images, at.x, at.y);
     }
     const things = [];
     for (const [i, f] of images.entries()) {

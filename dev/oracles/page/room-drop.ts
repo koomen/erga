@@ -65,7 +65,7 @@ defineOracle<DropScenario>({
   law: {
     id: "room-drop-ask-signs-bind-and-edit",
     statement:
-      "hasFiles/draggedImages/draggedFiles classify drags; askPage validates and clamps window.ergaDrop answers, and the page's console has why one is refused; partsLayer attaches shadow host with KEPT stopPropagation; showDropSign renders and positions place/none/spot/range signs (kind, icon, words) and dark mode, light until the page is said to be dark; bindDrops wires dragover/dragleave/drop honoring readOnly, rendering, placeAt, text.dropAt, and folder async drops: the page is asked first with the files' kinds, then the text, a drop of no file does nothing, one while the page loads again is refused, and onDropFiles gets the files and their place; dropEdit applies atomic input.drop edits and triggers reload when stale/unshown.",
+      "hasFiles/draggedImages/draggedFiles classify drags; askPage validates and clamps window.ergaDrop answers (the page's edit, or its function that takes the file), and the page's console has why one is refused; partsLayer attaches shadow host with KEPT stopPropagation; showDropSign renders and positions place/none/spot/range signs (kind, icon, words) and dark mode, light until the page is said to be dark; bindDrops wires dragover/dragleave/drop honoring readOnly, rendering, placeAt, text.dropAt, and folder async drops: the page is asked first with the files' kinds, then the text, a drop of no file does nothing, one while the page loads again is refused, and onDropFiles gets the files and their place; dropEdit applies atomic input.drop edits and triggers reload when stale/unshown.",
     authority: "page-runtime/room/drop.ts",
   },
   arbitrary: Arbitrary.schema(DropScenarioSchema),
@@ -296,7 +296,7 @@ defineOracle<DropScenario>({
         dark: h.dark,
         hasInto: true,
         intoRadius: "12px",
-        ghostIcon: "image",
+        ghostIcon: h.images ? "image" : "link",
         chipIcon: h.images ? "image" : "link",
         chipText: h.images ? (h.count > 1 ? `${h.count} images` : "Image") : h.count > 1 ? `${h.count} files` : "File",
         escapedLabel: "A &#60;b&#62; &#38; &#34;c&#34;",
@@ -311,7 +311,7 @@ defineOracle<DropScenario>({
         dark: h.dark,
         hasInto: true,
         intoRadius: "",
-        ghostIcon: "image",
+        ghostIcon: h.images ? "image" : "link",
         chipIcon: h.images ? "image" : "link",
         chipText: h.images ? (h.count > 1 ? `${h.count} images` : "Image") : h.count > 1 ? `${h.count} files` : "File",
         escapedLabel: "plain",
@@ -326,7 +326,7 @@ defineOracle<DropScenario>({
         dark: h.dark,
         hasInto: false,
         intoRadius: "",
-        ghostIcon: "image",
+        ghostIcon: h.images ? "image" : "link",
         chipIcon: h.images ? "image" : "link",
         chipText: h.images ? (h.count > 1 ? `${h.count} images` : "Image") : h.count > 1 ? `${h.count} files` : "File",
         escapedLabel: "top",
@@ -546,7 +546,7 @@ defineOracle<DropScenario>({
         noHook: null,
         nullAnswer: null,
         quietErrCount: 0,
-        badBoxErrCount: 5,
+        badBoxErrCount: 6,
         badBoxSaysWhy: true,
         throwErrCount: 1,
         throwSays: ["window.ergaDrop:", "boom"],
@@ -557,6 +557,7 @@ defineOracle<DropScenario>({
         invalidIntoOmitted: true,
         nonObjInputDefault: {},
         nonStrLabelDefault: "",
+        takeKept: true,
       },
       partsLayerKeptStopped: KEPT.length,
       partsLayerReused: true,
@@ -645,6 +646,7 @@ defineOracle<DropScenario>({
           { box: { x: Number.NaN, y: 0, width: 10, height: 10 }, edit: "e" },
           { box: { x: 0, y: 0, width: 10, height: 10 }, edit: "" },
           { edit: "e" },
+          { box: { x: 0, y: 0, width: 10, height: 10 }, take: "no function" },
         ];
         for (const bad of badAnswers) {
           env.win.ergaDrop = () => bad;
@@ -680,6 +682,11 @@ defineOracle<DropScenario>({
           input: "not-obj",
         });
         const valid2 = askPage(env.win as unknown as Window, askArg)!;
+        // A page that takes the file itself: its function is kept, with no edit beside it.
+        const take = () => null;
+        env.win.ergaDrop = () => ({ box: { x: 1, y: 2, width: 30, height: 40 }, edit: "put", take });
+        const valid3 = askPage(env.win as unknown as Window, askArg)!;
+        if (!("edit" in valid1 && "edit" in valid2)) throw new Error("expected an edit");
         observe("reach", "ask-valid-and-invalid");
 
         // 3. partsLayer
@@ -1092,6 +1099,7 @@ defineOracle<DropScenario>({
             invalidIntoOmitted: !("into" in valid2),
             nonObjInputDefault: valid2.input,
             nonStrLabelDefault: valid2.label,
+            takeKept: "take" in valid3 && valid3.take === take && !("edit" in valid3),
           },
           partsLayerKeptStopped: stopped,
           partsLayerReused: layer1 === layer2,

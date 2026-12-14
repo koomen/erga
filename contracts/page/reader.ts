@@ -33,7 +33,9 @@ declare global {
       /** The editor put the page back where it was. */
       placed?(): void;
       /** Non-HTML files of the document changed (their paths in it): "skip" if unused, "restyled" if hot-swapped, else "reload". */
-      applyFiles?(paths: string[], files?: string): Promise<"skip" | "restyled" | "reload">;
+      applyFiles?(paths: string[], files?: string, came?: string[]): Promise<"skip" | "restyled" | "reload">;
+      /** The page took a file of the document itself (a drop): it hears `erga-files-changed` for it when it is there, and at each change. */
+      took?(path: string): void;
       /** The active HTML page changed: patches in place if safe ("patched"), else asks the viewer to reload ("reload"). */
       patchPage?(page: string, files?: string): Promise<"patched" | "reload">;
       /** The viewer's last word on editing (erga-mode), which the editor reads as it loads, and hears after. */

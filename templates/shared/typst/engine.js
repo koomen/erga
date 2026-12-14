@@ -20,7 +20,10 @@
 async function sendFile(port, { url, cache }) {
   try {
     const res = await fetch(url, { cache, signal: AbortSignal.timeout(30_000) });
-    const bytes = res.ok ? await res.arrayBuffer() : null;
+    // Trap: read an answer that is no file to its end too. Unread, its request stays open and the browser keeps no
+    // record of the ask: Erga would not say when the file comes (page-runtime/reader/page-files.ts).
+    const body = await res.arrayBuffer();
+    const bytes = res.ok ? body : null;
     port.postMessage({ status: res.status, bytes }, bytes ? [bytes] : []);
   } catch (e) {
     port.postMessage({ error: e.name });
@@ -223,6 +226,29 @@ function title(src) {
   return (set ? set[1] || set[2] : head ? head[1].replace(/<[\w:.-]+>\s*$/, "").replace(/[*_`#$\\]/g, "") : "").trim();
 }
 
+/**
+ * How the source names a file of the document (its path from the paper's folder) that a person dropped or pasted. An
+ * image is a figure in a paragraph of its own: { kind, line, caret }, `caret` in the line, where its caption is typed.
+ * A .bib file is the paper's bibliography: such a line at the text's end (`last`), or, in a paper that has one, the
+ * source with the file beside the others there: { kind, src, caret }, `caret` after the file's name. Any other file
+ * has no place: null. (A bibliography in a line that is a comment is none; one in code, with no "#", is not seen.)
+ */
+function names(src, path) {
+  const name = `"${path.replace(/[\\"]/g, "\\$&")}"`;
+  if (/\.(png|jpe?g|gif|svg)$/i.test(path)) {
+    const line = `#figure(image(${name}), caption: [])`;
+    return { kind: "figure", line, caret: line.length - 2 };
+  }
+  if (!/\.bib$/i.test(path)) return null;
+  const has = [...src.matchAll(/#bibliography\(\s*(\(([^()]*?),?\s*\)|"(?:[^"\\]|\\.)*")/g)].find(
+    (m) => !/(^|\n)[ \t]*\/\/[^\n]*$/.test(src.slice(0, m.index))
+  );
+  if (!has) return { kind: "bibliography", line: `#bibliography(${name})`, caret: 0, last: true };
+  const list = `(${[has[2] ?? has[1], name].filter(Boolean).join(", ")})`,
+    at = has.index + has[0].length - has[1].length;
+  return { kind: "bibliography", src: src.slice(0, at) + list + src.slice(at + has[1].length), caret: at + list.length };
+}
+
 /** The plug: what typeset.js knows of this engine. */
 export const engine = {
   name: "Typst",
@@ -264,6 +290,12 @@ export const engine = {
   /** Files of the document's folder changed ("/figure.png"): the next page has them anew. */
   changed(paths) {
     if (worker && !failure) worker.postMessage({ job: "changed", args: [paths] });
+  },
+  /** names(src, path): how the source names a file of the document that came by a drop or a paste. */
+  names,
+  /** A file's bytes ("/images/figure.png", a File), before the document has them: the next page shows it. */
+  give(path, file) {
+    if (worker && !failure) worker.postMessage({ job: "give", args: [path, file] });
   },
 };
 

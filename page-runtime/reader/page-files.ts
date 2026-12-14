@@ -1,14 +1,16 @@
 // Tracks static vs. runtime-fetched document files for an open page (page-runtime/reader/reader.ts) and applies non-HTML
 // file updates without overflowing the browser's Resource Timing buffer: unused files and fetch/XHR data files skip
-// reloading (and data files emit `erga-files-changed`), linked stylesheets hot-swap via CSSOM, and used static scripts
-// or media ask to reload.
+// reloading (and data files emit `erga-files-changed`, as a file that the page took itself does), linked stylesheets
+// hot-swap via CSSOM, and used static scripts or media ask to reload.
 
 import { extractDocPath, isStaticResourceInitiator, parseSrcset, usedChangedPaths } from "../../shared/browser/live-scope";
 
 const FETCHED_MAX = 500;
 
 export function mountPageFiles(opts: { prefix: () => string; dirty: () => void }): {
-  applyFiles(paths: string[], files?: string): Promise<"skip" | "restyled" | "reload">;
+  applyFiles(paths: string[], files?: string, came?: string[]): Promise<"skip" | "restyled" | "reload">;
+  /** The page took this file itself (a drop: page-runtime/room/drop-files.ts): it hears of it as of a file it fetched. */
+  took(path: string): void;
   docPath(href: string): string | null;
 } {
   const docPath = (href: string) => extractDocPath(href, location.origin, opts.prefix(), location.href);
@@ -21,15 +23,15 @@ export function mountPageFiles(opts: { prefix: () => string; dirty: () => void }
     const p = docPath(entry.name);
     if (!p) return;
     const init = (entry as PerformanceResourceTiming).initiatorType;
-    if (isStaticResourceInitiator(init)) {
-      staticUsed.add(p);
-    } else {
-      if (fetchedUsed.size >= FETCHED_MAX && !fetchedUsed.has(p)) {
-        const first = fetchedUsed.values().next().value;
-        if (first != null) fetchedUsed.delete(first);
-      }
-      fetchedUsed.add(p);
+    if (isStaticResourceInitiator(init)) staticUsed.add(p);
+    else fetched(p);
+  };
+  const fetched = (p: string) => {
+    if (fetchedUsed.size >= FETCHED_MAX && !fetchedUsed.has(p)) {
+      const first = fetchedUsed.values().next().value;
+      if (first != null) fetchedUsed.delete(first);
     }
+    fetchedUsed.add(p);
   };
 
   try {
@@ -123,15 +125,22 @@ export function mountPageFiles(opts: { prefix: () => string; dirty: () => void }
     return true;
   }
 
-  async function applyFiles(paths: string[], files = location.origin + opts.prefix()): Promise<"skip" | "restyled" | "reload"> {
+  /**
+   * `came`: files that were on their way and are there now. The elements that show one load it in place (the editor:
+   * page-runtime/room/pending.ts), so the page never loads again for one; a page that fetched or took it hears of it.
+   */
+  async function applyFiles(
+    paths: string[],
+    files = location.origin + opts.prefix(),
+    came: string[] = []
+  ): Promise<"skip" | "restyled" | "reload"> {
     const decision = usedChangedPaths(paths, usedDocFiles(), resourceOverflow, fetchedUsed);
-    if (decision.action != "reload" && decision.dataPaths?.length) {
-      dispatchEvent(new CustomEvent("erga-files-changed", { detail: { paths: decision.dataPaths } }));
-    }
+    const data = [...came.filter((p) => fetchedUsed.has(p)), ...((decision.action != "reload" && decision.dataPaths) || [])];
+    if (data.length) dispatchEvent(new CustomEvent("erga-files-changed", { detail: { paths: data } }));
     if (decision.action == "skip") return "skip";
     if (decision.action == "reload") return "reload";
     return (await restyle(decision.paths, files)) ? "restyled" : "reload";
   }
 
-  return { applyFiles, docPath };
+  return { applyFiles, docPath, took: fetched };
 }
