@@ -1061,9 +1061,6 @@ body > section > .box:focus { outline: none; }
   // pinch to this (`by` times closer; 0: the whole slide), around the mouse while it is on the slide.
   const zooms = (f) => ((window.ergaZoom = f), window.dispatchEvent(new Event("erga-zooms")));
   zooms((by) => zoomBy(by, pointer));
-  // For an agent, which cannot see the slide: the boxes that run off their slides (film.js, over), after the fonts
-  // and with the small slides as the deck is now.
-  window.deckOverflow = async () => (await document.fonts.ready, flush(), film.over());
   // Where the caret already is (Erga's editor was typing as the pencil went on). On a plain server an empty deck
   // gets it in its first box: there is nothing to do but type.
   document.dispatchEvent(new Event("selectionchange"));
@@ -1071,6 +1068,8 @@ body > section > .box:focus { outline: none; }
   if (!store.erga && !touch && first && isText(first) && !deck.slides().some((x) => x.textContent.trim())) textMode(first, "end");
 
   return {
+    /** The boxes that run off their slides (film.js, over), after the fonts and with the small slides as the deck is now. */
+    overflow: async () => (await document.fonts.ready, flush(), film.over()),
     unmount() {
       // (What a run of keys and the typing moved goes into the deck first.)
       act.endRun();
@@ -1086,7 +1085,6 @@ body > section > .box:focus { outline: none; }
       stripWatch.disconnect();
       for (const off of offs) off();
       zooms();
-      delete window.deckOverflow;
       store.stop();
       document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s != sheet);
       host.remove();

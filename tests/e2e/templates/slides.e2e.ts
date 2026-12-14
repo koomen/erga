@@ -229,8 +229,10 @@ journey("the Slides template: a new deck", () => {
     // (The page asks the viewer for its full screen: the frame is over Erga's bars and the agent.)
     await expect.poll(() => full(page)).toBe("page");
     expect(await fills(page)).toBe(true);
-    // (Its editor is away, and with it what the editor answers an agent: deckOverflow.)
-    expect(await inPage<boolean>(page, `!document.querySelector("deck-editor") && !window.deckOverflow`)).toBe(true);
+    // (Its editor is away: an agent that asks what runs off is told that the answer needs the editor.)
+    expect(
+      await inPage<string>(page, `document.querySelector("deck-editor") ? "" : deckOverflow().then(String, (e) => e.message)`)
+    ).toMatch(/^deckOverflow needs the deck's editor/);
     // (With its editor away the deck no longer zooms itself: the zoom is Erga's again.)
     await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains("erga-page-zooms"))).toBe(false);
     await rawKey(page, "ArrowLeft");

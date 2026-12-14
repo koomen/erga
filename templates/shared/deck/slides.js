@@ -510,25 +510,26 @@ const deck = {
   changed: () => !inErga && draft.save(),
 };
 let loading = null,
-  mounting = false;
+  mounting = null;
+async function mount() {
+  try {
+    loading ??= import("./editor.js");
+    editor = await (await loading).mount(deck);
+  } catch (e) {
+    // (The next press of the pencil tries again.)
+    loading = null;
+    localEdit = false;
+    console.error("The deck's editor didn't load:", e);
+  }
+  mounting = null;
+}
+const want = () => editing() && !presenting;
+/** The editor where it is wanted: there when this is done (by the one mount that is under way), unless its files did not load. */
+const mounted = async () => void (want() && !editor && (await (mounting ??= mount())));
 /** Mounts or unmounts the editor, as the pencil and presenting say. */
 async function sync() {
-  const want = () => editing() && !presenting;
   paint();
-  if (want() && !editor && !mounting) {
-    mounting = true;
-    try {
-      loading ??= import("./editor.js");
-      editor = await (await loading).mount(deck);
-    } catch (e) {
-      // (The next press of the pencil tries again.)
-      loading = null;
-      localEdit = false;
-      console.error("The deck's editor didn't load:", e);
-    } finally {
-      mounting = false;
-    }
-  }
+  await mounted();
   if (!want() && editor) {
     editor.unmount();
     editor = null;
@@ -536,6 +537,18 @@ async function sync() {
   drawTop();
   drawPres();
 }
+
+// For an agent, which cannot see the slide (eval_in_page with editor: true): the boxes that run off their slides, as
+// the deck's editor measures them (film.js, over). The editor's files may still be loading when it asks: the answer
+// waits for them.
+window.deckOverflow = async () => {
+  await mounted();
+  if (!editor)
+    throw new Error(
+      "deckOverflow needs the deck's editor: ask with editor: true, in a document its person may edit, while it is not presenting. (If its files did not load, the page's console says so.)"
+    );
+  return editor.overflow();
+};
 
 show(at);
 // A slide added, removed or moved (by anyone): still one at a time, the same one, or the one the editor asked for.

@@ -235,8 +235,9 @@ export function makeActs(h) {
     redo: () => act.history("redo"),
     /**
      * Undo or redo. In Erga, outside the text: the slide that the step changed shows, and the box that it brought back
-     * or changed is selected, with no caret. (A step in text shows its slide by Erga's caret, which goes to the text
-     * that changed. A phone keeps its row of tools the deck's: Undo stays under the finger.)
+     * or changed is selected, with no caret. The slide shows also when the person went on at once (a second Undo, a
+     * key): only the selection is then left as it is. (A step in text shows its slide by Erga's caret, which goes to
+     * the text that changed. A phone keeps its row of tools the deck's: Undo stays under the finger.)
      */
     async history(way) {
       await endRun();
@@ -251,11 +252,13 @@ export function makeActs(h) {
       setTimeout(() => {
         if (h.stopped) return;
         flush();
-        if (!was || h.acted != mine) return;
+        if (!was) return;
         const now = deck.slides(),
           same = (s, i) => s.children.length == was[i]?.length && [...s.children].every((b, k) => sign(b) == was[i][k]),
           to = now.length == was.length && same(now[deck.at], deck.at) ? now.findIndex((s, i) => !same(s, i)) : -1;
         if (to >= 0) deck.show(to);
+        // (The person went on, with the next Undo or elsewhere: the selection is theirs.)
+        if (h.acted != mine) return;
         const el = boxes().find((b) => !was[deck.at]?.includes(sign(b)));
         if (h.phone) clearSel();
         else el ? objectMode(el) : h.sel?.el.isConnected ? objectMode(h.sel.el) : clearSel();
