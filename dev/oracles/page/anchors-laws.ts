@@ -1,6 +1,19 @@
 // The oracle of a comment's anchor (`contracts/page/anchors.ts`): where a thread's text is after edits, deletions,
 // undos and a rename. (Apart from ./contracts-laws.ts for the file-size rule.)
 // Owned module: contracts/page/anchors.ts.
+//
+// Survivors: 11 of the 155 faults planted in contracts/page/anchors.ts (2026-12-14: 142 caught, 91.6%; two of the 13
+//   left then have a check now). Each of the 11 gives the code's own answer in every history:
+//   1  anchorOfQuote: `indexOf(quote, at + 1) >= 0` as `> 0`: it is never 0.
+//   2  resolveAnchor: `from == null || to == null` as `&&`, or one side alone (3 faults): a comment's two positions are
+//      in one text, and are lost together.
+//   3  `from + spaces <= back` as `<`: when they are equal, the place after the spaces is `back`, looked at already.
+//   4  place: Yjs's followUndoneDeletions as true: no history here undoes with Y.UndoManager (the editor's undo puts
+//      new characters in); tests/unit/contracts/comment-anchors.test.ts holds it ("Y.UndoManager's undo").
+//   5  deletedBefore: `return 0` as `return undefined` for a live character: no place is NaN, and the next rule finds
+//      the same text.
+//   6  covering: `i <= from` as `<`, `i <= back` as `<`, `again < 0` as `<= 0`, `again > back` as `>=` (4 faults): the
+//      places `from` and `back` are looked at before, and a second copy is never at 0.
 
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
@@ -400,6 +413,12 @@ defineOracle({
         rt.delete(1, 2);
         rt.insert(1, "b");
         const retyped = resolveAnchor(rt, ra);
+        // The same text one time within reach of the deleted characters, and again further on: the near one.
+        const ft = new Y.Doc().getText("f");
+        ft.insert(0, "axb tok,tok and tok");
+        const fa = anchorOf(ft, 4, 7)!;
+        ft.delete(1, 6);
+        const far = resolveAnchor(ft, fa);
         // The text deleted, with no quote; the positions lost (the doc's other text; another doc, the quote at its start).
         const et = doc.getText("e"),
           other2 = doc.getText("o");
@@ -425,6 +444,7 @@ defineOracle({
           "error" in missQ &&
           !!missQ.error &&
           "error" in emptyQ &&
+          emptyQ.error === "isn't on the page" &&
           pStarts.kind === "found" &&
           pStarts.anchor === null &&
           grown.kind === "found" &&
@@ -440,6 +460,8 @@ defineOracle({
           first.from === 0 &&
           lostNoQuote.kind === "deleted" &&
           noChar.kind === "deleted" &&
+          far.kind === "found" &&
+          far.from === 2 &&
           goneNoQuote.kind === "deleted" &&
           exactMatch?.kind === "found" &&
           exactMatch.anchor === null &&

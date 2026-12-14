@@ -39,6 +39,7 @@ const MOD = isMac ? { meta: true } : { ctrl: true };
 
 export const MORE_MODES = [
   "text-tag-before-comments",
+  "text-comment-asked-before-comments",
   "text-an-agent-writes-as-typing",
   "text-the-tab-goes-with-the-readers-place",
   "text-a-page-takes-an-editor-of-its-own",
@@ -51,6 +52,16 @@ export type MoreMode = (typeof MORE_MODES)[number];
 /** What each history shows, if frame.ts is right. */
 export const MORE_EXPECTED: Record<MoreMode, Record<string, unknown>> = {
   "text-tag-before-comments": { drafts: [0, 0, 0, 0, 0, 1, 1] },
+  "text-comment-asked-before-comments": {
+    asks: [
+      [true, 2, ["add", "Hello", true], null],
+      [true, 2, ["add", "Hello", true], null],
+      [true, 2, ["add", "Hello", true], null],
+      [true, 0, null, "Select the text to comment on, then press Comment."],
+      [true, 1, null, null],
+      [true, 1, null, null],
+    ],
+  },
   "text-an-agent-writes-as-typing": {
     person: [true, []],
     agent: [true, [[true, "Agent · writing", "Ada, via their agent · writing"]], 3, []],
@@ -176,6 +187,52 @@ async function play(mode: MoreMode, timers: Timers): Promise<Record<string, unkn
         await s.word({ mode: "standby" });
       }
       return { drafts };
+    }
+
+    if (mode === "text-comment-asked-before-comments") {
+      // ⌘⌥M after the text takes keys but before the comments module has mounted: the box opens as it mounts, on that
+      // selection, which lost the keys at the ask (and again as the box takes them); also a selection that the browser
+      // made just before the key, and with another person's change meanwhile. A caret alone keeps the keys, and gets
+      // the note. A click elsewhere or a letter typed meanwhile: no box.
+      const room = makeServerDoc("ep-ask", { [PAGE]: TEXT_HTML });
+      const port = await s.boot(room, "ep-ask", { mode: "standby" });
+      const asks = [];
+      for (const then of ["", "late", "remote", "caret", "click", "type"]) {
+        h().doc.setFocused(true);
+        s.say(makeEditMode());
+        await Promise.resolve();
+        h().layout();
+        let blurs = 0;
+        h().doc.body.blur = () => void blurs++;
+        const start = told("erga-comment-box").length;
+        const hello = at("Hello");
+        h().caret(hello, hello + (then === "caret" || then === "late" ? 0 : 5));
+        if (then === "late") {
+          // The browser made the selection but hasn't sent selectionchange yet.
+          const page = h().frame()!.page!,
+            [a, b] = [page.domAtPos(hello)!, page.domAtPos(hello + 5)!];
+          h().doc.getSelection().setBaseAndExtent(a.node, a.offset, b.node, b.offset);
+        }
+        // (With another person's change: the bar's button, not the key.)
+        const button = then === "remote" && h().part("erga-controls")!.querySelector("[data-act=comment]");
+        const taken = button ? (button.click(), true) : h().key("µ", { ...MOD, alt: true, code: "KeyM" }).defaultPrevented;
+        if (then === "late") h().fireDoc("selectionchange", { cancelable: false });
+        if (then === "remote") {
+          // (Just before the selected word, and the browser's word of its selection after it.)
+          remote(port, room, () => textAt(room, PAGE)!.insert(at("Hello", textOf(room)), "Oh "));
+          await flushMicrotasks(4);
+          h().fireDoc("selectionchange", { cancelable: false });
+        }
+        if (then === "click") h().click(at("World"));
+        if (then === "type") h().type("x");
+        await flushMicrotasks(40);
+        h().flushRafs();
+        const box = told("erga-comment-box").slice(start).at(-1)?.box;
+        const note = h().part("erga-controls", "note")!;
+        asks.push([taken, blurs, box ? [box.act, box.anchor.quote, !!box.focus] : null, note.hidden ? null : note.textContent]);
+        await s.word({ mode: "standby" });
+      }
+      return { asks };
     }
 
     if (mode === "text-an-agent-writes-as-typing") {

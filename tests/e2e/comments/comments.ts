@@ -1,9 +1,21 @@
 // Helpers for the comments' journey (comments.e2e.ts): the comments' cards as the page shows them, the box over them
 // that the window around the page draws, the document's comment table as a person reads it, a person's agent's
 // conversation, and a selection made with the mouse.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Editor } from "../helpers/editor";
+import { ROOT } from "../helpers/env";
 import { expect } from "../helpers/fixtures";
 import { runTool } from "../helpers/tools";
+
+/** The address of the comments' script, which a page's editor loads after it takes keys (page-runtime/room/frame.ts): for a hold of it. */
+export function commentsScript(): RegExp {
+  const built = join(ROOT, ".build");
+  const assets: string[] = JSON.parse(readFileSync(join(built, "manifest.json"), "utf8")).frame;
+  const chunk = assets.find((file) => file.includes("chunk-") && readFileSync(join(built, file), "utf8").includes("mountComments"));
+  if (!chunk) throw new Error("Missing the comments module in the frame build");
+  return new RegExp(chunk);
+}
 
 /** A name that no other test (nor a repeat of this one) uses: for logins and titles. */
 export const unique = (name: string) => `${name}${crypto.randomUUID().replace(/-/g, "").slice(0, 8)}`;

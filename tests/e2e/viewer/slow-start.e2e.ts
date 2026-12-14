@@ -4,12 +4,10 @@
 // V6, budget 3.5 s (tests/e2e/budget.ts). The risk it covers: An editor slow to start covers the page that the reader
 // reads, or says nothing by the pencil; a quick start shows the note for a moment; the pencil pressed again and again
 // shows it early.
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { devices, webkit } from "playwright-core";
-import { theBox } from "../comments/comments";
+import { commentsScript, theBox } from "../comments/comments";
 import { DISK_MS, editor } from "../helpers/editor";
-import { ROOT } from "../helpers/env";
 import { expect, journey, servers, test, until, type Page } from "../helpers/fixtures";
 import { hold, holdLoads } from "../helpers/hold";
 import { clickOn, pointerOnPage } from "../helpers/press";
@@ -137,11 +135,7 @@ journey("an editor slow to start", () => {
       const page = await browser.newPage({ ...devices["iPhone 15 Pro"], viewport: { width: 402, height: 874 } });
       const { address, dir } = await fixtureWith(s, "empty", {});
       const ed = editor(page, { address, dir, file: join(dir, "index.html") });
-      const built = join(ROOT, ".build");
-      const assets: string[] = JSON.parse(readFileSync(join(built, "manifest.json"), "utf8")).frame;
-      const chunk = assets.find((file) => file.includes("chunk-") && readFileSync(join(built, file), "utf8").includes("mountComments"));
-      if (!chunk) throw new Error("Missing the comments module in the frame build");
-      const script = await hold(page, { url: new RegExp(chunk) }, { loads: true });
+      const script = await hold(page, { url: commentsScript() }, { loads: true });
       await page.addInitScript(() => {
         if (top != window) return;
         const miss = (e: MessageEvent) => {

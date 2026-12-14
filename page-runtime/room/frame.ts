@@ -6,7 +6,7 @@
 // Trap: in the frame, a `setTimeout` can wait for seconds in a tab that isn't in front. Code that must run soon after
 // an edit here (the replica kept in IndexedDB, the page in the copy) runs at once, and joins what comes meanwhile.
 
-import { EditorState, Transaction, type Extension } from "@codemirror/state";
+import { EditorState, Transaction, type Extension, type SelectionRange } from "@codemirror/state";
 import { history, historyField } from "./history";
 import { bindUndoFeedback } from "./marks";
 import { commenterPage, Page } from "./page";
@@ -504,6 +504,16 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
   // The text takes keys before comments finish loading. The page already tracks the typed span
   // across other writers' changes. We only need to know whether its last local edit added text.
   let earlyTag = false;
+  // A comment asked for before then (⌘⌥M, the bar's button), with this selection: it opens as they come. No key goes
+  // into the selected text meanwhile (as with the box open: comments.ts, tellBox). The person's next change of the
+  // selection, by a click or by typing, ends the ask.
+  let earlyComment: SelectionRange | null = null;
+  const comment = () => {
+    if (comments) return comments.compose();
+    page!.selectionNow(); // (The editor takes the browser's selection, which it may not have heard of yet.)
+    earlyComment = page!.state.selection.main;
+    if (!earlyComment.empty) (document.activeElement as HTMLElement | null)?.blur?.();
+  };
   const config: PageEditorConfig = {
     win: window,
     source: reader.src,
@@ -522,6 +532,7 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
         if (!comments) earlyTag = inserted;
         else if (inserted) comments.typed();
       }
+      if (earlyComment && !u.remote && !u.state.selection.main.eq(earlyComment)) earlyComment = null;
       if (u.docChanged && collab && page && collab.currentLength() != u.state.doc.length) {
         const cur = collab.current(),
           was = u.state.doc.toString();
@@ -570,7 +581,7 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
             const made = T.mountControls(window, editor, {
               place: () => placeOf(window, reader),
               zoom: () => zoom,
-              comment: () => comments?.compose(),
+              comment,
               writing: () => !!comments?.writing(),
             });
             controls = made;
@@ -606,6 +617,7 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
             comments = drawn;
             // The browser may have moved the caret before selectionchange reaches the editor.
             if (earlyTag && on.host.hasFocus() && on.readSelection()?.main.eq(on.state.selection.main)) drawn.typed();
+            if (earlyComment) drawn.compose();
             tone.queue();
             unwatch.push(() => {
               drawn.remove();
@@ -666,7 +678,7 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
       }
       // A comment on the selection (⌘⌥M; the Option key changes e.key: the key's code).
       if (mod && e.altKey && !e.shiftKey && (e.code == "KeyM" || e.key.toLowerCase() == "m")) {
-        comments?.compose();
+        comment();
         return true;
       }
       if (e.key == "Escape" && !mod) {

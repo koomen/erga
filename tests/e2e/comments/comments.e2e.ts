@@ -4,7 +4,8 @@
 // C1, budget 8 s (tests/e2e/budget.ts). The risk it covers: A comment is lost or lands on the wrong text. A sent or
 // edited comment shows late, in parts, or moves its card; an edit's box opens empty. The first key after a comment is
 // sent takes its text, and the comment with it. A thread's card and highlight are not back when an undo puts its text
-// back, deleted with the space before it. A card covers its text, or leaves the screen at a zoom or on a phone.
+// back, deleted with the space before it. ⌘⌥M pressed before the comments' script has come opens no box, and the
+// comment's words go over the selected text. A card covers its text, or leaves the screen at a zoom or on a phone.
 import { ErgaBridgeClient } from "../../../bridge/core/bridge-client";
 import { localChoice } from "../../../contracts/bridge/protocol";
 import { expect, journey, servers, settle, test, until } from "../helpers/fixtures";
@@ -19,6 +20,7 @@ import {
   type CardFrame,
   cards,
   clickBox,
+  commentsScript,
   conversation,
   frames,
   held,
@@ -54,6 +56,8 @@ journey("comments in the editor", () => {
     // (Real time: "Resolved · Undo" stays for 6 s, and for 0.6 s at the tests' usual speed.)
     // A window of 1440 px, and a page with a column of 40rem: room for the rail beside it, at 100%.
     await tab.page.setViewportSize({ width: 1440, height: 900 });
+    // The comments' script comes late, as on a slow network: the editor takes keys before it has come.
+    const script = await hold(tab.page, { url: commentsScript() }, { loads: true });
     ed = await openEditor(tab, s, "column", { timescale: 1 }); // the one page load of this journey
     wide = tab.page.viewportSize()!;
     id = (await ed.eval<string>(`document.querySelector('meta[name="erga-base"]').content`)).replace(/^\/d\//, "");
@@ -65,7 +69,15 @@ journey("comments in the editor", () => {
     await ed.shows(`
       We go to [Lisbon in May], before the crowds.
     `);
+    // ⌘⌥M before the script has come (live, the key did nothing, and the comment's words went over the selected
+    // text): no key goes into the text meanwhile, and the box opens as the script comes.
     await ed.press("ControlOrMeta+Alt+m");
+    await tab.page.keyboard.type("Is");
+    expect(await script.waiting()).toBe(1);
+    await ed.shows(`
+      We go to [Lisbon in May], before the crowds.
+    `);
+    await script.end();
     await expect.poll(() => cards(ed)).toEqual(["T tester"]);
     // The box is the window's, not the page's (the page's scripts can't reach it), in the card's place for it.
     await boxFocused(ed, "Comment");
