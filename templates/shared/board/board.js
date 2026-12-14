@@ -9,8 +9,10 @@
 //   <main class="board"> <section class="row" id="r1"> <h2>…</h2> <figure class="frame phone" id="f1">…
 //
 // The page's CSS lays the board out (rows under each other, frames side by side): this script places nothing. The
-// camera is Erga's stage (../stage.js): a drag or the wheel moves it, a pinch zooms, the view rests in the address
-// (a frame's id there, #f3, opens the board on that frame), and Erga's zoom keys zoom it. The words of the mocks are Erga's text editor's, as on any page (register({ text: true })).
+// camera is Erga's stage (../stage.js): a drag or the wheel moves it (with the middle button also over text), a pinch
+// zooms, the view rests in the address (a frame's id there, #f3, opens the board on that frame), and Erga's zoom keys
+// zoom it. ./find.js helps to find the way: a pill with the zoom's level that shows the whole board, a double click that
+// fits a frame, names that stay readable from far; Shift+1 shows the whole board, Shift+2 the selected frame. The words of the mocks are Erga's text editor's, as on any page (register({ text: true })).
 // The tools are this script's. A frame is an object: a click in it selects it (an outline, three handles and its bar),
 // and a click on its ground, not its words, takes the caret out of the text, so that the keys are the board's: the
 // arrows move the frame, ⌘D copies it, ⌘C and ⌘V copy it after the one selected, Backspace deletes it, Escape lets
@@ -34,6 +36,7 @@ import { button, icons, menuKey, openMenu, sep } from "../controls.js";
 import { editorHistory } from "../local.js";
 import { handlePoints, resize } from "../place.js";
 import { createStage } from "../stage.js";
+import { FAR, find } from "./find.js";
 
 const html = document.documentElement;
 /** The board's element: Erga may put a new one in its place (an edit that changes it whole). */
@@ -97,7 +100,7 @@ const root = tools.attachShadow({ mode: "open" });
 root.innerHTML = `<link rel="stylesheet" href="${new URL("../erga.css", import.meta.url).href}"><style>
   :host { position: fixed; inset: 0; overflow: hidden; overflow: clip; pointer-events: none; font: 500 13px/1 var(--erga-ui);
     color: var(--erga-ink); z-index: 1; outline: 0; }
-  :host(:not(.on)) > :not(.links, link, style) { display: none; }
+  :host(:not(.on)) > :not(.links, .zoom, link, style) { display: none; }
   .links { overflow: visible; fill: none; stroke: var(--erga-caret); stroke-width: max(3px, calc(2px * var(--inv)));
     stroke-linecap: round; stroke-linejoin: round; }
   .links .dot { stroke-width: max(12px, calc(7px * var(--inv))); }
@@ -161,8 +164,11 @@ function ignore(e) {
   if (!t || t == tools || tools.contains(t)) return true;
   if (e.type != "pointerdown") return false;
   if (t.closest("a[href], button, input, select, textarea, summary, label, audio, video")) return true;
-  return editing() && e.pointerType != "touch" && !!t.closest(TEXT)?.matches(":not([data-erga-noedit])");
+  // (A drag with the middle button moves the board also over text.)
+  return e.button == 0 && e.pointerType != "touch" && words(t);
 }
+/** In the editor: the element is text that a press types in. */
+const words = (t) => editing() && !!t?.closest(TEXT)?.matches(":not([data-erga-noedit])");
 const st = createStage([board(), layer, links, grips], { ignore, least: 0.04, most: 4, whole: () => all() });
 st.onMove((c) => (tools.style.setProperty("--inv", String(1 / c.s)), shut(), placeBar()));
 tools.style.setProperty("--inv", String(1 / st.cam.s));
@@ -230,22 +236,24 @@ async function edit(name, input) {
   else if (ok && name == "move_frame") requestAnimationFrame(() => sel() && show(sel()));
   return ok;
 }
-/** The frame that the person's last edit added, once the page has it: it is the selected one, and the camera goes to it. */
+/**
+ * The frame that the person's last edit added, once the page has it: it is the selected one, and the camera goes to
+ * it, and closer if the camera is so far that the frames' names don't show (under 20%, find.js).
+ */
 function added() {
   if (!mine) return;
   const f = [...document.querySelectorAll("figure.frame[id]")].find((f) => !mine.had.has(f.id));
   if (f || performance.now() > mine.until) mine = null;
-  if (f) select(f), show(f);
+  if (f) select(f), show(f, FAR);
 }
-/** Moves the camera to show a frame whole, if it is not. */
-function show(f) {
+/** Moves the camera to show a frame whole, if it is not, or if the zoom is under `least`: then at that zoom, if the frame fits. */
+function show(f, least = 0) {
   const b = box(f),
     v = st.view(),
     a = st.toScreen({ x: b.x, y: b.y }),
     z = st.toScreen({ x: b.x + b.w, y: b.y + b.h });
-  if (a.x >= v.x && a.y >= v.y && z.x <= v.x + v.w && z.y <= v.y + v.h) return;
-  const fit = st.fit(b, 48, st.cam.s);
-  st.glide(fit);
+  if (st.cam.s >= least && a.x >= v.x && a.y >= v.y && z.x <= v.x + v.w && z.y <= v.y + v.h) return;
+  st.glide(st.fit(b, 48, Math.max(st.cam.s, least)));
 }
 
 const el = (tag, cls, attrs = {}) => Object.assign(document.createElement(tag), { className: cls }, attrs);
@@ -329,11 +337,10 @@ function paint() {
     }
     if (title) {
       const tb = box(title);
-      const more = at(
-        el("button", "t rowmore pop", { innerHTML: icons.more, title: "Move, copy or delete this row" }),
-        tb.x + tb.w + 16,
-        tb.y + tb.h / 2
-      );
+      const more = el("button", "t rowmore pop", { innerHTML: icons.more, title: "Move, copy or delete this row" });
+      // (The title keeps a size on the screen while the camera is far, from its start and its end: find.js.)
+      more.style.left = `calc(${tb.x + 16}px + ${tb.w}px * var(--titles, 1))`;
+      more.style.top = `calc(${tb.y + tb.h}px - ${tb.h / 2}px * var(--titles, 1))`;
       more.setAttribute("aria-label", more.title);
       more.dataset.rowmenu = row.id;
       more.onclick = () => rowMenu(row, more);
@@ -483,7 +490,7 @@ function placeBar() {
         x = dock ? v.x + (v.w - bar.offsetWidth) / 2 : within((a.x + z.x - bar.offsetWidth) / 2, v.x + 8, v.x + v.w - bar.offsetWidth - 8),
         y = dock ? end : within(z.y + 10, v.y + 8, end);
       bar.style.translate = `${Math.round(x)}px ${Math.round(y)}px`;
-      // (A bar at the window's end: the note goes over it.)
+      // (A bar at the window's end: the note goes over it, and the zoom's pill.)
       if (y + bar.offsetHeight > floor - 64) top = y;
     }
   }
@@ -749,14 +756,22 @@ addEventListener(
       f = frameOf(t);
     shut();
     select(f);
-    if (f && !t.closest(TEXT)?.matches(":not([data-erga-noedit])")) hold();
+    if (f && !words(t)) hold();
   },
   true
 );
+// Finding the way (find.js): the zoom's pill, a double click on a frame, the names' sizes. (After the click that
+// selects: the fit moves the frames from under the pointer.)
+find({ st, root, tools, board, box, frameOf, all, words });
 
 // A press on a button of the tools leaves the caret where it is. (Before Erga's text editor, which puts the caret in
 // the text nearest a press beside it: after Fit height the keys went into another block. A field needs its press.)
-addEventListener("mousedown", (e) => e.target == tools && e.composedPath()[0].closest?.("button") && e.preventDefault(), true);
+// The middle button moves the board: it scrolls and pastes nothing.
+addEventListener(
+  "mousedown",
+  (e) => (e.button == 1 || (e.target == tools && e.composedPath()[0].closest?.("button"))) && e.preventDefault(),
+  true
+);
 
 /** The part that holds a node's text, as Erga's text editor has it: a figure, its caption, a marked title. */
 const partOf = (n) => (n instanceof Element ? n : n?.parentElement)?.closest?.("figure, figcaption, [data-erga-apart]") ?? null;
@@ -781,9 +796,12 @@ document.addEventListener("selectionchange", () => {
 addEventListener(
   "keydown",
   (e) => {
-    // (Not while a handle or a frame is dragged: Escape is the drag's.)
-    if (!editing() || dragging || e.isComposing) return;
     const take = (does) => (e.preventDefault(), e.stopImmediatePropagation(), does?.());
+    // Shift+1 shows the whole board, for a reader too.
+    const whole = e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && e.code == "Digit1" && !e.isComposing;
+    if (!editing()) return whole ? take(() => st.glide(all())) : undefined;
+    // (Not while a handle or a frame is dragged: Escape is the drag's.)
+    if (dragging || e.isComposing) return;
     // An open menu: Escape shuts it, also from one of its fields, and the frame is an object again; its arrows.
     const field = e.composedPath()[0].closest?.("input, textarea, select");
     if (!menu.hidden && e.key == "Escape") return take(() => (shut(), field && ((field.onchange = null), hold())));
@@ -815,6 +833,9 @@ addEventListener(
       document.getSelection().addRange(r);
       return;
     }
+    // (Shift+1 while no text is typed.) Shift+2 shows the selected frame.
+    if (whole) return take(() => st.glide(all()));
+    if (e.shiftKey && !mod && !e.altKey && e.code == "Digit2" && f) return take(() => st.glide(st.fit(box(f))));
     // The frame is an object: the arrows move it, Backspace deletes it, ⌘C and ⌘V copy it after the selected one,
     // Escape lets it go.
     if (!f || e.altKey) return;
