@@ -307,7 +307,13 @@ export function updateEmpty(ed: EditorCore, changed?: Set<number>): void {
 /** The text nodes in a unit's element, up to a block in it (a list item's text stops at its nested list), whoever made them. */
 export function textNodes(ed: EditorCore, el: Node): Text[] {
   const out: Text[] = [];
-  const block = (e: Element) => !M.INLINE.has(e.localName) && !M.ATOMIC.has(e.localName) && !M.TRANSPARENT.has(e.localName);
+  // (A part of a picture or a widget, an <svg>'s <circle>, is no block: the words after the picture are the unit's.
+  // It ended the walk, and a block with an icon before its words, put in by a change, was locked.)
+  const inAtom = (e: Element) => {
+    for (let p = e.parentElement; p && p != el; p = p.parentElement) if (M.ATOMIC.has(p.localName)) return true;
+    return false;
+  };
+  const block = (e: Element) => !M.INLINE.has(e.localName) && !M.ATOMIC.has(e.localName) && !M.TRANSPARENT.has(e.localName) && !inAtom(e);
   const w = ed.doc!.createTreeWalker(el, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
     acceptNode: (n) => (n.nodeType == 3 || block(n as Element) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP),
   });

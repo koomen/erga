@@ -312,7 +312,9 @@ export function createStage(layers, o = {}) {
     (e) => {
       if (e.ctrlKey || e.metaKey || o.ignore?.(e)) return;
       e.preventDefault();
-      panBy(-e.deltaX * unitOf(e), -e.deltaY * unitOf(e));
+      // (Shift and the wheel moves sideways. macOS gives it so, as deltaX; Windows and Linux give deltaY, with the key.)
+      const side = e.shiftKey && !e.deltaX;
+      panBy(-(side ? e.deltaY : e.deltaX) * unitOf(e), side ? 0 : -e.deltaY * unitOf(e));
     },
     { passive: false }
   );

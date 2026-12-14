@@ -1,5 +1,5 @@
 // The board's own edits (<meta name="erga-api" content="api.js">): add, resize, move, duplicate and delete a frame or
-// a row. The board's tools in the editor call them (/erga/board/board.js), and agents do (call_edit). The
+// a row, and replace a frame's mock whole. The board's tools in the editor call them (/erga/board/board.js), and agents do (call_edit). The
 // words in a mock are text, which people type and agents change with erga/text's edits, as in any page.
 // The board is the element with class="board". A row is a <section class="row" id="r1"> in it, with its title in an
 // h2; a frame is a <figure class="frame phone" id="f1"> in a row, with its name in a figcaption and the mock in a
@@ -206,10 +206,20 @@ export default {
     },
     {
       name: "set_frame",
-      description: "Resizes a frame (another size, a height of its own, a free size), or makes its mock dark or light.",
+      description: "Resizes a frame (another size, a height of its own, a free size), makes its mock dark or light, or replaces its mock.",
       input: {
         type: "object",
-        properties: { frame: FRAME, size: SIZE, width: WIDTH, height: HEIGHT, dark: DARK },
+        properties: {
+          frame: FRAME,
+          size: SIZE,
+          width: WIDTH,
+          height: HEIGHT,
+          dark: DARK,
+          html: {
+            type: "string",
+            description: "The mock, in place of the one it has: the HTML in its div.screen, in the page's mock kit (index.html).",
+          },
+        },
         required: ["frame"],
       },
     },
@@ -301,15 +311,44 @@ export default {
       if (s != "free" && width != null) return { refused: `A width is for a free frame (size free): a ${s} takes a height alone.` };
       return { size: s };
     };
-    /** A frame's mock (its div.screen) made dark or light: the change of its class; or what is wrong. */
-    const shade = (f, dark) => {
-      if (typeof dark != "boolean") return { refused: "dark is true or false." };
+    /**
+     * A mock's HTML as it is given, checked: every tag closes, and an id in it is no other element's and not of the
+     * kind that the board gives; or what is wrong. `gone`: the ids of the mock that it replaces.
+     */
+    const mockIn = (given, gone = []) => {
+      const inner = scan(given);
+      // (Erga refuses new HTML with a tag that is open at its end. A mock that closes the frame's own screen and opens
+      // another, "</div><div>", is whole inside the frame, and Erga takes it.)
+      if (!inner.closed) return { refused: "The mock's HTML has a tag that does not close, or closes out of order: close each tag." };
+      const mine = inner.els.map((el) => attr(el.open, "id")).filter(Boolean),
+        taken = mine.find((id, n) => (ids.has(id) && !gone.includes(id)) || mine.indexOf(id) != n),
+        kind = mine.find((id) => /^[fr]\d+$/.test(id));
+      if (taken) return { refused: `The mock's id "${taken}" is another element's: an id is one element's.` };
+      // (A new frame's own id would be one of them.)
+      if (kind) return { refused: `The mock's id "${kind}" is of the kind that the board gives its frames and rows: name it otherwise.` };
+      return { html: given };
+    };
+    /**
+     * A frame's mock (its div.screen) made dark or light, and with `given` its HTML replaced whole (the div keeps its
+     * other classes and attributes): the change; or what is wrong.
+     */
+    const remock = (f, dark, given) => {
+      if (dark != null && typeof dark != "boolean") return { refused: "dark is true or false." };
+      if (given != null && !(typeof given == "string" && given.trim())) return { refused: "html is the mock's HTML: it can't be empty." };
       const screen = els.find((e) => e.up == f.el && has(e, "div", "screen"));
-      if (!screen) return { refused: `Frame ${f.id} has no mock (a div.screen) to make dark or light.` };
-      const cls = attr(screen.open, "class")
-        .split(/\s+/)
-        .filter((c) => c && c != "dark");
-      return [{ op: "attr", el: `${sel(f.id)} > .screen`, name: "class", value: [...cls, ...(dark ? ["dark"] : [])].join(" ") }];
+      if (!screen) return { refused: `Frame ${f.id} has no mock (a div.screen) to change.` };
+      const was = attr(screen.open, "class").split(/\s+/).filter(Boolean),
+        cls = dark == null ? was : [...was.filter((c) => c != "dark"), ...(dark ? ["dark"] : [])],
+        el = `${sel(f.id)} > .screen`;
+      if (given == null) return [{ op: "attr", el, name: "class", value: cls.join(" ") }];
+      const inside = els.filter((e) => e.from > screen.from && e.to <= screen.closeFrom),
+        m = mockIn(
+          given.trim(),
+          inside.map((e) => attr(e.open, "id"))
+        );
+      if (m.refused) return m;
+      const open = screen.open.replace(/(\sclass\s*=\s*)(?:"[^"]*"|'[^']*')/i, (_, a) => `${a}"${esc(cls.join(" "))}"`);
+      return [{ op: "replace", el, html: `${open}\n  ${m.html}\n</div>` }];
     };
     if (edit == "add_frame") {
       const row = rowOf(i.row);
@@ -322,23 +361,14 @@ export default {
       if (s.refused) return s;
       if (i.dark != null && typeof i.dark != "boolean") return { refused: "dark is true or false." };
       const given = typeof i.html == "string" && i.html.trim() ? i.html.trim() : null,
-        inner = given ? scan(given) : null;
-      // (Erga refuses new HTML with a tag that is open at its end. A mock that closes the frame's own screen and opens
-      // another, "</div><div>", is whole inside the frame, and Erga takes it.)
-      if (inner && !inner.closed)
-        return { refused: "The mock's HTML has a tag that does not close, or closes out of order: close each tag." };
-      const mine = inner?.els.map((el) => attr(el.open, "id")).filter(Boolean) ?? [],
-        taken = mine.find((id, n) => ids.has(id) || mine.indexOf(id) != n),
-        kind = mine.find((id) => /^[fr]\d+$/.test(id));
-      if (taken) return { refused: `The mock's id "${taken}" is another element's: an id is one element's.` };
-      // (The new frame's own id would be one of them.)
-      if (kind) return { refused: `The mock's id "${kind}" is of the kind that the board gives its frames and rows: name it otherwise.` };
+        m = given && mockIn(given);
+      if (m?.refused) return m;
       const id = `f${last.f + 1}`,
         label = (typeof i.label == "string" && i.label.trim()) || "New screen",
         w = i.width ?? (own.size == "free" ? own.w : FREE.w),
         h = i.height ?? (s.size != "free" ? DIMS[s.size].h : own.size == "free" ? own.h : FREE.h),
         look = sized("frame", "", s.size, w, h),
-        body = given ? `<div class="screen${i.dark ? " dark" : ""}">\n    ${given}\n  </div>` : mock(s.size, label, i.dark);
+        body = m ? `<div class="screen${i.dark ? " dark" : ""}">\n    ${m.html}\n  </div>` : mock(s.size, label, i.dark);
       const frame = `<figure class="${look.cls}" id="${id}"${look.style ? ` style="${esc(look.style)}"` : ""}>\n  <figcaption>${esc(label)}</figcaption>\n  ${body}\n</figure>`;
       // (Erga puts the caret in the new frame's first text, its name, and selects it to type over.)
       return [after ? { op: "insert", html: frame, after: sel(after.id) } : { op: "insert", html: frame, into: sel(row.id) }, ...keep(id)];
@@ -350,8 +380,8 @@ export default {
         s = sizeOf(i.size, i.width, i.height, own.size);
       if (s.refused) return s;
       const resized = i.size != null || i.width != null || i.height != null;
-      if (!resized && i.dark == null) return { refused: "Give what changes: size, width and height, or dark." };
-      const shaded = i.dark == null ? [] : shade(f, i.dark);
+      if (!resized && i.dark == null && i.html == null) return { refused: "Give what changes: size, width and height, dark, or html." };
+      const shaded = i.dark == null && i.html == null ? [] : remock(f, i.dark, i.html);
       if (shaded.refused) return shaded;
       if (!resized) return shaded;
       // (A width alone keeps the frame's height: a phone made 500 px wide stays 844 px high. A size named gives that

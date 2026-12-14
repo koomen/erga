@@ -111,7 +111,7 @@ test("set_frame: a size's class, a height of its own, or a free size in the styl
   expect(board(made(long, "add_frame", { row: "r1", after: "f1" }))[0][2]).toBe("f7 phone New screen");
   const kept = page.replace('class="frame phone" id="f1"', 'class="frame phone mine" id="f1"');
   expect(made(kept, "set_frame", { frame: "f1", size: "laptop" })).toContain('<figure class="frame laptop mine" id="f1">');
-  expect(made(page, "set_frame", { frame: "f1" })).toBe("REFUSED: Give what changes: size, width and height, or dark.");
+  expect(made(page, "set_frame", { frame: "f1" })).toBe("REFUSED: Give what changes: size, width and height, dark, or html.");
   expect(made(page, "set_frame", { frame: "f1", width: 5 })).toBe("REFUSED: width and height are 80 to 4000 px.");
   expect(made(page, "set_frame", { frame: "f1", size: "tablet", width: 500 })).toMatch(/^REFUSED: A width is for a free frame/);
   expect(made(page, "set_frame", { frame: "f9", size: "phone" })).toMatch(/^REFUSED: There's no frame "f9": the frames are f1, f2/);
@@ -133,7 +133,7 @@ test("dark: set_frame makes a mock dark or light and keeps its other classes; ad
   expect(made(page, "set_frame", { frame: "f1", dark: "yes" })).toBe("REFUSED: dark is true or false.");
   expect(made(page, "add_frame", { row: "r1", dark: 1 })).toBe("REFUSED: dark is true or false.");
   const bare = page.replace(/(id="f1">\s*<figcaption>Welcome<\/figcaption>\s*)<div class="screen">/, '$1<div class="page">');
-  expect(made(bare, "set_frame", { frame: "f1", dark: true })).toBe("REFUSED: Frame f1 has no mock (a div.screen) to make dark or light.");
+  expect(made(bare, "set_frame", { frame: "f1", dark: true })).toBe("REFUSED: Frame f1 has no mock (a div.screen) to change.");
 });
 
 test("duplicate_frame and duplicate_row: the copy comes after, named as a copy, with ids of its own in what names them", () => {
@@ -244,4 +244,12 @@ test("only the board's own sections and figures are rows and frames; an id that 
   ] as const)
     expect(() => made(twice, edit, input)).toThrow(/"\[id="f4"\]", matches 2 elements of the source: name one/);
   expect(board(made(twice, "add_frame", { row: "r2" }))[1].at(-1)).toBe("f7 --w: 480px; --h: 300px New screen");
+});
+
+test("set_frame with html: the mock's lines stand in the frame's div.screen, which keeps its other classes and attributes", () => {
+  const own = page.replace('<div class="screen dark">', '<div class="screen dark wide" style="--tint: #2563eb">');
+  const out = made(own, "set_frame", { frame: "f6", dark: false, html: '<h2>Hi</h2>\n<ul class="list">\n  <li>One</li>\n</ul>' });
+  expect(out).toContain(
+    `<figcaption>Invite card</figcaption>\n      <div class="screen wide" style="--tint: #2563eb">\n        <h2>Hi</h2>\n        <ul class="list">\n          <li>One</li>\n        </ul>\n      </div>\n    </figure>`
+  );
 });

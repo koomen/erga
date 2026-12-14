@@ -28,6 +28,13 @@ const CASES = {
   // (Any other change that stops half way: the browser makes an <img> of an <image>, which the page does not expect.)
   "an-image-tag": { at: AT, insert: '<image src="a.png">\n', shown: false, held: true },
   "a-paragraph-before-the-heading": { at: AT, insert: "<p>New.</p>\n", shown: true },
+  // (A picture's own elements are no blocks that end the paragraph's text: it was locked until the page loaded again,
+  // core.ts, textNodes. An agent's mock with an icon before a label, in a design board.)
+  "a-paragraph-with-a-drawn-picture-before-its-words": {
+    at: AT,
+    insert: '<p><svg viewBox="0 0 24 24"><circle r="9"/></svg> New.</p>\n',
+    shown: true,
+  },
 } as const;
 type Name = keyof typeof CASES;
 const held = (name: Name) => "held" in CASES[name];
@@ -35,9 +42,9 @@ const NAMES = Object.keys(CASES) as Name[];
 /**
  * `lacks`: the page says that it lacks the change (unshown: it takes no blind edit if its reload is refused, page.ts,
  * keepAsIs), `reload`: why it asked to load again at once (before the key), `key`: where the key typed at the paragraph's end
- * is.
+ * is, `open`: no block of the page is locked.
  */
-type Seen = { lacks: boolean; reload: string | null; key: "at the caret" | "not in the file" | "elsewhere" };
+type Seen = { lacks: boolean; reload: string | null; key: "at the caret" | "not in the file" | "elsewhere"; open: boolean };
 
 function drive(name: Name): Seen {
   const { at, insert } = CASES[name];
@@ -53,6 +60,7 @@ function drive(name: Name): Seen {
     console.error = say;
   }
   const lacks = !sim.page.upToDate && sim.page.core.unshown;
+  const open = !sim.doc.querySelector(".erga-locked");
   const reload = sim.reloads.at(-1) ?? null;
   const text = sim.doc.querySelector("#body")?.firstChild as { nodeValue: string } | null | undefined;
   if (text) {
@@ -64,18 +72,19 @@ function drive(name: Name): Seen {
   return {
     lacks,
     reload,
+    open,
     key: src == now.replace("edit.</p>", "edit.Z</p>") ? "at the caret" : src == now ? "not in the file" : "elsewhere",
   };
 }
 
 defineOracle<{ name: Name }, { name: Name }, Seen>({
   id: "composition.editor-change-from-elsewhere",
-  owns: ["page-runtime/room/mirror.ts", "page-runtime/room/render.ts"],
+  owns: ["page-runtime/room/mirror.ts", "page-runtime/room/render.ts", "page-runtime/room/core.ts"],
   law: {
     id: "editor-key-at-the-caret-after-a-change-from-elsewhere",
     statement:
-      "A change from elsewhere that the page can't show in place (a <head>, a <body> or an <html> tag put into a page that has none) leaves a page that says it lacks the change, and a key typed at a paragraph's end goes at that paragraph's end in the file; a change that it can show (a new paragraph) leaves it up to date, and the key goes there too. A change that stops half way leaves a page that loads again, and no key goes into the file at another place.",
-    authority: "page-runtime/room/mirror.ts; page-runtime/room/render.ts",
+      "A change from elsewhere that the page can't show in place (a <head>, a <body> or an <html> tag put into a page that has none) leaves a page that says it lacks the change, and a key typed at a paragraph's end goes at that paragraph's end in the file; a change that it can show (a new paragraph) leaves it up to date, and the key goes there too, and no block is locked, also not a paragraph that it puts in with a drawn picture (an <svg> with elements in it) before its words. A change that stops half way leaves a page that loads again, and no key goes into the file at another place.",
+    authority: "page-runtime/room/mirror.ts; page-runtime/room/render.ts; page-runtime/room/core.ts",
   },
   arbitrary: Arbitrary.schema(Schema.Struct({ name: Schema.Literals(NAMES) })),
   histories: { fixedSeeds: [0], runs: 4, fixed: NAMES.map((name) => ({ name, history: { name } })) },
@@ -84,6 +93,7 @@ defineOracle<{ name: Name }, { name: Name }, Seen>({
     lacks: !CASES[h.name].shown,
     reload: held(h.name) ? "mismatch" : null,
     key: held(h.name) ? "not in the file" : "at the caret",
+    open: true,
   }),
   check: (_p, trace, expected) =>
     differs(

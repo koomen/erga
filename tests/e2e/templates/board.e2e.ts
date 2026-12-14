@@ -4,7 +4,7 @@
 // (an outline, handles, its bar under it), and then the keys are the board's: a copy, a move, a Delete that a note
 // undoes. A frame's name, its mock and the titles are parts: Enter in a name goes on to the mock, and a drag selects
 // no words of two frames. A mock that is longer than its frame is cut: the board says so, scrolls nothing, and fits
-// the frame to it. A row's menu moves it. Loaded again on a phone, the words are there, the board opens on its first
+// the frame to it. An agent gives a frame a whole mock, built from the page's kit. A row's menu moves it. Loaded again on a phone, the words are there, the board opens on its first
 // frame, and a drag moves the camera.
 import { expect, goto, journey, servers, settle, test, type Page } from "../helpers/fixtures";
 import { clickInPage, pointerOnPage } from "../helpers/press";
@@ -246,6 +246,39 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
     expect(await inPage<boolean>(page, "document.body.isContentEditable")).toBe(false);
   });
 
+  test("Shift and the wheel moves the board sideways", async () => {
+    // (Windows and Linux give the wheel's own turn with the key, not a turn sideways: the board moved down.)
+    const at = async () => (await screens())[0][0];
+    const f = await frameAt(page),
+      was = await at();
+    await pointerOnPage(page, f.x + 600, f.y + 700);
+    await page.keyboard.down("Shift");
+    await page.mouse.wheel(0, 40);
+    await page.keyboard.up("Shift");
+    await expect.poll(async () => [Math.round((await at()).x - was.x), Math.round((await at()).y - was.y)]).toEqual([-40, 0]);
+  });
+
+  test("an agent gives f8 a whole mock from the page's kit, and the page shows it: a switch that is on, and a sheet at the mock's end, as wide as the mock", async () => {
+    const html = `<ul class="list">\n  <li>Reminders <input class="toggle" type="checkbox" checked></li>\n</ul>\n<div class="sheet">\n  <h2>Sign out?</h2>\n</div>`;
+    const r = await runTool(s.root, "call_edit", { document: id, path: "index.html", edit: "set_frame", input: { frame: "f8", html } });
+    expect(r.ok).toBe(true);
+    await expect
+      .poll(source)
+      .toMatch(/id="f8">\s*<figcaption>Welcome copy<\/figcaption>\s*<div class="screen">\s*<ul class="list">\s*<li>Reminders </);
+    // (Places in px of the board: the sheet's end and sides are the mock's.)
+    await expect
+      .poll(() =>
+        inPage<unknown>(
+          page,
+          `(() => { const m = document.querySelector("#f8 > .screen"), sheet = m.querySelector(".sheet"), t = m.querySelector(".toggle");
+            if (!sheet || !t) return null;
+            const a = m.getBoundingClientRect(), b = sheet.getBoundingClientRect(), k = m.offsetWidth / a.width;
+            return [Math.round((b.bottom - a.bottom) * k), Math.round((b.left - a.left) * k), Math.round((b.right - a.right) * k), t.checked, t.offsetWidth, m.innerText.replace(/\\s+/g, " ").trim()]; })()`
+        )
+      )
+      .toEqual([0, 0, 0, true, 46, "Reminders Sign out?"]);
+  });
+
   test("the + at the first row's end adds a phone frame after the third, its name selected to type over, and the camera shows it", async () => {
     await clickInPage(page, tools().locator('.add[data-row="r1"]'));
     await expect.poll(rows).toEqual([
@@ -282,7 +315,7 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
     // (It took the words of every frame between, and a key then emptied them.)
     const [a, b] = await Promise.all(["#f3 h1", "#f9 h1"].map((sel) => page.frameLocator("#frame").locator(sel).boundingBox()));
     await press({ x: a!.x + 1, y: a!.y + a!.height / 2 }, { x: b!.x + b!.width / 2, y: b!.y + b!.height / 2 });
-    await expect.poll(() => inPage<string>(page, "String(getSelection())")).toMatch(/^Lisbon with friends[^]*fado night\.$/);
+    await expect.poll(() => inPage<string>(page, "String(getSelection())")).toMatch(/^Lisbon with friends[^]*Friends$/);
   });
 
   test("an agent makes f3 300 px high: its bar says how much of its mock is cut, and a word typed in the cut part scrolls nothing; from another frame, Fit height at f3's end makes it as high as its mock, and the caret stays; Delete is under More, by the frame's name, and leaves no frame selected and no caret", async () => {

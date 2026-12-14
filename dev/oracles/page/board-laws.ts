@@ -2,8 +2,8 @@
 // (`contracts/page/ops.ts`).
 // Law: any run of the board's edits leaves the board that a small model of it has: the same rows and frames, in
 // their order, each with its size and whether its mock is dark; an id is one element's and is given one time; an edit
-// that the model refuses is refused; no edit changes the name or the mock of a frame that it does not delete; and a
-// copy has the mock of the frame it copies. Its failure loses a person's work (a frame gone with another, a mock
+// that the model refuses is refused; no edit changes the name of a frame, or the mock of a frame that it does not
+// delete or give a new mock; a new mock is the HTML given; and a copy has the mock of the frame it copies. Its failure loses a person's work (a frame gone with another, a mock
 // written over) or points a link at the wrong frame.
 import { readFileSync } from "node:fs";
 import { Arbitrary, Schema } from "effect";
@@ -27,7 +27,17 @@ const DIMS: Record<string, { w: number; h: number }> = {
 };
 type Frame = { id: string; size: string; w: number; h: number; dark: boolean };
 type Row = { id: string; frames: Frame[] };
-type Board = { rows: Row[]; f: number; r: number };
+/** `go`: the frame whose mock has the element with id="go", if one has. */
+type Board = { rows: Row[]; f: number; r: number; go: string | null };
+/** Mocks to give a frame: one that is whole, one with the id "go", and four that are refused. */
+const MOCKS = [
+  '<h1>Hi</h1>\n<p class="btn">On</p>',
+  '<p id="go">x</p>',
+  "<p>x",
+  '<p id="f1">x</p>',
+  "  ",
+  '<p id="a">x</p><p id="a">y</p>',
+];
 
 const Pick = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 15 }));
 const SizeSchema = Schema.Literals(["phone", "tablet", "laptop", "free", "none"]);
@@ -38,6 +48,14 @@ const StepSchema = Schema.Union([
   Schema.Struct({ edit: Schema.Literal("set_frame"), frame: Pick, size: SizeSchema, width: Px, height: Px }),
   // (shade: set_frame with dark, and a size or none.)
   Schema.Struct({ edit: Schema.Literal("shade"), frame: Pick, dark: Schema.Boolean, size: SizeSchema }),
+  // (mock: set_frame with html, one of MOCKS, dark or not, and a size or none.)
+  Schema.Struct({
+    edit: Schema.Literal("mock"),
+    frame: Pick,
+    mock: Pick,
+    dark: Schema.Literals(["none", "dark", "light"]),
+    size: SizeSchema,
+  }),
   Schema.Struct({ edit: Schema.Literal("move_frame"), frame: Pick, row: Pick, after: Pick }),
   Schema.Struct({ edit: Schema.Literal("duplicate_frame"), frame: Pick, after: Pick }),
   Schema.Struct({ edit: Schema.Literal("delete_frame"), frame: Pick }),
@@ -71,6 +89,13 @@ function inputOf(b: Board, s: Step): Record<string, unknown> {
     };
   if (s.edit == "set_frame") return { frame: frameAt(b, s.frame), ...size, ...px };
   if (s.edit == "shade") return { frame: frameAt(b, s.frame), dark: s.dark, ...size };
+  if (s.edit == "mock")
+    return {
+      frame: frameAt(b, s.frame),
+      html: MOCKS[s.mock % MOCKS.length],
+      ...(s.dark == "none" ? {} : { dark: s.dark == "dark" }),
+      ...size,
+    };
   if (s.edit == "duplicate_frame") return { frame: frameAt(b, s.frame), ...after(frameAt(b, s.after)) };
   if (s.edit == "move_row") return { row: rowAt(b, s.row), ...after(rowAt(b, s.after)) };
   if (s.edit == "move_frame")
@@ -83,7 +108,7 @@ function inputOf(b: Board, s: Step): Record<string, unknown> {
 /** The model: the board after an edit, or null where the edit is refused. */
 function step(b: Board, edit: string, i: Record<string, unknown>): Board | null {
   const rows = b.rows.map((r) => ({ id: r.id, frames: r.frames.map((f) => ({ ...f })) })),
-    next = { rows, f: b.f, r: b.r },
+    next = { rows, f: b.f, r: b.r, go: b.go },
     row = (id: unknown) => rows.find((r) => r.id == id),
     home = (id: unknown) => rows.find((r) => r.frames.some((f) => f.id == id)),
     size = i.size as string | undefined,
@@ -117,7 +142,15 @@ function step(b: Board, edit: string, i: Record<string, unknown>): Board | null 
     const f = home(i.frame)?.frames.find((f) => f.id == i.frame);
     if (!f) return null;
     const s = sized(f.size);
-    if (!s || (size == null && w == null && h == null && i.dark == null)) return null;
+    if (!s || (size == null && w == null && h == null && i.dark == null && i.html == null)) return null;
+    if (i.html != null) {
+      // (A mock is whole, not empty, and its ids are its own: "go" may be the id of the mock that it replaces.)
+      const html = String(i.html),
+        ids = [...html.matchAll(/id="([^"]*)"/g)].map((m) => m[1]);
+      if (!html.trim() || !/<\/p>$/.test(html) || ids.some((id, n) => /^[fr]\d+$/.test(id) || ids.indexOf(id) != n)) return null;
+      if (ids.includes("go") && b.go && b.go != f.id) return null;
+      next.go = ids.includes("go") ? f.id : b.go == f.id ? null : b.go;
+    }
     Object.assign(f, { size: s, w: s == "free" ? (w ?? f.w) : DIMS[s].w, h: h ?? (size != null && s != "free" ? DIMS[s].h : f.h) });
     if (i.dark != null) f.dark = i.dark as boolean;
     return next;
@@ -155,6 +188,7 @@ function step(b: Board, edit: string, i: Record<string, unknown>): Board | null 
   if (edit == "delete_frame") {
     const r = home(i.frame);
     if (!r) return null;
+    if (b.go == i.frame) next.go = null;
     r.frames.splice(
       r.frames.findIndex((f) => f.id == i.frame),
       1
@@ -167,6 +201,7 @@ function step(b: Board, edit: string, i: Record<string, unknown>): Board | null 
   }
   const at = rows.findIndex((r) => r.id == i.row);
   if (at < 0 || rows.length == 1) return null;
+  if (rows[at].frames.some((f) => f.id == b.go)) next.go = null;
   rows.splice(at, 1);
   return next;
 }
@@ -233,6 +268,8 @@ interface Seen {
   again: string[];
   touched: string[];
   copies: string[];
+  /** Frames whose new mock is not the HTML given, under the name they had. */
+  mocks: string[];
   /** The board's data-last where it is not the last numbers given. */
   last: string[];
   /** Edits whose answer takes the caret where it should stay, or leaves it where a new name is to type over. */
@@ -246,11 +283,11 @@ defineOracle<History, History, { ok: true }>({
   law: {
     id: LAW,
     statement:
-      "Any run of the Design Board's edits (add, resize, shade, move, duplicate and delete a frame; add, move, duplicate and delete a row), with rows and frames that are there or not, leaves the rows and frames of a small model in their order, sizes and shades, refuses what the model refuses, gives each id to one element, and a frame's or a row's one time (data-last keeps the last numbers), changes no name or mock of a frame that stays, gives a copy the mock of its frame, and takes the caret only for a new frame or row (a copy, a move and a Delete say that it stays).",
+      "Any run of the Design Board's edits (add, resize, shade, move, duplicate and delete a frame, and give it a new mock; add, move, duplicate and delete a row), with rows and frames that are there or not, leaves the rows and frames of a small model in their order, sizes and shades, refuses what the model refuses (also a mock that is empty, has a tag that does not close, or an id that is another element's, two times in it, or of the board's kind), gives each id to one element, and a frame's or a row's one time (data-last keeps the last numbers), changes no name, and no mock of a frame that stays but the one that gets a new mock, which is the HTML given, gives a copy the mock of its frame, and takes the caret only for a new frame or row (a copy, a move and a Delete say that it stays).",
     authority: "templates/design-board/api.js, templates/design-board/index.html",
   },
   arbitrary: Arbitrary.schema(HistorySchema),
-  states: ["row-emptied", "id-not-given-again", "refused", "long-phone", "copied"],
+  states: ["row-emptied", "id-not-given-again", "refused", "long-phone", "copied", "mock-replaced", "id-of-a-mock-that-went"],
   histories: {
     fixedSeeds: [0, 1, 2, 3],
     runs: 80,
@@ -307,6 +344,28 @@ defineOracle<History, History, { ok: true }>({
         }),
       },
       {
+        name: "a-frame-gets-a-new-mock",
+        enters: ["mock-replaced", "id-of-a-mock-that-went", "refused"],
+        build: () => ({
+          steps: [
+            { edit: "mock", frame: 1, mock: 0, dark: "none", size: "none" },
+            // (The id "go" is f1's: its own new mock may have it, another frame's may not, until f1's has it no more.)
+            { edit: "mock", frame: 0, mock: 1, dark: "dark", size: "none" },
+            { edit: "mock", frame: 1, mock: 1, dark: "none", size: "none" },
+            { edit: "mock", frame: 0, mock: 0, dark: "light", size: "tablet" },
+            { edit: "mock", frame: 1, mock: 1, dark: "none", size: "none" },
+            { edit: "mock", frame: 2, mock: 2, dark: "none", size: "none" },
+            { edit: "mock", frame: 2, mock: 3, dark: "none", size: "none" },
+            { edit: "mock", frame: 2, mock: 4, dark: "dark", size: "none" },
+            { edit: "mock", frame: 2, mock: 5, dark: "none", size: "none" },
+            { edit: "mock", frame: 14, mock: 0, dark: "none", size: "none" },
+            { edit: "duplicate_frame", frame: 1, after: 15 },
+            { edit: "delete_frame", frame: 1 },
+            { edit: "mock", frame: 4, mock: 1, dark: "none", size: "none" },
+          ],
+        }),
+      },
+      {
         name: "a-long-phone-and-a-wide-one",
         enters: ["long-phone"],
         build: () => ({
@@ -328,12 +387,23 @@ defineOracle<History, History, { ok: true }>({
       kind: "real",
       drive(h, observe) {
         let src = START,
-          board: Board = { rows: read(src).rows, f: 6, r: 2 };
+          board: Board = { rows: read(src).rows, f: 6, r: 2, go: "f1" };
         const ever = new Set(read(src).ids);
-        const seen: Seen = { boards: [], refusals: [], twice: [], again: [], touched: [], copies: [], last: [], carets: [], error: null };
+        const seen: Seen = {
+          boards: [],
+          refusals: [],
+          twice: [],
+          again: [],
+          touched: [],
+          copies: [],
+          mocks: [],
+          last: [],
+          carets: [],
+          error: null,
+        };
         for (const s of h.steps) {
           const input = inputOf(board, s),
-            edit = s.edit == "shade" ? "set_frame" : s.edit,
+            edit = s.edit == "shade" || s.edit == "mock" ? "set_frame" : s.edit,
             answer = api.apply(src, edit, input),
             want = step(board, edit, input);
           if (!Array.isArray(answer)) {
@@ -351,7 +421,7 @@ defineOracle<History, History, { ok: true }>({
             break;
           }
           // (A copy, a move and a Delete leave the caret where it is; a new frame or row takes it, to its name.)
-          if (!s.edit.startsWith("set") && s.edit != "shade" && !!plan.still == s.edit.startsWith("add")) seen.carets.push(s.edit);
+          if (!/^(set|shade|mock)/.test(s.edit) && !!plan.still == s.edit.startsWith("add")) seen.carets.push(s.edit);
           const was = read(src),
             next = applyChanges(src, plan.changes),
             now = read(next);
@@ -362,7 +432,18 @@ defineOracle<History, History, { ok: true }>({
             if (!was.ids.includes(id) && ever.has(id) && /^[fr]\d+$/.test(id)) seen.again.push(id);
             ever.add(id);
           }
-          for (const [id, inner] of now.inner) if (was.inner.has(id) && was.inner.get(id) != inner) seen.touched.push(`${s.edit}: ${id}`);
+          // (A new mock is the HTML given, in the frame's div.screen, after the name that the frame had.)
+          const given = s.edit == "mock" ? String(input.frame) : null,
+            old = given ? was.inner.get(given)! : "",
+            asked = `${old.slice(0, old.indexOf('<div class="screen"'))}<div class="screen"> ${String(input.html)
+              .replace(/\s+/g, " ")
+              .replace(/ id="[^"]*"/g, "")} </div> `;
+          if (given && now.inner.get(given) != asked) seen.mocks.push(`${given}: ${now.inner.get(given)}`);
+          if (given) observe("reach", "mock-replaced");
+          // (An id that went with a mock is free: another frame's new mock may have it.)
+          if (given && !board.go && want.go) observe("reach", "id-of-a-mock-that-went");
+          for (const [id, inner] of now.inner)
+            if (id != given && was.inner.has(id) && was.inner.get(id) != inner) seen.touched.push(`${s.edit}: ${id}`);
           // (A copy of a frame is named as a copy; a copy of a row has its frames as they are named.)
           const fresh = now.rows.flatMap((r) => r.frames).filter((f) => !was.inner.has(f.id)),
             from =
@@ -412,6 +493,7 @@ defineOracle<History, History, { ok: true }>({
       differs(LAW, "last", out.last, [], "data-last is not the last numbers given") ??
       differs(LAW, "mocks", out.touched, [], "an edit changed the name or the mock of a frame that stays") ??
       differs(LAW, "copies", out.copies, [], "a copy has not the name and the mock of its frame") ??
+      differs(LAW, "new mocks", out.mocks, [], "a frame's new mock is not the HTML given, or its name changed") ??
       differs(LAW, "carets", out.carets, [], "a copy, a move or a Delete takes the caret, or a new frame or row leaves it") ??
       pass
     );
