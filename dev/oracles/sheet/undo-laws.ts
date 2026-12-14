@@ -143,6 +143,18 @@ defineOracle<History, History, Seen>({
         },
       },
       {
+        // (A gate's seed: =SUM(A1:B) under row 1, which went. The formula read the same after, from the first row that
+        // stayed, so the step had not kept it; the row's coming back made it =SUM(A2:B).)
+        name: "a-deleted-row-comes-back-over-a-range-with-no-end-that-began-in-it",
+        history: {
+          cells: [{ r: 2, c: 0, pick: 12, fr: 0, fc: 0, bold: false }],
+          other: [],
+          width: { c: 0, px: 20 },
+          step: { kind: "rows", at: 0, n: 1, out: true },
+          later: [],
+        },
+      },
+      {
         // (Fable's: a row deleted, then a cell changed on another sheet.)
         name: "a-deleted-row-comes-back-after-a-change-elsewhere",
         history: {

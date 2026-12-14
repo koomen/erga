@@ -78,7 +78,7 @@ function held(book, st) {
     if (inLines(st, rowOf(k), colOf(k))) out[a1(rowOf(k), colOf(k))] = cellInput(cell);
   return out;
 }
-/** The formulas outside a step's lines that the step changes: [{ sheet, r, c, was, now, r2, c2 }] ((r2, c2): the cell's place after it). */
+/** The formulas outside a step's lines that the step changes, or that its undo would: [{ sheet, r, c, was, now, r2, c2 }] ((r2, c2): the cell's place after it). */
 function changedBy(book, st) {
   const out = [];
   for (const s of book.sheets) {
@@ -89,7 +89,9 @@ function changedBy(book, st) {
         c = colOf(k);
       if (!isFormula(cell.t) || (own && st.n < 0 && inLines(st, r, c))) continue;
       const now = follow(cell.t, s.name, st);
-      if (now == cell.t) continue;
+      // (A range with no end that began in the lines that go, =SUM(A1:B) under row 1, reads the same after, from the
+      // first line that stays: it is kept too, as the lines' coming back moves it.)
+      if (now == cell.t && (st.n > 0 || follow(now, s.name, { ...st, n: -st.n }) == now)) continue;
       const [r2, c2] = own ? placed(st, r, c) : [r, c];
       out.push({ sheet: s.name, r, c, was: cell.t, now, r2, c2 });
     }

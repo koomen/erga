@@ -20,7 +20,7 @@ const { calcOf } = (await import("../../../templates/shared/sheet/formula.js" as
 const { fillLine } = (await import("../../../templates/shared/sheet/fill.js" as string)) as {
   fillLine(cell: (r: number, c: number) => { t: string; s: string; f?: string } | undefined, b: unknown, down: boolean): unknown[];
 };
-type Plan = { edits?: [string, unknown][]; stop?: string };
+type Plan = { edits?: [string, unknown][]; stop?: string; stay?: number };
 const undo = (await import("../../../templates/shared/sheet/undo.js" as string)) as {
   record(book: unknown, edit: string, input: unknown): unknown;
   back(book: unknown, rec: unknown): Plan;
@@ -806,6 +806,17 @@ test("undo of new rows gives back a formula that they pushed off the sheet", () 
   expect(tables(edited(html, ...undo.back(bookOf(html), rec).edits!))).toContain(
     "\n<td>=B1</td>\n<td></td> | <td>=SUM(A99999:A100000)</td>"
   );
+});
+
+test("undo of a deleted row gives its formula back with it, and counts no formula as changed by another person", () => {
+  // (The row's own formula comes back with the row's cells: it is not one of the formulas outside that the step changed.)
+  const before = edited(PAGE, ["set_cells", { cells: { D2: "=A5&B2" } }]);
+  const step: [string, unknown] = ["delete_rows", { sheet: "Sheet1", row: 2 }];
+  const rec = undo.record(bookOf(before), ...step);
+  const html = edited(before, step);
+  const plan = undo.back(bookOf(html), rec);
+  expect(plan.stay).toBe(0);
+  expect(tables(edited(html, ...plan.edits!))).toBe(tables(before));
 });
 
 test("a sort is a step that goes back while its rows are as it left them, and is refused where a formula would be lost", () => {
