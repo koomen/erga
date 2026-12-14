@@ -85,7 +85,8 @@ journey("the Slides template: a new deck", () => {
       })
       .toBe(true);
     const b = await bar(page);
-    expect(b.items.map((i) => i.label)).toEqual(labels);
+    // (No line between the slides: none of them has parts.)
+    expect(b.items.map((i) => [i.label, i.first])).toEqual(labels.map((l) => [l, false]));
     return b;
   }
 

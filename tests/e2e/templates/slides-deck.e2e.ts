@@ -2,7 +2,7 @@
 // and menus, the keys, the list of slides, the deck's Undo and Redo, layouts and themes, and an agent's edits of the
 // deck. A journey of its own, so that the agents' tools (tests/e2e/agent/tools.e2e.ts) keep their time.
 //
-// T9, budget 4.5 s (tests/e2e/budget.ts). The risk it covers: In a deck's editor, Undo of a moved slide shows another
+// T9, budget 5 s (tests/e2e/budget.ts). The risk it covers: In a deck's editor, Undo of a moved slide shows another
 // slide; a bar's button takes the caret from the text; a click on the empty slide, a key or a drag leaves a box's text
 // wrong; text over the slide's edge has no mark, or Fit and Split do not mend it. A small slide dragged in the list
 // lands elsewhere. On a phone the tools leave the window or the small slides are not two wide; on its side the slide is
@@ -17,10 +17,11 @@
 // text; Undo of a step on a box of another slide does not show that slide; a word that is no tone is taken in the page.
 // An agent that asks what runs off while the deck's editor still loads gets an error for an answer.
 // A Shift-click or a marquee does not select several boxes, or they do not move, copy and go together in one step.
+// A block with data-step shows before its click on stage, out of its number's order, or stays away in the editor.
 import { DISK_MS, F, openEditor, type Editor } from "../helpers/editor";
 import { expect, journey, servers, test } from "../helpers/fixtures";
 import { idOf } from "../helpers/tools";
-import { dragTo, touch } from "./templates";
+import { dragTo, escape, full, touch } from "./templates";
 import { pointerOnPage } from "../helpers/press";
 import { apisOf, person } from "../agent/panel";
 
@@ -279,6 +280,32 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
     );
     expect(none).toMatch(/no slide 9: the deck has slides 1 to 4/);
     expect(wrong).toBe("move_slide's input is wrong: to is required. document_api lists its input's schema.");
+    // Builds: an agent writes data-step on two paragraphs of slide 4 (no control sets it). In the editor both show,
+    // and the slide is one step. On stage they wait: a click shows the one with the lower number (the second
+    // paragraph), which is the slide's second part, 4.2. Back in the editor the slide starts over.
+    const steps = { oldText: "<p>Fast</p><p>A &amp; B</p>", newText: '<p data-step="2">Fast</p><p data-step="1">A &amp; B</p>' };
+    await t.ok("edit", { path: "index.html", edits: [steps] });
+    const builds = () =>
+      ed.frame<unknown[]>(
+        `[[...${F}.querySelectorAll("[data-step]")].map((p) => getComputedStyle(p).visibility).join(), ${F}.location.hash, ${F}.defaultView.ergaSteps.count()]`
+      );
+    await press('.thumb[data-i="3"] .pick');
+    await expect.poll(builds).toEqual(["visible,visible", "#4", 4]);
+    await press('.deckbar [data-act="present"]');
+    await expect.poll(builds).toEqual(["hidden,hidden", "#4", 6]);
+    // (The click, once the page has the whole window: the slide moves until then.)
+    await expect.poll(() => full(ed.page)).toBe("page");
+    const mid = ed.page.viewportSize()!;
+    await hand(ed, mid.width / 2, mid.height / 2);
+    await expect.poll(builds).toEqual(["hidden,visible", "#4.2", 6]);
+    // (Each part's small picture, for the list of steps: without the builds that come after it.)
+    expect(
+      await ed.frame<string[]>(
+        `Promise.all([3, 4, 5].map((n) => ${F}.defaultView.ergaSteps.image(n, { width: 160, height: 90 }))).then((all) => all.map((u) => (decodeURIComponent(u).match(/\\[data-step="\\d+"\\]/g) ?? []).join("")))`
+      )
+    ).toEqual(['[data-step="1"][data-step="2"]', '[data-step="2"]', ""]);
+    await escape(ed.page);
+    await expect.poll(builds).toEqual(["visible,visible", "#4", 4]);
     await runOldDeckChecks(ed, (a, b) => t.ok("edit", { path: "api.js", edits: [{ oldText: a, newText: b }] }));
   });
 });

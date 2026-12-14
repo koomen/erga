@@ -25,7 +25,11 @@ window.ergaEditor?.register({ text: true, scope: "body > section > *" });
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const slides = () => [...document.querySelectorAll("body > section")];
-const hashAt = () => Math.max(0, (Number.parseInt(location.hash.slice(1), 10) || 1) - 1);
+/** The slide in the address, and its part (both from 0): #3 is slide 3, #3.2 its second part. */
+const hashAt = () => {
+  const [, n, p] = /^#(\d+)(?:\.(\d+))?$/.exec(location.hash) ?? [];
+  return [Math.max(0, (Number(n) || 1) - 1), Math.max(0, (Number(p) || 1) - 1)];
+};
 
 /** A copy of an element as the deck's file has it: without what an editor adds while it works. */
 function clean(el) {
@@ -97,7 +101,7 @@ if (!inErga) draft.load();
 
 // ---------------------------------------------------------------- the slide that shows
 
-let at = hashAt(),
+let [at, part] = hashAt(),
   /** The slide's element: it stays the one shown when slides come and go around it. */
   cur = null,
   /** The slide to show after the next change to the slides (the editor just added or moved one). */
@@ -110,12 +114,31 @@ let at = hashAt(),
   localEdit = false,
   editor = null;
 
+/**
+ * A slide's builds: a block of it with data-step (a whole number from 1) waits for its step; blocks with the same
+ * number come together, in the numbers' order. So a slide has one part more than builds, and each part is a step
+ * (3.1, 3.2). None while the deck is edited: everything shows.
+ */
+const builds = (slide) =>
+  want()
+    ? []
+    : [...new Set([...(slide?.querySelectorAll("[data-step]") ?? [])].map((e) => e.dataset.step))]
+        .filter((v) => /^[1-9]\d*$/.test(v))
+        .sort((a, b) => a - b);
+/** Each step's slide and its part (from 0). */
+const steps = () => slides().flatMap((s, i) => [0, ...builds(s)].map((_, p) => [i, p]));
+/** A style rule that keeps a slide's builds after the first `p` out of sight (their room stays). `pre`: the slide's selector. */
+const waits = (slide, p, pre = "") => {
+  const rest = builds(slide).slice(p);
+  return rest.length ? `${rest.map((v) => `${pre}[data-step="${v}"]`).join(", ")} { visibility: hidden !important; }` : "";
+};
+
 const sheet = new CSSStyleSheet();
 document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
 function paint() {
   sheet.replaceSync(
     // (A slide never scrolls inside itself: a caret past its edge would move its text up, and it stayed so on stage.)
-    `@media screen { html body > section { display: none !important; overflow: clip !important; }\nhtml body > section:nth-of-type(${at + 1}) { display: block !important; } }\n` +
+    `@media screen { html body > section { display: none !important; overflow: clip !important; }\nhtml body > section:nth-of-type(${at + 1}) { display: block !important; }\n${waits(cur, part, `html body > section:nth-of-type(${at + 1}) `)} }\n` +
       (presenting
         ? `@media screen { html, html body { background: #000 !important; }\nhtml body > section { box-shadow: none !important; }\nerga-steps { display: none !important; } }\n`
         : "") +
@@ -124,17 +147,24 @@ function paint() {
   );
 }
 
-/** Shows slide `i` (from 0), and only it. */
-function show(i) {
+/** Shows slide `i` (from 0), and only it, with the first `p` of its builds. */
+function show(i, p = 0) {
   const all = slides();
   at = clamp(i, 0, Math.max(0, all.length - 1));
   cur = all[at] ?? null;
+  part = clamp(p, 0, builds(cur).length);
   paint();
-  if (location.hash != `#${at + 1}`) history.replaceState(history.state, "", `#${at + 1}`);
+  const hash = `#${at + 1}${part ? `.${part + 1}` : ""}`;
+  if (location.hash != hash) history.replaceState(history.state, "", hash);
   dispatchEvent(new Event("ergastep"));
   drawPres();
 }
-const step = (by) => show(at + by);
+/** The step that shows, of steps(). (The slide may have lost a build since.) */
+const stepAt = () => steps().findIndex(([i, p]) => i == at && p == Math.min(part, builds(cur).length));
+function step(by) {
+  const all = steps();
+  show(...(all[clamp(stepAt() + by, 0, all.length - 1)] ?? [at]));
+}
 
 const labelOf = (slide) =>
   (slide?.querySelector(".box.title, .box.heading") ?? slide?.querySelector(".box"))?.textContent?.replace(/\s+/g, " ").trim() ?? "";
@@ -166,7 +196,7 @@ function inline(src) {
  * A slide drawn small, for the list of steps: a copy of it with the page's styles, as an SVG picture. (A picture of
  * that kind loads no file: each image of the slide is in it whole, as a data: address.)
  */
-async function picture(slide, { width, height }) {
+async function picture(slide, { width, height }, p) {
   if (!slide) return null;
   // (As wide as the list shows it, where it is known: WebKit draws what is in a picture of this kind at the
   // picture's own size, whatever size the picture is shown at, and a larger one showed its top left corner alone.)
@@ -183,7 +213,8 @@ async function picture(slide, { width, height }) {
     style = document.createElement("style");
   style.textContent =
     css +
-    `\nsection.slide { display: block !important; width: ${w}px !important; height: ${h}px !important; box-shadow: none !important; }`;
+    `\nsection.slide { display: block !important; width: ${w}px !important; height: ${h}px !important; box-shadow: none !important; }\n` +
+    waits(slide, p);
   const copy = clean(slide);
   await Promise.all(
     [...copy.querySelectorAll("img[src]")].map(async (img) => {
@@ -212,12 +243,30 @@ function shapeList() {
 }
 if (!shapeList()) addEventListener("load", shapeList, { once: true });
 
+/** Step n's slide (its number from 0, and its element) and its part. */
+const stepOf = (n) => {
+  const [i, p] = steps()[n] ?? [n, 0];
+  return { i, p, slide: slides()[i] };
+};
 window.ergaSteps = {
-  count: () => slides().length,
-  current: () => at,
-  go: show,
-  label: (i) => labelOf(slides()[i]) || `Slide ${i + 1}`,
-  image: (i, size) => picture(slides()[i], size),
+  count: () => steps().length,
+  current: stepAt,
+  go(n) {
+    const { i, p } = stepOf(n);
+    show(i, p);
+  },
+  label(n) {
+    const { i, slide } = stepOf(n);
+    return labelOf(slide) || `Slide ${i + 1}`;
+  },
+  image(n, size) {
+    const { slide, p } = stepOf(n);
+    return picture(slide, size, p);
+  },
+  // (Only where a slide has builds, as the talk's: then the list counts 3.1, 3.2 and draws a line between the slides.)
+  get slide() {
+    return steps().length > slides().length ? (n) => stepOf(n).i : undefined;
+  },
 };
 
 // Where a dropped image lands (Erga asks while files are dragged over the deck, and at the drop): centred on the
@@ -379,8 +428,8 @@ function drawPres() {
   if (!presenting) return;
   const n = slides().length;
   presbar.querySelector(".at").textContent = `${at + 1} / ${n}`;
-  presbar.querySelector('[data-act="back"]').disabled = at == 0;
-  presbar.querySelector('[data-act="next"]').disabled = at >= n - 1;
+  presbar.querySelector('[data-act="back"]').disabled = stepAt() <= 0;
+  presbar.querySelector('[data-act="next"]').disabled = stepAt() >= steps().length - 1;
 }
 /** Starts or stops presenting. `by`: who asks ("page": a button here; "shell": Erga's full screen came or went). */
 function present(on, by = "page") {
@@ -471,7 +520,7 @@ addEventListener(
     if (k == "ArrowDown" || k == "PageDown" || (k == " " && !e.shiftKey) || (presenting && k == "Enter")) take(), step(1);
     else if (k == "ArrowUp" || k == "PageUp" || (k == " " && e.shiftKey) || (presenting && k == "Backspace")) take(), step(-1);
     else if (k == "Home") take(), show(0);
-    else if (k == "End") take(), show(slides().length - 1);
+    else if (k == "End") take(), show(slides().length - 1, Infinity);
     // (The left and right arrows are the steps' library's. Where it did not load, they are the deck's.)
     else if ((k == "ArrowRight" || k == "ArrowLeft") && !document.querySelector("erga-steps")) take(), step(k == "ArrowRight" ? 1 : -1);
     else return;
@@ -543,7 +592,8 @@ const want = () => editing() && !presenting;
 const mounted = async () => void (want() && !editor && (await (mounting ??= mount())));
 /** Mounts or unmounts the editor, as the pencil and presenting say. */
 async function sync() {
-  paint();
+  // (The builds are for the stage and a reader: in the editor a slide has one part, so it starts over after it.)
+  show(at, part);
   await mounted();
   if (!want() && editor) {
     editor.unmount();
@@ -565,14 +615,14 @@ window.deckOverflow = async () => {
   return editor.overflow();
 };
 
-show(at);
+show(at, part);
 // A slide added, removed or moved (by anyone): still one at a time, the same one, or the one the editor asked for.
 new MutationObserver(() => {
   const i = cur ? slides().indexOf(cur) : -1;
-  show(next ?? (i >= 0 ? i : at));
+  show(next ?? (i >= 0 ? i : at), next == null ? part : 0);
   next = null;
 }).observe(document.body, { childList: true });
-addEventListener("hashchange", () => show(hashAt()));
+addEventListener("hashchange", () => show(...hashAt()));
 addEventListener("erga-editing", sync);
 // The slide with the caret shows after an undo or a redo in Erga's editor: the caret is where the change was.
 addEventListener("erga-edited", (e) => {
