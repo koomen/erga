@@ -17,6 +17,7 @@
 // only the server calls).
 
 import * as Effect from "effect/Effect";
+import * as Semaphore from "effect/Semaphore";
 import type { Act } from "../../shared/attribution.ts";
 import { History } from "../history/history.ts";
 import type { RestoreResult, Version, VersionsState } from "../history/versions.ts";
@@ -195,11 +196,11 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
       get: () =>
         Effect.flatMap(
           Effect.promise(() => this.readInfo()),
-          (i) => (i?.name ? Effect.succeed(i.name) : Effect.flatMap(named.get(), remember))
+          (i) => (i?.name ? Effect.succeed(i.name) : Semaphore.withPermit(this.names, Effect.flatMap(named.get(), remember)))
         ),
       // (A title goes in the room too: each tab's replica has the title that is set.)
       set: (patch) =>
-        Effect.tap(Effect.flatMap(named.set(patch), remember), (name) =>
+        Effect.tap(Semaphore.withPermit(this.names, Effect.flatMap(named.set(patch), remember)), (name) =>
           Effect.sync(() => {
             if (patch.title !== undefined) room.setTitle(name.titleSet ? name.title : "");
           })

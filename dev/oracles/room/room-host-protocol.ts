@@ -31,6 +31,8 @@ function makeDeps(
     render?: DocumentDeps["render"];
     bg?: Promise<unknown>[];
     onRename?: (patch: { title?: string | null; slug?: string | null }) => void;
+    /** The directory's answer to its next `on` comes when `wait` ends: the row as it was read before. */
+    late?: { on: "edited" | "get" | null; calls: number; wait: Promise<void> };
   } = {}
 ): DocumentDeps {
   let row = {
@@ -45,8 +47,13 @@ function makeDeps(
     expires: null,
   };
   const perms = [{ login: "ada", role: "owner" as const }];
+  const read = async (on: "edited" | "get") => {
+    const was = row;
+    if (opts.late?.on == on) (opts.late.on = null), opts.late.calls++, await opts.late.wait;
+    return was;
+  };
   const directory: DocumentDirectory = {
-    get: async () => row,
+    get: () => read("get"),
     rename: async (_id, patch) => {
       opts.onRename?.(patch);
       if (opts.renameFail) throw new Error("rename refused");
@@ -58,7 +65,7 @@ function makeDeps(
       return { doc: row };
     },
     add: async () => ({ doc: row }),
-    edited: async () => ({ doc: row, renamed: false }),
+    edited: async () => ({ doc: await read("edited"), renamed: false }),
     setPages: async () => {},
     setExpires: async () => {},
     keep: async () => {},
@@ -102,11 +109,11 @@ type HostProtoScenario = "closedStoredAndFallbacks" | "lifecycleViewsTitleAndPro
 
 defineOracle<{ scenario: HostProtoScenario }, { scenario: HostProtoScenario }, null>({
   id: "room.host-protocol",
-  owns: ["document/api/host.ts"],
+  owns: ["document/api/host.ts", "document/life/document.ts"],
   law: {
     id: "room.host-protocol.law",
     statement:
-      "DocumentHost serves closed stored files without waking the room (except on unwritten files, disk docs, or blobless refs), cuts the first version cleanly, broadcasts views/turns/uploads, syncs titles idempotently, and attributes runtime and render problems with document addresses.",
+      "DocumentHost serves closed stored files without waking the room (except on unwritten files, disk docs, or blobless refs), cuts the first version cleanly, broadcasts views/turns/uploads, syncs titles idempotently, keeps a rename's name when the rename comes while an edit or a tab's first ask of the directory waits for its answer, and attributes runtime and render problems with document addresses.",
     authority: "document/api/host.ts",
   },
   histories: {
@@ -434,9 +441,38 @@ defineOracle<{ scenario: HostProtoScenario }, { scenario: HostProtoScenario }, n
           const renameFailed =
             (await Effect.runPromise(failRenameHost.call((c) => c.rename({ id: "ada", name: "Ada" }, { title: "X" }))))?.ok === false;
 
+          // 7. The name that the document keeps is the directory's last answer. An ask of the directory is under way
+          // (the row was read, the answer is late) when a person renames the document: an edit's ask, or a tab's first
+          // one of a document with no name kept yet. The old row's name is not kept over the rename's. (Kept, the
+          // next tab to open was told the old title.)
+          const start = (h: DocumentHost) =>
+            Effect.runPromise(h.handle(new Request("https://example.com/api/start", { headers: adaHdrs })));
+          const keptAfter = async (on: "edited" | "get") => {
+            let answer = () => {};
+            const late = { on: null as "edited" | "get" | null, calls: 0, wait: new Promise<void>((r) => (answer = r)) };
+            const h = new DocumentHost(makeDeps(new MemoryStorage(), undefined, { late }));
+            await Effect.runPromise(h.create("ada", "doc1", { "index.html": "<p>x</p>" }, "index.html", { expires: null }));
+            await Effect.runPromise(h.admit(new Request("https://example.com/api/doc", { headers: adaHdrs })));
+            late.on = on;
+            const asking = on == "get" ? start(h) : Effect.runPromise(h.write({ "index.html": "<h1>Edited</h1>" }, [], { login: "ada" }));
+            const turns = async (done: () => boolean) => {
+              for (let i = 0; i < 8 && !done(); i++) await new Promise<void>((r) => setImmediate(r));
+            };
+            await turns(() => late.calls > 0);
+            const renaming = Effect.runPromise(h.call((c) => c.rename({ id: "ada", name: "Ada" }, { title: "Later" })));
+            await turns(() => false);
+            answer();
+            await Promise.all([asking, renaming]);
+            await turns(() => false);
+            const kept = decodeStart<Hello>(new Uint8Array(await (await start(h)).arrayBuffer())).hello.info.docName?.title;
+            return `${late.calls} ${kept}`;
+          };
+          const kept = [await keptAfter("edited"), await keptAfter("get")].join(", ");
+          const lastAnswerKept = kept == "1 Later, 1 Later";
+
           ok(
-            firstCutOk && joinedUploadsOk && viewAndTurnOk && titleOk && problemsOk && setTitleFailed && renameFailed,
-            `host lifecycle failed: cut=${firstCutOk} up=${joinedUploadsOk} vt=${viewAndTurnOk} tit=${titleOk} prob=${problemsOk} sf=${setTitleFailed} rf=${renameFailed}`
+            firstCutOk && joinedUploadsOk && viewAndTurnOk && titleOk && problemsOk && setTitleFailed && renameFailed && lastAnswerKept,
+            `host lifecycle failed: cut=${firstCutOk} up=${joinedUploadsOk} vt=${viewAndTurnOk} tit=${titleOk} prob=${problemsOk} sf=${setTitleFailed} rf=${renameFailed} last=${lastAnswerKept} (${kept})`
           );
         }
       },

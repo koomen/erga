@@ -373,8 +373,9 @@ export class Directory {
    * slug follows the title unless someone set the slug.
    */
   async edited(id: string, at: { modified: number | null; pageTitle: string | null }): Promise<{ doc: DocRow; renamed: boolean } | null> {
-    const doc = await this.get(id);
+    let doc = await this.get(id);
     if (!doc) return null;
+    const moved = at.modified != null && at.modified != doc.modified;
     if (at.modified != null)
       await this.sql.run(
         "UPDATE documents SET modified = ?2, expires = CASE scratch WHEN 1 THEN expires END WHERE id = ?1",
@@ -382,17 +383,21 @@ export class Directory {
         at.modified
       );
     const title = clip(at.pageTitle ?? "") || UNTITLED;
-    if (doc.titleSet || title == doc.title) {
-      if (at.modified != null && at.modified != doc.modified) await this.docChanged(id);
-      return { doc: (await this.get(id)) ?? doc, renamed: false };
+    // (Someone named it between the read and the write: the row as it is now says whether the title still follows.)
+    for (let looks = 0; !doc.titleSet && title != doc.title; looks++) {
+      if (looks == 4) throw new Error(`${id}'s name changed at each of four looks: its heading is not written`);
+      const r = await this.write(doc, {
+        title,
+        titleSet: false,
+        slug: doc.slugSet ? null : slugify(title) || "untitled",
+        slugSet: doc.slugSet,
+        explicit: false,
+      });
+      if (r) return r;
+      if (!(doc = await this.get(id))) return null;
     }
-    return this.write(doc, {
-      title,
-      titleSet: false,
-      slug: doc.slugSet ? null : slugify(title) || "untitled",
-      slugSet: doc.slugSet,
-      explicit: false,
-    });
+    if (moved) await this.docChanged(id);
+    return { doc: (await this.get(id)) ?? doc, renamed: false };
   }
 
   /**
@@ -404,7 +409,8 @@ export class Directory {
   async rename(
     id: string,
     patch: { title?: string | null; slug?: string | null },
-    pageTitle: string | null
+    pageTitle: string | null,
+    looks = 4
   ): Promise<{ doc: DocRow; renamed: boolean }> {
     const doc = await this.get(id);
     if (!doc) throw new NameError({ message: "There's no such document." });
@@ -428,7 +434,11 @@ export class Directory {
     }
     if (title == doc.title && titleSet == doc.titleSet && (slug == null || slug == doc.slug) && slugSet == doc.slugSet)
       return { doc, renamed: false };
-    return this.write(doc, { title, titleSet, slug, slugSet, explicit });
+    const r = await this.write(doc, { title, titleSet, slug, slugSet, explicit });
+    if (r) return r;
+    // (Named by someone else between the read and the write: this rename goes onto the row as it is now.)
+    if (!looks) throw new NameError({ message: "Its name changed at the same moment: try again." });
+    return this.rename(id, patch, pageTitle, looks - 1);
   }
 
   /**
@@ -457,31 +467,49 @@ export class Directory {
     return true;
   }
 
-  /** Writes a new title and slug (null: keep the slug), keeping the old slug as history. */
+  /**
+   * Writes a new title and slug (null: keep the slug), keeping the old slug as history: only onto the row as it was
+   * read (`doc`). Null: its name changed meanwhile, nothing is written, and the caller looks again.
+   * Trap: the read and this write are awaits apart. Written whatever the row held, an edit's heading replaced the
+   * title that a person set in between, for good (dev/oracles/data/directory-names.ts).
+   */
   private async write(
     doc: DocRow,
     next: { title: string; titleSet: boolean; slug: string | null; slugSet: boolean; explicit: boolean }
-  ): Promise<{ doc: DocRow; renamed: boolean }> {
-    const once = async (): Promise<{ doc: DocRow; renamed: boolean }> => {
+  ): Promise<{ doc: DocRow; renamed: boolean } | null> {
+    const once = async (): Promise<{ doc: DocRow; renamed: boolean } | null> => {
       const slug = next.slug == null || next.slug == doc.slug ? doc.slug : await this.free(doc.owner, doc.id, next.slug, next.explicit);
+      const was = [doc.id, doc.title, doc.titleSet ? 1 : 0, doc.slug, doc.slugSet ? 1 : 0];
+      const asRead = (n: number) =>
+        `id = ?${n} AND title = ?${n + 1} AND title_set = ?${n + 2} AND slug = ?${n + 3} AND slug_set = ?${n + 4}`;
       const statements: Statement[] = [];
       if (slug != doc.slug) {
         statements.push(
-          ["INSERT OR REPLACE INTO slug_history (owner, slug, doc_id) VALUES (?1, ?2, ?3)", doc.owner, doc.slug, doc.id],
-          ["DELETE FROM slug_history WHERE owner = ?1 AND slug = ?2", doc.owner, slug]
+          [
+            `INSERT OR REPLACE INTO slug_history (owner, slug, doc_id) SELECT ?1, slug, id FROM documents WHERE ${asRead(2)}`,
+            doc.owner,
+            ...was,
+          ],
+          [
+            `DELETE FROM slug_history WHERE owner = ?1 AND slug = ?2 AND EXISTS (SELECT 1 FROM documents WHERE ${asRead(3)})`,
+            doc.owner,
+            slug,
+            ...was,
+          ]
         );
       }
       statements.push([
-        "UPDATE documents SET title = ?2, title_set = ?3, slug = ?4, slug_set = ?5 WHERE id = ?1",
-        doc.id,
+        `UPDATE documents SET title = ?1, title_set = ?2, slug = ?3, slug_set = ?4 WHERE ${asRead(5)}`,
         next.title,
         next.titleSet ? 1 : 0,
         slug,
         next.slugSet ? 1 : 0,
+        ...was,
       ]);
       await this.sql.batch(statements);
-      const now = (await this.get(doc.id))!;
-      return { doc: now, renamed: now.title != doc.title || now.slug != doc.slug };
+      const now = await this.get(doc.id);
+      const took = now && now.title == next.title && now.titleSet == next.titleSet && now.slug == slug && now.slugSet == next.slugSet;
+      return took ? { doc: now, renamed: now.title != doc.title || now.slug != doc.slug } : null;
     };
     // Someone took the slug at the same moment: look again (four times at most), unless they asked for that one.
     const r = await Effect.runPromise(
@@ -492,7 +520,7 @@ export class Directory {
         )
       )
     );
-    await this.docChanged(doc.id);
+    if (r) await this.docChanged(doc.id);
     return r;
   }
 
@@ -958,4 +986,10 @@ export class Directory {
   }
 }
 
-const clip = (s: string) => s.replace(/\s+/g, " ").trim().slice(0, TITLE_MAX);
+/** A title as it is kept: one line, cut to TITLE_MAX, and without the half of an emoji that the cut went through. */
+const clip = (s: string) =>
+  s
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, TITLE_MAX)
+    .replace(/\p{Cs}/gu, "");

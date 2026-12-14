@@ -27,6 +27,7 @@ import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { checkDirectoryAndAccessBoundaries } from "./directory-access-checks.ts";
 import "./directory-view-rules.ts";
+import "./directory-names.ts";
 
 import {
   DIR_CONSTRUCTED,

@@ -20,6 +20,7 @@
 
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Semaphore from "effect/Semaphore";
 import type { DocName } from "../../contracts/http/document.ts";
 import { nameOf, UNTITLED, type NamedRow, type NamesDirectory } from "../model/names.ts";
 import type { Asker, Person, Role } from "../model/access.ts";
@@ -202,6 +203,12 @@ export abstract class Document<O extends Open> {
   private info: DocumentInfo | null | undefined = undefined;
   /** The changes of its record under way, one after another (updateInfo). */
   private infoWrites: Promise<unknown> = Promise.resolve();
+  /**
+   * One ask of the directory for its name at a time, with the keeping of its answer: an edit's (syncDirectory), a
+   * rename's and a tab's first (document/api/host.ts). Trap: side by side, the answer to the earlier ask can come after the later one's,
+   * and the document then keeps the older name: the next tab to open is told a title that is no longer its title.
+   */
+  protected readonly names = Semaphore.makeUnsafe(1);
   /** When it closes for being idle, with the calls under way (idle.ts). */
   private idle: Idle = RESTING;
 
@@ -563,15 +570,18 @@ export abstract class Document<O extends Open> {
    * title, which follows its first heading until someone sets it (and the
    * slug the title). Every open tab hears of a new title or address.
    */
-  private async syncDirectory(fromDisk = false): Promise<void> {
-    const info = await this.readInfo();
-    if (!info) return;
-    const r = await this.directory.edited(info.id, {
-      modified: info.modified ?? null,
-      pageTitle: await this.pageTitle(info, fromDisk),
-    });
-    if (r) await this.rememberName(nameOf(r.doc));
-    if (r?.renamed) (await this.current())?.renamed(nameOf(r.doc));
+  private syncDirectory(fromDisk = false): Promise<void> {
+    const sync = async () => {
+      const info = await this.readInfo();
+      if (!info) return;
+      const r = await this.directory.edited(info.id, {
+        modified: info.modified ?? null,
+        pageTitle: await this.pageTitle(info, fromDisk),
+      });
+      if (r) await this.rememberName(nameOf(r.doc));
+      if (r?.renamed) (await this.current())?.renamed(nameOf(r.doc));
+    };
+    return Effect.runPromise(Semaphore.withPermit(this.names, Effect.promise(sync)));
   }
 
   /**

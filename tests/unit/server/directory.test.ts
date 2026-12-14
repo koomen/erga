@@ -22,6 +22,16 @@ test("slugify", () => {
   expect(long.endsWith("-")).toBe(false);
 });
 
+test("a name that never reads back as it was written ends after a few looks, with the reason", async () => {
+  const sql = memory();
+  const dir = fresh({}, sql);
+  await dir.add(doc("aaaaaaaa", "Plan"));
+  // (Half an emoji: bun:sqlite reads these bytes back as other text, so a write onto the row as read finds no row.)
+  await sql.run("UPDATE documents SET title = CAST(x'78EDA0BD' AS TEXT) WHERE id = 'aaaaaaaa'");
+  await expect(dir.edited("aaaaaaaa", { modified: 5, pageTitle: "Thesis" })).rejects.toThrow("four looks");
+  await expect(dir.rename("aaaaaaaa", { slug: "mine" }, null)).rejects.toBeInstanceOf(NameError);
+});
+
 test("slugs are unique per owner, follow the title, and leave history behind", async () => {
   const dir = fresh();
   expect((await dir.add(doc("aaaaaaaa", "Plan"))).doc.slug).toBe("plan");
