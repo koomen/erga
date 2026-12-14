@@ -134,24 +134,25 @@ export function makeHttp(opts: HostOptions) {
   /** The latest moves, for a tab that missed one while it was loading (its hello, ls). */
   const moves: { from: string; to: string }[] = [];
   /** Does a tree operation, as a user or via their agent; open tabs hear what moved or went, to follow a page that did. */
-  const tree = async (op: unknown, by: Act) => {
-    const done = await Effect.runPromise(
-      runTreeOp(room, op, {
-        // (The server's operation checked that they may edit.)
-        by: participants.of({ id: by.login, name: by.login }, by.via, true, by.grant),
-        index: doc.path,
-        only: opts.only,
-        newPage: opts.newPage,
-        unwait: opts.unwait,
-      })
+  const tree = (op: unknown, by: Act) =>
+    runTreeOp(room, op, {
+      // (The server's operation checked that they may edit.)
+      by: participants.of({ id: by.login, name: by.login }, by.via, true, by.grant),
+      index: doc.path,
+      only: opts.only,
+      newPage: opts.newPage,
+      unwait: opts.unwait,
+    }).pipe(
+      Effect.tap((done) =>
+        Effect.sync(() => {
+          if (done.op == "move") {
+            moves.push({ from: done.from, to: done.to });
+            if (moves.length > 50) moves.shift();
+            sendAll({ type: "tree", moved: { from: done.from, to: done.to } });
+          } else if (done.op == "delete") sendAll({ type: "tree", deleted: done.path });
+        })
+      )
     );
-    if (done.op == "move") {
-      moves.push({ from: done.from, to: done.to });
-      if (moves.length > 50) moves.shift();
-      sendAll({ type: "tree", moved: { from: done.from, to: done.to } });
-    } else if (done.op == "delete") sendAll({ type: "tree", deleted: done.path });
-    return done;
-  };
   /** Every open tab, whoever's: the document's new title and address, so they show it and move to it. */
   const renamed = (name: DocName) => sendAll({ type: "name", name });
   /** The document's naming as a person; a rename (by them or their agent) reaches every tab. */
@@ -434,14 +435,17 @@ export function makeHttp(opts: HostOptions) {
   /** What the operations call (server/operations/editor.ts, through the Durable Object): the person checked already. */
   const calls: EditorCalls = {
     tree: () => ({ entries: entries(), moved: [...moves], single: opts.only != null }),
-    treeOp: async (op, by) => {
-      const r = await tree(op, by).then(
-        () => null,
-        (e: unknown) => e
-      );
-      if (r) return { ok: false, status: r instanceof TreeError ? r.status : 500, error: r instanceof Error ? r.message : String(r) };
-      return { ok: true, entries: entries() };
-    },
+    // (The refusal is in the tree operation's type: its words, with its own status. A fault is the document's: 500.)
+    treeOp: (op, by) =>
+      Effect.runPromise(
+        Effect.suspend(() => tree(op, by)).pipe(
+          Effect.catchDefect((e) => Effect.fail(new TreeError(e instanceof Error ? e.message : String(e), 500))),
+          Effect.match({
+            onFailure: (e) => ({ ok: false as const, status: e.status, error: e.message }),
+            onSuccess: () => ({ ok: true as const, entries: entries() }),
+          })
+        )
+      ),
     files: async () => ({
       files: [...(await fileStats())].map(([path, s]) => ({ path, kind: s.kind, size: s.size, at: s.at, type: s.type })),
       folders: room.folderPaths(),
