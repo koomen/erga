@@ -9,6 +9,7 @@ import { join, resolve } from "node:path";
 import { fastGitEnv, GIT_BIN, sh } from "../../../deploy/root";
 import { MODEL, oracles, planUnitJobs, runUnit } from "../../../dev/unit";
 import { budgetOf, overBudget, suiteBudgets, suiteFiles, TOTAL_S } from "../../e2e/budget";
+import { failuresOf, flakeRows, RERUN_FILES, rerunFiles } from "../../../dev/workflow/flakes";
 
 const ROOT = resolve(import.meta.dir, "../../..");
 const map = suiteBudgets(ROOT);
@@ -121,4 +122,42 @@ test("runUnit calls beforeBatch before spawning each batch so checks can yield t
   expect(hooks).toBe(1);
   expect(r.failed).toEqual([]);
   expect(r.passed).toBeGreaterThan(0);
+});
+
+test("the suite's failed files run once more: only those, with their errors; not when many failed or the run itself failed", () => {
+  const result = (file: string, title: string, status: string, error?: string) => ({
+    testId: `${file}::${title}`,
+    file,
+    titlePath: ["a journey", title],
+    status,
+    selected: true,
+    attempts: error ? [{ error: { message: `${error}\nmore lines` } }] : [],
+  });
+  const report = (results: object[], errors: object[] = [], serialGroups: object[] = []) => ({ run: { results, errors, serialGroups } });
+  const one = report(
+    [
+      result("tests/e2e/a.e2e.ts", "a step", "failed", "timed out after 8500 ms"),
+      result("tests/e2e/a.e2e.ts", "a later step", "failed"),
+      result("tests/e2e/b.e2e.ts", "passes", "passed"),
+    ],
+    [],
+    [{ attempts: [{ members: [{ testId: "tests/e2e/a.e2e.ts::a later step", error: { message: "a serial member's error" } }] }] }]
+  );
+  expect(failuresOf(one)).toEqual([
+    { file: "tests/e2e/a.e2e.ts", test: "a journey › a step", error: "timed out after 8500 ms" },
+    { file: "tests/e2e/a.e2e.ts", test: "a journey › a later step", error: "a serial member's error" },
+  ]);
+  expect(rerunFiles(one)).toEqual(["tests/e2e/a.e2e.ts"]);
+  const many = Array.from({ length: RERUN_FILES + 1 }, (_, i) => result(`tests/e2e/f${i}.e2e.ts`, "x", "failed", "e"));
+  expect(rerunFiles(report(many.slice(0, RERUN_FILES)))).toHaveLength(RERUN_FILES);
+  expect(rerunFiles(report(many))).toBeNull();
+  expect(rerunFiles(report([result("tests/e2e/a.e2e.ts", "x", "failed", "e")], [{ message: "the run broke" }]))).toBeNull();
+  expect(rerunFiles(report([result("tests/e2e/a.e2e.ts", "x", "passed")]))).toBeNull();
+  expect(rerunFiles(null)).toBeNull();
+  // A failure in a helper's file names no journey to run again.
+  expect(rerunFiles(report([result("tests/e2e/helpers/fixtures.ts", "x", "failed", "e")]))).toBeNull();
+  // The second run: a file that passed was a flake; one that failed again is logged so, and fails the run.
+  const second = report([result("tests/e2e/a.e2e.ts", "a step", "failed", "again")]);
+  expect(flakeRows(failuresOf(one), second, false).map((r) => r.again)).toEqual(["failed", "failed"]);
+  expect(flakeRows(failuresOf(one), report([]), true).map((r) => r.again)).toEqual(["passed", "passed"]);
 });

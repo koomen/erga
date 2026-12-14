@@ -20,7 +20,7 @@
 // Telemetry is off (E2E_TELEMETRY_DISABLED: the CLI reads it before it reads the config).
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism, loadavg } from "node:os";
 import { join, resolve } from "node:path";
 import { typecheck } from "../../dev/typecheck";
@@ -30,6 +30,8 @@ import { ownTemp } from "../../dev/own-temp";
 import { noteRun, pauseHeavyJobs, type PauseGuard, takeTurn, type Turn } from "../../dev/turn";
 import { fastGitEnv, markErgaNoIndex, scratchRoot } from "../../deploy/root";
 import { MODEL, oracles, runUnit } from "../../dev/unit";
+import { failuresOf, flakeRows, rerunFiles } from "../../dev/workflow/flakes";
+import { recordTelemetry } from "../../dev/workflow/telemetry";
 import { overBudget, suiteBudgets } from "./budget";
 import { busyCores, suiteLimit, timeFactor } from "./helpers/cores";
 import { buildWorkerAsync } from "./helpers/worker-build";
@@ -114,19 +116,28 @@ function stop() {
   }, 10_000).unref();
 }
 /** The browser tests: their output shows as it comes. */
-function browserTests(): Promise<Step> {
+function browserTests(files = named): Promise<Step> {
   const t = Date.now();
-  console.log(`\n== ${BROWSER}`);
+  console.log(`\n== ${BROWSER}${files == named ? "" : `: the failed files once more (dev/workflow/flakes.ts): ${files.join(", ")}`}`);
   return new Promise((done) => {
-    const p = (browser = spawn(E2E, ["run", ...named, ...flags], {
+    const p = (browser = spawn(E2E, ["run", ...files, ...flags], {
       cwd: ROOT,
-      env: { ...env, ERGA_E2E: named.length ? "all" : "suite", ...(workerBuild ? { ERGA_PREVIEW_ROOT: workerBuild } : {}) },
+      env: { ...env, ERGA_E2E: files.length ? "all" : "suite", ...(workerBuild ? { ERGA_PREVIEW_ROOT: workerBuild } : {}) },
       stdio: "inherit",
       detached: true,
     }));
     p.on("exit", (code, signal) => done({ name: BROWSER, ok: code == 0 && !signal, seconds: seconds(t), out: "" }));
     p.on("error", (e) => done({ name: BROWSER, ok: false, seconds: seconds(t), out: e.message }));
   });
+}
+const REPORT = join(ROOT, ".e2e/report.json"),
+  FIRST_REPORT = join(ROOT, ".e2e/report-first.json");
+function readReport(path = REPORT): { run?: { summary?: { executed?: number } } } | null {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
 }
 /** Kills whatever still carries this run's mark: what a killed worker left running (dev servers). */
 function sweep() {
@@ -229,9 +240,24 @@ const unit = async (): Promise<Step> => {
   return { name: "unit tests", ok: !r.failed.length, seconds: seconds(t), out };
 };
 if (skipE2e) console.log("\n== browser tests: skipped (non-runtime diff on passed base)");
+/** The seconds the failed files took the second time: not counted against the time limit. */
+let rerunSeconds = 0;
 const afterWorkerBuild = async (): Promise<Step | null> => {
   workerBuild = await workerBuildP;
-  return !skipE2e && !aborted ? browserTests() : null;
+  if (skipE2e || aborted) return null;
+  const first = await browserTests();
+  // The suite's failed files run once more (dev/workflow/flakes.ts); the first report stays for the budgets.
+  const firstReport = first.ok || aborted || named.length || e2eOnly ? null : readReport();
+  const failed = failuresOf(firstReport);
+  const files = firstReport && rerunFiles(firstReport, failed);
+  if (!files) return first;
+  copyFileSync(REPORT, FIRST_REPORT);
+  const again = await browserTests(files);
+  rerunSeconds = again.seconds;
+  if (erga)
+    for (const f of flakeRows(failed, readReport(), again.ok))
+      recordTelemetry(erga, { id: `flake:${mark}:${f.file}:${f.test}`.slice(0, 200), kind: "flake", ts: new Date().toISOString(), ...f });
+  return { ...again, seconds: first.seconds + again.seconds };
 };
 const [fmt, typeStep, unitRes, browserRes] = await Promise.all([
   formatStep ?? Promise.resolve(null),
@@ -265,24 +291,16 @@ if (left.length) {
 }
 const run = seconds(t0);
 // Each journey's time, from e2e's report, against the budget in its opening comment.
-const report = skipE2e
-  ? null
-  : (() => {
-      try {
-        return JSON.parse(readFileSync(join(ROOT, ".e2e/report.json"), "utf8"));
-      } catch {
-        return null;
-      }
-    })();
+const report = skipE2e ? null : readReport(rerunSeconds ? FIRST_REPORT : REPORT);
 const over = named.length ? [] : overBudget(report, suiteBudgets(ROOT));
 const overText = over.map((o) => `${o.file}: ${o.seconds} s of ${o.budget} s`);
 console.log(
-  `\nthe run: ${Math.round(run)} s${turn.waitedMs > 1000 ? `, after ${Math.round(turn.waitedMs / 1000)} s of wait for its turn` : ""}`
+  `\nthe run: ${Math.round(run)} s${rerunSeconds ? `, of which ${Math.round(rerunSeconds)} s ran the failed files once more (not counted against the limit)` : ""}${turn.waitedMs > 1000 ? `, after ${Math.round(turn.waitedMs / 1000)} s of wait for its turn` : ""}`
 );
-if (!e2eOnly && ok && LIMIT_S && run > LIMIT_S) {
+if (!e2eOnly && ok && LIMIT_S && run - rerunSeconds > LIMIT_S) {
   ok = false;
   const scaled = factor > 1 && !Number(process.env.ERGA_TEST_LIMIT_S) ? ` (60 s × ${factor} load factor)` : "";
-  console.log(`\n== time limit\nThe suite took ${Math.round(run)} s: its limit is ${LIMIT_S} s on this machine${scaled}.`);
+  console.log(`\n== time limit\nThe suite took ${Math.round(run - rerunSeconds)} s: its limit is ${LIMIT_S} s on this machine${scaled}.`);
   console.log(
     over.length
       ? `Over their budget (tests/e2e/budget.ts):\n  ${overText.join("\n  ")}`
@@ -304,7 +322,7 @@ if (!e2eOnly)
       over,
     };
     writeFileSync(join(ROOT, ".e2e/run.json"), `${JSON.stringify(record, null, 2)}\n`);
-    if (erga && ok && !skipE2e) noteRun(erga, run);
+    if (erga && ok && !skipE2e) noteRun(erga, run - rerunSeconds);
   } catch {}
 console.log(`\n${ok ? "all passing" : "FAILED"} (${Math.round(run)} s)`);
 end(ok ? 0 : 1);

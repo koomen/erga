@@ -17,6 +17,7 @@ import { loadavg } from "node:os";
 import { join } from "node:path";
 import { failureOf } from "../../deploy/cli/flow";
 import { machineActive, pauseHeavyJobs, type PauseGuard, waitUntilClear } from "../turn";
+import { failuresOf } from "./flakes";
 import { gateRefusal, type TestRun } from "./gate";
 import { takeLock } from "./jobs";
 import { alive, ownStart } from "./pid";
@@ -47,15 +48,7 @@ export function canSkipBrowserTests(changed: string[] | null, basePassed: boolea
 
 /** The browser tests that failed, by file and title, from e2e's report (.e2e/report.json). */
 export function failedOf(report: unknown): string[] {
-  const results = ((report as { run?: { results?: unknown } } | null)?.run?.results ?? []) as {
-    file?: string;
-    titlePath?: string[];
-    status?: string;
-    selected?: boolean;
-  }[];
-  return results
-    .filter((r) => r.selected !== false && r.status != "skipped" && r.status != "passed")
-    .map((r) => `${r.file ?? "?"}: ${(r.titlePath ?? []).join(" › ")}`);
+  return failuresOf(report).map((f) => `${f.file}: ${f.test}`);
 }
 
 /** Each record of .erga/tests/. A run with no end whose process is gone is no record: its tree waits again. */

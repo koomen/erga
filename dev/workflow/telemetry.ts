@@ -1,5 +1,5 @@
 // Append-only velocity telemetry (.erga/telemetry.jsonl) and pure gate-failure classification for `bun erga`.
-// Each line is one JSON event (gate, rerun, merge, release, live) with timestamps, duration, outcome and load.
+// Each line is one JSON event (gate, rerun, flake: a journey file that the suite ran once more, merge, release, live) with timestamps, duration, outcome and load.
 // Telemetry is best-effort: a write error never fails the command that recorded it.
 
 import { appendFileSync, mkdirSync } from "node:fs";
