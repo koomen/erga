@@ -156,7 +156,9 @@ test("a document's folder is removed while the daemon runs: the mount is lost, t
     await until(() => e.fromBridge.some((m) => m.type == "bind"));
 
     rmSync(agent.dir, { recursive: true });
-    await until(() => daemon.status().mounts.length == 0 && e.closed());
+    // The agent's unbind is the last thing that it sends, after the panel's line. (Without it the wait ends on the
+    // daemon's state and the sync's socket: the line, on the agent's socket, was not yet at Erga in 1 run of 600.)
+    await until(() => daemon.status().mounts.length == 0 && e.closed() && e.fromBridge.some((m) => m.type == "unbind"));
 
     expect(e.paths()).toEqual(ALL);
     expect([daemon.status().connections.length, handles.at(-1)?.closed]).toEqual([0, true]);
