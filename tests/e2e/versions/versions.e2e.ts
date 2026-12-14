@@ -4,7 +4,7 @@
 // presses by itself, and the published version shown apart when it is old.
 //
 // The page of the document says which draft it is ("Draft A", "Draft B"...): each check reads the draft that it
-// expects. Only two versions wait for a person's edits to pause (SHORT.idle), and one for the pause in an agent's
+// expects. Only one version waits for a person's edits to pause (SHORT.idle), and one for the pause in an agent's
 // turn: restores make the others, with no wait.
 //
 // R1, budget 8 s (tests/e2e/budget.ts). The risk it covers: A version is not cut; Restore gives the wrong text; a
@@ -192,7 +192,7 @@ journey("versions in the editor's settings", () => {
     expect((await st.listed())[0]).toBe(12);
     const sent = await scripted(s, id, [
       edit("Draft A", "Draft C"),
-      { delay: SHORT.idle * 1.6, ...edit("says which draft", "still says which draft") },
+      { delay: SHORT.idle * 1.3, ...edit("says which draft", "still says which draft") },
       { text: "Done." },
     ]);
     expect(sent.ok).toBe(true);
@@ -344,9 +344,9 @@ journey("versions in the editor's settings", () => {
   });
 
   test("a new version never publishes by itself: Publish turns blue, its tip says that the live site is older, and Publish publishes the document", async () => {
-    // An edit: once it is a version, the settings say that the live site is older, and nothing publishes.
-    await typeDraft("E");
-    await until(async () => (await current()) == 19, SHORT.idle * 5, "the edit is a version");
+    // A new version (a restore of version 15, draft D): the settings say that the live site is older, and nothing publishes.
+    expect((await restore("v15")).result?.current.n).toBe(19);
+    await expect.poll(() => st.draft()).toBe("Draft D");
     await st.open();
     await until(
       async () => (await st.attr("#ds-publish", "data-tip")) == "The document is at version 19: the live site is older.",
@@ -368,7 +368,7 @@ journey("versions in the editor's settings", () => {
     );
     expect(await st.lockedWhilePublishing()).toBe(true);
     expect(await blue()).toBe(false);
-    expect(await front(s)).toContain("Draft E");
+    expect(await front(s)).toContain("Draft D");
   });
 
   // Was a bug (a release run on GitHub): the settings read the document again as a publish began, and the answer, which

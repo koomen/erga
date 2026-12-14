@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { expect, journey, servers, test, until, type Page } from "../helpers/fixtures";
 import { agentPrompt } from "../../../client/common/agent-prompt";
 import { runTool } from "../helpers/tools";
-import { bars, editorUp, follow, GLASS, headerJourney, inWay, openViewer, site, styled, way, where, type Box } from "./viewer";
+import { bars, editorUp, fast, follow, GLASS, headerJourney, inWay, openViewer, site, styled, way, where, type Box } from "./viewer";
 import { clickOn, pressOn } from "../helpers/press";
 import { agentOn, answered, paneOpen, say, script } from "../agent/panel";
 
@@ -100,6 +100,8 @@ journey("Erga's bars over a document, for its owner, a reader and someone signed
   let page: Page, doc: Awaited<ReturnType<typeof site>>;
   /** The owner's bars in the viewer, on a desktop. */
   let owner: Record<string, Box>;
+  /** From the grip's step on, the shell's animations play 8 times as fast: each check is of where they end. */
+  let slow: () => Promise<void>;
   /** The document's title in the breadcrumbs, as the editor shows it; null while the viewer's shows. */
   const editorCrumb = () =>
     page.evaluate(() => {
@@ -112,17 +114,18 @@ journey("Erga's bars over a document, for its owner, a reader and someone signed
     // (Strict, for the whole journey: a request that the server refuses fails the step.)
     tab.strict = true;
     doc = await site(s);
-    await openViewer(page, `${doc.address}/blog/spring-migration`);
-    await expect.poll(async () => (await styled(page))?.h1).toBe("Spring migration");
+    await openViewer(page, `${doc.address}/blog`);
+    await expect.poll(async () => (await styled(page))?.h1).toBe("The blog");
     owner = (await bars(page, "view")).parts;
-    // The grip's step starts where the reader's journey left it: the blog's page in the editor.
-    await page.goto(`${doc.address}/blog?edit`);
+    // The grip's step starts where the reader's journey left it: the blog's page in the editor, by the pencil.
+    await clickOn(page, ".erga-edit-button");
     await expect.poll(async () => `${await where(page)} ${await editorUp(page)}`).toBe(`${doc.path}/blog?edit true`);
   });
 
   test("Click to fold one document on desktop. On phones drag to fold and tap for quick actions.", async () => {
     const shown = async (mode: "view" | "edit") => Object.keys((await bars(page, mode)).parts);
     await headerJourney(page, `${doc.address}/blog`, s);
+    slow = await fast(page);
     await expect.poll(async () => (await styled(page))?.h1).toBe("The blog");
     // (A phone's width: the trail would not show whole beside every button, so the less used ones are in More.)
     await expect.poll(() => shown("view")).toEqual(["left", "right", "edit", "more", "me"]);
@@ -274,7 +277,7 @@ journey("Erga's bars over a document, for its owner, a reader and someone signed
     // (A tap on the agent's button: a tap in the page's frame is a blur, another way out.)
     await tap("#agent-fab");
     await expect.poll(() => page.isVisible("#more-menu")).toBe(false);
-    await page.click("#agent-close");
+    await pressOn(page, "#agent-close");
     await expect.poll(() => page.evaluate(() => document.body.classList.contains("agent-open"))).toBe(false);
     await expect.poll(() => finger("#btn-more")).toEqual([true]);
     await tap("#btn-more");
@@ -598,5 +601,6 @@ journey("Erga's bars over a document, for its owner, a reader and someone signed
       `${JSON.stringify(edge)} in ${JSON.stringify(pane)}`
     ).toBe(true);
     await page.evaluate(() => localStorage.removeItem("erga:layout:v1"));
+    await slow();
   });
 });

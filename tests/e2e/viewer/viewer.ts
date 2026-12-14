@@ -7,6 +7,17 @@ import { agentClosed, expect, until, type Server } from "../helpers/fixtures";
 import { clickInPage, clickOn, pressOn } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
 
+/** The shell's animations at `rate` times their speed (CSS and web animations, not the page's frame), until the function that this gives. */
+export async function fast(page: Page, rate = 8) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Animation.enable");
+  await cdp.send("Animation.setPlaybackRate", { playbackRate: rate });
+  return async () => {
+    await cdp.send("Animation.setPlaybackRate", { playbackRate: 1 });
+    await cdp.detach();
+  };
+}
+
 /** Opens `url` in the tab at this size, as someone who keeps the agent pane closed unless `agent`. */
 export async function openViewer(page: Page, url: string, opts: { width?: number; height?: number; agent?: boolean } = {}) {
   await page.setViewportSize({ width: opts.width ?? 1200, height: opts.height ?? 760 });
@@ -362,7 +373,7 @@ export async function headerJourney(page: Page, url: string, server: Server) {
     samples.filter(([p, y], i) => Math.abs(y - samples[0][1]) > 1 || (i && p > samples[i - 1][0])),
     "line jumped"
   ).toEqual([]);
-  await cdp.send("Animation.setPlaybackRate", { playbackRate: 6 });
+  await cdp.send("Animation.setPlaybackRate", { playbackRate: 16 });
   // Hovering the avatar keeps the bars folded. Its normal menu opens on the first click.
   const avatar = page.locator("#me .avatar.me");
   await avatar.hover();

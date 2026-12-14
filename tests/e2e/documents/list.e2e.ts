@@ -753,8 +753,8 @@ journey("the admin: / opens the documents, ⌘K finds Erga's pages, the Home pag
     expect(await page.locator(".erga-bar").evaluateAll((bars) => bars.map((b) => b.className.split(" ")[0]))).toEqual([
       "erga-view-buttons",
     ]);
-    await Promise.all([page.waitForURL((u) => u.pathname == "/documents"), page.click(".erga-view-buttons .erga-documents-button")]);
-    await Promise.all([page.waitForURL((u) => u.pathname == "/_home"), page.click(".erga-home-button")]);
+    await Promise.all([page.waitForURL((u) => u.pathname == "/documents"), pressOn(page, ".erga-view-buttons .erga-documents-button")]);
+    await Promise.all([page.waitForURL((u) => u.pathname == "/_home"), pressOn(page, ".erga-home-button")]);
     await expect
       .poll(() => page.evaluate(() => document.querySelector(".erga-crumbs .erga-here")?.textContent ?? ""))
       .toBe("Erga Homepage");

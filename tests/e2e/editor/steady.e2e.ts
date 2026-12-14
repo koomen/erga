@@ -460,33 +460,16 @@ journey("a deck that changes on disk and by an agent while the person types", ()
     expect(await ed.frame<number>(`performance.timeOrigin`), "the page is the one that was there").toBe(loaded);
   });
 
-  test("while an agent edits the source the page stays editable and concurrent typing merges without reload", async () => {
+  test("while an agent edits the source, and makes a page's own edit (call_edit), the page stays editable, with no lock, and concurrent typing merges without reload", async () => {
     const loaded = await ed.frame<number>(`performance.timeOrigin`);
     await ed.openAgent();
-    // The agent's run: one edit, then a long thought. The person types while it runs, and ends it below (a new conversation).
+    // The agent's run: an edit of the source, a page's own edit, then a long thought. The person types while it runs,
+    // and ends it below (a new conversation).
     await agentPlays(ed, [
       {
         tool: "edit",
         args: { path: "index.html", edits: [{ oldText: "<h1>First slide</h1>", newText: "<h1>First slide</h1><h2>From the agent.</h2>" }] },
       },
-      { text: "Done.", delay: 12_000 },
-    ]);
-    await expect.poll(() => ed.count(".slide h2")).toBe(1);
-    // No read-only lock: the page stays editable while the agent works and concurrent edits merge cleanly.
-    expect(await working(ed)).toBe(true);
-    expect(await lockNote(ed)).toBe("");
-    expect(await ed.frame<boolean>(`${F}.body.isContentEditable`)).toBe(true);
-    await ed.clickEnd(TITLE);
-    await ed.type("?");
-    await expect.poll(() => ed.disk(), { timeout: DISK_MS }).toContain("<h1>Third slide one two three now!?</h1>");
-    expect(ed.disk()).toContain("<h2>From the agent.</h2>");
-    expect(await ed.frame<number>(`performance.timeOrigin`), "no reload during agent source edit").toBe(loaded);
-    await newConversation(ed.page);
-    await until(async () => !(await working(ed)), 10_000, "the agent's turn ends");
-  });
-
-  test("a page's own edit (call_edit) by the agent doesn't lock: the page stays editable while the agent works", async () => {
-    await agentPlays(ed, [
       {
         tool: "edit",
         args: {
@@ -498,15 +481,20 @@ journey("a deck that changes on disk and by an agent while the person types", ()
       },
       { text: "Done.", delay: 12_000 },
     ]);
+    await expect.poll(() => ed.count(".slide h2")).toBe(1);
     await expect.poll(() => ed.textOf(".slide:nth-of-type(2) h1")).toBe("Middle slide");
-    // The agent still works, and nothing is locked: the person types on.
+    // No read-only lock: the page stays editable while the agent works and concurrent edits merge cleanly.
     expect(await working(ed)).toBe(true);
     expect(await lockNote(ed)).toBe("");
+    expect(await ed.frame<boolean>(`${F}.body.isContentEditable`)).toBe(true);
     await ed.clickEnd(TITLE);
-    await ed.type("!");
+    await ed.type("?");
     await expect
       .poll(() => ed.disk(), { timeout: DISK_MS })
-      .toMatch(/<h1>Middle slide<\/h1>[\s\S]*<h1>Third slide one two three now!\?!<\/h1>/);
+      .toMatch(
+        /<h1>First slide<\/h1><h2>From the agent\.<\/h2>[\s\S]*<h1>Middle slide<\/h1>[\s\S]*<h1>Third slide one two three now!\?<\/h1>/
+      );
+    expect(await ed.frame<number>(`performance.timeOrigin`), "no reload during agent source edit").toBe(loaded);
     expect(await working(ed)).toBe(true);
     // The new conversation that ends it asks first: in the editor too, Esc is the question's (panel.ts; a phone's: G1).
     await asksFirst(ed.page);

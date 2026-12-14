@@ -36,7 +36,6 @@ import {
   rawKey,
   scrollToStep,
   servedAsItIs,
-  viewerBack,
 } from "./templates";
 
 const s = await servers.main();
@@ -146,12 +145,11 @@ journey("a new document from the picker", () => {
     ).result!;
     await runTool(s.root, "set_head", { document: mine.id, description: "Wins, numbers and asks." });
     await runTool(s.root, "template_document", { document: mine.id, make_template: true });
-    // Site (project) template exports both index and subpage as PDF via export_document -> /export.pdf.
-    const sitePdf = await exportPdfCheck(s, mine.id);
-    expect([sitePdf.status, sitePdf.contentType, sitePdf.header, sitePdf.eof]).toEqual([200, "application/pdf", "%PDF-", true]);
-    expect(sitePdf.pages).toBeGreaterThanOrEqual(1);
+    // Site (project) template exports its subpage as PDF via export_document -> /export.pdf. (Its name and its page's
+    // place: tests/unit/server/export-pdf.test.ts.)
     const aboutPdf = await exportPdfCheck(s, mine.id, "about");
     expect([aboutPdf.status, aboutPdf.filename, aboutPdf.header, aboutPdf.eof]).toEqual([200, "weekly-update-about.pdf", "%PDF-", true]);
+    expect(aboutPdf.pages).toBeGreaterThanOrEqual(1);
     await clickIn("header .erga-new-btn");
     await expect.poll(picker).toEqual({ ...standard, own: [["Weekly update", "Wins, numbers and asks."]], line: true });
     // The arrow keys move in it: → to the next, ↓ to the one under it, ← and ↑ back.
@@ -178,7 +176,7 @@ journey("a new document from the picker", () => {
           [...tr.querySelectorAll("b, a, span, td.state")].map((e) => e.textContent).join("|")
         )
       );
-    const press = (selector: string) => page.click(`li.templates ${selector}`);
+    const press = (selector: string) => pressOn(page, `li.templates ${selector}`);
     const added = () => page.evaluate(() => !!document.querySelector("dialog.add-template:modal"));
     const all = await rows();
     expect(all.map((r) => r.split("|")[0])).toEqual(ROWS);
@@ -251,8 +249,7 @@ journey("a new document from the picker", () => {
     expect(copy).toContain("Wins, numbers and asks.");
   });
 
-  // Pete: "get rid of the "new document" quick action button. i never use it."
-  test("the viewer's bar has no +; Documents' New, in one typeface, Document makes a blank document and opens it in the editor; the page tree's From a template… adds a Design Board page to it", async ({
+  test("Documents' New, in one typeface, Document makes a blank document and opens it in the editor; the page tree's From a template… adds a Design Board page to it", async ({
     tab,
   }) => {
     await editorReady(page);
@@ -280,11 +277,8 @@ journey("a new document from the picker", () => {
         `performance.getEntriesByType("resource").map((e) => e.name).filter((n) => /\\.woff2$/.test(n) && !n.startsWith(location.origin + "/"))`
       )
     ).toEqual([]);
-    await pressOn(page, "#btn-edit");
-    await viewerBack(page);
-    // A page without steps has no step controls.
+    // A page without steps has no step controls. (The viewer's bar has no +: tests/e2e/viewer/reader.e2e.ts.)
     expect((await bar(page)).shown).toBe(false);
-    expect(await page.locator(".erga-view-buttons .erga-new-btn, #erga-new-dialog").count()).toBe(0);
     await openTab(tab, `${s.root}/documents`);
     await clickIn("header .erga-new-btn");
     expect(await picker()).toMatchObject({ open: true, standard: ROWS });
@@ -565,8 +559,12 @@ journey("a page with steps: its controls, viewing and editing, and full screen",
     await page.keyboard.press("ArrowLeft");
     await atStep(page, 1, 4);
     expect((await fullBar(page)).over).toBe(true);
-    // The pointer still: the controls go; it moves over the page: they come back.
-    await expect.poll(async () => (await fullBar(page)).still, { timeout: 5000 }).toBe(true);
+    // The pointer still: the controls go (2 s after it stops, by the page's timescale: here a tenth); it moves over the
+    // page: they come back.
+    await inPage(page, `(window.__ergaTimescale = 0.1, true)`);
+    await movePointer();
+    await expect.poll(async () => (await fullBar(page)).still).toBe(true);
+    await inPage(page, `(delete window.__ergaTimescale, true)`);
     await movePointer();
     await expect.poll(async () => (await fullBar(page)).still).toBe(false);
     await escape(page);

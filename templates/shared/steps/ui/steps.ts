@@ -8,6 +8,7 @@
 // is has no viewer: there the bar has a button for the browser's own full screen.
 
 import type {} from "../../../../contracts/page/reader";
+import { ms } from "../../../../shared/browser/timescale";
 import { goToStep, labelOf, slidesOf, STEP_MAX, stepNumber, type Steps, whole } from "../../../../contracts/page/steps";
 
 /** What the bar shows: the page's steps, read. */
@@ -351,7 +352,7 @@ export function mountSteps(): void {
     if (!bar.classList.contains("full")) return;
     bar.classList.remove("still");
     clearTimeout(still);
-    still = window.setTimeout(() => bar.classList.toggle("still", !bar.matches(":hover")), 2000);
+    still = window.setTimeout(() => bar.classList.toggle("still", !bar.matches(":hover")), ms(2000));
   }
   function full(on: boolean) {
     if (on == bar.classList.contains("full")) return;

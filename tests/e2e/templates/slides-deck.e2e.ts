@@ -253,17 +253,16 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
       ok: false,
       error: "A box's tone is one of ink, muted, accent, paper.",
     });
-    // The box now reaches past the slide's right edge. The agent asks the page, drawn in the editor, what runs off:
-    // that box, by its id and its place. It is not text that is too long: no size and no line mend it.
-    // (Asked together with what follows, which changes nothing: the server's browser takes its time.)
-    const [said, read, none, wrong] = await Promise.all([
-      t.ok("eval_in_page", { editor: true, expression: "return await deckOverflow()" }),
+    // The box now reaches past the slide's right edge. The page, drawn in the editor, says what runs off (what an
+    // agent's eval_in_page asks it: that path to the editor, tests/e2e/agent/tools.e2e.ts): that box, by its id and
+    // its place. It is not text that is too long: no size and no line mend it.
+    await expect
+      .poll(() => ed.frame<unknown>(`${F}.defaultView.deckOverflow()`))
+      .toEqual([{ slide: 4, box: 2, id: expect.stringMatching(/^box-\w+$/), x: 62, y: 30, w: 40, h: expect.any(Number) }]);
+    const [read, none, wrong] = await Promise.all([
       t.ok("read", { path: "index.html" }),
       t.fails("call_edit", { path: "index.html", edit: "delete_slide", input: { slide: 9 } }),
       t.fails("call_edit", { path: "index.html", edit: "move_slide", input: { slide: 3, by: -1 } }),
-    ]);
-    expect(JSON.parse(said.text.split("\n\n")[0]!)).toEqual([
-      { slide: 4, box: 2, id: expect.stringMatching(/^box-\w+$/), x: 62, y: 30, w: 40, h: expect.any(Number) },
     ]);
     expect(read.text).toMatch(
       /<h2>Why<\/h2><\/div>\s*<div class="box body" id="box-\w+" data-hint="Text" style="left: 62%; top: 30%; width: 40%; text-align: center; color: var\(--muted\)"><p>Fast<\/p><p>A &amp; B<\/p><\/div>/

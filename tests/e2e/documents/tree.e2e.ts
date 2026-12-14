@@ -64,6 +64,8 @@ const onlyRefusals = (errors: string[], status: number) =>
 
 journey("a project's tree in the editor", () => {
   let page: Page, doc: Doc;
+  /** A second editor tab of the project: open from the breadcrumb's rename on. */
+  let other: Page;
 
   test("the first click on the title, with no hover first, opens the tree: index.html first by its title, marked as the page you're on, then folders, pages and other files", async ({
     tab,
@@ -438,9 +440,9 @@ journey("a project's tree in the editor", () => {
   });
 
   test("a breadcrumb rename updates open trees and tabs through editor startup even when the address is refused", async ({ tab }) => {
-    const other = await page.context().newPage();
+    other = await page.context().newPage();
     const reader = await page.context().newPage();
-    await Promise.all([agentClosed(other), agentClosed(reader)]);
+    await Promise.all([agentClosed(other), agentClosed(reader), watchTree(other)]);
     await Promise.all([up(other, doc.base), reader.goto(doc.base)]);
     // A reader already has the tree open when the editor renames its root.
     await clickOn(reader, ".erga-tree-btn");
@@ -482,7 +484,7 @@ journey("a project's tree in the editor", () => {
     await reader.waitForSelector("body.erga-editor-ready");
     expect(await reader.title()).toBe("Field notes");
     expect(await titles.jsonValue()).not.toContain("Field guide");
-    await Promise.all([other.close(), reader.close()]);
+    await reader.close();
     expect(asked).toEqual([{ document: doc.id, slug: "settings" }]);
     page.off("request", ask);
     await clickOn(page, "#naming-cancel");
@@ -492,10 +494,9 @@ journey("a project's tree in the editor", () => {
 
   test("two tabs: a page made and moved in one shows in the other", async () => {
     await openCard(page);
-    const p2 = await page.context().newPage();
-    await agentClosed(p2);
-    await watchTree(p2);
-    await up(p2, doc.base);
+    // (The second tab is the editor that the step before opened.)
+    const p2 = other;
+    await p2.bringToFront();
     await treeUp(p2);
     await openCard(p2);
     await clickOn(p2, ".et-foot .et-add:nth-child(1)");
@@ -744,7 +745,9 @@ journey("pages on Documents and in the viewer; a document with one page, then mo
     expect(await js(page, `window.sameLoad === true`)).toBe(true);
   });
 
-  test("on Documents: New folder, New page, rename and Move to… (always with the warning here: Documents can't read the page's links), and delete a folder", async () => {
+  // (Rename in place is the editor's tree's, above: the same tree, F2 and Rename folder. Rename page in a menu is
+  // clicked nowhere.)
+  test("on Documents: New folder, New page and Move to… (always with the warning here: Documents can't read the page's links), and delete a folder", async () => {
     const sub = `#pages-${doc.id}`;
     // (Each change shows in the tree when its answer is read: `answered`.)
     await clickOn(page, `${sub} .et-foot .et-add:nth-child(2)`);
@@ -768,19 +771,10 @@ journey("pages on Documents and in the viewer; a document with one page, then mo
     expect(await doc.tree()).toContain("old-news.html");
     await expect.poll(async () => (await rows(page, sub)).some((x) => x[0] == "old-news.html")).toBe(true);
     await act(page, "old-news.html", "more", sub);
-    await menuItem(page, "Rename page");
-    await page.evaluate(`document.activeElement.select()`);
-    await type(page, "Older news");
-    await press(page, "Enter");
-    await answered(page);
-    const t = await doc.tree();
-    expect([t.includes("older-news.html"), t.includes("old-news.html")]).toEqual([true, false]);
-    await expect.poll(async () => (await rows(page, sub)).some((x) => x[0] == "older-news.html")).toBe(true);
-    await act(page, "older-news.html", "more", sub);
     await menuItem(page, "Move page to…");
     await menuItem(page, "archive");
     await answered(page);
-    expect(await doc.tree()).toContain("archive/older-news.html");
+    expect(await doc.tree()).toContain("archive/old-news.html");
     await expect
       .poll(() => js(page, `document.querySelector("${sub} .et-banner.note")?.textContent ?? ""`))
       .toMatch(/Moved\. .* finds its styles, images and links by where it was/);
@@ -878,9 +872,10 @@ journey("pages on Documents and in the viewer; a document with one page, then mo
     expect(await caret()).toBe(true);
   });
 
-  test("Documents' New, then Site: a document of two pages, its caret shown, and both pages in the tree", async () => {
+  test("on Documents the document that has a second page now has its chevron; Documents' New, then Site: a document of two pages, its caret shown, and both pages in the tree", async () => {
     const from = await page.evaluate(() => location.pathname);
     await page.goto(`${s.root}/documents`);
+    await until(() => has(chevron(plain)), 5000, "its row has its chevron");
     await clickOn(page, "header .erga-new-btn");
     await until(() => js(page, `document.querySelector("#erga-new-dialog").open`), 5000, "New's dialog opens");
     await clickOn(page, '#erga-new-dialog a[data-template="project"]');
@@ -897,11 +892,6 @@ journey("pages on Documents and in the viewer; a document with one page, then mo
     await until(() => caret(), 5000, "its caret shows");
     await clickOn(page, "#doc-title");
     await until(async () => [...(await paths(page, "#pages"))].sort().join() == "about.html,index.html", 5000, "both pages in the tree");
-  });
-
-  test("on Documents the document that has a second page now has its chevron", async () => {
-    await page.goto(`${s.root}/documents`);
-    await until(() => has(chevron(plain)), 5000, "its row has its chevron");
   });
 });
 

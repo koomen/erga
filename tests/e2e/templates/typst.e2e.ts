@@ -237,9 +237,9 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     );
     await click('.erga-choice[data-id="source"]');
     await expect.poll(() => paper<string>(`r.querySelector(".panes").dataset.mode`)).toBe("source");
-    // (Some frames after it, as many as the panes took to move.)
+    // (Some frames after it, until nothing in the paper moves any longer: as many as the panes took to move.)
     await paper(
-      `new Promise((done) => { const n = window.__seen.length; (function wait() { window.__seen.length > n + 40 ? done(true) : requestAnimationFrame(wait); })(); })`
+      `new Promise((done) => { const n = window.__seen.length; (function wait() { window.__seen.length > n + 10 && !r.getAnimations().length ? done(true) : requestAnimationFrame(wait); })(); })`
     );
     const seen = await paper<[boolean, string][]>(`window.__seen.splice(0)`);
     expect(seen.filter(([split]) => split).length, "frames with the panes side by side").toBe(0);
@@ -571,16 +571,12 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     await expect
       .poll(async () => (await onScreen(".strip .mk")).x, { message: "the caret's mark, px from the window's left edge" })
       .toBeGreaterThanOrEqual(24);
-    // The level's menu: 75%. Then a key down, and ⌘0.
+    // The level's menu: 75%, then 125%. (⌘−: tests/e2e/viewer/zoom.e2e.ts. ⌘0's 100%: beside the panel, below.)
     await pressOn(page, "#btn-zoom");
     await pressOn(page, '#zoom-menu [data-level="0.75"]');
     await magnified("75%", 0.75);
-    await zoomKey("Minus");
-    await magnified("67%", 0.67);
-    await zoomKey("Digit0");
-    await magnified("100%", 1);
-    await zoomKey("Equal");
-    await zoomKey("Equal");
+    await pressOn(page, "#btn-zoom");
+    await pressOn(page, '#zoom-menu [data-level="1.25"]');
     await magnified("125%", 1.25);
     // The agent's panel opens over the paper, which at 125% is wider than the part that the panel leaves clear: the
     // paper's left edge comes to that part's, with the gutter that a document keeps beside its text (28 px of that
@@ -623,10 +619,7 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     await expect.poll(fitEdges, { message: "Fit, the panel open again" }).toEqual([part + 28, 1100 - 28]);
     expect(await laidOut(), "Fit: the paper is not laid out or typeset again").toEqual(wideLayout);
     await pressOn(page, "#btn-zoom");
-    await pressOn(page, '#zoom-menu [data-level="1"]');
-    await magnified("100%", 1, beside);
-    await zoomKey("Equal");
-    await zoomKey("Equal");
+    await pressOn(page, '#zoom-menu [data-level="1.25"]');
     await magnified("125%", 1.25, beside);
     // The panel closed: the paper is in the window's middle again. (125%: for the reader's step.)
     await pressOn(page, "#agent-close");

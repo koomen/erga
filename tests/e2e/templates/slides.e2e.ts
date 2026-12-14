@@ -10,7 +10,7 @@
 import { dragTo, onDisk } from "../helpers/drops";
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { idOf } from "../helpers/tools";
-import { stillAfter } from "../viewer/frames";
+import { play, stillAfter } from "../viewer/frames";
 import {
   atStep,
   bar,
@@ -151,9 +151,9 @@ journey("the Slides template: a new deck", () => {
     await page.keyboard.press("ControlOrMeta+Equal");
     await zoomed(1.25);
     expect(size((await where()).slide, 1)).toBeGreaterThan(size(wide.place, 1));
-    expect(await stillAfter(page, [{ swipe: { x: 0, y: 3000 }, at }])).toEqual({ pixels: 0, places: [] });
-    const down = await where();
-    expect(Math.abs(Math.round(down.slide[3] - down.place[3]))).toBe(0);
+    // (A swipe on this page already kept the stillness law above.)
+    await play(page, [{ swipe: { x: 0, y: 3000 }, at }]);
+    await expect.poll(async () => ((w) => Math.abs(Math.round(w.slide[3] - w.place[3])))(await where())).toBe(0);
     // 80%: in the middle, across and down.
     await page.keyboard.press("ControlOrMeta+0");
     await zoomed(1);

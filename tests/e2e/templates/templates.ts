@@ -73,16 +73,6 @@ export const ergaScripts = (page: Page) =>
 })()`
   );
 
-/** The viewer shows the page alone: the editor's controls are gone, and its half is off the page. */
-export const viewerBack = (page: Page) =>
-  until(
-    async () =>
-      (await page.evaluate(() => !document.body.classList.contains("erga-editing"))) &&
-      (await inPage<boolean>(page, "!window.ergaFrame?.page")),
-    10_000,
-    "the viewer is back"
-  );
-
 export type Bar = {
   shown: boolean;
   at: string;

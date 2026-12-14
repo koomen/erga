@@ -76,11 +76,11 @@ journey("an editor slow to start", () => {
     await openViewer(page, address);
     await page.locator(".erga-edit-button").hover();
     await until(() => page.evaluate(() => document.body.classList.contains("erga-editor-ready")), 10_000, "the editor ahead");
+    await page.evaluate(() => document.addEventListener("click", () => ((window as any).__pressAt = performance.now()), true));
     await clickOn(page, ".erga-edit-button");
     await until(() => editorUp(page), 10_000, "the editor runs");
     // (Past the note's 0.5 s from the press.)
-    const t = Date.now();
-    await until(() => Date.now() - t > 600, 2000, "0.6 s");
+    await until(() => page.evaluate(() => performance.now() - (window as any).__pressAt > 600), 2000, "0.6 s from the press");
     expect(await noteSeen(page)).toBeUndefined();
   });
 

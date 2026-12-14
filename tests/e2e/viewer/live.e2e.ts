@@ -16,7 +16,7 @@ import { newToken } from "../helpers/new-token";
 import { clickInPage, pointerOnPage, pressOn } from "../helpers/press";
 import { idOf, runTool, textOf } from "../helpers/tools";
 import { moved, painted, still, views, watch, type Spot } from "./frames";
-import { barOpacity, docFrame, inDoc, openViewer, signIn, viewing } from "./viewer";
+import { barOpacity, docFrame, fast, inDoc, openViewer, signIn, viewing } from "./viewer";
 
 const s = await servers.main();
 
@@ -128,6 +128,8 @@ journey("a reader's open page shows an agent's change", () => {
     // page to hear the pointer first, then for the viewer to hear the scroll before checking its bars.
     const heardY = () => page.evaluate(() => (window as any).heardY);
     const glass = () => barOpacity(page);
+    // (The bars' fades play 8 times as fast: the checks are of where they end, not of the 700 ms they take.)
+    const slow = await fast(page);
     await wheel(450, 360, 0, 480);
     await expect.poll(heardY).toBeGreaterThan(0);
     await expect.poll(glass).toEqual(["0.55", "0.55"]);
@@ -140,6 +142,7 @@ journey("a reader's open page shows an agent's change", () => {
     await expect.poll(glass).toEqual(["1", "1"]);
     await docFrame(page)!.evaluate(`scrollTo(0, 1200)`);
     await expect.poll(heardY).toBe(1200);
+    await slow();
     const before = await frameAt();
     await inDoc(page, "window.__secondStay = true");
     // (No pill while nobody writes: not for the version that the page hears as it opens.)
@@ -407,7 +410,9 @@ journey("a reader's open page shows an agent's change", () => {
     expect(await view(), "the same page: its camera, its pane, its place").toEqual(["translate(140px, 110px)", 420, "#place", true]);
     // Only the side pane scrolled. Both bars fade even though the page itself stayed at the top.
     expect(await inDoc<number>(page, "scrollY")).toBe(0);
+    const slow = await fast(page);
     await expect.poll(() => barOpacity(page)).toEqual(["0.55", "0.55"]);
+    await slow();
     // Loaded again by the person: Erga brings back what the browser holds (the pane's scroll, the address). The
     // board's camera is two variables of the page's script: it starts again (templates/AGENTS.md).
     await page.reload();
@@ -469,8 +474,12 @@ journey("a document's page loads one time, for a reader and in the editor", () =
     const doc = await s.fixture("music");
     url = doc.address;
     ed = editor(page, { address: url, dir: doc.dir, file: `${doc.dir}/index.html` });
-    // (Routed: nothing comes from the cache, so each run of the page asks again. Not Erga's service worker's requests.)
-    await page.context().route("**/*", (r) => r.continue());
+    // (Routed: with a route the tab takes nothing from the cache, so each run of the page asks again. Only FILES: the
+    // tab's other requests go on without a stop in the test. Not Erga's service worker's requests.)
+    await page.context().route(
+      (u) => FILES.some((f) => u.pathname.endsWith(`/${f}`)),
+      (r) => r.continue()
+    );
     page.context().on("request", (r) => {
       if (r.serviceWorker() || r.headers()["x-erga-keep"] || r.headers()["x-erga-parent-fetch"]) return;
       const f = FILES.find((n) => new URL(r.url()).pathname.endsWith(`/${n}`));
@@ -488,14 +497,20 @@ journey("a document's page loads one time, for a reader and in the editor", () =
     expect(await moved(page, { l: 0, r: WIDTH }), "the document's frame moved on the way into the editor").toEqual([]);
   });
 
-  const CASES: { what: string; set: () => Promise<unknown>; want: Spot; agent: boolean }[] = [
+  /**
+   * `again`: loaded again in the editor, then out and back in by the pencil, too: beside a pane at the right. (At the
+   * left it is the mirror of that, and the last step takes the pencil into the editor beside it; with no pane the frame
+   * is the whole window, as on the first step's way in by the pencil.)
+   */
+  const CASES: { what: string; set: () => Promise<unknown>; want: Spot; agent: boolean; again: boolean }[] = [
     // The agent open at the left, 380px wide, 16px from the window's edge and from the document.
-    { what: "the agent open", set: keep({ "erga:agent:v1": "open" }), want: { l: 16 + 380 + 16, r: WIDTH }, agent: true },
+    { what: "the agent open", set: keep({ "erga:agent:v1": "open" }), want: { l: 16 + 380 + 16, r: WIDTH }, agent: true, again: false },
     {
       what: "the agent open at the right",
       set: keep({ "erga:agent:v1": "open", "erga:layout:v1": { order: ["doc", "agent"], agentWidth: 520 } }),
       want: { l: 0, r: WIDTH - 16 - 520 - 16 },
       agent: true,
+      again: true,
     },
     {
       what: "the agent closed by its close button",
@@ -511,9 +526,10 @@ journey("a document's page loads one time, for a reader and in the editor", () =
       },
       want: { l: 0, r: WIDTH },
       agent: false,
+      again: false,
     },
   ];
-  for (const { what, set, want, agent } of CASES) {
+  for (const { what, set, want, agent, again } of CASES) {
     // The document showed across the window, then slid beside the panel; and the page ran three times.
     test(`${what}: opened in the editor, the document is where it stays from the first frame, and the page's scripts run one time`, async () => {
       await set();
@@ -533,19 +549,20 @@ journey("a document's page loads one time, for a reader and in the editor", () =
       ).toBe(true);
     });
 
-    test(`${what}: loaded again in the editor, the same; out of the editor and back in by the pencil, it is the same page where it was`, async () => {
-      still(await open("reload", want, up), want, `${what}, reload`);
-      const run = await mark();
-      await pressOn(page, "#btn-edit");
-      await expect.poll(() => viewing(page)).toBe(true);
-      expect(new URL(page.url()).search, "the viewer's address").toBe("");
-      await pressOn(page, ".erga-edit-button");
-      await typed();
-      expect(new URL(page.url()).search, "the editor's address").toBe("?edit");
-      expect(await mark(), "the same page").toBe(run);
-      expect(count(), `${what}: loaded again, then out of the editor and back`).toEqual(times(1));
-      expect(await moved(page, want), "the document's frame moved on the way out or in").toEqual([]);
-    });
+    if (again)
+      test(`${what}: loaded again in the editor, the same; out of the editor and back in by the pencil, it is the same page where it was`, async () => {
+        still(await open("reload", want, up), want, `${what}, reload`);
+        const run = await mark();
+        await pressOn(page, "#btn-edit");
+        await expect.poll(() => viewing(page)).toBe(true);
+        expect(new URL(page.url()).search, "the viewer's address").toBe("");
+        await pressOn(page, ".erga-edit-button");
+        await typed();
+        expect(new URL(page.url()).search, "the editor's address").toBe("?edit");
+        expect(await mark(), "the same page").toBe(run);
+        expect(count(), `${what}: loaded again, then out of the editor and back`).toEqual(times(1));
+        expect(await moved(page, want), "the document's frame moved on the way out or in").toEqual([]);
+      });
   }
 
   test("a document zoomed in the editor shows at its zoom from the first frame", async () => {
@@ -591,8 +608,8 @@ journey("a document's page loads one time, for a reader and in the editor", () =
         requestAnimationFrame(log);
       })();
     });
-    for (let i = 1; i <= 12; i++) {
-      await page.mouse.move(x + i * 10, 400);
+    for (let i = 1; i <= 8; i++) {
+      await page.mouse.move(x + i * 15, 400);
       await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
     }
     const edges = await page.evaluate(() => {

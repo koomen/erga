@@ -16,7 +16,7 @@ import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { clickInPage, clickOn } from "../helpers/press";
 import { runTool } from "../helpers/tools";
 import { stillAfter } from "./frames";
-import { docFrame, inDoc, openViewer, site, styled } from "./viewer";
+import { docFrame, fast, inDoc, openViewer, site, styled } from "./viewer";
 
 const s = await servers.main();
 
@@ -122,6 +122,8 @@ journey("the document's zoom in the viewer", () => {
 
   test("the level opens the zoom menu: 100%, Fit, the levels; Fit fills the place less its gutter at each side, at 1440, 1058 and 390 px and beside the agent, until a key; on a phone the corner has the level", async () => {
     const { level, pill, menu, said, items, fitRoom, scale, pick } = zoomParts(page);
+    // (The bars' menus and the agent's panel move 8 times as fast: each check is of where they end.)
+    const slow = await fast(page);
     await clickOn(page, "#btn-zoom");
     await expect.poll(menu).toBe(true);
     expect(await items()).toEqual(["100% ✓", "Fit", "50%", "75%", "90%", "100% ✓", "125%", "150%", "200%"]);
@@ -155,8 +157,9 @@ journey("the document's zoom in the viewer", () => {
     await clickOn(page, "#agent-close");
     await expect.poll(fitRoom, { message: "the agent's panel closed" }).toEqual([0, 0]);
     expect(await level()).toBe("Fit");
-    // A key leaves Fit: a step from where it is, and the window's size then changes nothing.
-    await page.locator(".erga-crumbs").click({ position: { x: 4, y: 4 } });
+    // A key leaves Fit: a step from where it is, and the window's size then changes nothing. (The focus on the level, in
+    // the bars: a click there would wait for the bar to rest after the panel's slide.)
+    await page.focus("#btn-zoom");
     await page.keyboard.press("ControlOrMeta+Minus");
     await expect.poll(level).toMatch(/^\d+%$/);
     const stepped = await level();
@@ -189,6 +192,7 @@ journey("the document's zoom in the viewer", () => {
     await expect.poll(pill).toBe(null);
     await page.setViewportSize({ width: 1200, height: 800 });
     await expect.poll(level).toBe("100%");
+    await slow();
   });
 
   test("on a touch screen, two fingers spread on the page zoom the document, not the window; at rest its page keeps its width", async () => {

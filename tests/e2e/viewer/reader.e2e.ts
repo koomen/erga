@@ -6,12 +6,13 @@
 // viewer. Connect an agent copies no prompt, or its token reaches more than the document open.
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { editor, F, type Editor } from "../helpers/editor";
+import { editor, F, TIMESCALE, type Editor } from "../helpers/editor";
 import { expect, journey, servers, test, until, type Page } from "../helpers/fixtures";
 import { agentPrompt } from "../../../client/common/agent-prompt";
 import { newToken } from "../helpers/new-token";
 import { runTool, textOf } from "../helpers/tools";
 import {
+  fast,
   bars,
   docFrame,
   docShows,
@@ -113,13 +114,19 @@ journey("a reader opens a document with several pages", () => {
     await expect.poll(() => trail(), { message: "wide" }).toBe(PAGE);
     await still([".erga-here", ".erga-sub"], PAGE);
     // 990px, the agent's panel open: about 240px. (Zoom takes 46px and Export takes 36px of the bar: 900px, then 950px.)
+    // (The panel's slides at ten times their speed: the crumbs are read where each ends.)
     const was = page.viewportSize()!;
+    const slow = await fast(page, 10);
+    const slid = (what: string) =>
+      until(() => page.evaluate(() => !document.getAnimations().some((a) => a.playState == "running")), 5000, what);
     await page.setViewportSize({ width: 990, height: was.height });
     await clickOn(page, "#agent-fab");
-    await until(() => page.evaluate(() => !document.getAnimations().some((a) => a.playState == "running")), 5000, "the bar's slide ends");
+    await slid("the bar's slide ends");
     await still([".erga-here", ".erga-sub"], PAGE);
     await clickOn(page, "#agent-close");
     await page.setViewportSize(was);
+    await slid("the panel's slide out ends");
+    await slow();
   });
 
   test("a link opens the other page in the frame: the address follows, and the viewer does not load again", async () => {
@@ -186,9 +193,12 @@ journey("a reader opens a document with several pages", () => {
     await ed.press("ControlOrMeta+a");
     const selBefore = await ed.frame<string>(`${F}.getSelection().toString()`);
     expect(selBefore.length).toBeGreaterThan(0);
+    // (The page's timers at the tests' tenth while the pointer rests: the tooltip's wait is 60 ms.)
+    await inDoc(page, `window.__ergaTimescale = ${TIMESCALE}`);
     await pointerOnPage(page, 5, 300);
     await pageLink(page, "about us").hover();
     await expect.poll(tip).toMatch(new RegExp(`^${new URL(doc.address).host}/.*about(⌘|Ctrl)-click to open$`));
+    await inDoc(page, `delete window.__ergaTimescale`);
     expect(await opened(() => follow(page, "about us", { modifiers: ["ControlOrMeta", "Shift"] }))).toBe(`${doc.address}/about`);
     expect(await ed.frame<string>(`${F}.getSelection().toString()`)).toBe(selBefore);
     expect(await tip()).toBe("");
@@ -394,21 +404,20 @@ journey("a reader opens a document with several pages", () => {
       const r = await runTool(s.root, "eval_in_page", { document: doc.id, ...args }, { token });
       return { ok: r.ok, text: r.ok ? textOf(r.result) : (r.error ?? "") };
     };
-    // The agent's expression runs in that page (path names it); one that never ends stops at its time limit.
+    // The agent's expression runs in that page (path names it), and changes its heading; one that never ends stops at
+    // its time limit.
+    const before = await ed.source();
     const [read, stuck] = await Promise.all([
       evalInPage({
         path: "blog/index.html",
-        expression: `({ color: getComputedStyle(document.querySelector("h1")).color, h1: document.querySelector("h1").getBoundingClientRect().height > 0 })`,
+        expression: `(() => { const h = document.querySelector("h1"), r = { color: getComputedStyle(h).color, h1: h.getBoundingClientRect().height > 0 }; h.textContent = "Meddled"; return { ...r, now: document.querySelector("h1").textContent }; })()`,
       }),
       evalInPage({ expression: "new Promise(() => {})", timeout: 200 }),
     ]);
-    expect([read.ok, read.text.startsWith('{"color":"rgb(180, 40, 30)","h1":true}')], read.text).toEqual([true, true]);
+    expect([read.ok, read.text.startsWith('{"color":"rgb(180, 40, 30)","h1":true,"now":"Meddled"}')], read.text).toEqual([true, true]);
     expect(stuck.ok).toBe(false);
     expect(stuck.text).toMatch(/didn't finish within 200 ms/);
     // It changes nothing: not the document, and not the page that the person has open.
-    const before = await ed.source();
-    const meddled = await evalInPage({ path: "blog/index.html", expression: `document.querySelector("h1").textContent = "Meddled"` });
-    expect([meddled.ok, meddled.text.startsWith('"Meddled"')], meddled.text).toEqual([true, true]);
     await ed.settle();
     expect(await ed.source()).toBe(before);
     await expect.poll(() => ed.disk()).toBe(before);

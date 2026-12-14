@@ -744,7 +744,9 @@ function alsoOnV6(http: import("node:http").Server, port: number) {
 async function workerReady(base: string): Promise<void> {
   for (let i = 0; i < 200; i++) {
     try {
-      if ((await fetch(`${base}/logo.png`)).ok) return;
+      // (A members-only server's gate refuses a request with no sign-in: the Worker answered.)
+      const r = await fetch(`${base}/logo.png`);
+      if (r.ok || r.status == 401) return;
     } catch {
       /* not yet */
     }

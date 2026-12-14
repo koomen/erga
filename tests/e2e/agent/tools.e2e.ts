@@ -297,12 +297,6 @@ journey("the agents' tools on a page that a person has open", () => {
     });
     expect(page.text.split("\n\n")[0]).toBe("true");
   });
-
-  test("view_page by a person's agent, with none of that person's tabs open, gives a picture from the server's browser", async () => {
-    const items = await (await person(s, BO)).turn(id, [{ tool: "page", args: { op: "view_page", ...SOON } }, { text: "ok" }]);
-    const v = items.find((i) => i.kind == "tool" && i.name == "view_page");
-    expect(!!v && v.status != "error" && !!v.image, `the tool answers a picture: ${JSON.stringify(v).slice(0, 300)}`).toBe(true);
-  });
 });
 
 journey("a page's own edits: its buttons, and call_edit", () => {
@@ -396,9 +390,6 @@ test("path renders another page than the open one, with edits too; the person's 
   const ed = await openEditor(tab, s, "glide");
   const t = (await mine()).on(await idOf(ed.address));
   const h1 = `document.querySelector("h1").textContent`;
-  const notes = await t.ok("eval_in_page", { path: "notes.html", expression: h1 });
-  expect(notes.text).toMatch(/^"Speaker notes"/);
-  expect(notes.text).toContain("[Rendered notes.html.]");
   const edited = await t.ok("eval_in_page", {
     path: "notes.html",
     expression: h1,

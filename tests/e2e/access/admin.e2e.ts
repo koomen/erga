@@ -102,9 +102,13 @@ journey("an admin on the admin pages", () => {
         }[];
       }>("feedback", status ? { status } : {})
     ).feedback;
-  /** A link of the sidebar shows another admin page in place: its path, and what the page has. */
-  const go = async (path: string, shows: string) => {
-    await page.click(`.admin-side a[href="${path}"]`);
+  /**
+   * A link of the sidebar shows another admin page in place: its path, and what the page has. (`plain`: Playwright's
+   * click, which adds no listener to the window: the first step counts the window's listeners.)
+   */
+  const go = async (path: string, shows: string, plain = false) => {
+    const link = `.admin-side a[href="${path}"]`;
+    await (plain ? page.click(link) : clickOn(page, link));
     await page.waitForSelector(shows);
   };
   /** The mark on this window is still here: the pages came in place, not with a load. */
@@ -216,7 +220,7 @@ journey("an admin on the admin pages", () => {
     });
     await agent("set_setting", { key: "max_project_gb", value: 6 });
     await soon(() => rows.seen()).toBe(1);
-    await go("/admin/agents", "li.provider .about");
+    await go("/admin/agents", "li.provider .about", true);
     await rows.pass();
     await rows.end();
     expect(
@@ -226,7 +230,7 @@ journey("an admin on the admin pages", () => {
         return { weight: name.fontWeight, row: row.display, columns: row.gridTemplateColumns.split(" ").length };
       })
     ).toEqual({ weight: "600", row: "grid", columns: 2 });
-    await go("/admin/auth", ".switch .track");
+    await go("/admin/auth", ".switch .track", true);
     // A switch is the editor's blue when on and its grey when off (the app's tokens --caret and --rule).
     const colours = await page.evaluate(() => {
       // One switch, on and then off (in the page only: no change event, so nothing is sent), without its transition.
@@ -241,7 +245,7 @@ journey("an admin on the admin pages", () => {
       return { width: getComputedStyle(track).width, on, off };
     });
     expect(colours).toEqual({ width: "34px", on: await tokenColour("--caret"), off: await tokenColour("--rule") });
-    await go("/admin/access", "ol.users > li");
+    await go("/admin/access", "ol.users > li", true);
     expect(await page.evaluate(() => getComputedStyle(document.querySelector("ol.users > li")!).display)).toBe("grid");
     // The bars and the agent stay as they were, on the page that came in place.
     expect(await looks(page, APP)).toEqual(admin);
@@ -410,11 +414,11 @@ journey("an admin on the admin pages", () => {
     expect(await onServer()).toBe(6);
     // A click on the red x: its card says what failed, in place. Try again saves the value.
     expect(await markCard(page)).toBeNull();
-    await page.click("#save-state .save-mark");
+    await clickOn(page, "#save-state .save-mark");
     await soon(() => markCard(page)).toBe(
       "Largest file not saved\n\nThe server is busy: try again. The field keeps your value.\n\nTry again"
     );
-    await page.click("#save-card .save-retry");
+    await clickOn(page, "#save-card .save-retry");
     await soon(onServer).toBe(64);
     await soon(() => markOf(page)).toBe("saved");
     expect(await page.innerText(`${row} .hint`)).toBe("");
