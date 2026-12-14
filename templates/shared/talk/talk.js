@@ -371,6 +371,9 @@ function drag(e, swipe) {
   };
 }
 function tap(e) {
+  // (A reader's finger at the window's left or right edge steps, as on a deck: also on a stop there.)
+  const x = e.clientX / innerWidth;
+  if (!editing() && !over && e.pointerType == "touch" && Math.abs(x - 0.5) > 0.35) return step(x < 0.5 ? -1 : 1);
   const i = stops().indexOf(e.target.closest?.(".stop"));
   if (i < 0) return;
   if (editing()) select(i);

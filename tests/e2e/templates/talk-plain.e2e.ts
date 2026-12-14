@@ -210,6 +210,9 @@ test("served as it is, with no viewer: the bar shows the stops; → goes to the 
       ((b) => (b.hidden ? "" : b.shadowRoot!.querySelector("button")!.textContent))(document.querySelector<HTMLElement>("talk-back")!)
     );
   expect(await pill()).toBe("");
+  // (A mouse's click at the window's edge is no step: only a finger's tap is.)
+  await dragTo(page, { x: 40, y: 300 }, { x: 40, y: 300 }, false);
+  expect((await talk()).at).toBe("3 / 4");
   await dragTo(page, { x: 40, y: 300 }, { x: 160, y: 380 }, false);
   await expect.poll(pill).toBe("Back to stop 3");
   await page.evaluate(() => document.querySelector("talk-back")!.shadowRoot!.querySelector("button")!.click());

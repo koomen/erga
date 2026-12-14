@@ -26,8 +26,9 @@ html.page-dark .erga-edit-failed { background: #1f1f23; color: #ececf1; }
 .erga-frame-failed button:focus-visible { outline: 2px solid #3b7cf0; outline-offset: 2px; }
 html.page-dark .erga-frame-failed { background: #1f1f23; color: #ececf1; }
 html.page-dark .erga-frame-failed button { background: #ececf1; color: #1c1c1f; }
-/* Full screen (client/viewer/full.ts), viewing and editing: only where the page's frame can go full screen (not an iPhone). */
-html:not(.erga-can-full) .erga-full-button { display: none !important; }
+/* Full screen (client/viewer/full.ts), viewing and editing: only where the page's frame can go full screen (not an
+   iPhone), or the page has steps: a presentation's own controls have the way out. */
+html:not(.erga-can-full, .erga-has-steps) .erga-full-button { display: none !important; }
 /* In full screen the page's frame fills it, over everything else of Erga's (a presentation draws its own controls: templates/shared/steps),
    at the page's own size: not the editor's place or zoom for it (client/styles/editor.css). */
 html.erga-full #frame { position: fixed !important; inset: 0 !important; z-index: 2147483646 !important; width: 100% !important; height: 100% !important;

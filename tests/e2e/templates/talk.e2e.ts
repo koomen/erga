@@ -19,7 +19,8 @@
 // full; on a phone, where no text has the caret
 // yet, undo of a stop's tone takes the talk to the first stop; there the steps' bar lies under the text tools' row
 // while a finger types, a phone on its side leaves the stop less room than the strip, or one finger on a stop that two
-// brought closer goes to the next stop; a person who may comment cannot select a stop's text; Start blank leaves more
+// brought closer goes to the next stop, a tap at the page's edge does not step, or a phone with no full screen
+// cannot put the talk over Erga's bars; a person who may comment cannot select a stop's text; Start blank leaves more
 // than one empty stop, or undo does not bring the example back; a palette does not colour the paper; the talk does
 // not get Erga's text editor beside its own.
 import { selectText } from "../comments/comments";
@@ -38,6 +39,7 @@ import {
   ergaScripts,
   expected,
   exportPdfCheck,
+  fills,
   frameAt,
   inPage,
   near,
@@ -531,6 +533,12 @@ journey("the Canvas Slides template: a talk of five stops", () => {
     try {
       page = await phone.newPage();
       await agentClosed(page);
+      // (A short fade stands for each flight here too. And this phone's browser has no full screen, as an iPhone's.)
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await page.addInitScript(() => {
+        for (const k of ["fullscreenEnabled", "webkitFullscreenEnabled"])
+          Object.defineProperty(Document.prototype, k, { get: () => false });
+      });
       // (The talk opens at stop 3: Erga's caret is in stop 1, unseen.)
       await goto(page, `${address}?edit#s3`);
       await editorReady(page);
@@ -569,6 +577,9 @@ journey("the Canvas Slides template: a talk of five stops", () => {
       );
       await page.touchscreen.tap(f.x + done.x, f.y + done.y);
       await expect.poll(async () => ((l) => !l.row && l.steps && l.strip)(await lay())).toBe(true);
+      // (In the editor a finger's tap at the page's edge is not a step.)
+      await page.touchscreen.tap(f.x + 836, f.y + 200);
+      expect((await talk())!.current).toBe(2);
 
       // The pencil off, the phone upright again: a reader's page. One finger across the stop goes to the next one.
       // Two fingers bring that one closer; one finger then moves across it, and the talk stays on it (it went on).
@@ -581,6 +592,32 @@ journey("the Canvas Slides template: a talk of five stops", () => {
         .toBe(true);
       const g = await frameAt(page),
         mid = ((b) => ({ x: g.x + b[0] + b[2] / 2, y: g.y + b[1] + b[3] / 2 }))((await talk())!.boxes[2]);
+      // A finger's tap at the page's left edge steps back, and at its right edge steps; one on the stop does not.
+      // (At the edge it is on the ground: a tap on another stop would go to that one.)
+      const edge = async (x: number) => {
+        const b = (await talk())!.boxes,
+          y = [150, 250, 350, 450, 550, 650].find((y) => !b.some(([l, t, w, h]) => x >= l && x <= l + w && y >= t && y <= t + h))!;
+        await page.touchscreen.tap(g.x + x, g.y + y);
+      };
+      await page.touchscreen.tap(mid.x, mid.y);
+      await edge(10);
+      await expect.poll(() => rests(1)).toBe(true);
+      await edge(380);
+      await expect.poll(() => rests(2)).toBe(true);
+      // With no full screen of the browser's, More's Full screen still puts the talk over Erga's bars: the steps' bar
+      // has the way out.
+      await page.tap(".erga-more-button");
+      await page.tap('#more-menu [role="menuitem"]:has-text("Full screen")');
+      await expect.poll(() => fills(page)).toBe(true);
+      await clickOn(page, ".exit");
+      await expect.poll(async () => !(await fills(page)) && (await rests(2))).toBe(true);
+      // (In the overview a tap at the edge is no step.)
+      await page.keyboard.press("o");
+      await expect.poll(async () => ((t) => t.over && t.boxes[2][2] < 200)((await talk())!)).toBe(true);
+      await edge(380);
+      expect(((t) => [t.over, t.current])((await talk())!)).toEqual([true, 2]);
+      await page.keyboard.press("o");
+      await expect.poll(() => rests(2)).toBe(true);
       const swipe = () => touch(page, [{ x: mid.x + 60, y: mid.y }], -140);
       await swipe();
       await expect.poll(() => rests(3)).toBe(true);
