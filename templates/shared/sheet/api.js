@@ -1,77 +1,15 @@
 // A spreadsheet's edits. Each spreadsheet's own api.js imports them from here (<meta name="erga-api" content="api.js">,
 // templates/spreadsheet/api.js), so every spreadsheet has the newest. The grid calls them for each change a person
 // makes (window.ergaEditor.call), and agents call the same ones (call_edit). On a plain server the grid runs the
-// page's module itself, on the page's tables. This file imports nothing: where an agent's call runs it
-// (worker/sandbox.ts), a page's module has the shared modules that it names, and not what those import.
-//
-// A sheet is one <table class="sheet" data-name="…"> of the page: one <tr> for each row, and each <td> holds what was
-// typed, a value or a formula ("=SUM(B2:B9)"). Results are never saved. A cell's style attribute is its look
-// (font-weight: bold), its data-format how its number shows ("$#,##0.00"). On the table, data-widths keeps the column
-// widths that are not the default ("A:132 D:160"), data-formats the columns' formats ("B:$0.00; D:0%"), and data-freeze
-// how many rows and columns stay in place ("1 0").
-//
-// A sheet keeps empty cells around its content (pad). An edit to a cell that is there changes that cell's text only,
-// and new rows and cells are empty ones. So two people who type at one time, each in a cell of their own, do not move
-// each other's cells: Erga merges their changes.
-//
-// A new text goes into its cell after a mark, a comment with a number: <td><!--2-->15</td>. Two people who write one
-// cell at the same moment leave both their texts there, each after its mark: <td><!--2-->7<!--2-->15</td>. The cell's
-// text is the one after the last mark (readSheet), and the edit `tidy` takes the others away (the grid calls it, and takes the
-// marks away some seconds later: sheet/merge.js). Without the marks the cell would read 715.
-//
-// An edit of rows or columns is kept in its table until then, as a comment (<!--shape 3 r 0 1-->: the spreadsheet's
-// third such edit, rows, from the first row on, one came), and a mark says how many such edits its text knows
-// (<!--2.3-->). A formula that a person typed at the moment of another person's edit of rows names the cells as they
-// were before: its mark says so, and each edit moves its references first (settle). When the marks go, one comment
-// stays: how many such edits the table had (<!--shaped 3-->). A grid's undo of rows or columns asks it whether another
-// person's edit of them came since (sheet/undo.js).
-//
-// Trap: nothing here writes a table's open tag again while another edit may change it. Two edits that each write a
-// tag again leave the tag there two times; an attribute alone (Erga's attr operation) is only there two times.
-//
-// Trap: a value that goes in with its new row or cell (a cell far outside the content) can land beside its place,
-// if another person makes cells there at the same moment. Keep the padding, and write a cell by its own operation.
+// page's module itself, on the page's tables. How a sheet is kept in the page, and how a changed one is written:
+// sheet/book.js.
 //
 // Trap: apply is pure. It gets the page's HTML as text and answers operations on elements, each named by a CSS
 // selector that matches one element of the source (Erga's page API). No DOM.
 
-const MAX_ROWS = 100000;
-const MAX_COLS = 702;
-/**
- * How much work a sheet's operations may be for Erga (their count times the sheet's rows: Erga finds each operation's
- * element among all of them). Above it, the sheet's whole table is one operation: Erga writes only what differs then
- * too, but where cells are the same it can not tell which of them an edit took or made.
- */
-const MAX_WORK = 400000;
-/**
- * A sheet's padding: the empty rows under its last row with content, the empty cells after the widest row's content,
- * and the cells that a row has at least (a first screen of cells is there from the start).
- */
-const PAD_ROWS = 30;
-const PAD_COLS = 4;
-const MIN_COLS = 12;
+import { MAX_COLS, MAX_ROWS, REF_SRC, areaText, colIndex, mapRefs as mapFormula, parseArea } from "./core.js";
+import { FORMATS, emptyCell, escAttr, isEmpty, opsFor, pad, readBook, shapeText, tableHtml, withFormat, withStyle } from "./book.js";
 
-const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const escAttr = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;");
-const ENTITY = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'", nbsp: " " };
-const unesc = (s) =>
-  s.replace(/&(#x[0-9a-f]{1,6}|#\d{1,7}|lt|gt|amp|quot|apos|nbsp);/gi, (m, e) => {
-    const name = e.toLowerCase();
-    if (name[0] != "#") return ENTITY[name];
-    const code = name[1] == "x" ? parseInt(name.slice(2), 16) : +name.slice(1);
-    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
-  });
-
-function colName(c) {
-  let s = "";
-  for (let n = c + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
-  return s;
-}
-function colIndex(name) {
-  let n = 0;
-  for (const ch of name.toUpperCase()) n = n * 26 + ch.charCodeAt(0) - 64;
-  return n - 1;
-}
 /** A column's letters ("C") as its number from 0, or null. */
 const colOf = (v) => (typeof v == "string" && /^[A-Za-z]{1,2}$/.test(v.trim()) ? colIndex(v.trim()) : null);
 /** A cell's address ("B2") as { r, c } from 0, or null. */
@@ -80,62 +18,8 @@ function cellOf(v) {
   return m && +m[2] <= MAX_ROWS ? { r: +m[2] - 1, c: colIndex(m[1]) } : null;
 }
 
-// ------------------------------------------------------------------ the page's sheets, from its HTML
+// ------------------------------------------------------------------ references in formulas
 
-const attrOf = (open, name) => {
-  const m = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i").exec(open);
-  return m ? unesc(m[1] ?? m[2] ?? m[3]) : null;
-};
-function setAttr(open, name, value) {
-  const re = new RegExp(`\\s${name}(?:\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s>]+))?(?=[\\s/>])`, "i");
-  const written = value == null ? "" : ` ${name}="${escAttr(value)}"`;
-  return re.test(open) ? open.replace(re, written) : open.replace(/\s*\/?>$/, written + ">");
-}
-const STYLE = /\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
-const withStyle = (attrs, style) => attrs.replace(STYLE, "") + (style ? ` style="${escAttr(style)}"` : "");
-const FORMAT = /\sdata-format\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
-const withFormat = (attrs, format) => attrs.replace(FORMAT, "") + (format ? ` data-format="${escAttr(format)}"` : "");
-/** The formats that a cell or a column may name. */
-const FORMATS = /^(general|[$€£¥]?(#,##0|0)(\.0{1,10})?|(#,##0|0)(\.0{1,10})?%|yyyy-mm-dd|m\/d\/yyyy|mmm d(, yyyy)?|h:mm)$/;
-const FORMAT_NOTE =
-  'A format: "0.00", "#,##0", "$#,##0.00" ($ € £ ¥), "0.0%", "yyyy-mm-dd", "m/d/yyyy", "mmm d", "mmm d, yyyy", "h:mm", or "general" (none, also where the column has one). null takes it off.';
-/** A format as an edit gives it: the pattern, or null (none). */
-function formatOf(v) {
-  if (v == null || v === "") return null;
-  const p = typeof v == "string" ? v.trim().toLowerCase() : "";
-  return FORMATS.test(p) ? p : refuse(`"${v}" is no format. ${FORMAT_NOTE}`);
-}
-function formatsOf(text) {
-  const out = new Map();
-  for (const part of (text ?? "").split(";")) {
-    const m = /^\s*([A-Za-z]{1,2})\s*:\s*(.+?)\s*$/.exec(part);
-    if (m && FORMATS.test(m[2].toLowerCase())) out.set(colIndex(m[1]), m[2].toLowerCase());
-  }
-  return out;
-}
-const formatsText = (f) =>
-  [...f]
-    .filter(([c]) => c >= 0 && c < MAX_COLS)
-    .sort((a, b) => a[0] - b[0])
-    .map(([c, p]) => `${colName(c)}:${p}`)
-    .join("; ");
-
-/** How many rows and columns of a sheet stay in place: [rows, columns], as data-freeze="1 0" says it. */
-const freezeOf = (text) => ((m) => (m ? [Math.min(+m[1], 100), Math.min(+m[2], 26)] : [0, 0]))(/^\s*(\d+)\s+(\d+)\s*$/.exec(text ?? ""));
-const freezeText = (f) => (f[0] || f[1] ? f.join(" ") : null);
-function widthsOf(text) {
-  const out = new Map();
-  for (const m of (text ?? "").matchAll(/([A-Za-z]{1,2})\s*:\s*(\d+(?:\.\d+)?)/g)) out.set(colIndex(m[1]), Math.round(+m[2]));
-  return out;
-}
-const widthsText = (w) =>
-  [...w]
-    .filter(([c, px]) => c >= 0 && c < MAX_COLS && px > 0)
-    .sort((a, b) => a[0] - b[0])
-    .map(([c, px]) => `${colName(c)}:${px}`)
-    .join(" ");
-
-const cellHtml = (c) => `<${c.tag}${c.attrs}>${c.mark ? `<!--${c.mark}${c.ver ? "." + c.ver : ""}-->` : ""}${esc(c.text)}</${c.tag}>`;
 /** How many edits of rows or columns the spreadsheet had (while their marks are there): what a new text knows. */
 let version = 0;
 /** A cell's new text, after a new mark. */
@@ -146,274 +30,6 @@ function write(cell, text) {
   cell.ver = version;
   return true;
 }
-const MARK = /<!--(\d+)(?:\.(\d+))?-->/g;
-/**
- * A table's edits of rows or columns, as its comments say them: [{ v: its number, k: "r" or "c", at, n }] (n < 0: lines
- * went). One, or more after two people's edits at the same moment.
- */
-const SHAPE = /<!--shape (\d+) ([rc]) (\d+) (-?\d+)-->/g;
-const shapesOf = (raw) => [...raw.matchAll(SHAPE)].map((m) => ({ v: +m[1], k: m[2], at: +m[3], n: +m[4] }));
-const shapeText = (x) => `<!--shape ${x.v} ${x.k} ${x.at} ${x.n}-->`;
-/** How many edits of rows or columns a table had before those that its comments still say. */
-const shapedOf = (raw) => Math.max(0, ...[...raw.matchAll(/<!--shaped (\d+)-->/g)].map((m) => +m[1]));
-const rowHtml = (r) => `<tr${r.attrs}>${r.cells.map(cellHtml).join("")}</tr>`;
-const isEmpty = (c) => !c.text && !c.attrs.trim() && c.tag == "td";
-
-/** The page's sheets: each table of class sheet, with its rows and cells as the source has them. */
-function readBook(html) {
-  // Comments, scripts and styles hold no sheet: blanked, at the same length.
-  const src = html.replace(/<!--[\s\S]*?(?:-->|$)|<(script|style)\b[\s\S]*?<\/\1\s*>/gi, (m) => " ".repeat(m.length));
-  const lower = src.toLowerCase();
-  const sheets = [];
-  const re = /<table\b[^>]*>/gi;
-  for (let m = re.exec(src); m; m = re.exec(src)) {
-    if (!(attrOf(m[0], "class") ?? "").split(/\s+/).includes("sheet")) continue;
-    const end = lower.indexOf("</table", re.lastIndex);
-    if (end < 0) break;
-    sheets.push(readSheet(m[0], src.slice(re.lastIndex, end), html.slice(re.lastIndex, end)));
-    re.lastIndex = end;
-  }
-  const names = sheets.map((s) => s.name.toLowerCase());
-  sheets.forEach((s, i) => {
-    const own = s.name && names.indexOf(names[i]) == names.lastIndexOf(names[i]) && !/["\\\]]/.test(s.name);
-    s.sel = own ? `table.sheet[data-name="${s.name}"]` : sheets.length == 1 ? "table.sheet" : null;
-    if (!s.name) s.name = `Sheet${i + 1}`;
-    s.nameWas = s.name;
-    for (const r of s.rows) r.sel = `${s.sel}${r.where} > tr:nth-of-type(${r.n})`;
-  });
-  return sheets;
-}
-
-/** One sheet. `inner`: what its table holds, with the comments blanked; `raw`: the same with them (a cell's marks are comments). */
-function readSheet(open, inner, raw) {
-  const lower = inner.toLowerCase();
-  const rows = [];
-  const counts = { thead: 0, tbody: 0, tfoot: 0 };
-  let where = "",
-    direct = 0,
-    inside = 0,
-    row = null,
-    loose = false,
-    late = null,
-    lastBody = "";
-  const re = /<(\/?)(thead|tbody|tfoot|tr|td|th)\b([^>]*)>/gi;
-  for (let m = re.exec(inner); ; m = re.exec(inner)) {
-    if (late && (!m || m.index >= late.at)) {
-      late.row.cells.push(late.cell);
-      late = null;
-    }
-    if (!m) break;
-    const tag = m[2].toLowerCase();
-    if (tag == "thead" || tag == "tbody" || tag == "tfoot") {
-      if (m[1]) where = "";
-      else {
-        where = ` > ${tag}:nth-of-type(${++counts[tag]})`;
-        inside = 0;
-        if (tag == "tbody") lastBody = where;
-      }
-      row = null;
-    } else if (tag == "tr") {
-      if (m[1]) row = null;
-      else rows.push((row = { where, n: where ? ++inside : ++direct, attrs: m[3].replace(/\s*\/$/, ""), cells: [] }));
-    } else if (!m[1]) {
-      const at = re.lastIndex;
-      const close = lower.indexOf("</" + tag, at);
-      const next = /<(?:td|th|tr|\/tr|tbody|thead|tfoot)\b/i.exec(inner.slice(at));
-      const stop = next ? at + next.index : inner.length;
-      // A cell with no end tag of its own, or outside a row: the table is then written again whole.
-      const open = close < 0 || close > stop,
-        to = open ? stop : close;
-      if (open || !row) loose = true;
-      // With a mark and no end tag: what an edit wrote, look and text, into a cell at the moment of another edit of
-      // columns or rows. If whole cells and then an end tag with no cell follow, the other edit put those cells in
-      // before this one, and they landed inside it: the cell's place is after them. Else the other edit deleted the
-      // cell with its row or column: it is no cell, and goes with them.
-      const marked = open && /<!--\d+(\.\d+)?-->/.test(raw.slice(at, to));
-      const within = marked && row && /^(?:<(td|th)\b[^>]*>(?:(?!<\/?(?:td|th|tr)\b)[^])*?<\/\1\s*>\s*)+<\/t[dh]\s*>/.exec(lower.slice(to));
-      if (marked && !within) {
-        re.lastIndex = to;
-        continue;
-      }
-      if (!row) rows.push((row = { where, n: where ? ++inside : ++direct, attrs: "", cells: [] }));
-      // The cell's text is what follows its mark. With more marks than one, or a text before the mark, the cell is
-      // torn: two edits wrote it. Its text is then the last one; but a text that a person typed wins over one that an
-      // edit of rows or columns wrote there at the same moment (a moved formula): the typed one's mark knows fewer
-      // such edits.
-      const all = raw.slice(at, to),
-        marks = [...all.matchAll(MARK)],
-        last = marks.reduce((best, x) => (!best || +(x[2] ?? 0) <= +(best[2] ?? 0) ? x : best), null),
-        after = last && marks[marks.indexOf(last) + 1];
-      const plain = (s) => unesc(s.replace(/<[^>]*>/g, "")).trim();
-      const cell = {
-        tag,
-        attrs: m[3].replace(/\s*\/$/, ""),
-        text: plain(last ? all.slice(last.index + last[0].length, after?.index) : all),
-        mark: last ? +last[1] : 0,
-        ver: last ? +(last[2] ?? 0) : 0,
-        torn: !!last && (marks.length > 1 || plain(all.slice(0, marks[0].index)) != ""),
-      };
-      if (within) late = { cell, row, at: to + within[0].length };
-      else row.cells.push(cell);
-      re.lastIndex = to;
-    }
-  }
-  // (What the source has: to tell, after an edit, which cells are new, which are gone, and which changed.)
-  for (const r of rows) {
-    r.had = [...r.cells];
-    r.cells.forEach((c, j) =>
-      Object.assign(c, { j, was: cellHtml(c), wasText: c.text, wasMark: c.mark, wasVer: c.ver, wasAttrs: c.attrs })
-    );
-  }
-  return {
-    open,
-    name: attrOf(open, "data-name") ?? "",
-    rows,
-    before: [...rows],
-    loose,
-    // A text between the cells or the rows, or its mark alone: what an edit wrote into a cell or a row that another
-    // edit deleted at the same moment.
-    // (Not a comment of another kind: a person's own, or one of an edit of rows or columns.)
-    stray: ((between) => /<!--[\d.]+-->/.test(between) || between.replace(/<[^>]*>/g, "").trim() != "")(
-      raw.replace(/<(td|th)\b[\s\S]*?<\/\1\s*>/gi, "").replace(/<!--(?![\d.]+-->)[\s\S]*?-->/g, "")
-    ),
-    shapes: shapesOf(raw),
-    shapesHad: shapesOf(raw).length,
-    shaped: shapedOf(raw),
-    into: lastBody,
-    widths: widthsOf(attrOf(open, "data-widths")),
-    formats: formatsOf(attrOf(open, "data-formats")),
-    freeze: freezeOf(attrOf(open, "data-freeze")),
-  };
-}
-
-/** A sheet's table as HTML: one line for each row. */
-function tableHtml(s) {
-  let open = setAttr(s.open, "data-name", s.name);
-  open = setAttr(open, "data-widths", widthsText(s.widths) || null);
-  open = setAttr(open, "data-formats", formatsText(s.formats) || null);
-  open = setAttr(open, "data-freeze", freezeText(s.freeze));
-  const lines = [...(s.shaped ? [`<!--shaped ${s.shaped}-->`] : []), ...(s.shapes ?? []).map(shapeText), ...s.rows.map(rowHtml)];
-  return lines.length ? `${open}\n${lines.join("\n")}\n</table>` : `${open}</table>`;
-}
-
-const emptyCell = () => ({ tag: "td", attrs: "", text: "" });
-
-/**
- * The sheet's padding: empty rows under its last row with content, and empty cells at the end of each row that the
- * edit made or changed, after the widest row's content. Padding only grows.
- */
-function pad(s) {
-  let nr = 0,
-    nc = 0;
-  s.rows.forEach((r, i) => {
-    const n = r.cells.findLastIndex((c) => !isEmpty(c)) + 1;
-    if (n) nr = i + 1;
-    nc = Math.max(nc, n);
-  });
-  if (s.rows.length < nr + PAD_ROWS / 2)
-    while (s.rows.length < Math.min(nr + PAD_ROWS, MAX_ROWS)) s.rows.push({ attrs: "", cells: [], had: [] });
-  const wide = Math.min(Math.max(nc + PAD_COLS, MIN_COLS), MAX_COLS);
-  for (const r of s.rows) if (r.touched || !r.sel) while (r.cells.length < wide) r.cells.push(emptyCell());
-}
-
-/** The operations that turn a row of the source into the row as it is now: each cell alone. */
-function rowOps(r) {
-  const ops = [],
-    at = (c) => `${r.sel} > *:nth-child(${c.j + 1})`,
-    here = new Set(r.cells);
-  for (const c of r.had) if (!here.has(c)) ops.push({ op: "remove", el: at(c) });
-  // New cells go in before the next cell that the source has, or after the last one.
-  let run = [],
-    last = null;
-  for (const c of r.cells) {
-    if (c.j == null) {
-      run.push(c);
-      continue;
-    }
-    if (run.length) ops.push({ op: "insert", html: run.map(cellHtml).join(""), before: at(c) });
-    run = [];
-    last = c;
-    if (cellHtml(c) == c.was) continue;
-    // (A look alone is the cell's style or its format, an attribute each: its text is not written again.)
-    const same = c.was != null && c.text == c.wasText && c.mark == c.wasMark && c.ver == c.wasVer;
-    const bare = (attrs) => attrs.replace(STYLE, "").replace(FORMAT, "");
-    if (same && bare(c.attrs) == bare(c.wasAttrs))
-      for (const [name, re] of [
-        ["style", STYLE],
-        ["data-format", FORMAT],
-      ]) {
-        const [now, was] = [c.attrs, c.wasAttrs].map((attrs) => ((m) => (m ? unesc(m[1] ?? m[2] ?? m[3]) : null))(re.exec(attrs)));
-        if (now != was) ops.push({ op: "attr", el: at(c), name, value: now });
-      }
-    else ops.push({ op: "replace", el: at(c), html: cellHtml(c) });
-  }
-  if (run.length) ops.push({ op: "insert", html: run.map(cellHtml).join(""), ...(last ? { after: at(last) } : { into: r.sel }) });
-  return ops;
-}
-
-/** The operations that turn a sheet's table, as the source has it, into the sheet as it is now. */
-function opsFor(s) {
-  pad(s);
-  const whole = () => [{ op: "replace", el: s.sel, html: tableHtml(s) }];
-  if (s.loose) return whole();
-  const ops = [];
-  const alive = new Set(s.rows);
-  for (const r of s.before) if (!alive.has(r)) ops.push({ op: "remove", el: r.sel });
-  let run = [];
-  const flush = (next) => {
-    if (!run.length) return;
-    const html = run.map(rowHtml).join("\n");
-    if (next) ops.push({ op: "insert", html, before: next.sel });
-    else if (s.before.length) ops.push({ op: "insert", html, after: s.before.at(-1).sel });
-    else ops.push({ op: "insert", html, into: s.sel + s.into });
-    run = [];
-  };
-  for (const r of s.rows) {
-    if (!r.sel) {
-      run.push(r);
-      continue;
-    }
-    flush(r);
-    ops.push(...rowOps(r));
-  }
-  flush(null);
-  if (s.name != s.nameWas) ops.push({ op: "attr", el: s.sel, name: "data-name", value: s.name });
-  const widths = widthsText(s.widths);
-  if (widths != widthsText(widthsOf(attrOf(s.open, "data-widths"))))
-    ops.push({ op: "attr", el: s.sel, name: "data-widths", value: widths || null });
-  const formats = formatsText(s.formats);
-  if (formats != formatsText(formatsOf(attrOf(s.open, "data-formats"))))
-    ops.push({ op: "attr", el: s.sel, name: "data-formats", value: formats || null });
-  if (freezeText(s.freeze) != freezeText(freezeOf(attrOf(s.open, "data-freeze"))))
-    ops.push({ op: "attr", el: s.sel, name: "data-freeze", value: freezeText(s.freeze) });
-  // (A new edit of rows or columns: its comment, before the first row that stays.)
-  const shapes = (s.shapes ?? []).slice(s.shapesHad ?? 0),
-    first = s.before.find((r) => alive.has(r));
-  if (shapes.length)
-    ops.push({ op: "insert", html: shapes.map(shapeText).join("\n"), ...(first ? { before: first.sel } : { into: s.sel + s.into }) });
-  return ops.length * Math.max(1, s.before.length) > MAX_WORK ? whole() : ops;
-}
-
-// ------------------------------------------------------------------ references in formulas
-
-const CELL = "\\$?[A-Za-z]{1,2}\\$?[1-9]\\d{0,5}";
-const AREA = `${CELL}:\\$?[A-Za-z]{1,2}|${CELL}(?::${CELL})?|\\$?[A-Za-z]{1,2}:\\$?[A-Za-z]{1,2}|\\$?[1-9]\\d{0,5}:\\$?[1-9]\\d{0,5}`;
-const SHEET = "'(?:[^']|'')+'!|[A-Za-z_][A-Za-z0-9_.]*!";
-/** Splits a formula: a text in quotes, a reference (groups 1 and 2), a name, a number, or one other character. */
-const scan = () =>
-  new RegExp(
-    `"(?:[^"]|"")*"?|(${SHEET})?(${AREA})(?![A-Za-z0-9_.(!$])|[A-Za-z_][A-Za-z0-9_.]*|\\d+(?:\\.\\d*)?(?:[eE][-+]?\\d+)?|[^]`,
-    "g"
-  );
-const sheetRef = (name) => (/^[A-Za-z_][A-Za-z0-9_.]*$/.test(name) ? name : `'${name.replace(/'/g, "''")}'`) + "!";
-
-function partOf(s) {
-  const m = /^(\$?)([A-Za-z]*)(\$?)(\d*)$/.exec(s);
-  const c = m[2] ? colIndex(m[2]) : null,
-    r = m[4] ? +m[4] - 1 : null;
-  return { c, r, ac: c != null && !!m[1], ar: r != null && !!(c != null ? m[3] : m[1] || m[3]) };
-}
-const partText = (p) => (p.ac ? "$" : "") + (p.c == null ? "" : colName(p.c)) + (p.ar ? "$" : "") + (p.r == null ? "" : p.r + 1);
 
 /**
  * Every formula of the book (or only those of the cells that `only` takes), with each reference rewritten:
@@ -429,15 +45,9 @@ function mapRefs(book, f, only) {
 }
 /** One formula's text with each reference rewritten, as mapRefs says. */
 const mapText = (text, f, s) =>
-  text.replace(scan(), (m, sheetText, area) => {
-    if (area == null) return m;
-    const quoted = sheetText?.[0] == "'";
-    const sheet = sheetText ? (quoted ? sheetText.slice(1, -2).replace(/''/g, "'") : sheetText.slice(0, -1)) : null;
-    const [a, b] = area.split(":");
-    const out = f({ sheet, a: partOf(a), b: b == null ? null : partOf(b) }, s);
-    if (out === undefined) return m;
-    if (out === null) return "#REF!";
-    return (out.sheet == null ? "" : sheetRef(out.sheet)) + partText(out.a) + (out.b ? ":" + partText(out.b) : "");
+  mapFormula(text, (p) => {
+    const out = f(p, s);
+    return out === undefined ? undefined : out === null ? "#REF!" : areaText(out);
   });
 
 /**
@@ -494,6 +104,14 @@ class Refused extends Error {}
 const refuse = (why) => {
   throw new Refused(why);
 };
+const FORMAT_NOTE =
+  'A format: "0.00", "#,##0", "$#,##0.00" ($ € £ ¥), "0.0%", "yyyy-mm-dd", "m/d/yyyy", "mmm d", "mmm d, yyyy", "h:mm", or "general" (none, also where the column has one). null takes it off.';
+/** A format as an edit gives it: the pattern, or null (none). */
+function formatOf(v) {
+  if (v == null || v === "") return null;
+  const p = typeof v == "string" ? v.trim().toLowerCase() : "";
+  return FORMATS.test(p) ? p : refuse(`"${v}" is no format. ${FORMAT_NOTE}`);
+}
 const NAME = /^[\p{L}\p{N}_][\p{L}\p{N}_ .\-]{0,30}$/u;
 
 function pick(book, which) {
@@ -643,9 +261,10 @@ const EDITS = {
     let cells = 0;
     for (const [where, v] of list) {
       const format = formatOf(v);
-      const m = typeof where == "string" && new RegExp(`^(?:${AREA})$`).exec(where.trim());
-      if (!m) refuse(`"${where}" is no range, as "B2:D9", "B2:B" (down to the last row), "B:C" (columns) or "2:4" (rows).`);
-      const [a, b = a] = where.trim().split(":").map(partOf);
+      const m = typeof where == "string" && new RegExp(`^${REF_SRC}$`).exec(where.trim());
+      if (!m || m[1]) refuse(`"${where}" is no range, as "B2:D9", "B2:B" (down to the last row), "B:C" (columns) or "2:4" (rows).`);
+      const { a, b: end } = parseArea(null, m[2]),
+        b = end ?? a;
       const c1 = Math.min(a.c ?? 0, b.c ?? 0),
         c2 = Math.max(a.c ?? -1, b.c ?? -1);
       if (a.r == null) {
@@ -721,6 +340,7 @@ const EDITS = {
   },
   add_sheet(book, input) {
     const last = pick(book, book.length);
+    if (input.copy != null && input.values != null) refuse("A new sheet has values or is a copy, not both.");
     let name = input.name;
     if (name == null) for (let i = book.length + 1; !name || book.some((x) => same(x.name, name)); i++) name = `Sheet${i}`;
     if (typeof name != "string" || !NAME.test(name)) refuse("A sheet's name is 1 to 31 letters, digits, spaces, and _ . -");
@@ -737,13 +357,38 @@ const EDITS = {
       widths: new Map(),
       formats: new Map(),
       freeze: [0, 0],
+      order: Infinity,
       sel: null,
       into: "",
       added: next ?? last,
       first: !!next,
     };
+    // (Where a sheet was moved, each sheet has its place among the tabs: the new one too.)
+    book.ordered = book.some((x) => Number.isFinite(x.order));
     book.splice(next ? book.indexOf(next) : book.length, 0, s);
     if (input.values != null) fill(s, input.values);
+    if (input.copy == null) return;
+    // (A copy has the other sheet's cells with their looks, its widths, its columns' formats and its frozen lines. A
+    // formula reads the same in it: one that names no sheet reads the copy's own cells.)
+    const from = pick(book, input.copy);
+    s.rows = from.rows.map((row) => ({
+      attrs: row.attrs,
+      cells: row.cells.map((c) => ({ tag: c.tag, attrs: c.attrs, text: c.text })),
+      had: [],
+    }));
+    s.widths = new Map(from.widths);
+    s.formats = new Map(from.formats);
+    s.freeze = [...from.freeze];
+  },
+  move_sheet(book, input) {
+    const s = pick(book, input.sheet),
+      next = input.before == null ? null : pick(book, input.before),
+      at = book.indexOf(s);
+    book.splice(at, 1);
+    const to = next == s ? at : next ? book.indexOf(next) : book.length;
+    book.splice(to, 0, s);
+    if (to == at) refuse(`The sheet "${s.name}" is there already.`);
+    book.ordered = true;
   },
   rename_sheet(book, input) {
     const s = pick(book, input.sheet);
@@ -939,7 +584,23 @@ export default {
           name: { type: "string", description: "Its name: letters, digits, spaces, _ . - (default: Sheet2, Sheet3, …)." },
           before: { type: "string", description: "The sheet that it goes before (default: after the last one)." },
           values: { ...ROWS, description: "Its rows of cells, from A1. " + CELL_NOTE },
+          copy: {
+            type: "string",
+            description: "The sheet that it is a copy of: cells, looks, formats, widths, frozen lines. Not with values.",
+          },
         },
+      },
+    },
+    {
+      name: "move_sheet",
+      description: "Moves a sheet to another place among the sheets (the tabs' order).",
+      input: {
+        type: "object",
+        properties: {
+          sheet: SHEET_ARG,
+          before: { type: "string", description: "The sheet that it goes before (default: after the last one)." },
+        },
+        required: ["sheet"],
       },
     },
     {
@@ -979,6 +640,8 @@ export default {
       const book = readBook(html);
       settle(book);
       EDITS[edit](book, input ?? {});
+      // (The tabs' order, where an edit moved a sheet: each table's place, and no table moves in the page.)
+      if (book.ordered) book.forEach((s, i) => (s.order = i + 1));
       const ops = [];
       for (const s of book.gone ?? []) ops.push({ op: "remove", el: s.sel });
       for (const s of book) {

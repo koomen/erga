@@ -577,6 +577,31 @@ export function sharedImports(code: string, to: (path: string) => string): { cod
   return { code: out, paths: [...paths] };
 }
 
+/**
+ * The shared modules that a page's API module needs, each with its code: those that its code names (`paths`, from
+ * sharedImports), and those that these import themselves by an address from their own place (in sheet/api.js:
+ * import { readBook } from "./book.js"). `read` gives a shared module's code, or null where Erga has none.
+ */
+export async function sharedParts(paths: string[], read: (path: string) => Promise<string | null>): Promise<Record<string, string>> {
+  const parts: Record<string, string> = {};
+  const todo = paths.map((path) => ({ path, by: "it imports" }));
+  for (let next = todo.shift(); next; next = todo.shift()) {
+    if (Object.hasOwn(parts, next.path)) continue;
+    // (An address that goes up out of Erga's shared modules names none of them.)
+    const code = next.path.startsWith("../") ? null : await read(next.path);
+    if (code == null) throw new Error(`${next.by} /erga/${next.path}, and Erga has no shared module there`);
+    parts[next.path] = code;
+    for (const m of code.matchAll(/^[ \t]*(?:import|export)\b[^"';(]*?(["'])(\.\.?\/(?:[\w.-]+\/)*[\w-]+\.js)\1/gm)) {
+      const to = next.path.split("/").slice(0, -1);
+      for (const part of m[2].split("/"))
+        if (part == ".." && to.length && to.at(-1) != "..") to.pop();
+        else if (part != ".") to.push(part);
+      todo.push({ path: to.join("/"), by: `/erga/${next.path} imports` });
+    }
+  }
+  return parts;
+}
+
 /** A module's answer to one edit (operations, or { refused }) on the page's HTML: the change to the source, or why not. */
 export function changesOf(html: string, edit: string, answer: unknown): Planned | { refused: string } {
   if (answer && typeof answer == "object" && !Array.isArray(answer) && "refused" in answer)

@@ -3,7 +3,16 @@
 
 import { EditorState } from "@codemirror/state";
 import { Arbitrary, Schema } from "effect";
-import { apiModuleOf, apiPathOf, applyChanges, changesOf, checkHtml, planPageOps, sharedImports } from "../../../contracts/page/ops.ts";
+import {
+  apiModuleOf,
+  apiPathOf,
+  applyChanges,
+  changesOf,
+  checkHtml,
+  planPageOps,
+  sharedImports,
+  sharedParts,
+} from "../../../contracts/page/ops.ts";
 import { defineOracle, differs, type Observation, pass } from "../index.ts";
 
 const obsOf = (trace: readonly Observation[], checkpoint: string) => trace.find((o) => o.checkpoint === checkpoint)?.value;
@@ -63,7 +72,7 @@ defineOracle({
   law: {
     id: "page-ops-safety-and-soundness",
     statement:
-      "checkHtml accepts benign quoted attribute text and safe <template>/self-closing/<pre> HTML while rejecting script/erga-*/on*/data-erga-*/unclosed/stray-end payloads; setAttr preserves quoted attributes, slash-separated attributes, and self-closing unquoted tags; apiModuleOf/apiPathOf ignore comments and normalize relative paths; sharedImports writes a module's imports of Erga's shared modules (/erga/…js, at a line's start) as its runner says and lists their paths, and leaves one in a comment, a dynamic one and a path with .. as they are; planPageOps/changesOf enforce single-element non-frame non-overlapping edits with minimal whole-element diffs and accurate caret mapping; an edit that says that the caret stays (op caret, stay: true) is still, names no place, and has no second caret.",
+      "checkHtml accepts benign quoted attribute text and safe <template>/self-closing/<pre> HTML while rejecting script/erga-*/on*/data-erga-*/unclosed/stray-end payloads; setAttr preserves quoted attributes, slash-separated attributes, and self-closing unquoted tags; apiModuleOf/apiPathOf ignore comments and normalize relative paths; sharedImports writes a module's imports of Erga's shared modules (/erga/…js, at a line's start) as its runner says and lists their paths, and leaves one in a comment, a dynamic one and a path with .. as they are; sharedParts gives those modules and the shared modules that they import from their own place (./part.js), each one time, and refuses one that Erga lacks or that is outside its shared modules; planPageOps/changesOf enforce single-element non-frame non-overlapping edits with minimal whole-element diffs and accurate caret mapping; an edit that says that the caret stays (op caret, stay: true) is still, names no place, and has no second caret.",
     authority: "contracts/page/ops.ts",
   },
   arbitrary: Arbitrary.schema(OpsScenarioSchema),
@@ -139,6 +148,7 @@ defineOracle({
     commentOnlyApiMod: null,
     apiPathOk: true,
     sharedImportsOk: true,
+    sharedPartsOk: true,
     changesOfOk: true,
     cmMatches: true,
     opEffectOk: true,
@@ -149,7 +159,7 @@ defineOracle({
     {
       name: "real",
       kind: "real",
-      drive: (h, observe) => {
+      drive: async (h, observe) => {
         let benignAccepted = true;
         try {
           checkHtml(`<img src="a.png" ${h.benignAttr}="${h.benignPhrase}">`);
@@ -234,6 +244,31 @@ defineOracle({
               .replace("'/erga/a-b/c.js'", "'./erga/a-b/c.js'")
               .replace('export { y } from "/erga/deck/api.js"', 'export { y } from "./erga/deck/api.js"') &&
           shared.paths.join() === "deck/api.js,a-b/c.js";
+
+        // The shared modules that the module needs: those it names, and those that they import from their own place
+        // (not one in a comment, or made as the code runs). One that Erga lacks, or that is outside its shared
+        // modules, is refused, and never read.
+        const MODS: Record<string, string> = {
+          "deck/api.js":
+            'import { a } from "./part.js";\nexport { b } from "../top.js";\n// import "./no.js";\nimport("./late.js");\nexport default a;',
+          "deck/part.js": 'import "../top.js";\nexport const a = 1;',
+          "top.js": "export const b = 2;",
+          "out.js": 'import "../secret.js";',
+          "../secret.js": "export default 0;",
+          "lacks.js": 'import "./gone.js";',
+        };
+        const read = async (path: string) => MODS[path] ?? null;
+        const why = (paths: string[]) =>
+          sharedParts(paths, read).then(
+            () => "",
+            (e) => String((e as Error).message)
+          );
+        const sharedPartsOk =
+          JSON.stringify(await sharedParts(["deck/api.js", "top.js"], read)) ===
+            JSON.stringify({ "deck/api.js": MODS["deck/api.js"], "top.js": MODS["top.js"], "deck/part.js": MODS["deck/part.js"] }) &&
+          (await why(["none.js"])) === "it imports /erga/none.js, and Erga has no shared module there" &&
+          (await why(["out.js"])) === "/erga/out.js imports /erga/../secret.js, and Erga has no shared module there" &&
+          (await why(["lacks.js"])) === "/erga/lacks.js imports /erga/gone.js, and Erga has no shared module there";
 
         const chRefused = changesOf(OPS_DOC, "myEdit", { refused: "nope" });
         const chErr = changesOf(OPS_DOC, "myEdit", []);
@@ -462,6 +497,7 @@ defineOracle({
           commentOnlyApiMod,
           apiPathOk,
           sharedImportsOk,
+          sharedPartsOk,
           changesOfOk,
           cmMatches,
           opEffectOk,

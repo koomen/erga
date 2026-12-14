@@ -188,11 +188,13 @@ async function runTimingAndSandbox(c: TimingSandboxCase): Promise<TimingSandboxO
 
   // 3. sandboxOf (worker/sandbox.ts)
   const { sandboxOf } = await loadSandbox();
-  // (The code imports one of Erga's shared modules: it is a module beside it, and part of the Worker's name.)
+  // (The code imports one of Erga's shared modules, which imports another from its own place: each is a module beside
+  // the code, and part of the Worker's name.)
   const code = 'import deck from "/erga/deck/api.js";\nexport default () => deck;';
-  const SHARED = "export default 1;";
-  const shared = async (path: string) => (path == "deck/api.js" ? SHARED : null);
-  const expectedKey = `page-api:${await sha256Hex(`${code}\0${SHARED}`)}`;
+  const SHARED = 'import one from "./part.js";\nexport default one;';
+  const PART = "export default 1;";
+  const shared = async (path: string) => (path == "deck/api.js" ? SHARED : path == "deck/part.js" ? PART : null);
+  const expectedKey = `page-api:${await sha256Hex(`${code}\0${SHARED}\0${PART}`)}`;
   const payload = { op: "run", html: "<p>hi</p>" };
   let sandboxBehaviorExact = false;
 
@@ -255,7 +257,8 @@ async function runTimingAndSandbox(c: TimingSandboxCase): Promise<TimingSandboxO
         seenConfig.modules["main.js"] === SANDBOX_MAIN &&
         seenConfig.modules["api.js"] === code.replace("/erga/", "./erga/") &&
         seenConfig.modules["erga/deck/api.js"] === SHARED &&
-        Object.keys(seenConfig.modules).length == 3 &&
+        seenConfig.modules["erga/deck/part.js"] === PART &&
+        Object.keys(seenConfig.modules).length == 4 &&
         seenConfig.globalOutbound === null &&
         seenUrl === "http://sandbox/" &&
         seenMethod === "POST" &&
@@ -343,7 +346,7 @@ defineOracle({
   law: {
     id: "worker-core-timing-and-sandbox-invariants",
     statement:
-      "tallied/counted isolates AsyncLocalStorage request counts, formats singular/plural Server-Timing entries, records duration even on throws, and works outside tallied; slowQueryLine returns null below 500 ms and formats rounded sql duration, >1 attempts, collapsed SQL capped at 200 chars; sandboxOf refuses missing LOADER, hashes code into page-api:<sha256>, enforces globalOutbound:null network isolation, forwards errors, and aborts its fetch after 5 s.",
+      "tallied/counted isolates AsyncLocalStorage request counts, formats singular/plural Server-Timing entries, records duration even on throws, and works outside tallied; slowQueryLine returns null below 500 ms and formats rounded sql duration, >1 attempts, collapsed SQL capped at 200 chars; sandboxOf refuses missing LOADER, hashes the code and the shared modules that it needs (those it names, and those that they import from their own place) into page-api:<sha256> and gives them as modules beside it, enforces globalOutbound:null network isolation, forwards errors, and aborts its fetch after 5 s.",
     authority: "worker/timing.ts, worker/sandbox.ts",
   },
   arbitrary: Arbitrary.schema(TimingSandboxSchema),

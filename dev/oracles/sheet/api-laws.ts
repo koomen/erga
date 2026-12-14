@@ -1,4 +1,4 @@
-// A spreadsheet's edits (templates/shared/sheet/api.js, which each spreadsheet's api.js imports) against a small model of a book (sheet-helpers.ts).
+// A spreadsheet's edits (templates/shared/sheet/api.js and its book.js, which each spreadsheet's api.js imports) against a small model of a book (sheet-helpers.ts).
 //
 //   - sheet.api-edits: one person's edits, one after the other, leave the page with the cells, formulas, widths and
 //     sheets that the model has: cells move with their rows and columns, and each formula's reference follows. The
@@ -40,7 +40,23 @@ import {
 const int = (minimum: number, maximum: number) => Schema.Int.check(Schema.isBetween({ minimum, maximum }));
 const CellSchema = Schema.Struct({ r: int(0, 7), c: int(0, 5), pick: int(0, PICKS - 1), fr: int(0, 7), fc: int(0, 5), look: int(0, 5) });
 const OpSchema = Schema.Struct({
-  kind: Schema.Literals(["set", "set", "set", "rows", "cols", "width", "format", "freeze", "sort", "add", "del", "rename", "tidy"]),
+  kind: Schema.Literals([
+    "set",
+    "set",
+    "set",
+    "rows",
+    "cols",
+    "width",
+    "format",
+    "freeze",
+    "sort",
+    "add",
+    "del",
+    "rename",
+    "move",
+    "copy",
+    "tidy",
+  ]),
   sheet: int(0, 3),
   cells: Schema.Array(CellSchema).check(Schema.isMinLength(1), Schema.isMaxLength(3)),
   at: int(0, 8),
@@ -64,6 +80,9 @@ const ORDERS = [
     [1, 0, 2],
   ],
 ];
+
+/** The edits of the sheets' list: the two people's law has one sheet. */
+const SHEETS = ["add", "del", "rename", "move", "copy"];
 
 /** One step of a history, on the model and as the page's edit. Null: the page refuses it (a spreadsheet keeps one sheet). */
 function step(m: Model, op: Op, count: { n: number }): Edit | null {
@@ -127,6 +146,28 @@ function step(m: Model, op: Op, count: { n: number }): Edit | null {
     m.splice(before ? m.indexOf(s) : m.length, 0, sheetOf(name));
     return ["add_sheet", before ? { name, before } : { name }];
   }
+  if (op.kind == "copy") {
+    // (A copy of a sheet: its cells with their looks, its widths, its formats and its frozen lines, under a new name.)
+    const name = `S${++count.n}`,
+      before = op.out ? m[op.at % m.length].name : null,
+      copy = sheetOf(name);
+    for (const [k, c] of s.cells) copy.cells.set(k, { ...c, f: c.f && { ...c.f, ref: c.f.ref && { ...c.f.ref } } });
+    copy.widths = new Map(s.widths);
+    copy.formats = new Map(s.formats);
+    copy.freeze = [...s.freeze];
+    m.splice(before ? m.findIndex((x) => x.name == before) : m.length, 0, copy);
+    return ["add_sheet", before ? { name, copy: s.name, before } : { name, copy: s.name }];
+  }
+  if (op.kind == "move") {
+    // (A sheet goes before another one, or after the last. Where it is there already, the page refuses.)
+    const next = op.out ? m[op.at % m.length] : null,
+      was = m.indexOf(s);
+    if (next == s) return null;
+    m.splice(was, 1);
+    const to = next ? m.indexOf(next) : m.length;
+    m.splice(to, 0, s);
+    return to == was ? null : ["move_sheet", next ? { sheet: s.name, before: next.name } : { sheet: s.name }];
+  }
   if (op.kind == "del") {
     if (m.length < 2) return null;
     dropSheet(m, s);
@@ -162,11 +203,11 @@ const START = [
 
 defineOracle<History, History, Shown>({
   id: "sheet.api-edits",
-  owns: ["templates/shared/sheet/api.js"],
+  owns: ["templates/shared/sheet/api.js", "templates/shared/sheet/book.js"],
   law: {
     id: "edits-follow-the-model",
     statement:
-      "After one person's edits of a spreadsheet, one after the other (cells, rows, columns, widths, formats, freeze, sort, sheets, tidy), the page has the cells, the widths, the formats, the frozen lines and the sheets that a small model has: cells move with their rows and columns, a formula's reference follows them, and one whose cells all went is #REF!; the frozen lines count the lines that come and go among them; sorted rows move whole, with their looks, and a formula's reference moves with it as a copy's does.",
+      "After one person's edits of a spreadsheet, one after the other (cells, rows, columns, widths, formats, freeze, sort, sheets and their copies and their order, tidy), the page has the cells, the widths, the formats, the frozen lines and the sheets, in the tabs' order, that a small model has: cells move with their rows and columns, a formula's reference follows them, and one whose cells all went is #REF!; the frozen lines count the lines that come and go among them; sorted rows move whole, with their looks, and a formula's reference moves with it as a copy's does.",
     authority: "templates/shared/sheet/api.js",
   },
   arbitrary: Arbitrary.schema(HistorySchema),
@@ -185,6 +226,28 @@ defineOracle<History, History, Shown>({
       {
         name: "a-sheet-renamed-and-one-deleted",
         history: { ops: [...START, op("rename"), op("add", { out: true }), op("del", { sheet: 2 }), op("del", { sheet: 0 })] },
+      },
+      {
+        // (A copy has the sheet's cells, looks, widths, formats and frozen lines; a sheet that moves keeps its cells;
+        // a new sheet among moved ones has its place; a sheet that goes leaves the others' order.)
+        name: "a-sheet-copied-and-sheets-moved",
+        history: {
+          ops: [
+            ...START,
+            op("width", { at: 1, px: 160 }),
+            op("format", { cells: [cell(0, 1, 0)], out: true, px: 1 }),
+            op("freeze", { at: 1 }),
+            op("copy", { out: true, at: 1 }),
+            op("move"),
+            op("set", { sheet: 2, cells: [cell(3, 3, 3)] }),
+            op("add", { sheet: 1, out: true }),
+            op("move", { sheet: 3, out: true, at: 0 }),
+            // (The new sheet goes: the copy, with its looks, stays to the end.)
+            op("del", { sheet: 2 }),
+            op("copy", { sheet: 2 }),
+            op("move", { sheet: 0, out: true, at: 2 }),
+          ],
+        },
       },
       {
         name: "the-last-sheet-stays",
@@ -327,7 +390,7 @@ function typedOf(h: Pair) {
 
 defineOracle<Pair, Pair, Shown>({
   id: "sheet.api-two-people",
-  owns: ["templates/shared/sheet/api.js"],
+  owns: ["templates/shared/sheet/api.js", "templates/shared/sheet/book.js"],
   law: {
     id: "two-people-merge-to-the-model",
     statement:
@@ -401,7 +464,7 @@ defineOracle<Pair, Pair, Shown>({
           count = { n: 1 };
         let html = PAGE;
         for (const x of h.start) {
-          const e = step(m, { ...x, sheet: 0, kind: x.kind == "del" || x.kind == "rename" || x.kind == "add" ? "set" : x.kind }, count);
+          const e = step(m, { ...x, sheet: 0, kind: SHEETS.includes(x.kind) ? "set" : x.kind }, count);
           if (e) html = edited(html, e);
         }
         const a = step(m, op("set", { cells: typedOf(h) }), count)!,
@@ -413,8 +476,7 @@ defineOracle<Pair, Pair, Shown>({
   model: (h) => {
     const m = modelOf(),
       count = { n: 1 };
-    for (const x of h.start)
-      step(m, { ...x, sheet: 0, kind: x.kind == "del" || x.kind == "rename" || x.kind == "add" ? "set" : x.kind }, count);
+    for (const x of h.start) step(m, { ...x, sheet: 0, kind: SHEETS.includes(x.kind) ? "set" : x.kind }, count);
     step(m, op("set", { cells: typedOf(h) }), count);
     step(m, otherOf(h), count);
     return shownModel(m);

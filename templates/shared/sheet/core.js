@@ -27,6 +27,13 @@ export function colIndex(name) {
   for (const ch of name.toUpperCase()) n = n * 26 + ch.charCodeAt(0) - 64;
   return n - 1;
 }
+/**
+ * A sheet's place among the tabs, from its table's data-order ("2"). The tabs are in the tables' order in the page;
+ * where an edit moved a sheet (move_sheet), each table has its place, and one with none comes after those.
+ */
+export const tabPlace = (text) => (/^[1-9]\d{0,5}$/.test(text ?? "") ? +text : Infinity);
+/** The order of two such places (two with none, or with the same one, stay in the page's order). */
+export const byPlace = (a, b) => (a == b ? 0 : a - b);
 export const a1 = (r, c) => colName(c) + (r + 1);
 
 // ------------------------------------------------------------------ dates

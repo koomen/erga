@@ -558,6 +558,27 @@ journey("the Spreadsheet template served as it is, on a plain server", () => {
         getComputedStyle(document.querySelector(".sg-fmt")!).display,
       ])
     ).toEqual([true, "flex"]);
+    // The page's own edits of the tabs, as an agent makes them: a copy of a sheet, then that copy moved before the
+    // first sheet. The tabs follow; the sheet in view stays in view, and no table moves in the page.
+    await page.evaluate(async () => {
+      const sheet = (window as any).sheet;
+      await sheet.edit("add_sheet", { name: "Plan", copy: "Sheet2" });
+      await sheet.edit("move_sheet", { sheet: "Plan", before: "Sheet1" });
+    });
+    await expect
+      .poll(() =>
+        page.evaluate(() => ({
+          tabs: [...document.querySelectorAll(".sg-tab")].map((t) => t.textContent + (t.classList.contains("sg-on") ? " (on)" : "")),
+          tables: [...document.querySelectorAll<HTMLElement>("table.sheet")].map((t) => t.dataset.name),
+          copy: (window as any).sheet.text("Plan!A1"),
+        }))
+      )
+      .toEqual({ tabs: ["Plan", "Sheet1", "Sheet2 (on)"], tables: ["Sheet1", "Sheet2", "Plan"], copy: "Item" });
+    // Another person's move changes a table's place alone: the tabs follow it.
+    await page.evaluate(() => (document.querySelector<HTMLElement>('table.sheet[data-name="Plan"]')!.dataset.order = "9"));
+    await expect
+      .poll(() => page.evaluate(() => [...document.querySelectorAll(".sg-tab")].map((t) => t.textContent)))
+      .toEqual(["Sheet1", "Sheet2", "Plan"]);
     await page.setViewportSize(size);
   });
 });

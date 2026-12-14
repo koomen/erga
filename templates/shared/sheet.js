@@ -34,7 +34,21 @@
 // (`send`), and the grid shows a typed value at once, before its call answers (`ahead`).
 
 import { applyOps, loadApi } from "./local.js";
-import { K, MAX_COLS, MAX_ROWS, REF_SRC, a1, boxOf, colIndex, colName, isErr, parseArea, sheetRef } from "./sheet/core.js";
+import {
+  K,
+  MAX_COLS,
+  MAX_ROWS,
+  REF_SRC,
+  a1,
+  boxOf,
+  byPlace,
+  colIndex,
+  colName,
+  isErr,
+  parseArea,
+  sheetRef,
+  tabPlace,
+} from "./sheet/core.js";
 import { calcOf } from "./sheet/formula.js";
 import { installGrid } from "./sheet/grid.js";
 import { installEdit } from "./sheet/edit.js";
@@ -233,7 +247,13 @@ export function sheets(options = {}) {
     sigs: {},
     fnError: "",
   };
-  const tables = () => [...doc.querySelectorAll("table.sheet")].filter((t) => !root.contains(t));
+  // (In the tabs' order: the tables' order in the page, or their data-order where an edit moved a sheet.)
+  const tables = () =>
+    [...doc.querySelectorAll("table.sheet")]
+      .filter((t) => !root.contains(t))
+      .map((t) => [t, tabPlace(t.dataset.order)])
+      .sort((a, b) => byPlace(a[1], b[1]))
+      .map((x) => x[0]);
   const erga = () => !!window.ergaEditor || !!doc.querySelector("script[data-erga], style[data-erga]");
   let cache = { names: new Set(), answers: new Map() };
   let api = null,
@@ -733,7 +753,7 @@ export function sheets(options = {}) {
     childList: true,
     characterData: true,
     attributes: true,
-    attributeFilter: ["style", "data-name", "data-widths", "data-format", "data-formats", "data-freeze", "class"],
+    attributeFilter: ["style", "data-name", "data-widths", "data-format", "data-formats", "data-freeze", "data-order", "class"],
   });
   addEventListener("erga-editing", () => app.draw());
   // Erga's zoom keys and pinch zoom the grid, not the page's picture: the bars stay in the window.

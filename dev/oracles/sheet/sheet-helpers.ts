@@ -14,6 +14,8 @@ const core = (await import("../../../templates/shared/sheet/core.js" as string))
   a1(r: number, c: number): string;
   colIndex(name: string): number;
   colName(c: number): string;
+  tabPlace(text: string | undefined): number;
+  byPlace(a: number, b: number): number;
 };
 export const { a1, colName } = core;
 
@@ -52,7 +54,8 @@ const unesc = (s: string) =>
 
 /** The page's sheets as a grid reads them (templates/shared/sheet.js, readSheet): the book that sheet/undo.js works on. */
 export function bookOf(html: string): Book {
-  const sheets: Sheet[] = [];
+  const sheets: Sheet[] = [],
+    places: number[] = [];
   for (const [, open, inner] of html.matchAll(/<table\b([^>]*\bclass="sheet"[^>]*)>([^]*?)<\/table>/g)) {
     const cells = new Map<number, Cell>();
     [...inner.matchAll(/<tr[^>]*>([^]*?)<\/tr>/g)].forEach((row, r) =>
@@ -81,8 +84,15 @@ export function bookOf(html: string): Book {
       formats,
       freeze: fz ? [+fz[1], +fz[2]] : [0, 0],
     });
+    places.push(core.tabPlace(/\sdata-order="([^"]*)"/.exec(open)?.[1]));
   }
-  return { sheets };
+  // (The tabs' order: the tables' order in the page, or their data-order where an edit moved a sheet.)
+  return {
+    sheets: sheets
+      .map((s, i) => [s, places[i]] as const)
+      .sort((a, b) => core.byPlace(a[1], b[1]))
+      .map((x) => x[0]),
+  };
 }
 
 /**

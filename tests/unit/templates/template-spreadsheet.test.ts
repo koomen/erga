@@ -77,11 +77,10 @@ const DATA = {
   C4: "$3.00",
 };
 
-test("a spreadsheet's own api.js gives Erga's sheet edits, which import nothing", async () => {
-  // (The sandbox gives a page's module only the modules it names: /erga/sheet/api.js.)
+test("a spreadsheet's own api.js gives Erga's sheet edits, with the shared modules that they import", async () => {
+  // (The sandbox gives a page's module the modules it names, /erga/sheet/api.js, and those that they import: ./book.js.)
   const own = await describePageApi(testSandbox, readFileSync(new URL("../../../templates/spreadsheet/api.js", import.meta.url), "utf8"));
   expect(own.edits.map((e) => e.name)).toEqual(api.edits.map((e) => e.name));
-  expect(readFileSync(new URL("../../../templates/shared/sheet/api.js", import.meta.url), "utf8")).not.toMatch(/^\s*import\b/m);
 });
 
 test("a formula's result takes the look of the cells it reads", () => {
@@ -803,6 +802,42 @@ test("a format for a range with no last row goes down to the last row with a tex
   expect(html.split('data-format="$0.00"').length - 1).toBe(3);
 });
 
+test("a sheet that moves stays where it is in the page and has its place among the tabs; typing into it at the same moment stays", () => {
+  // (What a copy holds, and the tabs' order after copies, moves, new and deleted sheets: the oracle's law.)
+  const start = edited(
+    PAGE,
+    ["set_cells", { cells: { A1: "Item", B1: "=SUM(B2:B)" } }],
+    ["add_sheet", { name: "Two" }],
+    ["add_sheet", { name: "Plan", copy: "Sheet1", before: "Two" }]
+  );
+  const open = (html: string) => [...html.matchAll(/<table[^>]*>/g)].map((m) => m[0].replace(/ class="sheet"| data-erga-noedit=""/g, ""));
+  const names = (html: string) => bookOf(html).sheets.map((x) => x.name);
+  const html = edited(start, ["move_sheet", { sheet: "Sheet1" }]);
+  expect(open(html)).toEqual([
+    '<table data-name="Sheet1" data-order="3">',
+    '<table data-name="Plan" data-order="1">',
+    '<table data-name="Two" data-order="2">',
+  ]);
+  for (const first of ["a", "b"] as const) {
+    const both = merged(
+      html,
+      ["move_sheet", { sheet: "Sheet1", before: "Two" }],
+      ["set_cells", { sheet: "Sheet1", cells: { A2: "typed" } }],
+      first
+    );
+    expect(names(both)).toEqual(["Plan", "Sheet1", "Two"]);
+    expect(tables(both)).toContain("<td>Item</td> | <td>=SUM(B2:B)</td>\n<td>typed</td>");
+  }
+  for (const [input, why] of [
+    [{ sheet: "Sheet1" }, 'The sheet "Sheet1" is there already.'],
+    [{ sheet: "Two", before: "Two" }, 'The sheet "Two" is there already.'],
+    [{ sheet: "Plan", before: "Two" }, 'The sheet "Plan" is there already.'],
+    [{ sheet: "Two", before: "None" }, 'There is no sheet "None". The sheets are: Plan, Two, Sheet1.'],
+  ] as const)
+    expect(() => edited(html, ["move_sheet", input])).toThrow(why);
+  expect(() => edited(html, ["add_sheet", { copy: "Two", values: [[1]] }])).toThrow("A new sheet has values or is a copy, not both.");
+});
+
 test("undo of new rows gives back a formula that they pushed off the sheet", () => {
   const before = edited(PAGE, ["set_cells", { cells: { A1: "=A100000+B1", B2: "=SUM(A99999:A100000)" } }]);
   const step: [string, unknown] = ["insert_rows", { sheet: "Sheet1", before: 1, count: 2 }];
@@ -869,6 +904,8 @@ test("the page API refuses what it cannot do, and says why", () => {
   expect(refused("set_format", { range: "B", format: "0%" })).toBe(
     '"B" is no range, as "B2:D9", "B2:B" (down to the last row), "B:C" (columns) or "2:4" (rows).'
   );
+  // (The sheet is the edit's `sheet`: a range names none.)
+  expect(refused("set_format", { range: "Sheet1!B:C", format: "0%" })).toStartWith('"Sheet1!B:C" is no range');
   expect(refused("set_format", { range: "A1:Z9999", format: "0%" })).toBe(
     'More than 20000 cells: give whole columns their format, as "B:C".'
   );
