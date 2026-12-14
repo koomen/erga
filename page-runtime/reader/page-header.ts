@@ -46,7 +46,7 @@ export function watchHeader(tell: (message: unknown) => void, editing: () => boo
     { capture: true, passive: true }
   );
   // (On the window, first: the text guard, after this script, keeps a press on the text from the page's handlers.)
-  addEventListener(
+  window.addEventListener(
     "pointerdown",
     (e) => {
       if (e.pointerType != "mouse") tell({ type: "erga-pointer", x: e.clientX, y: e.clientY, tap: true, toolbar: toolbar(e) });
@@ -55,5 +55,10 @@ export function watchHeader(tell: (message: unknown) => void, editing: () => boo
     },
     { capture: true, passive: true }
   );
+  // Escape that the page did not take asks the viewer to leave its full screen (client/viewer/full.ts: the browser's
+  // own full screen takes the key itself).
+  window.addEventListener("keydown", (e) => {
+    if (e.key == "Escape" && !e.isComposing && !editing()) setTimeout(() => e.defaultPrevented || tell({ type: "erga-full", on: false }));
+  });
   return { report, again: () => (scrolled = null) };
 }

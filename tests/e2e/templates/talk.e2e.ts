@@ -20,7 +20,8 @@
 // yet, undo of a stop's tone takes the talk to the first stop; there the steps' bar lies under the text tools' row
 // while a finger types, a phone on its side leaves the stop less room than the strip, or one finger on a stop that two
 // brought closer goes to the next stop, a tap at the page's edge does not step, or a phone with no full screen
-// cannot put the talk over Erga's bars; a person who may comment cannot select a stop's text; Start blank leaves more
+// cannot put the talk over Erga's bars, or a talk that loads again as a plain page stays over them; a person who may
+// comment cannot select a stop's text; Start blank leaves more
 // than one empty stop, or undo does not bring the example back; a palette does not colour the paper; the talk does
 // not get Erga's text editor beside its own.
 import { selectText } from "../comments/comments";
@@ -524,12 +525,38 @@ journey("the Canvas Slides template: a talk of five stops", () => {
     expect(pdf.box!.map(Math.round)).toEqual([960, 540]);
   });
 
-  test("on a phone the text has no caret until a tap on it: undo of a stop's tone leaves the talk on that stop; while a finger types the steps' bar is out of the text tools' way, and on the phone's side the strip gives the stop its room; a reader's finger steps, and moves across a stop that two fingers brought closer; a person who may comment selects a stop's text", async () => {
-    const desk = page,
-      phone = await page
-        .context()
-        .browser()!
-        .newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  test("on a phone the text has no caret until a tap on it: undo of a stop's tone leaves the talk on that stop; while a finger types the steps' bar is out of the text tools' way, and on the phone's side the strip gives the stop its room; a reader's finger steps, and moves across a stop that two fingers brought closer; a person who may comment selects a stop's text; a talk that loads as a plain page is not left over Erga's bars", async () => {
+    const desk = page;
+    // A person who may comment and not edit: a drag of the mouse over a word of a stop selects it, and Erga offers
+    // Comment there (the talk let no reader select its text). (A page of its own: the talk's image has no file here.)
+    const ada = `ada${Date.now().toString(36)}`;
+    expect((await runTool(s.root, "share_document", { document: id, login: ada, role: "commenter" })).ok).toBe(true);
+    page = await desk.context().newPage();
+    try {
+      await agentClosed(page);
+      await goto(page, `${address}?user=${ada}`);
+      await expect.poll(() => page.evaluate(() => document.body.classList.contains("erga-commenting"))).toBe(true);
+      await expect.poll(() => rests(0)).toBe(true);
+      await selectText(editor(page, { address, dir: "", file: "" }), "#s1 h1", 0, 5);
+      await expect
+        .poll(() =>
+          inPage<unknown[]>(
+            page,
+            `[String(getSelection()), document.querySelector("erga-comments").shadowRoot.querySelector("#cbtn").hidden]`
+          )
+        )
+        .toEqual(["Where", false]);
+      // (The drag was the selection's alone: the camera stayed on the stop.)
+      expect(await rests(0)).toBe(true);
+    } finally {
+      await page.close();
+      page = desk;
+    }
+
+    const phone = await desk
+      .context()
+      .browser()!
+      .newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
     try {
       page = await phone.newPage();
       await agentClosed(page);
@@ -606,8 +633,11 @@ journey("the Canvas Slides template: a talk of five stops", () => {
       await expect.poll(() => rests(2)).toBe(true);
       // With no full screen of the browser's, More's Full screen still puts the talk over Erga's bars: the steps' bar
       // has the way out.
-      await page.tap(".erga-more-button");
-      await page.tap('#more-menu [role="menuitem"]:has-text("Full screen")');
+      const present = async () => {
+        await pressOn(page, ".erga-more-button");
+        await pressOn(page, '#more-menu [data-of="btn-full"]');
+      };
+      await present();
       await expect.poll(() => fills(page)).toBe(true);
       await clickOn(page, ".exit");
       await expect.poll(async () => !(await fills(page)) && (await rests(2))).toBe(true);
@@ -633,35 +663,18 @@ journey("the Canvas Slides template: a talk of five stops", () => {
       const before = (await talk())!.boxes[3][0];
       await swipe();
       await expect.poll(async () => ((t) => [t.current, Math.round(t.boxes[3][0] - before)])((await talk())!)).toEqual([3, -140]);
+      // Over Erga's bars again, and an agent makes the page a plain one: it loads with no steps' bar, so no way out
+      // of its own, and Erga's bars are back.
+      await present();
+      await expect.poll(() => fills(page)).toBe(true);
+      const scripts = '<script type="module" src="/erga/steps.js"></script>\n<script type="module" src="/erga/talk/talk.js"></script>\n';
+      expect((await runTool(s.root, "edit", { document: id, path: "index.html", edits: [{ oldText: scripts, newText: "" }] })).ok).toBe(
+        true
+      );
+      await expect.poll(() => fills(page)).toBe(false);
     } finally {
       page = desk;
       await phone.close();
-    }
-
-    // A person who may comment and not edit: a drag of the mouse over a word of a stop selects it, and Erga offers
-    // Comment there (the talk let no reader select its text). (A page of its own: the talk's image has no file here.)
-    const ada = `ada${Date.now().toString(36)}`;
-    expect((await runTool(s.root, "share_document", { document: id, login: ada, role: "commenter" })).ok).toBe(true);
-    page = await desk.context().newPage();
-    try {
-      await agentClosed(page);
-      await goto(page, `${address}?user=${ada}`);
-      await expect.poll(() => page.evaluate(() => document.body.classList.contains("erga-commenting"))).toBe(true);
-      await expect.poll(() => rests(0)).toBe(true);
-      await selectText(editor(page, { address, dir: "", file: "" }), "#s1 h1", 0, 5);
-      await expect
-        .poll(() =>
-          inPage<unknown[]>(
-            page,
-            `[String(getSelection()), document.querySelector("erga-comments").shadowRoot.querySelector("#cbtn").hidden]`
-          )
-        )
-        .toEqual(["Where", false]);
-      // (The drag was the selection's alone: the camera stayed on the stop.)
-      expect(await rests(0)).toBe(true);
-    } finally {
-      await page.close();
-      page = desk;
     }
   });
 });

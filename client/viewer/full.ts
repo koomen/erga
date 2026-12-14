@@ -18,6 +18,9 @@
 // names it all webkit…; where a page can't go full screen (an iPhone), the button stays hidden (viewer.css:
 // html.erga-can-full), but on a page with steps (html.erga-has-steps): a presentation's controls have the way out, so
 // there the button puts the frame over the rest of this page.
+// A page that has no such controls is never left there: this leaves as it shows after a load (its steps went, or it is
+// no presentation now), at a finger's tap at its left or right edge, and at Escape, here or in the page
+// (page-runtime/reader/page-header.ts).
 
 import { decodeFromPage } from "../../contracts/page/messages";
 
@@ -30,6 +33,7 @@ export function mountFull(): void {
   const d = document as Doc,
     root = document.documentElement as Root;
   document.addEventListener("keydown", (e) => {
+    if (e.key == "Escape" && over) return leave();
     const t = e.target as HTMLElement | null,
       key = KEYS.find((k) => k == e.key);
     if (!key || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || (e.shiftKey && key != " ")) return;
@@ -45,6 +49,7 @@ export function mountFull(): void {
   /** The document's page in the frame: another one may have no way out. */
   let path: string | null = null;
   const full = () => over || (d.fullscreenElement || d.webkitFullscreenElement) == root;
+  const stuck = () => over && !root.classList.contains("erga-has-steps");
   const leave = () => {
     if (over) {
       over = false;
@@ -106,7 +111,12 @@ export function mountFull(): void {
       root.classList.toggle("erga-has-steps", m.on);
       // (Its steps went, and their way out with them.)
       if (!m.on && over) leave();
-    } else if (m.type == "erga-full" && !m.on && full()) leave();
+    }
+    // (The page that loaded again shows, or a finger's tap at its edge, where a talk's steps: with no steps it has no
+    // way out.)
+    else if ((m.type == "erga-placed" || (m.type == "erga-pointer" && m.tap && Math.abs(m.x / innerWidth - 0.5) > 0.35)) && stuck())
+      leave();
+    else if (m.type == "erga-full" && !m.on && full()) leave();
     // (Only after a person's press: a page never takes the window by itself.)
     else if (m.type == "erga-full" && m.on && !full() && navigator.userActivation?.isActive !== false) enter(true);
     else if (m.type == "erga-full-ask") ergaFrames.send({ type: "erga-full", on: full() });
