@@ -159,7 +159,21 @@ export function panTo(zoom, geo, c, tapped = false) {
   else if (x < 14) zoom.x += 14 - x;
   if (b > geo.h - 10) zoom.y -= b - (geo.h - 10);
   else if (t < 8) zoom.y += 8 - t;
-  // (The slide always covers its window: no empty band at an edge.)
+  cover(zoom, geo);
+}
+/** The zoomed slide always covers its window: no empty band at an edge. */
+function cover(zoom, geo) {
   zoom.x = clamp(zoom.x, geo.w - geo.w * zoom.s, 0);
   zoom.y = clamp(zoom.y, geo.h - geo.h * zoom.s, 0);
+  return zoom;
+}
+
+/**
+ * A person's zoom of the slide ({ s, x, y }, as above): `by` times closer around the point `at`, which stays where it
+ * is, then moved by `dx`, `dy` (px in the slide's window). From the whole slide (`by` 0 goes back to it) to 8 times it.
+ */
+export function zoomed(view, geo, by, at, dx = 0, dy = 0) {
+  const s = by > 0 ? clamp(view.s * by, 1, 8) : 1,
+    k = s / view.s;
+  return cover({ s, x: at.x - (at.x - view.x) * k + dx, y: at.y - (at.y - view.y) * k + dy }, geo);
 }

@@ -167,6 +167,8 @@ journey("the Slides template: a new deck", () => {
     await expect
       .poll(() => inPage<boolean>(page, `!!document.querySelector("deck-editor")?.shadowRoot?.querySelector(".ed:not([hidden])")`))
       .toBe(true);
+    // (Its editor says that the deck zooms itself from now on: Erga's zoom keys are the slide's, not the bars'.)
+    await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains("erga-page-zooms"))).toBe(true);
     // The slide shows whole beside the list of slides, and the empty boxes say what to type.
     await expect
       .poll(async () => {
@@ -222,6 +224,8 @@ journey("the Slides template: a new deck", () => {
     await expect.poll(() => full(page)).toBe("page");
     expect(await fills(page)).toBe(true);
     expect(await inPage<boolean>(page, `!document.querySelector("deck-editor")`)).toBe(true);
+    // (With its editor away the deck no longer zooms itself: the zoom is Erga's again.)
+    await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains("erga-page-zooms"))).toBe(false);
     await rawKey(page, "ArrowLeft");
     await expect.poll(presenting).toBe("1 / 2");
     // A mouse's click goes forward, in the window's left third too. By a finger: a tap there goes back, in a wide

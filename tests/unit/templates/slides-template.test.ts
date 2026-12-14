@@ -19,6 +19,7 @@ import {
   snapLines,
   sortAt,
   under,
+  zoomed,
   // @ts-expect-error: the deck editor's module is plain JavaScript, as every Erga gives it out.
 } from "../../../templates/shared/deck/hands.js";
 // @ts-expect-error: the template's module is plain JavaScript, as a document has it.
@@ -488,6 +489,23 @@ describe("a box of a slide under a hand", () => {
     expect(zoom.x).toBeCloseTo(-187.5);
     panTo(zoom, geo, { x: 389, top: 40, bottom: 160 }, true);
     expect([Math.round(zoom.x), Math.round(zoom.y)]).toEqual([-195, -31]);
+  });
+
+  test("a person's zoom of the slide keeps the point under the fingers, moves with them, and the slide covers its window from 1 to 8 times", () => {
+    const geo = { w: 400, h: 225 },
+      whole = { s: 1, x: 0, y: 0 };
+    // Twice closer around a point: the point stays where it is.
+    const at = { x: 300, y: 100 },
+      two = zoomed(whole, geo, 2, at);
+    expect(two).toEqual({ s: 2, x: -300, y: -100 });
+    expect([(at.x - two.x) / two.s, (at.y - two.y) / two.s]).toEqual([300, 100]);
+    // Moved: as far as asked, and no further than the slide's edge.
+    expect(zoomed(two, geo, 1, at, 50, -20)).toEqual({ s: 2, x: -250, y: -120 });
+    expect(zoomed(two, geo, 1, at, 900, -900)).toEqual({ s: 2, x: 0, y: -225 });
+    // Never past 8 times, never smaller than its window; 0 is the whole slide again.
+    expect(zoomed(two, geo, 100, { x: 0, y: 0 }).s).toBe(8);
+    expect(zoomed(two, geo, 0.1, at)).toEqual(whole);
+    expect(zoomed(two, geo, 0, at)).toEqual(whole);
   });
 
   test("a small slide dragged in the list lands at the nearest place, and the ones it passes ease aside to their neighbour's place", () => {

@@ -8,7 +8,7 @@
 // hands.js, keys.js, store.js, editor.css). A plain server does too, if it holds this folder as "erga/deck". It shows the slides at the side, the
 // deck's bar, and hands on the boxes of the slide that shows (select, type, move, set the width, snap, nudge,
 // duplicate, delete). On a phone the same tools sit in one bar (a row under the slide; on its side a column beside it:
-// hands.js, slidePlace), a tap selects a box and a second tap types in it.
+// hands.js, slidePlace), a tap selects a box and a second tap types in it. A zoom is of the slide alone (zoomBy).
 //
 // It draws only in a shadow root of its own on <html> (editor.css), over the slide: the outlines, handles and hints
 // are not in the deck. A box over the slide's edge keeps its mark, selected or not, and so does its slide in the
@@ -25,7 +25,7 @@
 // after an edit the focus goes back where this editor's state says it is (settle).
 
 import { openMenu } from "../controls.js";
-import { clamp, flowTop, isLong, isOver, moveBox, panTo, placeIn, r1, resizeBox, slidePlace, snapLines, under } from "./hands.js";
+import { clamp, flowTop, isLong, isOver, moveBox, panTo, placeIn, r1, resizeBox, slidePlace, snapLines, under, zoomed } from "./hands.js";
 import { makeActs } from "./acts.js";
 import { alignOf, bars, hintLook, isText, ROLE, roleOf, slideItems } from "./bars.js";
 import { makeFilm } from "./film.js";
@@ -98,6 +98,9 @@ export async function mount(deck) {
     geo = { side: false, film: 0, rows: 1, x: 0, y: 0, w: 0, h: 0 },
     /** A phone, typing: how the slide is zoomed ({ s, x, y }), so the text is easy to read. */
     zoom = null,
+    /** A person's own zoom of the slide ({ s, x, y }): the whole slide at 1. Where the mouse last was, for its middle. */
+    view = { s: 1, x: 0, y: 0 },
+    pointer = null,
     hoverEl = null,
     /** A count of the person's presses and keys: what waits a moment to follow a step lets go when it has changed. */
     acted = 0,
@@ -165,16 +168,17 @@ export async function mount(deck) {
           .map((s) => `<i style="${s};background:${desk}"></i>`)
           .join("")
       : "";
+    view = zoomed(view, geo, 1, { x: 0, y: 0 });
     applyZoom();
   }
   function paint() {
-    const z = phone ? zoom : null;
+    const z = (phone && zoom) || (view.s > 1 ? view : null);
     sheet.replaceSync(
       `erga-steps { display: none !important; }
 body > section > .box:focus { outline: none; }
 @media screen { html body > section { position: fixed !important; left: ${geo.x}px !important; top: ${geo.y}px !important; width: ${geo.w}px !important; margin: 0 !important;
   border-radius: ${geo.w < innerWidth ? 6 : 0}px; box-shadow: var(--erga-pop-shadow) !important;
-  overflow: ${phone && !z ? "clip" : "visible"} !important;${phone ? "" : ` clip-path: inset(-200vh -200vw -200vh ${geo.film - geo.x}px);`} transform-origin: 0 0; transform: ${z ? `translate(${z.x.toFixed(1)}px, ${z.y.toFixed(1)}px) scale(${z.s.toFixed(3)})` : "none"};${phone ? " transition: transform 260ms cubic-bezier(.3, 0, .15, 1);" : ""} } }
+  overflow: ${phone && !z ? "clip" : "visible"} !important;${phone ? "" : ` clip-path: inset(-200vh -200vw -200vh ${((geo.film - geo.x - (z?.x ?? 0)) / (z?.s ?? 1)).toFixed(1)}px);`} transform-origin: 0 0; transform: ${z ? `translate(${z.x.toFixed(1)}px, ${z.y.toFixed(1)}px) scale(${z.s.toFixed(3)})` : "none"};${phone && z != view ? " transition: transform 260ms cubic-bezier(.3, 0, .15, 1);" : ""} } }
 @media (prefers-reduced-motion: reduce) { html body > section { transition: none !important; } }`
     );
     drawFrames();
@@ -190,12 +194,22 @@ body > section > .box:focus { outline: none; }
       return paint();
     }
     const f = parseFloat(getComputedStyle(el).fontSize) || 12,
-      s = clamp(16 / f, 1, 3),
+      s = Math.max(clamp(16 / f, 1, 3), view.s),
       bw = el.offsetWidth * s;
-    // (The same box at the same size keeps its place: where the caret, or a tap, last put it.)
+    // (The same box at the same size keeps its place: where the caret, or a tap, last put it. A pinch while typing makes
+    // the text larger, and the caret stays in sight: the box is placed again.)
     if (zoom?.el != el || zoom.s != s)
       zoom = { el, s, x: bw <= geo.w - 16 ? (geo.w - bw) / 2 - el.offsetLeft * s : 10 - el.offsetLeft * s, y: 14 - el.offsetTop * s };
     followCaret(true);
+  }
+  /**
+   * A person's zoom (Erga's keys and its pinch: window.ergaZoom; two fingers; the wheel moves it): the slide alone,
+   * never the bars or the list. `at`: the point of the window that stays where it is (none: the slide's middle).
+   */
+  function zoomBy(by, at, dx = 0, dy = 0) {
+    const inside = at && at.x >= geo.x && at.x <= geo.x + geo.w && at.y >= geo.y && at.y <= geo.y + geo.h;
+    view = zoomed(view, geo, by, inside ? { x: at.x - geo.x, y: at.y - geo.y } : { x: geo.w / 2, y: geo.h / 2 }, dx, dy);
+    applyZoom();
   }
   function caretRect() {
     const s = document.getSelection();
@@ -603,6 +617,11 @@ body > section > .box:focus { outline: none; }
       cancel: back,
     };
   }
+  function beginPan() {
+    let x = 0,
+      y = 0;
+    return { pan: true, move: (dx, dy) => (zoomBy(1, null, dx - x, dy - y), (x = dx), (y = dy)), end() {}, cancel() {} };
+  }
   function beginResize(el, side) {
     const from = placeOf(el),
       was = el.getAttribute("style"),
@@ -684,7 +703,12 @@ body > section > .box:focus { outline: none; }
     if (t.closest(".grab") && el) return startDrag(e, beginMove(el), () => isText(el) && textMode(el, { x: e.clientX, y: e.clientY }));
     // (Beside the slide's window on a phone, over what the zoomed slide would show there: a press lets go.)
     if (t.closest(".curtains")) return void (sel?.text ? objectMode(sel.el) : clearSel());
-    if (t.closest(".shield")) return void (tapOn = { box: boxAt(e.clientX, e.clientY), x: e.clientX, y: e.clientY });
+    if (t.closest(".shield")) {
+      const box = boxAt(e.clientX, e.clientY);
+      // (A zoomed slide goes with the finger; a tap is a tap.)
+      if (view.s > 1) return startDrag(e, beginPan(), () => (box ? objectMode(box) : clearSel()));
+      return void (tapOn = { box, x: e.clientX, y: e.clientY });
+    }
     const th = t.closest(".thumb");
     if (th && !t.closest(".more")) {
       const i = +th.dataset.i;
@@ -752,6 +776,7 @@ body > section > .box:focus { outline: none; }
         if (e.pointerType == "touch") tapOn = null;
         else beginThumbDrag(e);
       }
+      pointer = e.pointerType == "mouse" ? { x: e.clientX, y: e.clientY } : null;
       if (!drag || e.pointerId != drag.id) {
         // (The box under the pointer shows its outline.)
         const el =
@@ -771,7 +796,8 @@ body > section > .box:focus { outline: none; }
       }
       const dx = e.clientX - drag.sx,
         dy = e.clientY - drag.sy;
-      if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+      // (A finger's tap on a zoomed slide moves as far as any tap may: it selects, and the slide stays.)
+      if (!drag.moved && Math.hypot(dx, dy) < (drag.h.pan ? 10 : 4)) return;
       drag.moved = true;
       if (drag.h.client) drag.h.move(e.clientX, e.clientY);
       else drag.h.move(dx, dy, e);
@@ -796,9 +822,52 @@ body > section > .box:focus { outline: none; }
     }
     tapOn = null;
   };
+  // (Out of the page, to Erga's zoom menu say: the next zoom is around the slide's middle.)
+  on(document.documentElement, "pointerleave", () => (pointer = null));
   on(window, "pointerup", endPointer, true);
   on(window, "pointercancel", endPointer, true);
   on(filmEl, "touchmove", (e) => drag?.h.client && e.preventDefault(), { passive: false });
+  // A zoomed slide moves under the wheel. (The list of slides and a menu scroll as always.)
+  const beside = (e) => e.composedPath().some((n) => n.matches?.(".film, .menu, .erga-menu"));
+  on(
+    window,
+    "wheel",
+    (e) => {
+      if (e.ctrlKey || view.s == 1 || (phone && zoom) || beside(e)) return;
+      e.preventDefault();
+      const k = e.deltaMode == 1 ? 16 : e.deltaMode == 2 ? innerHeight : 1;
+      zoomBy(1, null, -(e.deltaX || (e.shiftKey ? e.deltaY : 0)) * k, e.shiftKey ? 0 : -e.deltaY * k);
+    },
+    { passive: false, capture: true }
+  );
+  // Two fingers zoom the slide and move it, and nothing else: what the first one held goes back.
+  let pinch = null;
+  const two = ({ touches: [a, b] }) => ({
+    x: (a.clientX + b.clientX) / 2,
+    y: (a.clientY + b.clientY) / 2,
+    d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
+  });
+  const fingers = (e) => {
+    pinch = e.touches.length == 2 && !beside(e) ? two(e) : null;
+    if (!pinch) return;
+    drag?.h.cancel();
+    drag = tapOn = null;
+  };
+  for (const type of ["touchstart", "touchend", "touchcancel"]) on(window, type, fingers, true);
+  on(
+    window,
+    "touchmove",
+    (e) => {
+      // (The finger that moves a zoomed slide is this editor's too, not the browser's.)
+      if (drag?.h.pan) return e.preventDefault();
+      if (!pinch || e.touches.length != 2) return;
+      e.preventDefault();
+      const now = two(e);
+      zoomBy(now.d / pinch.d || 1, pinch, now.x - pinch.x, now.y - pinch.y);
+      pinch = now;
+    },
+    { passive: false, capture: true }
+  );
   // Two clicks on the empty slide: a text box there.
   on(document, "dblclick", (e) => {
     const s = slide(),
@@ -943,6 +1012,8 @@ body > section > .box:focus { outline: none; }
   on(window, "ergaedit", () => (waiting ||= requestAnimationFrame(flush)));
   // The look changed (the system's, or Erga's own switch): what is drawn in the page's colours follows.
   on(matchMedia("(prefers-color-scheme: dark)"), "change", () => layout());
+  // (And the pointer: a finger where a mouse was, a tablet that left its keyboard.)
+  on(matchMedia("(pointer: coarse)"), "change", () => layout());
   const looks = new MutationObserver(() => layout());
   looks.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
   on(window, "resize", () => (layout(), film.mark(true), drawBars()));
@@ -961,6 +1032,10 @@ body > section > .box:focus { outline: none; }
   layout();
   film.draw();
   draw();
+  // Erga's zoom is the slide's while the editor is on: Erga draws the page at 100% and gives its keys, its menu and its
+  // pinch to this (`by` times closer; 0: the whole slide), around the mouse while it is on the slide.
+  const zooms = (f) => ((window.ergaZoom = f), window.dispatchEvent(new Event("erga-zooms")));
+  zooms((by) => zoomBy(by, pointer));
   // Where the caret already is (Erga's editor was typing as the pencil went on). On a plain server an empty deck
   // gets it in its first box: there is nothing to do but type.
   document.dispatchEvent(new Event("selectionchange"));
@@ -981,6 +1056,7 @@ body > section > .box:focus { outline: none; }
       styles.disconnect();
       looks.disconnect();
       for (const off of offs) off();
+      zooms();
       store.stop();
       document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s != sheet);
       host.remove();

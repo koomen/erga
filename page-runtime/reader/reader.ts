@@ -267,6 +267,8 @@ export default function reader(C: ReaderConfig): void {
     tell({ type: "erga-zooms", on });
   };
   addEventListener("load", () => zooms());
+  // (A page that zooms itself only at times, a deck while its editor is on, says so with this event.)
+  addEventListener("erga-zooms", () => zooms());
   // The page loaded again in the editor, with the focus in its text (the editor kept that with its state:
   // page-runtime/room/frame.ts, Carry.focus). The viewer gives this page the keys when this script says that it is up, and
   // the editor's script runs later: a key pressed between the two was lost. They are held here, for the editor. A press

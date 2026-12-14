@@ -4,8 +4,72 @@
 import { DISK_MS, F, openEditor, type Editor } from "../helpers/editor";
 import { expect, journey, servers, test } from "../helpers/fixtures";
 import { idOf } from "../helpers/tools";
+import { touch } from "./templates";
 import { pointerOnPage } from "../helpers/press";
 import { apisOf, person } from "../agent/panel";
+
+/**
+ * Erga's zoom in the deck's editor is the slide's (window.ergaZoom): Erga draws the page at 100%, and the bars and the
+ * list of slides stay as they are.
+ */
+async function runZoomChecks(ed: Editor): Promise<void> {
+  const places = placesIn(ed);
+  const look = async () => ({ slide: (await places("section.slide", true))[0], rest: [await places(".deckbar"), await places(".film")] });
+  const whole = await look(),
+    [x, y, w, h] = whole.slide,
+    f = await ed.frameAt(),
+    at = { x: x + w / 4, y: y + h / 4 };
+  /** How many times larger the slide is, the part of it under the point `at`, and whether all the rest is where it was. */
+  const zoom = async () => {
+    const now = await look(),
+      [l, t, sw, sh] = now.slide;
+    return {
+      by: Math.round((sw / w) * 20) / 20,
+      at: [(at.x - l) / sw, (at.y - t) / sh].map((v) => Math.round(v * 20) / 20),
+      rest: JSON.stringify(now.rest) == JSON.stringify(whole.rest),
+    };
+  };
+  // Erga's key: a quarter closer, around the pointer on the slide. Erga's own zoom of the page is off.
+  await pointerOnPage(ed.page, f.x + at.x, f.y + at.y);
+  await ed.press("ControlOrMeta+Equal");
+  await expect.poll(zoom).toEqual({ by: 1.25, at: [0.25, 0.25], rest: true });
+  expect(await ed.eval<string>(`document.documentElement.className.match(/erga-(page-zooms|zoomed)/g).join()`)).toBe("erga-page-zooms");
+  // The wheel moves the zoomed slide.
+  const zoomed = (await look()).slide;
+  await ed.page.mouse.wheel(40, 30);
+  await expect.poll(async () => (await look()).slide).toEqual([zoomed[0] - 40, zoomed[1] - 30, zoomed[2], zoomed[3]]);
+  // A finger moves the zoomed slide, and its tap on a box still selects the box.
+  // (The page's frame is a process of its own: the finger is set there.)
+  const cdp = await ed.page
+    .context()
+    .newCDPSession(ed.page.frames().find((fr) => fr != ed.page.mainFrame() && /[?&]erga-edit/.test(fr.url()))!);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  await expect.poll(async () => (await places(".shield.on")).length).toBe(1);
+  await touch(ed.page, [{ x: f.x + x + w / 2, y: f.y + y + h - 30 }], 40);
+  await expect.poll(async () => (await look()).slide).toEqual([zoomed[0], zoomed[1] - 30, zoomed[2], zoomed[3]]);
+  const [box] = await places("section.slide .box", true);
+  await touch(ed.page, [{ x: f.x + box[0] + box[2] / 2, y: f.y + box[1] + box[3] / 2 }]);
+  await expect.poll(async () => (await places(".fr.sel")).length).toBe(1);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await cdp.detach();
+  // Two fingers that spread to three times as far apart: three times closer. Nothing of the slide shows under the list.
+  const mid = { x: f.x + x + w / 2, y: f.y + y + h - 30 },
+    [list] = whole.rest[1];
+  await touch(
+    ed.page,
+    [
+      { x: mid.x + 20, y: mid.y },
+      { x: mid.x - 20, y: mid.y },
+    ],
+    40
+  );
+  const under = () =>
+    ed.frame<boolean>(`${F}.elementsFromPoint(${list[0] + list[2] / 2}, ${y + h / 2}).some((e) => e.closest("section.slide"))`);
+  await expect.poll(async () => [(await zoom()).by, (await zoom()).rest, await under()]).toEqual([3.75, true, false]);
+  // ⌘0: the whole slide, where it was.
+  await ed.press("ControlOrMeta+0");
+  await expect.poll(look).toEqual(whole);
+}
 
 const s = await servers.main();
 
@@ -126,6 +190,9 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
 
   test("a phone's window: the slide, one row of tools, the small slides two wide to the window's end; on its side the slide at full height between the list and a column of tools", () =>
     runPhoneChecks(ed));
+
+  test("Erga's zoom key, the wheel and two fingers zoom and move the slide alone, around the pointer: the bars and the list keep their size and place; ⌘0 shows the whole slide", () =>
+    runZoomChecks(ed));
 
   test("an agent's add_slide (call_edit) adds a slide to the deck; document_api lists the deck's own edits and erga/text's; a deck without set_layout and set_theme has no button for them", async () => {
     // (The tools with a token of the dev server's own person, "tester", who owns the fixtures' documents.)
@@ -343,17 +410,21 @@ async function runDeckLooksChecks(ed: Editor): Promise<void> {
   expect(await ed.source()).not.toMatch(/<section[^>]* data-layout/);
 }
 
+/** The places in the deck's frame of what `selector` finds and shows there (in the editor, or `page`: on the page): [left, top, width, height]. */
+const placesIn =
+  (ed: Editor) =>
+  (selector: string, page = false) =>
+    ed.frame<number[][]>(
+      `[...${page ? F : `${F}.querySelector("deck-editor").shadowRoot`}.querySelectorAll(${JSON.stringify(selector)})].filter((e) => e.getClientRects().length).map((e) => ((r) => [r.left, r.top, r.width, r.height].map(Math.round))(e.getBoundingClientRect()))`
+    );
+
 /**
  * The deck's editor in a window of a phone's size, upright and then on its side (the layout goes by the window's size;
  * the pointer here is a mouse), with the two slides the checks above leave: a title's and a heading's.
  */
 async function runPhoneChecks(ed: Editor): Promise<void> {
   const was = ed.page.viewportSize()!;
-  /** The places in the deck's frame of what `selector` finds and shows there (in the editor, or `page`: on the page): [left, top, width, height]. */
-  const places = (selector: string, page = false) =>
-    ed.frame<number[][]>(
-      `[...${page ? F : `${F}.querySelector("deck-editor").shadowRoot`}.querySelectorAll(${JSON.stringify(selector)})].filter((e) => e.getClientRects().length).map((e) => ((r) => [r.left, r.top, r.width, r.height].map(Math.round))(e.getBoundingClientRect()))`
-    );
+  const places = placesIn(ed);
   const frame = () => ed.frame<number[]>("[innerWidth, innerHeight]");
   /** Each is 44 px or more from the one before it, along `axis` (0: a row, 1: a column), and all are in one line. */
   const fingers = (list: number[][], axis: 0 | 1) =>
