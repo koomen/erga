@@ -145,6 +145,7 @@ const EXPECTED: Record<OwnMode, Record<string, unknown>> = {
       2,
     ],
     removed: [true, true, true, true, '[{"paths":["images/pic.png"],"cancelled":["images/pic.png"]}]'],
+    opens: '[[[],[".typ"]],[{"path":"notes/ch.typ"}]]',
     caret: null,
   },
   "drop-files-and-page-place": {
@@ -422,6 +423,16 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       remote(port, room, () => putText(room, "images/late.png", new Y.Text()));
       await flushMicrotasks(20);
 
+      // A page's own editor says which files of its folder it opens: the viewer hears it when the editor comes on the
+      // page and when the page says others, and the file tree's click on such a file is the page's event.
+      harness.win.__ergaOpens = () => [".typ"];
+      harness.win.__ergaOpensSaid();
+      say({ type: "erga-open-file", path: "notes/ch.typ" });
+      const opens = JSON.stringify([
+        told("erga-opens").map((m) => m.ends),
+        harness.events.filter((e) => e.type == "erga-open-file").map((e) => e.detail),
+      ]);
+
       // The viewer takes a file's element out of each page that shows it, by the page's own address of it.
       say({ type: "erga-upload-remove", path: "images/pic.png" });
       await sync(port, room);
@@ -451,7 +462,7 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       await word("view");
       // (Out of the room, there is nothing to take out, and nothing breaks.)
       say({ type: "erga-upload-remove", path: "images/pic.png" });
-      out = { commenter, filesApplied, removed, caret };
+      out = { commenter, filesApplied, removed, opens, caret };
     } else if (mode === "drop-files-and-page-place") {
       const room = makeServerDoc("ep-f3", { [PAGE]: DOC_HTML, "notes/api.js": API_JS, "files/Spec.pdf": "x" });
       await boot(room, "ep-f3");

@@ -63,6 +63,8 @@ export interface TreeOptions {
   onRenameRoot?: () => void;
   /** Goes to a page (default: the browser goes there). `replace` when the page you were on moved; `path`, the page's, when one was picked. */
   navigate?: (url: string, opts: { replace?: boolean; path?: string }) => void;
+  /** A file that the open page shows in its own editor (the editor's tree): the way to open it there; else null. */
+  takes?: (path: string) => (() => void) | null;
   /** Whether a document links to other files by relative paths, where the caller knows: a move may break those (warnMoved). Unknown: assume it does. */
   hasRelativeLinks?: (path: string) => boolean | undefined;
   /** What the server answered last, for a caller that wants it (e.g. to count the pages). */
@@ -573,7 +575,9 @@ export function mountTree(container: HTMLElement, opts: TreeOptions): TreeHandle
   };
   function go(path: string, newTab = false) {
     if (find(path)?.type == "file") {
-      window.open(fileHref(path), "_blank", "noopener");
+      const take = newTab ? null : opts.takes?.(path);
+      if (take) take();
+      else window.open(fileHref(path), "_blank", "noopener");
       return;
     }
     const url = href(path);
@@ -949,10 +953,12 @@ export function mountTree(container: HTMLElement, opts: TreeOptions): TreeHandle
       return;
     }
     if (type == "file") {
-      // On its name, the link opens it in a new tab; elsewhere on the row, the same.
-      if (target.closest("a")) return;
+      // On its name, the link opens it in a new tab; elsewhere on the row, the same. (A file that the open page
+      // takes in its own editor goes there, but with ⌘, Ctrl or Shift: the new tab.)
+      const tab = e.metaKey || e.ctrlKey || e.shiftKey;
+      if (target.closest("a") && (tab || !opts.takes?.(path))) return;
       e.preventDefault();
-      go(path);
+      go(path, tab);
       return;
     }
     if (type == "page") {

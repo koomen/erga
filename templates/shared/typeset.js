@@ -44,15 +44,14 @@
 // says what its bars cover (--erga-inset-top…, shared/browser/top-room.ts): typeset.css keeps clear of that itself.
 
 import { button, chooser, icons, keyRow, quiet } from "./controls.js";
-import { blockKeys, boxKeys } from "./typeset/keys.js";
-import { filesIn } from "./typeset/files.js";
+import { handsOf } from "./typeset/hands.js";
 import { partsOf, place } from "./typeset/layout.js";
 import { pagesFor } from "./typeset/pages.js";
 import { problemsFor, sentence, words } from "./typeset/problems.js";
 import { sightOf } from "./typeset/sight.js";
-import { download, openFile, pdfExporter, pdfName } from "./typeset/store.js";
+import { download, fileAsked, openFile, pdfExporter, pdfName } from "./typeset/store.js";
 import { underZoom } from "./typeset/zoom.js";
-import { PAIRS, blockAt, classesOf, diff, esc, indentAt, lineStart, paint, paragraphs, versions } from "./typeset/text.js";
+import { blockAt, classesOf, diff, esc, lineStart, paint, paragraphs, versions } from "./typeset/text.js";
 
 // (In Erga, for someone who may edit. Before the pencil: Erga then loads no text editor for this page.)
 window.ergaEditor?.register();
@@ -96,9 +95,24 @@ function engineFor(path) {
 const TA = 'spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off"';
 
 async function mount(host) {
-  const path = host.getAttribute("data-typeset");
-  const url = new URL(path, document.baseURI);
-  const fileName = decodeURIComponent(url.pathname.split("/").pop());
+  const main = host.getAttribute("data-typeset"),
+    mainUrl = new URL(main, document.baseURI),
+    folder = new URL(".", mainUrl),
+    hash = new URLSearchParams(location.hash.slice(1)),
+    asked = hash.get("file");
+  // Another file of the paper's folder is in the editor (#file=chapter.typ), one that the engine takes: the paper
+  // is typeset from its own file all the same. (At another file the page loads anew, with every part for that file.)
+  const other = asked ? fileAsked(folder, asked, (await engineFor(main).catch(() => null))?.sources) : null;
+  window.addEventListener("hashchange", () => {
+    if ((new URLSearchParams(location.hash.slice(1)).get("file") ?? "") != (asked ?? "")) location.reload();
+  });
+  const url = other || mainUrl,
+    nameOf = (u) => decodeURIComponent(u.href.slice(folder.href.length)),
+    path = other ? nameOf(other) : main,
+    fileName = nameOf(url),
+    /** The mode that a file opens in: one that is not the paper's own has no blocks on the page. */
+    first = other ? "side" : "line",
+    kinds = other ? MODES.filter((m) => m.id != "line") : MODES;
   const shadow = host.shadowRoot || host.attachShadow({ mode: "open" });
   const sheets = ["erga.css", "typeset.css"].map((f) =>
     Object.assign(document.createElement("link"), { rel: "stylesheet", href: new URL(f, here).href })
@@ -143,10 +157,9 @@ async function mount(host) {
   const erga = () => window.ergaEditor;
   /** The page's own pencil: on a server that is not Erga. (In Erga, a person without Erga's pencil only reads.) */
   const ownPencil = () => !erga() && !inErgaFrame();
-  const hash = new URLSearchParams(location.hash.slice(1));
   const st = {
     editing: erga() ? !!erga().editing : ownPencil() && hash.has("edit"),
-    mode: MODES.some((m) => m.id == hash.get("mode")) ? hash.get("mode") : "line",
+    mode: kinds.some((m) => m.id == hash.get("mode")) ? hash.get("mode") : first,
     src: "",
     /** The caret's place in the file, or -1 while nothing is open. */
     sel: -1,
@@ -158,7 +171,7 @@ async function mount(host) {
   /** The mode, and the page's own pencil, go in the address: a reload opens the same view. */
   function address() {
     const h = new URLSearchParams(location.hash.slice(1));
-    if (st.mode == "line") h.delete("mode");
+    if (st.mode == first) h.delete("mode");
     else h.set("mode", st.mode);
     if (ownPencil() && st.editing) h.set("edit", "");
     else h.delete("edit");
@@ -173,6 +186,10 @@ async function mount(host) {
     store = null,
     hist = versions(),
     loaded = "",
+    /** With another file in the editor: the paper's own file, its text, and the editor's text that the engine has. */
+    ownStore = null,
+    ownText = "",
+    given = null,
     settled;
   const ready = new Promise((r) => (settled = r));
 
@@ -180,6 +197,8 @@ async function mount(host) {
 
   let blocks = [],
     blocksOf = null;
+  /** The source that is typeset: the paper's own file. */
+  const paperSrc = () => (other ? ownText : st.src);
   const parse = () => {
     if (blocksOf != st.src) (blocks = engine ? engine.split(st.src) : paragraphs(st.src)), (blocksOf = st.src);
     return blocks;
@@ -192,6 +211,14 @@ async function mount(host) {
     const i = list.findIndex((b) => b.from > st.sel);
     const k = i < 0 ? list.length : i;
     return { list: [...list.slice(0, k), { from: st.sel, to: st.sel, item: 0, empty: true }, ...list.slice(k)], open: k, at: k };
+  }
+  /** The page's blocks: the editor's own; with another file in the editor, the paper's, which no click opens. */
+  let pageOf = null,
+    pageList = [];
+  function pageView() {
+    if (!other) return shown;
+    if (pageOf != ownText || !pageList.length) (pageList = engine ? engine.split(ownText) : paragraphs(ownText)), (pageOf = ownText);
+    return { list: pageList, open: -1, at: -1 };
   }
   let tokens = [],
     tokensOf = "";
@@ -221,16 +248,21 @@ async function mount(host) {
 
   async function pump() {
     if (busy || pumpTimer || status != "ready") return;
-    const j = { src: st.src, blocks: parse(), o: { w: width(), ink: ink() } },
-      key = `${j.o.w}|${j.o.ink}|${j.src}`;
+    const j = { src: paperSrc(), text: st.src, blocks: other ? pageView().list : parse(), o: { w: width(), ink: ink() } },
+      key = `${j.o.w}|${j.o.ink}|${j.src}${other ? `|${j.text}` : ""}`;
     if (key == done || (moving && lastMs > 24 && layout)) return;
     done = key;
     busy = true;
     const t0 = performance.now();
+    // (The engine has the editor's file as it is typed, before the folder does.)
+    if (other && given != j.text) {
+      engine.give(`/${path}`, new Blob([(given = j.text)]));
+      pages.stale();
+    }
     try {
-      if (tokensOf != j.src) {
-        tokens = await engine.colours(j.src);
-        tokensOf = j.src;
+      if (tokensOf != j.text) {
+        tokens = await engine.colours(j.text);
+        tokensOf = j.text;
       }
     } catch {}
     let job = j;
@@ -243,14 +275,14 @@ async function mount(host) {
     }
     busy = false;
     // A later edit or a changed figure superseded the worker's answer.
-    if (st.src != j.src || done != key || pumpTimer) {
+    if (st.src != j.text || done != key || pumpTimer) {
       done = "";
       return pump();
     }
     if (picture.svg) layout = (engine.place ?? place)(measure, master, picture, job, titleOf(), layout) || layout;
     lastMs = performance.now() - t0;
     if (res.svg) pages.words(res.words);
-    problems.heard(res, () => pages.proof(j.src), j.src);
+    problems.heard(res, () => pages.proof(j.src), j.text);
     draw();
     if (res.svg) keepInView();
     void pump();
@@ -258,19 +290,20 @@ async function mount(host) {
 
   /** The paper's name: its own title, else the page's, else its file's. */
   const pageTitle = document.title;
-  const titleOf = () => engine?.title?.(st.src) || pageTitle || fileName.replace(/\.[^.]+$/, "");
+  const titleOf = () => engine?.title?.(paperSrc()) || pageTitle || nameOf(mainUrl).replace(/\.[^.]+$/, "");
   // (The file in its document, for Erga: its address starts with what Erga's pages have before a document's files.)
   const prefix = window.__ergaReader?.config.prefix || "/",
-    docPath = decodeURIComponent(url.pathname.slice(prefix.length)),
-    docDir = docPath.replace(/[^/]*$/, "");
+    docDir = decodeURIComponent(folder.pathname.slice(prefix.length)),
+    docPath = docDir + fileName;
   /** What the engine says is wrong (typeset/problems.js), and the problems of each block on the screen. */
   const problems = problemsFor({
     name: fileName,
     path: docPath,
-    url,
+    dir: docDir,
+    url: mainUrl,
     editing: () => st.editing,
     // (The pages have no source: its line shows in the paper.)
-    show: (p) => (mode() == "pages" && setMode("line"), go(lineStart(st.src, p.line))),
+    show: (p) => (mode() == "pages" && setMode(first), go(lineStart(st.src, p.line))),
     changed: () => (draw(), keepInView()),
   });
   let wrong = new Map();
@@ -316,13 +349,13 @@ async function mount(host) {
   };
 
   function build() {
-    const v = shown;
+    const v = pageView();
     const box = `<div class="code"><pre class="hl" aria-hidden="true"></pre><textarea class="ta" rows="1" ${TA} aria-label="This block's source" placeholder="${esc(engine?.hint || "")}"></textarea></div>`;
     blocksEl.innerHTML =
       v.list
         .map(
           (b, i) =>
-            `<div class="blk${b.rule ? " rule" : ""}" data-i="${i}"${st.editing && i != v.open && !b.rule ? ' role="button" tabindex="0"' : ""}><div class="plainb"></div><div class="piece" aria-hidden="true" hidden></div>${i == v.open ? `<div class="strip">${box}<p class="err" role="status" hidden></p></div>` : ""}</div>`
+            `<div class="blk${b.rule ? " rule" : ""}" data-i="${i}"${st.editing && !other && i != v.open && !b.rule ? ' role="button" tabindex="0"' : ""}><div class="plainb"></div><div class="piece" aria-hidden="true" hidden></div>${i == v.open ? `<div class="strip">${box}<p class="err" role="status" hidden></p></div>` : ""}</div>`
         )
         .join("") + `<div class="tail"></div>`;
   }
@@ -349,8 +382,10 @@ async function mount(host) {
     if (root.hidden) return;
     const m = mode(),
       v = (shown = view()),
-      src = st.src;
-    const key = `${v.list.length}|${v.open}|${m}|${st.editing}|${v.list.map((b) => (b.rule ? 1 : 0)).join("")}`;
+      src = st.src,
+      pv = pageView(),
+      psrc = paperSrc();
+    const key = `${pv.list.length}|${pv.open}|${m}|${st.editing}|${pv.list.map((b) => (b.rule ? 1 : 0)).join("")}`;
     const rebuilt = key != structure && !composing,
       typing = !!activeTa();
     if (rebuilt) {
@@ -365,7 +400,7 @@ async function mount(host) {
     paper.classList.toggle("plain", !layout);
     if (panes.dataset.mode != m) doors(panes.dataset.mode, m);
     panes.dataset.mode = m;
-    pages.show(m == "pages", status == "ready" ? src : null);
+    pages.show(m == "pages", status == "ready" ? psrc : null);
     zoom.column();
     [srcPane, pagePane].forEach((el, i) => {
       el.classList.toggle("off", !SHARE[m][i]);
@@ -398,30 +433,30 @@ async function mount(host) {
     // The page, block by block.
     const part = partsOf(
       layout,
-      real.map((b) => src.slice(b.from, b.to)),
-      src
+      pv.list.filter((b) => !b.empty).map((b) => psrc.slice(b.from, b.to)),
+      psrc
     );
     let k = 0;
-    wrong = problems.by(src, v.list);
+    wrong = other ? new Map() : problems.by(src, v.list);
     [...blocksEl.querySelectorAll(".blk")].forEach((el, i) => {
-      const b = v.list[i];
+      const b = pv.list[i];
       if (!b) return;
-      const text = src.slice(b.from, b.to);
+      const text = psrc.slice(b.from, b.to);
       const p = el.querySelector(".plainb");
       if (p.textContent != text) p.textContent = text;
-      el.classList.toggle("at", i == v.at && st.sel >= 0 && st.editing);
+      el.classList.toggle("at", i == pv.at && st.sel >= 0 && st.editing);
       el.classList.toggle("rule", !!b.rule);
       const mine = wrong.get(i),
         is = !mine ? "" : mine.some((p) => p.bad) ? "bad" : "warn";
       if ((el.dataset.is || "") != is) el.dataset.is = is;
-      if (st.editing && i != v.open) el.setAttribute("aria-label", `Edit: ${text.slice(0, 80) || "an empty block"}`);
+      if (st.editing && !other && i != v.open) el.setAttribute("aria-label", `Edit: ${text.slice(0, 80) || "an empty block"}`);
       const pic = el.querySelector(".piece");
       const [y0, y1] = b.empty ? [0, 0] : part[k++] || [0, 0];
       const h = y1 - y0;
       pic.toggleAttribute("hidden", h < 0.5);
-      el.classList.toggle("none", h < 0.5 && i != v.open);
+      el.classList.toggle("none", h < 0.5 && i != pv.open);
       if (h >= 0.5) layout.draw(pic, y0, y1);
-      if (i != v.open) return;
+      if (i != pv.open) return;
       // (A mark where the caret is: what keeps the caret in sight looks for it.)
       const mk = st.sel >= b.from && st.sel <= b.to ? st.sel : b.to;
       put(el.querySelector(".hl"), `${paint(src, cls, b.from, mk)}<i class="mk"></i>${paint(src, cls, mk, b.to)}\u200b`);
@@ -509,7 +544,7 @@ async function mount(host) {
   function shift(was) {
     const now = mode();
     if (was == now) return draw();
-    const k = st.sel < 0 ? topBlock(was) : -1,
+    const k = st.sel < 0 && !other ? topBlock(was) : -1,
       // (Line by line and Source take turns at once, where they end: the doors were slow on a long paper.)
       doors = was == "side" || now == "side";
     if (doors) enterSplit(was);
@@ -708,7 +743,7 @@ async function mount(host) {
     }
     st.editing = on;
     // (The bar's count of pages: someone who only read had no use for it.)
-    if (on && status == "ready") void pages.proof(st.src);
+    if (on && status == "ready") void pages.proof(paperSrc());
     address();
     quietly.wake();
     shift(was);
@@ -717,7 +752,7 @@ async function mount(host) {
   // ---- the bar, and its news
 
   const quietly = quiet([bar], root);
-  const modes = chooser({ name: "How to edit", choices: MODES, value: st.mode, on: setMode });
+  const modes = chooser({ name: "How to edit", choices: kinds, value: st.mode, on: setMode });
   const pdfBtn = button({ icon: icons.download, label: "PDF", name: "Download PDF", on: () => savePdf() });
   const editBtn = button({ icon: icons.pencil, label: "Edit", name: "Edit this paper", on: () => setEditing(true) });
   const doneBtn = button({ icon: icons.check, label: "Done", name: "Stop editing", on: () => setEditing(false) });
@@ -828,134 +863,21 @@ async function mount(host) {
     say,
     compile: async () => {
       if (status != "ready" || !engine) throw new Error(failure || "The engine is not ready.");
-      return { bytes: await engine.pdf(st.src), filename: pdfName(titleOf()) };
+      return { bytes: await engine.pdf(paperSrc()), filename: pdfName(titleOf()) };
     },
   });
 
-  // ---- the person's hands
+  // ---- the person's hands (typeset/hands.js)
 
-  /** The pairs that typing keeps in a box: brackets and quotes, and the engine's own where its text is not literal. */
-  const pairs = (ta) => (engine?.literal?.(ta.value, ta.selectionStart) ? PAIRS : { ...PAIRS, ...engine?.pairs });
-  /** The keys of the source boxes: pairs, Tab, undo and redo (typeset/keys.js). */
-  const keys = boxKeys(root, { pairs, undo, redo });
-  root.addEventListener("compositionstart", () => (composing = true));
-  root.addEventListener("compositionend", () => {
-    composing = false;
-    draw();
-  });
-
-  // Escape closes the open box, and the block takes the focus. (Heard first, at the window: Erga's editor takes
-  // Escape for itself anywhere in the page, and would only take the focus away.)
-  window.addEventListener(
-    "keydown",
-    (e) => {
-      const ta = e.composedPath()[0];
-      if (e.key != "Escape" || e.isComposing || ta?.getRootNode?.() != shadow || !ta.classList.contains("ta")) return;
-      e.preventDefault();
-      e.stopPropagation();
-      close(true);
-    },
-    true
-  );
-
-  // Undo and redo with no box open (after Esc, after Discard): the file's, as in a box.
-  window.addEventListener("keydown", (e) => {
-    if (!st.editing || e.defaultPrevented || e.isComposing) return;
-    if (e.composedPath()[0]?.matches?.("input, textarea, select, [contenteditable]:not([contenteditable='false'])")) return;
-    const mod = e.metaKey || e.ctrlKey,
-      k = e.key.toLowerCase();
-    if (!((mod && !e.altKey && k == "z") || (e.ctrlKey && !e.metaKey && !e.altKey && k == "y"))) return;
-    e.preventDefault();
-    if (k == "z" && !e.shiftKey) undo();
-    else redo();
-  });
-
-  root.addEventListener("click", (e) => {
-    const t = e.target;
-    const link = t.closest?.("[data-go-y]");
-    if (link && !st.editing) {
-      e.preventDefault();
-      const pic = master.querySelector("svg");
-      if (!pic || !layout) return;
-      const r = pic.getBoundingClientRect();
-      return glide(r.top + (Number(link.dataset.goY) / layout.H) * r.height);
-    }
-    if (!st.editing || t.closest(".dock, .keys, .strip, .srcp")) return;
-    const blk = t.closest(".blk");
-    if (blk) {
-      const b = shown.list[Number(blk.dataset.i)];
-      if (!b) return;
-      return go(mode() == "side" ? b.from : b.to);
-    }
-    if (mode() != "line") return;
-    if (t.closest(".tail")) {
-      // (A new last block goes where the engine says that the text ends.)
-      const stop = engine?.end?.(st.src) ?? st.src.length,
-        end = st.src.slice(0, stop).replace(/\s+$/, "").length,
-        rest = st.src.slice(stop);
-      if (blockAt(parse(), st.sel) < 0 && st.sel >= end && st.sel <= stop) return focusCaret(true);
-      return commit(`${end ? `${st.src.slice(0, end)}\n\n` : ""}${rest && `\n${rest}`}`, end ? end + 2 : 0, false);
-    }
-    if (st.sel >= 0) close();
-  });
-  // A block is a button for the keyboard too.
-  blocksEl.addEventListener("keydown", (e) => {
-    if (!e.target.classList?.contains("blk") || (e.key != "Enter" && e.key != " ")) return;
-    e.preventDefault();
-    e.target.click();
-  });
-
-  // The whole file's box: what is typed there is the file.
-  fullTa.addEventListener("input", () => commit(fullTa.value, fullTa.selectionStart, !keys.own, true));
-  for (const type of ["keyup", "pointerup", "focus", "select"])
-    fullTa.addEventListener(type, () => {
-      if (mode() == "line" || fullTa.selectionStart == st.sel) return;
-      st.sel = fullTa.selectionStart;
-      draw();
-      keepInView();
-    });
-  fullTa.addEventListener("keydown", (e) => {
-    if (e.isComposing) return;
-    // Enter keeps the line's indent.
-    if (e.key == "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      const a = fullTa.selectionStart,
-        pad = indentAt(fullTa.value, a);
-      if (!pad) return;
-      e.preventDefault();
-      keys.retext(fullTa, `${fullTa.value.slice(0, a)}\n${pad}${fullTa.value.slice(fullTa.selectionEnd)}`, a + 1 + pad.length);
-    }
-  });
-
-  // The open block's box: its text is a part of the file.
-  blocksEl.addEventListener("input", (e) => {
-    const ta = e.target.closest?.(".ta"),
-      b = shown.list[shown.open];
-    if (!ta || !b) return;
-    commit(st.src.slice(0, b.from) + ta.value + st.src.slice(b.to), b.from + ta.selectionStart, !keys.own, true);
-  });
-  blockKeys(blocksEl, { at: () => shown, src: () => st.src, engine: () => engine, commit, go, keys });
-  // A file dropped on the paper or pasted into it, in Erga.
-  filesIn({
-    shadow,
-    path: docPath,
-    on: () => st.editing && store?.home == "erga",
+  const keys = handsOf({
+    ...{ root, shadow, master, blocksEl, fullTa, coarse, docPath, st, mode, parse, other },
+    ...{ draw, news, keepInView, focusCaret, activeTa, close, go, commit, undo, redo, glide },
     engine: () => engine,
-    src: () => st.src,
-    sel: () => st.sel,
-    blocks: () => shown.list,
-    put: (src, sel, typed) => commit(src, mode() == "pages" ? -1 : sel, typed),
+    layout: () => layout,
+    shown: () => shown,
+    store: () => store,
+    composing: (on) => (composing = on),
   });
-
-  // A phone: a row of the engine's characters over the keyboard, with undo, and a key that puts the keyboard down.
-  const kbon = () => {
-    const on = coarse.matches && !!activeTa();
-    if (on == root.classList.contains("kbon")) return;
-    root.classList.toggle("kbon", on);
-    news();
-    if (on) keepInView();
-  };
-  root.addEventListener("focusin", kbon);
-  root.addEventListener("focusout", () => setTimeout(kbon, 0));
 
   // ---- the page around it: its theme, its width, the part of the window in sight
 
@@ -965,6 +887,7 @@ async function mount(host) {
   const editor = async () => {
     if (!store) return;
     remote(await store.editor());
+    if (other) ownText = await ownStore.editor();
     setEditing(!!erga()?.editing);
     news();
   };
@@ -981,6 +904,12 @@ async function mount(host) {
     if (named.length && engine?.changed) {
       engine.changed(named);
       pages.stale();
+      done = "";
+      void pump();
+    }
+    if (other && paths.includes(docDir + main) && ownStore?.home == "browser") {
+      await ownStore.refetch().catch(() => {});
+      ownText = ownStore.text;
       done = "";
       void pump();
     }
@@ -1033,16 +962,34 @@ async function mount(host) {
   };
   try {
     store = await openFile(url, path, remote);
+    if (other)
+      ownStore = await openFile(mainUrl, main, (text) => {
+        ownText = text;
+        done = "";
+        void pump();
+      });
   } catch (e) {
     return fail(e);
   }
   st.src = loaded = erga() ? await store.editor() : store.text;
+  if (other) ownText = erga() ? await ownStore.editor() : ownStore.text;
   if (erga()) st.editing = !!erga().editing;
   if (st.editing && st.mode == "side") root.classList.add("split");
   draw();
   try {
-    engine = await engineFor(path);
-    blocksOf = null;
+    engine = await engineFor(main);
+    // In Erga, a click in the file tree on a file of the paper's folder that the engine takes comes here: the
+    // editor takes that file (the paper's own file: no other).
+    if (engine.sources) erga()?.register({ opens: engine.sources });
+    window.addEventListener("erga-open-file", (e) => {
+      const file = String(e.detail?.path ?? ""),
+        h = new URLSearchParams(location.hash.slice(1));
+      if (!file.startsWith(docDir)) return;
+      if (docDir + nameOf(mainUrl) == file) h.delete("file");
+      else h.set("file", file.slice(docDir.length));
+      location.hash = h.toString();
+    });
+    blocksOf = pageOf = null;
     keysEl.append(
       keyRow({
         keys: engine.keys || [],
@@ -1062,7 +1009,7 @@ async function mount(host) {
   status = "ready";
   settled();
   paper.classList.remove("wait");
-  blocksOf = null;
+  blocksOf = pageOf = null;
   draw();
 }
 

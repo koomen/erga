@@ -14,6 +14,7 @@
 
 import type { EditMode } from "../../contracts/page/mode";
 import { decodeFromPage, type PageContext, type PageUploadFile, type ToPage } from "../../contracts/page/messages";
+import { claims } from "../../contracts/page/opens";
 import type { Word } from "./editor-state";
 import { activityDoes, initial as initialReload, type ReloadEvent, step as stepReload } from "./reload-state";
 import { live } from "../live/client";
@@ -86,6 +87,8 @@ export interface PageFrameConfig {
 export function mountPageFrame(c: PageFrameConfig) {
   /** In the editor: the page in the frame runs the editor. */
   const active = () => c.told().mode == "edit";
+  /** The endings of the files that the page in the frame opens in its own editor, as it said (contracts/page/opens.ts). */
+  let opens: string[] = [];
   /** How much of the window's bottom the alerts take, in px. */
   let notes = 0;
   /** How much of the window's bottom corners the agent's button takes, left and right, in px. */
@@ -188,6 +191,7 @@ export function mountPageFrame(c: PageFrameConfig) {
     if (m.type == "erga-hello") {
       if (!roomPortByNav) roomPortSent = false;
       roomPortByNav = false;
+      opens = [];
       c.onLoad();
       // (A frame with the focus: the page that came in it has it, for its editor: client/inline/viewer-frames.ts.)
       if (active()) say();
@@ -282,6 +286,9 @@ export function mountPageFrame(c: PageFrameConfig) {
       case "erga-open":
         c.onOpen(m.path);
         return;
+      case "erga-opens":
+        opens = m.ends;
+        return;
     }
   };
   window.addEventListener("message", onMessage, { signal });
@@ -338,6 +345,13 @@ export function mountPageFrame(c: PageFrameConfig) {
     /** The files on their way from anyone, as the room says (the page's own socket doesn't hear it). */
     uploadsOf(files: Record<string, Pending>) {
       if (active()) post({ type: "erga-uploads-of", files });
+    },
+    /**
+     * The file tree's click on the document's file `path`, while `page` is in the frame with its editor: the way to
+     * open the file there, when the page said that it opens such files of its own folder; else null.
+     */
+    takes(page: string, path: string): (() => void) | null {
+      return active() && claims(page, opens, path) ? () => post({ type: "erga-open-file", path }) : null;
     },
     /** Asks the page editor to remove a cancelled upload's element from the document's HTML files. */
     removeUpload(path: string) {

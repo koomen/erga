@@ -16,7 +16,7 @@ const { engine } = await import("../../../templates/shared/typst/engine.js" as s
 const text = await import("../../../templates/shared/typeset/text.js" as string);
 const files = await import("../../../templates/shared/typeset/files.js" as string);
 const { partsOf } = await import("../../../templates/shared/typeset/layout.js" as string);
-const { openFile } = await import("../../../templates/shared/typeset/store.js" as string);
+const { openFile, fileAsked } = await import("../../../templates/shared/typeset/store.js" as string);
 const { problemsFor, words } = await import("../../../templates/shared/typeset/problems.js" as string);
 const { sightOf } = await import("../../../templates/shared/typeset/sight.js" as string);
 const { pagesFor } = await import("../../../templates/shared/typeset/pages.js" as string);
@@ -264,6 +264,7 @@ function paperProblems(erga: boolean) {
   const problems = problemsFor({
     name: "main.typ",
     path: "paper/main.typ",
+    dir: "paper/",
     url: new URL("https://pages.example/t/x/paper/main.typ"),
     editing: () => state.editing,
     show: (p: Problem) => state.shown.push(p),
@@ -802,4 +803,26 @@ test("the pages' answer writes the bar's count only when it changes: the same co
     delete dom.document;
     delete dom.IntersectionObserver;
   }
+});
+
+test("the file that the address asks for in the editor is inside the paper's folder, with an ending that the engine takes", () => {
+  const folder = new URL("https://docs.example.com/d/abc/paper/"),
+    at = (name: string, ends = [".typ"]) => fileAsked(folder, name, ends)?.href ?? null;
+  expect([at("ch.typ"), at("parts/One two.TYP"), at("a%20b.typ")]).toEqual([
+    `${folder}ch.typ`,
+    `${folder}parts/One%20two.TYP`,
+    `${folder}a%2520b.typ`,
+  ]);
+  expect([
+    at("../other/ch.typ"),
+    at("/ch.typ"),
+    at("//evil.example/ch.typ"),
+    at("parts/../../ch.typ"),
+    at("refs.bib"),
+    at("ch.typ", []),
+    fileAsked(folder, "ch.typ"),
+    at("", [""]),
+  ]).toEqual(Array(8).fill(null));
+  // (Another server's address is a name like any other: a file inside the folder.)
+  expect(at("https://evil.example/ch.typ")).toBe(`${folder}https%3A//evil.example/ch.typ`);
 });

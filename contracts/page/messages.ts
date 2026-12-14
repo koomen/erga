@@ -8,6 +8,7 @@
 
 import type { Pending } from "../room/socket";
 import type { EditMode } from "./mode";
+import { endsOf } from "./opens";
 import type { ToolAsk } from "./reader";
 
 /** Keyboard shortcut reported from the document frame. */
@@ -92,6 +93,8 @@ export type FromPage =
   | { type: "erga-context"; path: string; context: PageContext }
   | { type: "erga-typed"; text: string }
   | { type: "erga-open"; path: string }
+  /** The endings of the files of its folder that the page opens in its own editor (contracts/page/opens.ts). */
+  | { type: "erga-opens"; ends: string[] }
   | { type: "erga-pan"; dx: number; dy: number }
   /**
    * Where the page's content is, px of the page from its top left (shared/browser/zoom.ts, Band): its text, when it is
@@ -137,6 +140,8 @@ export type ToPage =
   | { type: "erga-uploads"; files: unknown[]; landed: string[] }
   | { type: "erga-uploads-of"; files: Record<string, Pending> }
   | { type: "erga-upload-remove"; path: string }
+  /** A click in the file tree on a file that the page opens in its own editor: its path in the document. */
+  | { type: "erga-open-file"; path: string }
   | { type: "erga-leave" }
   | { type: "erga-focus" }
   | { type: "erga-header"; minimized: boolean }
@@ -413,6 +418,8 @@ export function decodeFromPage(raw: unknown): FromPage | null {
     case "erga-open":
       if (typeof raw.path == "string" && raw.path.length < 1000) return { type: "erga-open", path: raw.path };
       return null;
+    case "erga-opens":
+      return { type: "erga-opens", ends: endsOf(raw.ends) };
     case "erga-pan":
       if (num(raw.dx) && num(raw.dy) && Math.abs(raw.dx) < 5000 && Math.abs(raw.dy) < 5000)
         return { type: "erga-pan", dx: raw.dx, dy: raw.dy };

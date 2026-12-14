@@ -195,6 +195,11 @@ defineOracle({
           (decodeFromPage({ type: "erga-pdf", own: "true" }) as { own?: boolean })?.own === false &&
           decodeFromPage({ type: "erga-typed", text: "abc" })?.type === "erga-typed" &&
           decodeFromPage({ type: "erga-open", path: "a.html" })?.type === "erga-open" &&
+          (
+            decodeFromPage({ type: "erga-opens", ends: [".typ", "typ", ".TYP", 7, [".x"], "../x", ".b/b", ".bib"] }) as { ends: string[] }
+          ).ends.join() === ".typ,.bib" &&
+          (decodeFromPage({ type: "erga-opens", ends: ".typ" }) as { ends: string[] }).ends.length === 0 &&
+          (decodeFromPage({ type: "erga-opens", ends: Array(20).fill(".a") }) as { ends: string[] }).ends.length === 8 &&
           decodeFromPage({ type: "erga-pan", dx: 10, dy: -20 })?.type === "erga-pan" &&
           decodeFromPage({ type: "erga-zooms", on: true })?.type === "erga-zooms" &&
           decodeFromPage({ type: "erga-zoom-key", dir: "reset" })?.type === "erga-zoom-key" &&

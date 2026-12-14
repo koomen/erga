@@ -16,7 +16,12 @@
 // load the editor (page-runtime/reader/reader.ts, page-runtime/room/frame.ts). With the text editor it may name its
 // scopes, a CSS selector (`register({ text: true, scope: "body > section > *" })`): each element that matches is a
 // text of its own, which no key leaves or joins to another (templates/shared/text/api/scope.ts). window.__ergaScope
-// answers the selector.
+// answers the selector. A page whose editor opens other files of its folder too (a paper's chapter) names their
+// endings, `register({ opens: [".typ"] })`, at any time: a click on such a file in the editor's file tree is then the
+// window's event erga-open (`detail.path`: the file in the document) in place of a new tab (contracts/page/opens.ts).
+// window.__ergaOpens answers the endings, and the editor in the page hears a change of them (__ergaOpensSaid).
+
+import { endsOf } from "../../contracts/page/opens";
 
 type CallWindow = Window & {
   __ergaCallQueue?: [unknown, unknown, (r: unknown) => void][];
@@ -27,12 +32,14 @@ type CallWindow = Window & {
     readonly history: { undo: boolean; redo: boolean };
     cleanClone<T extends Element>(el: T): T;
     file(path: string): Promise<unknown>;
-    register(options?: { text?: boolean; scope?: string }): void;
+    register(options?: { text?: boolean; scope?: string; opens?: string[] }): void;
   };
   __ergaHistory?: () => { undo: boolean; redo: boolean };
   __ergaFile?: (path: string) => unknown;
   __ergaText?: () => boolean;
   __ergaScope?: () => string | null;
+  __ergaOpens?: () => string[];
+  __ergaOpensSaid?: () => void;
 };
 
 export default function pageEditingApi(): void {
@@ -42,9 +49,11 @@ export default function pageEditingApi(): void {
   /** An editor of the page's own registered; and one of them asked for the text editor too. */
   let own = false,
     text = false,
-    scope: string | null = null;
+    scope: string | null = null,
+    opens: string[] = [];
   w.__ergaText = () => !own || text;
   w.__ergaScope = () => scope;
+  w.__ergaOpens = () => opens;
   w.ergaEditor = Object.freeze({
     get editing() {
       // ("comment": the editor is on the page for a person who may comment and not edit. No control of the page's edits.)
@@ -59,10 +68,14 @@ export default function pageEditingApi(): void {
       return w.__ergaHistory?.() ?? { undo: false, redo: false };
     },
     file: (path: string) => Promise.resolve(w.__ergaFile?.(path) ?? null),
-    register: (options?: { text?: boolean; scope?: string }) => {
+    register: (options?: { text?: boolean; scope?: string; opens?: string[] }) => {
       own = true;
       if (options?.text === true) text = true;
       if (typeof options?.scope == "string") scope = options.scope;
+      if (options?.opens) {
+        opens = endsOf(options.opens);
+        w.__ergaOpensSaid?.();
+      }
     },
     cleanClone: <T extends Element>(el: T): T => {
       const copy = el.cloneNode(true) as T;

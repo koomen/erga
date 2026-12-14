@@ -83,7 +83,7 @@ const PRESSES: Record<string, number> = {
   "tests/e2e/templates/templates.e2e.ts": 3,
   // (A click on a block of a paper under the document's zoom, in a shadow root of the page's frame: the viewer draws
   // the frame larger, and a locator's box is where the frame is at 100%.)
-  "tests/e2e/templates/typst.e2e.ts": 1,
+  "tests/e2e/templates/typst-paper.ts": 1,
   // (One more, dragTo, moved here from talk.e2e.ts for its two files: drags on the talk, in the page's frame, on a
   // stop off its text, on an image of a stop, and on a chip of its strip, in a shadow root of that frame: pressOn
   // reaches the tab's own document.)

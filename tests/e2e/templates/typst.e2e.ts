@@ -2,7 +2,7 @@
 // editor a key in a block is an edit of that file, an agent's edit shows at once, and the PDF is a download. A reader
 // gets the typeset paper. (The same page on a plain server, with a pencil of its own: typst-plain.e2e.ts.)
 //
-// T4, budget 12.5 s (tests/e2e/budget.ts). The risk it covers: A Typst paper is not typeset or its document title fails
+// T4, budget 14 s (tests/e2e/budget.ts). The risk it covers: A Typst paper is not typeset or its document title fails
 // to follow the heading before or after a manual override; a key in it does not reach its file, or an agent's edit does
 // not show; its PDF does not download, or Export calls it print; a reader gets the pencil; the paper loads Erga's text
 // editor. The document's zoom lays a paper out or typesets it again, scales its bar, or puts a key at a level in the
@@ -25,10 +25,12 @@
 // bar's count of pages and words is wrong, or is not there when the pencil is taken up. An image dropped on the paper
 // or pasted into it is no figure in its source, lands after another block than the one under the pointer, shows only
 // when its upload ends, or stays after Undo or its upload's cancel; a file that comes after the paper asked for it does not show until the
-// paper changes.
+// paper changes. A click in Erga's file tree on a chapter of the paper opens a tab of the raw file and not the paper's
+// editor, a key there is no edit of the chapter's file, or the paper beside it does not show it.
 // (13.5 s until the journey on a plain server, 1.5 s, went to a file of its own, T10, as this file passed 48 KB, and
 // the steps for a paper's files came, about 1 s, with the step for a click on the bar on its way over Erga's card,
-// 0.3 s: 11 s alone, 2026-12-14.)
+// 0.3 s: 11 s alone, 2026-12-14. With the chapter's step, where the paper comes anew twice, 13 s; the paper's helpers
+// went to typst-paper.ts, as this file passed 48 KB again.)
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { act, openCard } from "../documents/tree-rows";
@@ -36,10 +38,11 @@ import { ROOT } from "../helpers/env";
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { dragAt, onDisk, SIGN } from "../helpers/drops";
 import { hold } from "../helpers/hold";
-import { clickInPage, pointerOnPage, pressOn } from "../helpers/press";
+import { pressOn } from "../helpers/press";
 import { cost } from "../helpers/cost";
 import { idOf, runTool } from "../helpers/tools";
 import { editorReady, ergaScripts, exportPdfCheck, inPage, newDoc, openTab, pageFrame } from "./templates";
+import { paperIn } from "./typst-paper";
 
 const s = await servers.main();
 
@@ -47,58 +50,7 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
   let page: Page;
   let address = "";
   let file: () => Promise<string>;
-  /** Evaluates in the paper's own root, `r` (templates/shared/typeset.js: a shadow root on the page's element). */
-  const paper = <T>(expr: string) =>
-    inPage<T>(page, `(() => { const r = document.querySelector("[data-typeset]")?.shadowRoot; return r ? (${expr}) : null; })()`);
-  /** The page is typeset: the engine's picture is there, not the plain text that shows while the engine loads. */
-  const typeset = () =>
-    expect
-      .poll(() => paper<boolean>(`!!r.querySelector(".master svg") && !r.querySelector(".paper.plain")`), { timeout: 20_000 })
-      .toBe(true);
-  /** Clicks one of the paper's elements (the locator reaches into its shadow root). */
-  const click = (selector: string, n = 0) => clickInPage(page, page.frameLocator("#frame").locator(`[data-typeset] ${selector}`).nth(n));
-  const bar = () => paper<string>(`r.querySelector(".bar").textContent`);
-  /**
-   * How the paper is laid out: its window's width, the engine's picture (its size in points), the layout's kind, and
-   * how far under its window's top the paper begins (px of the page: under what Erga's bars cover).
-   */
-  const laidOut = () =>
-    paper<{ window: number; picture: string; wide: boolean; top: number }>(
-      `({ window: innerWidth, picture: r.querySelector(".master svg").getAttribute("viewBox"), wide: r.querySelector(".ts").classList.contains("wide"), top: Math.round(r.querySelector(".paper").getBoundingClientRect().top + scrollY) })`
-    );
-  /**
-   * One of the paper's elements as the tab draws it, in px of the screen: its box in the page, at the scale and the
-   * place that the viewer draws the page's frame at (the document's zoom).
-   */
-  const onScreen = async (selector: string, n = 0) => {
-    const f = await page.evaluate(() => {
-      const el = document.getElementById("frame")!,
-        r = el.getBoundingClientRect();
-      return { x: r.left, y: r.top, k: r.width / el.offsetWidth };
-    });
-    const r = await paper<{ x: number; y: number; w: number; h: number }>(
-      `(() => { const q = r.querySelectorAll(${JSON.stringify(selector)})[${n}].getBoundingClientRect(); return { x: q.left, y: q.top, w: q.width, h: q.height }; })()`
-    );
-    return { x: f.x + r.x * f.k, y: f.y + r.y * f.k, width: r.w * f.k, height: r.h * f.k };
-  };
-  /** Its middle across, its width and its bottom. */
-  const drawn = async (selector: string) => {
-    const b = await onScreen(selector);
-    return { middle: Math.round(b.x + b.width / 2), width: Math.round(b.width), bottom: Math.round(b.y + b.height) };
-  };
-  /** A click in the middle of one of the paper's elements, where the tab draws it. */
-  const clickDrawn = async (selector: string, n = 0) => {
-    const b = await onScreen(selector, n);
-    await pointerOnPage(page, b.x + b.width / 2, b.y + b.height / 2);
-    await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
-  };
-  /** The level in Erga's bar (on a narrow window: the pill in the corner), or null at 100%. */
-  const level = () =>
-    page.evaluate(() => {
-      const b = [document.getElementById("btn-zoom"), document.getElementById("zoom-pill")].find((b) => b?.checkVisibility());
-      return b ? b.textContent!.trim() : null;
-    });
-  const zoomKey = (key: "Equal" | "Minus" | "Digit0") => page.keyboard.press(`ControlOrMeta+${key}`);
+  const { paper, typeset, click, bar, laidOut, onScreen, drawn, clickDrawn, level, zoomKey } = paperIn(() => page);
   /** The paper's layout at 100% in the wide window, for the reader's step. */
   let wideLayout: Awaited<ReturnType<typeof laidOut>>;
 
@@ -507,6 +459,32 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     expect((await runTool(s.root, "read", { document: id, path: "main.typ" })).ok).toBe(true);
     expect((await runTool(s.root, "write", { document: id, path: "main.typ", content: short })).ok).toBe(true);
     await expect.poll(async () => [await card(), await marks()]).toEqual([[], []]);
+    // A chapter, an agent's, which the paper includes: a click on its file in Erga's file tree opens no tab of the
+    // file, and the paper's own editor has the chapter, beside the paper. A key there is an edit of the chapter's
+    // file, which the paper shows. A click on main.typ in the tree: the paper's own file again, line by line.
+    const chapter = async () => (await fetch(`${s.root}/d/${id}/doc/ch.typ`)).text();
+    const has = (path: string, content: string) => runTool(s.root, "write", { document: id, path, content });
+    expect([(await has("ch.typ", "Chapter one.\n")).ok, (await has("main.typ", `${short}\n#include "ch.typ"\n`)).ok]).toEqual([true, true]);
+    const editor = () =>
+      paper<string>(
+        `[r.querySelector(".fname").textContent, r.querySelector(".panes").dataset.mode, [...r.querySelectorAll(".piece .words")].map((e) => e.textContent).filter((t) => /Chapter/.test(t)) + ""].join("|")`
+      );
+    for (const [path, shows] of [
+      ["ch.typ", "ch.typ|side|Chapter one."],
+      ["main.typ", "main.typ|line|Chapter two."],
+    ]) {
+      await openCard(page);
+      await pressOn(page, `#pages .et-row[data-path="${path}"] .et-name`);
+      await expect.poll(editor).toBe(shows);
+      if (path != "ch.typ") break;
+      await click(".code.full .ta");
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.type("Chapter two.");
+      await expect.poll(async () => [await chapter(), await editor()]).toEqual(["Chapter two.", "ch.typ|side|Chapter two."]);
+    }
+    expect([page.context().pages().length, (await has("main.typ", short)).ok]).toEqual([1, true]);
+    // (The paper came anew: its bar has its count again, as the next step found it.)
+    await expect.poll(bar).toMatch(/Pages1 page · \d+ words$/);
     // (Source again, as the next step found it.)
     await click('.erga-choice[data-id="source"]');
     await expect.poll(() => paper<string>(`r.querySelector(".panes").dataset.mode`)).toBe("source");

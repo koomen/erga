@@ -34,6 +34,22 @@ async function ergaFile(path) {
   }
 }
 
+/**
+ * The file `name` that the page's address asks for in the editor (`#file=<name>`), as an address in the folder at
+ * `folder` (a URL), with the name's own characters ("%20" is no space); null when the name has no ending of `ends`,
+ * and when it is no file inside that folder ("..", a leading slash, another server's address).
+ */
+export function fileAsked(folder, name, ends = []) {
+  if (!name || !ends.some((end) => name.toLowerCase().endsWith(end))) return null;
+  try {
+    const url = new URL(name.split("/").map(encodeURIComponent).join("/"), folder);
+    return url.href.startsWith(folder.href) && url.href != folder.href ? url : null;
+  } catch {
+    // (A name that is no address at all: "//" and then no server's name.)
+    return null;
+  }
+}
+
 const storage = {
   get(key) {
     try {

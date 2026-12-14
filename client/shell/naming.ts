@@ -286,6 +286,11 @@ export function mountNaming(shell: Shell) {
           navigate: (url, o) => {
             if (o.replace || !o.path || !shell.swapPage(o.path)) shell.goTo(url, o.replace);
           },
+          // (The page's own editor takes the file: the card goes from over it.)
+          takes: (path) => {
+            const take = shell.page?.takes(shell.pagePath, path);
+            return take ? () => (take(), togglePages(false)) : null;
+          },
         }));
       },
       (e: Error) => {

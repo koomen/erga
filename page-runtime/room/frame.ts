@@ -65,6 +65,9 @@ declare global {
     __ergaTimescale?: number;
     /** Whether the page takes the text editor (page-runtime/inline/page-editing-api.ts): no editor of its own, or one that asks for it. */
     __ergaText?: () => boolean;
+    /** The endings of the files that the page's own editor opens, and a change of them (the same file). */
+    __ergaOpens?: () => string[];
+    __ergaOpensSaid?: () => void;
   }
 }
 
@@ -192,7 +195,10 @@ window.addEventListener("message", (e: MessageEvent) => {
     for (const path of placed.keys()) if (!files.some((f) => f.path == path)) placed.delete(path);
     pending.setOwn(files);
     for (const path of Array.isArray(e.data.landed) ? (e.data.landed as string[]) : []) pending.arrived(path);
-  } else if (e.data?.type == "erga-upload-remove" && typeof e.data.path == "string") {
+  } else if (e.data?.type == "erga-open-file" && typeof e.data.path == "string")
+    // (A click in the file tree on a file that the page said it opens: contracts/page/opens.ts.)
+    dispatchEvent(new CustomEvent("erga-open-file", { detail: { path: e.data.path } }));
+  else if (e.data?.type == "erga-upload-remove" && typeof e.data.path == "string") {
     const me = editing()?.me;
     const path = e.data.path;
     placed.delete(path);
@@ -729,6 +735,9 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
   window.ergaFrame = frameHandle;
   // (The viewer's note that the editor is loading goes: client/viewer/edit-boot.ts.)
   tell({ type: "erga-on", on: true });
+  // The files that the page's own editor opens, as it says them now and when it says others.
+  window.__ergaOpensSaid = () => tell({ type: "erga-opens", ends: window.__ergaOpens?.() ?? [] });
+  window.__ergaOpensSaid();
 }
 
 /** The "/" menu's choice: the editor makes the block; for an image, the person picks files, which go in as dropped ones do. */

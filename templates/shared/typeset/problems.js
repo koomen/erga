@@ -32,11 +32,12 @@ export function words(p, name, where = true) {
 }
 
 /**
- * The problems of the paper whose file is `name`, at the address `url`; `path` is the file in its document.
+ * The problems of the paper at the address `url`, for the editor of its file `name` (the paper's own, or another of
+ * its folder); `path` is that file in its document, and `dir` the paper's folder there.
  * `editing()`: whether someone edits. `show(p)`: the caret goes to a problem's line. `changed()`: what shows changed
  * by itself (the pause ended).
  */
-export function problemsFor({ name, path, url, editing, show, changed }) {
+export function problemsFor({ name, path, dir, url, editing, show, changed }) {
   const shell = window.__ergaReader?.config.shell;
   /** Erga's viewer hears the paper: in Erga, for someone who may edit. Its card of problems takes theirs while they edit. */
   const hears = () => !!window.ergaEditor && !!shell && parent != window;
@@ -115,7 +116,7 @@ export function problemsFor({ name, path, url, editing, show, changed }) {
         id = ids.get(which) || KEY + made++;
       count.set(key(p), n + 1);
       known.set(which, id);
-      const where = `${p.file == name ? path : path.replace(/[^/]*$/, p.file)}${p.line ? `, line ${p.line}` : ""}`;
+      const where = `${p.file == name ? path : dir + p.file}${p.line ? `, line ${p.line}` : ""}`;
       const alert = JSON.stringify({
         key: id,
         kind: "error",

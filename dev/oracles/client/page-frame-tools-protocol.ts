@@ -538,6 +538,43 @@ function runPageFrameScenario(scenario: FrameScenario): string[] {
       ["erga-notes", "erga-corners", "erga-corners", "erga-uploads", "erga-uploads-of", "erga-upload-remove"]
     );
 
+    // The files that the page says it opens in its own editor: of its own folder alone, with a said ending, while the
+    // editor is on; a page that comes anew has said nothing; and nothing is heard of them out of the editor.
+    const beforeOpens = sentViaFrames.length;
+    const takes = () =>
+      ["notes/ch.typ", "notes/sub/ch.typ", "ch.typ", "notes2/ch.typ", "notes/../ch.typ", "notes/ch.bib", "notes/index.html"].map((p) => {
+        const take = pf.takes("notes/index.html", p);
+        take?.();
+        return !!take;
+      });
+    const opens: unknown[] = [takes()];
+    deliver({ type: "erga-opens", ends: [".typ", "html", "/x.typ"] });
+    opens.push(takes());
+    currentWord = { mode: "view" };
+    opens.push(takes());
+    deliver({ type: "erga-opens", ends: [".bib"] });
+    currentWord = { mode: "edit" } as Word;
+    opens.push(takes());
+    deliver({ type: "erga-hello", deep: false });
+    opens.push(takes());
+    const none = [false, false, false, false, false, false, false],
+      own = [true, true, false, false, false, false, false];
+    checkEq(
+      bad,
+      "a-page-opens-only-its-own-folders-files",
+      [
+        opens,
+        sentViaFrames
+          .slice(beforeOpens)
+          .filter((x) => (x.m as { type: string }).type == "erga-open-file")
+          .map((x) => (x.m as { path: string }).path),
+      ],
+      [
+        [none, own, none, own, none],
+        ["notes/ch.typ", "notes/sub/ch.typ", "notes/ch.typ", "notes/sub/ch.typ"],
+      ]
+    );
+
     // Mod key tracking (capture=true on keydown/keyup) + keyup + blur + visibilitychange + dispose()
     checkEq(bad, "mod-listeners-capture-true", [winHub.captures.get("keydown"), winHub.captures.get("keyup")], [[true], [true]]);
     const beforeMod = sentViaFrames.length;

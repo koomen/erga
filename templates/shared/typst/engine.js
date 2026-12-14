@@ -278,6 +278,8 @@ export const engine = {
   name: "Typst",
   /** The files that it typesets. */
   files: /\.typ$/i,
+  /** The endings of the folder's other files that its editor takes: a chapter (`#include "chapter.typ"`). */
+  sources: [".typ"],
   /** The characters for the row above a phone's keyboard. */
   keys: [..."$#_*()[]=^"],
   /** Typst's own pairs, beside brackets and quotes: the dollar signs of math. */
