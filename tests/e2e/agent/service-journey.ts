@@ -3,7 +3,7 @@
 // that needs a connection (its card, its window, and the run that goes on), then the admin's test of the connection
 // on /admin/agents. No service runs: the browser's requests to it are answered here.
 import { openEditor } from "../helpers/editor";
-import { expect, type Server, type Tab } from "../helpers/fixtures";
+import { expect, type Server, type Tab, until } from "../helpers/fixtures";
 import { owner, resetSetting } from "../page-model/model";
 
 const SERVICE = "http://127.0.0.1:9";
@@ -91,7 +91,9 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
     await expect.poll(pane, { message: "a service that can't be reached: the pane says so, with a way to try again" }).toEqual(DOWN);
     // Still down: Try again asks, and the pane says the same.
     await tab.page.click("#agent-hint button");
-    await ed.settle();
+    // Until its ask ends, the button is off (and the pane said DOWN all along): an ask still out when the service
+    // comes back below gets the Connect card, and the second Try again was gone (gates, 12-13 and 12-14).
+    await until(() => ed.eval<boolean>(`document.querySelector("#agent-hint button")?.disabled === false`), 5000, "Try again's ask ends");
     expect(await pane()).toEqual(DOWN);
 
     // The service is back, and does not know this browser: Try again shows the Connect card, with no reload.
