@@ -209,6 +209,8 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
       "add_box",
       "set_box",
       "duplicate_box",
+      "order_box",
+      "move_box",
       "delete_box",
       "split_box",
       "add_image",

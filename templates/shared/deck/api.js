@@ -1,8 +1,9 @@
 // A deck's edits: slides (add, duplicate, delete, move, give a layout), the boxes on them (add, place, style,
-// duplicate, delete, split in two slides, an image) and the deck's theme. Each deck's own api.js imports them from here (<meta name="erga-api"
+// duplicate, order, move to another slide, delete, split in two slides, an image) and the deck's theme. Each deck's own api.js imports them from here (<meta name="erga-api"
 // content="api.js">, templates/slides/api.js), so every deck has the newest. The deck's editor calls them for every
 // button and every drag (erga/deck/editor.js), Erga calls add_image when a person drops an image on a slide, and agents
-// call them (call_edit). So what a person does by hand, an agent can do, and the reverse.
+// call them (call_edit). So what a person does by hand, an agent can do. Not all of the reverse: order_box, move_box
+// and duplicate_box's `onto` have no button, as an agent does what is more than typing and moving a box by hand.
 // This file imports nothing: where an agent's call runs it (worker/sandbox.ts), a page's module has the shared modules
 // that it names, and not what those import.
 //
@@ -226,6 +227,10 @@ const BOX = {
   anyOf: [{ type: "integer", minimum: 1 }, { type: "string" }],
   description: "The box: its number on its slide, from 1, in the slide's order (the last is on top), or its id (then slide is not needed).",
 };
+const ONTO = {
+  anyOf: [{ type: "integer", minimum: 1 }, { type: "string" }],
+  description: "The slide it goes to: its number or its id. There it is the last box.",
+};
 const X = { type: "number", description: "Its left edge, in percent of the slide's width (the margin is 6)." };
 const Y = { type: "number", description: "Its top edge, in percent of the slide's height (the margin is 10)." };
 const W = {
@@ -325,8 +330,41 @@ const EDITS = [
   },
   {
     name: "duplicate_box",
-    description: "Puts a copy of a box on its slide, a little lower and to the right. It becomes the slide's last box.",
-    input: { type: "object", properties: { slide: SLIDE, box: BOX }, required: ["box"] },
+    description:
+      "Puts a copy of a box on its slide, a little lower and to the right, or on another slide. It becomes that slide's last box.",
+    input: {
+      type: "object",
+      properties: {
+        slide: SLIDE,
+        box: BOX,
+        onto: { ...ONTO, description: `${ONTO.description} On another slide the copy is at the same place. Without it: its own slide.` },
+      },
+      required: ["box"],
+    },
+  },
+  {
+    name: "order_box",
+    description: "Puts a box over or under its slide's other boxes: the last box of a slide is on top.",
+    input: {
+      type: "object",
+      properties: {
+        slide: SLIDE,
+        box: BOX,
+        to: {
+          anyOf: [
+            { type: "integer", minimum: 1 },
+            { type: "string", enum: ["front", "back"] },
+          ],
+          description: 'Its number after the move (1 is at the back, the last is on top), or "front", or "back".',
+        },
+      },
+      required: ["box", "to"],
+    },
+  },
+  {
+    name: "move_box",
+    description: "Moves a box to another slide, at the same place, with its id.",
+    input: { type: "object", properties: { slide: SLIDE, box: BOX, onto: ONTO }, required: ["box", "onto"] },
   },
   {
     name: "delete_box",
@@ -380,7 +418,7 @@ const EDITS = [
 export default {
   name: "slides",
   description:
-    "The deck: its slides (add, duplicate, delete, move, layout), the boxes on them (add, place, style, duplicate, delete, split) and its theme.",
+    "The deck: its slides (add, duplicate, delete, move, layout), the boxes on them (add, place, style, duplicate, order, move, delete, split) and its theme.",
   edits: EDITS,
   apply(html, edit, input) {
     const slides = read(html),
@@ -396,7 +434,7 @@ export default {
           `${edit} takes ${takes.join(", ")}: not ${extra.join(", ")}.` + (extra.includes("h") ? " A box's height fits its content." : ""),
       };
     // A slide or a box by its id: its number.
-    for (const key of ["slide", "after"]) {
+    for (const key of ["slide", "after", "onto"]) {
       if (typeof input[key] != "string") continue;
       const found = slides.flatMap((s, i) => (s.id == input[key] ? [i + 1] : []));
       if (found.length != 1)
@@ -599,15 +637,34 @@ export default {
       return ops.length ? ops : { refused: `Box ${k} of slide ${n} is like that already.` };
     }
     if (edit == "duplicate_box") {
-      const { slide: n, box: k } = input;
-      if (noBox(n, k)) return { refused: noBox(n, k) };
+      const { slide: n, box: k, onto = n } = input;
+      if (noBox(n, k) || noSlide(onto)) return { refused: noBox(n, k) || noSlide(onto) };
       const b = slides[n - 1].boxes[k - 1],
         style = styleOf(attrOf(b.open, "style"));
       const at = (name) => Number.parseFloat(style.get(name) ?? "0") || 0;
-      style.set("left", pct(Math.min(at("left") + 3, 96)));
-      style.set("top", pct(Math.min(at("top") + 5, 92)));
+      // (On its own slide the copy would cover the box.)
+      if (onto == n) {
+        style.set("left", pct(Math.min(at("left") + 3, 96)));
+        style.set("top", pct(Math.min(at("top") + 5, 92)));
+      }
       const open = withAttr(withAttr(b.open, "style", styleText(style)), "id", ids("box"));
-      return [{ op: "insert", html: open + html.slice(b.from + b.open.length, b.to), into: slideSel(n) }];
+      return [{ op: "insert", html: open + html.slice(b.from + b.open.length, b.to), into: slideSel(onto) }];
+    }
+    if (edit == "order_box") {
+      const { slide: n, box: k } = input;
+      if (noBox(n, k)) return { refused: noBox(n, k) };
+      const last = slides[n - 1].boxes.length,
+        to = input.to == "front" ? last : input.to == "back" ? 1 : input.to;
+      if (!Number.isInteger(to) || to < 1 || to > last)
+        return { refused: `Slide ${n} has boxes 1 to ${last}: "to" is one of those numbers (1 is at the back), "front" or "back".` };
+      if (to == k) return { refused: `Box ${k} of slide ${n} is there already.` };
+      return [to > k ? { op: "move", el: boxSel(n, k), after: boxSel(n, to) } : { op: "move", el: boxSel(n, k), before: boxSel(n, to) }];
+    }
+    if (edit == "move_box") {
+      const { slide: n, box: k, onto } = input;
+      if (noBox(n, k) || noSlide(onto)) return { refused: noBox(n, k) || noSlide(onto) };
+      if (onto == n) return { refused: `Box ${k} is on slide ${n} already: order_box changes its order there, set_box its place.` };
+      return [{ op: "move", el: boxSel(n, k), into: slideSel(onto) }];
     }
     if (edit == "delete_box") {
       const { slide: n, box: k } = input;

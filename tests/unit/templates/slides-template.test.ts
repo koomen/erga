@@ -74,10 +74,47 @@ describe("the Slides template's edits", () => {
       "add_box",
       "set_box",
       "duplicate_box",
+      "order_box",
+      "move_box",
       "delete_box",
       "split_box",
       "add_image",
     ]);
+  });
+
+  test("a box goes over or under the others, to another slide, or its copy does; each keeps its place, and its id or a new one", () => {
+    const html = edits(starter, [
+      ["add_box", { slide: 1, text: "Third" }],
+      ["add_slide", { after: 1, layout: "blank" }],
+    ]);
+    const [title, sub, third] = idsOf(html)[0].slice(1),
+      two = idsOf(html)[1][0];
+    const order = (h: string) => idsOf(h).map((s) => s.slice(1));
+    // The last box is on top: to the back, to the front, to a number.
+    expect(order(edit(html, "order_box", { box: third, to: "back" }))).toEqual([[third, title, sub], []]);
+    expect(order(edit(html, "order_box", { box: title, to: "front" }))).toEqual([[sub, third, title], []]);
+    expect(order(edit(html, "order_box", { slide: 1, box: 1, to: 2 }))).toEqual([[sub, title, third], []]);
+    expect(order(edit(html, "order_box", { slide: 1, box: 3, to: 2 }))).toEqual([[title, third, sub], []]);
+    expect(edit(html, "order_box", { box: third, to: "front" })).toBe("REFUSED: Box 3 of slide 1 is there already.");
+    expect(edit(html, "order_box", { box: third, to: 4 })).toBe(
+      'REFUSED: Slide 1 has boxes 1 to 3: "to" is one of those numbers (1 is at the back), "front" or "back".'
+    );
+    // To another slide: the same box (its id, its place, its words), there the last one.
+    const moved = edit(html, "move_box", { box: sub, onto: two });
+    expect(order(moved)).toEqual([[title, third], [sub]]);
+    expect(boxes(slides(moved)[1])).toEqual([boxes(slides(html)[0])[1]]);
+    expect(edit(html, "move_box", { box: sub, onto: 1 })).toBe(
+      "REFUSED: Box 2 is on slide 1 already: order_box changes its order there, set_box its place."
+    );
+    expect(edit(html, "move_box", { box: sub, onto: 3 })).toBe("REFUSED: There's no slide 3: the deck has slides 1 to 2.");
+    // A copy on another slide: at the same place, with an id of its own. On its own slide it is a little lower, as before.
+    const copied = edit(html, "duplicate_box", { box: sub, onto: 2 });
+    expect(order(copied)[0]).toEqual([title, sub, third]);
+    expect(order(copied)[1]).toHaveLength(1);
+    expect(order(copied)[1]).not.toContain(sub);
+    const noId = (box = "") => box.replace(/ id="[^"]+"/, "");
+    expect(noId(boxes(slides(copied)[1])[0])).toBe(noId(boxes(slides(html)[0])[1]));
+    expect(edit(html, "duplicate_box", { box: sub, onto: 1 })).toBe(edit(html, "duplicate_box", { box: sub }));
   });
 
   test("slides: add, duplicate, move, delete", () => {
