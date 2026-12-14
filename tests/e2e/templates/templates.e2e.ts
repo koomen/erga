@@ -7,7 +7,7 @@
 // empty with the caret in its title, or has another look on a plain server; a deck does not step or leaves full screen
 // in a bad state; an image dropped on a deck lands away from the pointer, or covers the text; a presentation does not
 // run on a plain server; New does not show the standard templates as the admins' list has them, or a document joins
-// them without the question.
+// them without the question; the page tree's From a template… adds no template's page to a document.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { F, openEditor, type Editor } from "../helpers/editor";
@@ -117,7 +117,9 @@ journey("a new document from the picker", () => {
     // The person has no template of their own, and the standard list is the built-in one: another journey's on this
     // server are taken off.
     const builtIn = async () => {
-      for (const d of (await runTool(s.root, "list_documents", { templates: true, limit: 1000 })).result.documents)
+      for (const d of (await runTool(s.root, "list_documents", { templates: true, limit: 1000 })).result.documents.filter(
+        (d: { builtIn?: true }) => !d.builtIn
+      ))
         await runTool(s.root, "template_document", { document: d.id, ...(d.standard ? { standard: false } : { make_template: false }) });
       await runTool(s.root, "set_setting", { key: "templates_off", reset: true });
     };
@@ -442,6 +444,24 @@ journey("a new document from the picker", () => {
     );
     await page.emulateMedia({ media: "screen", colorScheme: "light" });
     expect(printColors).toEqual({ bg: "rgb(255, 255, 255)", color: "rgb(27, 35, 48)", accent: "#1f5f8b" });
+  });
+
+  test("the page tree's New page offers From a template…: by the keys, a Design Board page in a document, its page API beside it", async ({
+    tab,
+  }) => {
+    const made = await runTool<{ id: string; address: string }>(s.root, "create_document", { files: { "index.html": "<h1>Plan</h1>" } });
+    await openTab(tab, `${s.root}${made.result!.address}?edit`);
+    await editorReady(page);
+    await page.evaluate(`document.getElementById("doc-title").click()`);
+    await page.locator(".et-foot .et-add", { hasText: "New page" }).click();
+    await page.keyboard.type("Board");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+    await page.locator('.et-menu [role="menuitem"]', { hasText: "Design Board" }).click();
+    await expect.poll(() => page.locator(".et-from").textContent()).toMatch(/Design Board/);
+    await page.keyboard.press("Enter");
+    const ls = async () => (await runTool<{ entries: { path: string }[] }>(s.root, "ls", { document: made.result!.id })).result!.entries;
+    await expect.poll(async () => (await ls()).map((e) => e.path).sort()).toEqual(["api.js", "board.html", "index.html"]);
   });
 
   test("a page that links Erga's shared parts gets them at /erga/, with no host", async ({ tab }) => {

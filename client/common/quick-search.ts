@@ -161,7 +161,9 @@ export function installQuickSearch(fromFrame: (e: MessageEvent) => boolean = () 
                 .sort((a, b) => Number(b.path == ls!.index) - Number(a.path == ls!.index))
                 .map((e) => ({ group: `Pages of ${ls!.title}`, label: e.title || readable(e.path), path: e.address!, hint: e.address })),
         docs:
-          docs?.map((d) => ({ group: "Documents", label: d.title || d.address, path: d.address, hint: d.address, id: d.id })) ??
+          docs?.flatMap((d) =>
+            d.address ? [{ group: "Documents", label: d.title || d.address, path: d.address, hint: d.address, id: d.id }] : []
+          ) ??
           was?.docs ??
           [],
         site: pages?.map((p) => ({ ...p, hint: p.path })) ?? was?.site ?? [],

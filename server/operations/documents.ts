@@ -24,10 +24,19 @@ import {
   type PageLlmWho,
   shareLogin,
 } from "../directory/index.ts";
-import { folderSlug, forgetAddress, forgetDecisions, makeDoc, pdfFilename, resolveExportPage, startingFiles } from "../documents/index.ts";
+import {
+  folderSlug,
+  forgetAddress,
+  forgetDecisions,
+  makeDoc,
+  pdfFilename,
+  resolveExportPage,
+  startingFiles,
+  templateFiles,
+} from "../documents/index.ts";
 import { GUIDE_BUNDLE, TEMPLATES, templateById } from "../pages/index.ts";
 import type { FileData } from "../../document/life/document.ts";
-import { cleanRel } from "../../document/model/pages.ts";
+import { cleanRel, pageCount } from "../../document/model/pages.ts";
 import { describeUnapplied } from "../../document/model/merge.ts";
 import { DOCUMENT_TOOL_SPECS, type ToolResult } from "../../contracts/tools/index.ts";
 import type { DocumentBehind, Platform } from "../platform.ts";
@@ -61,7 +70,7 @@ import {
   topicGuide,
   type SkillTopic,
 } from "../../shared/instructions.ts";
-import { pageUsesTextEditor, resolvePageKind, type ResolvedPageKind } from "../../shared/page-editor.ts";
+import { resolvePageKind, type ResolvedPageKind } from "../../shared/page-editor.ts";
 import { DEFAULT_PAGE_LLM_MODEL, isModelChoice, MODELS, pageLlmChoices, PROVIDERS, type ModelChoice } from "../../shared/models.ts";
 import { githubRepo } from "../../shared/release-run.ts";
 import { isAccessMode, pastedTokensOn } from "../identity/index.ts";
@@ -84,13 +93,26 @@ export async function resolveDocumentGuide(
   const base = resolvePageKind(doc.starterTemplate, indexHtml);
   if (snap && pagePath && /\.html?$/i.test(pagePath) && pagePath != snap.index) {
     const subHtml = decodeText(snap.files[pagePath]);
-    if (subHtml != null) return { template: base.template, textEditor: pageUsesTextEditor(subHtml) };
+    // A page of its own kind (a design board added to a document) has its own guide; another, the document's.
+    if (subHtml != null) {
+      const own = resolvePageKind(null, subHtml);
+      return { template: own.template ?? base.template, textEditor: own.textEditor };
+    }
   }
   return base;
 }
 
 /** Tool ops that touch a document's content or structure and trigger first-touch guide delivery. */
-const GUIDE_TOUCH_OPS: ReadonlySet<string> = new Set(["create_document", "ls", "read", "edit", "write", "document_api", "call_edit"]);
+const GUIDE_TOUCH_OPS: ReadonlySet<string> = new Set([
+  "create_document",
+  "ls",
+  "read",
+  "edit",
+  "write",
+  "document_api",
+  "call_edit",
+  "new",
+]);
 
 /** Splits `/owner/slug/sub/page.html` into `{ docRef, pagePath }` when `path` was embedded in `document`. */
 function splitDocAndPage(ref: string, explicitPath: unknown): { docRef: string; pagePath: string | null } {
@@ -192,22 +214,47 @@ const TOKENS_SHOWN = 20;
  */
 const templatesOf = Effect.fnUntraced(function* <T>(caller: Caller, named: (d: DocRow) => T) {
   const { dir, who } = caller;
-  const [standard, own] = yield* Effect.promise(() => Promise.all([dir.lists.standard(), dir.lists.templates(who.login)]));
+  const platform = yield* platformOf(caller);
+  const [standard, own, off] = yield* Effect.promise(() =>
+    Promise.all([dir.lists.standard(), dir.lists.templates(who.login), dir.config.get("templates_off")])
+  );
+  // The built-in ones first, as New's dialog has them (but those an admin took off), each with how many pages it has.
+  const builtIn = yield* Effect.forEach(
+    TEMPLATES.filter((t) => !off.includes(t.id)),
+    (t) =>
+      Effect.map(
+        Effect.promise(() => templateFiles(platform, t)),
+        (start) => ({
+          id: t.id,
+          title: t.name,
+          description: t.description,
+          standard: true as const,
+          builtIn: true as const,
+          pages: start ? pageCount(Object.keys(start.files)) : 0,
+        })
+      ),
+    { concurrency: "unbounded" }
+  );
   const ids = new Set(standard.map((d) => d.id));
   const mine = yield* Effect.promise(() =>
     Promise.all(own.map(async (d) => (!ids.has(d.id) && (await dir.may(who, "open", d)) ? [d] : [])))
   );
-  return yield* Effect.forEach(
+  const docs = yield* Effect.forEach(
     [...standard, ...mine.flat()],
     Effect.fnUntraced(function* (d) {
-      const platform = yield* platformOf(caller);
       // (anyone: a standard template's description is for those who may not open the document too.)
       const view = yield* ofDocument(() => platform.docs.view(d.id, who, { page: "", anyone: ids.has(d.id) }));
       const description = view?.head?.description;
-      return { ...named(d), ...(description ? { description } : {}), ...(ids.has(d.id) ? { standard: true as const } : {}) };
+      return {
+        ...named(d),
+        ...(description ? { description } : {}),
+        ...(ids.has(d.id) ? { standard: true as const } : {}),
+        ...(d.pages != null ? { pages: d.pages } : {}),
+      };
     }),
     { concurrency: "unbounded" }
   );
+  return [...builtIn, ...docs];
 });
 
 /** How many documents list_documents gives, if not told (all: at most 100). */
@@ -315,7 +362,7 @@ export const DOCUMENT_OPERATIONS = byContract([
               ...(d.path != null ? { onDisk: d.path } : {}),
               ...(d.id == caller.here ? { here: true as const } : {}),
             }))
-      ).filter((d) => !q || `${d.title} ${d.address} ${d.id}`.toLowerCase().includes(q));
+      ).filter((d) => !q || `${d.title} ${"address" in d ? d.address : ""} ${d.id}`.toLowerCase().includes(q));
       // Newest first (templates: the first made first), `limit` of them; `moreDocuments`: how many come after these.
       return { documents: listed.slice(0, limit), moreDocuments: Math.max(listed.length - limit, 0) };
     }),

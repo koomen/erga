@@ -96,13 +96,22 @@ export const EDITOR_TOOL_SPECS = {
     name: "new",
     label: "New page or folder",
     activity: "making a page",
-    ui: "The page tree: New page, New folder",
-    description: "Makes a page, or a folder (a path ending in /).",
+    ui: "The page tree: New page (and its From a template…), New folder",
+    description: "Makes a page (blank or from a template), or a folder (a path ending in /).",
     parameters: Schema.Struct({
       document: DOCUMENT,
       path: PATH('e.g. "about.html" or "blog/".'),
+      template: Schema.optionalKey(
+        str(
+          "A page from a template (none, or blank: a blank page): a template's id (list_documents with templates lists them, e.g. design-board), standard or your own, of one page. Its files (its page API, api.js) go beside the page, renamed when taken."
+        )
+      ),
     }),
-    result: TreeOpResult,
+    result: Schema.Struct({
+      ...TreeOpResult.fields,
+      made: Schema.optionalKey(Schema.Array(Schema.String)),
+      renamed: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+    }),
   },
   mv: {
     name: "mv",

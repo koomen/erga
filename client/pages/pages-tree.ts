@@ -29,6 +29,7 @@
 import { baseName, encodePath, joinPath, pageUrl, parentOf, readable, slugify } from "../../document/model/pages";
 import { afterPress } from "../common/pressed";
 import { lsAtMount, runTool, type ToolRunner } from "../common/tools";
+import { templatePicker } from "./pages-tree-template";
 import { createTreeMenu, el, injectStyle, type MenuItem, svg } from "./pages-tree-menu";
 import { ICONS } from "./pages-tree-style";
 
@@ -207,7 +208,7 @@ export function mountTree(container: HTMLElement, opts: TreeOptions): TreeHandle
   };
   // What's being typed or asked in place: a new item in a folder, a rename, a folder's deletion.
   let editing:
-    | { kind: "new"; dir: string; type: EntryType; value: string; error?: string }
+    | { kind: "new"; dir: string; type: EntryType; value: string; error?: string; template?: { id: string; name: string } }
     | { kind: "rename"; path: string; value: string; error?: string }
     | null = null;
   let confirming: string | null = null;
@@ -229,9 +230,29 @@ export function mountTree(container: HTMLElement, opts: TreeOptions): TreeHandle
       load();
     }
   };
-  const treeMenu = createTreeMenu(root, () => queueMicrotask(catchUp));
+  const treeMenu = createTreeMenu(root, () =>
+    queueMicrotask(() => {
+      catchUp();
+      // From a template…'s menu closed: back to the new page's name (a pick, Escape); a click elsewhere leaves it,
+      // which keeps what was typed, as leaving the field does.
+      if (editing?.kind == "new" && !treeMenu.isOpen() && !root.contains(document.activeElement))
+        document.activeElement == document.body || !document.activeElement ? render() : commitEdit();
+    })
+  );
   const closeMenu = (refocus = false) => treeMenu.close(refocus);
   const openMenu = (anchor: HTMLElement, items: MenuItem[]) => treeMenu.open(anchor, items);
+  const fromRow = templatePicker({
+    run,
+    openMenu,
+    naming: (e) => editing == e,
+    render: () => render(),
+    cancel: () => {
+      focusPath = editing?.kind == "new" ? editing.dir || null : null;
+      editing = null;
+      render();
+    },
+    plain,
+  });
   const interacting = () => !!(editing || confirming || treeMenu.isOpen() || dragFrom || busy || sending);
   const bannerEl = el("div", { className: "et-banner", role: "alert", hidden: true });
   const rows = el("div", { className: "et-rows", role: "tree", "aria-label": opts.label ?? "Pages" });
@@ -358,7 +379,7 @@ export function mountTree(container: HTMLElement, opts: TreeOptions): TreeHandle
         ? await run("mv", { document: opts.id, from: args.from, to: args.to })
         : name == "delete"
           ? await run("rm", { document: opts.id, path: args.path })
-          : await run("new", { document: opts.id, path: args.path });
+          : await run("new", { document: opts.id, path: args.path, ...(args.template ? { template: args.template } : {}) });
     await steady();
     let next: Entry[] = "entries" in body ? (body.entries as Entry[]) : (entries ?? []);
     // A moved document keeps its title while the server catches up with its text at the new path.
@@ -456,7 +477,9 @@ export function mountTree(container: HTMLElement, opts: TreeOptions): TreeHandle
       }
       const path = joinPath(e.dir, name);
       editing = null;
-      if (await change(null, e.type == "folder" ? { op: "new_folder", path } : { op: "new_page", path })) focusPath = path;
+      const op =
+        e.type == "folder" ? { op: "new_folder", path } : { op: "new_page", path, ...(e.template ? { template: e.template.id } : {}) };
+      if (await change(null, op)) focusPath = path;
       else {
         editing = { ...e, error: banner ?? undefined };
         say(null);
@@ -626,6 +649,7 @@ export function mountTree(container: HTMLElement, opts: TreeOptions): TreeHandle
       return [
         editRow(depth, e.type, e.value, e.type == "folder" ? "Folder name" : "Page name", e.type == "page", e.error),
         ...(e.error ? [msg(depth, e.error)] : []),
+        ...(e.type == "page" ? [fromRow(depth, e)] : []),
       ];
     };
     // A new item goes first in its folder (or at the top level, first after index.html).
@@ -790,7 +814,14 @@ export function mountTree(container: HTMLElement, opts: TreeOptions): TreeHandle
     // Leaving the field keeps what was typed (as a file manager does); an empty one is dropped.
     input.addEventListener("blur", () => {
       setTimeout(() => {
-        if (editing && document.activeElement != input && root.contains(input)) commitEdit();
+        if (
+          editing &&
+          document.activeElement != input &&
+          root.contains(input) &&
+          !treeMenu.isOpen() &&
+          !document.activeElement?.closest(".et-from")
+        )
+          commitEdit();
       }, 0);
     });
     return r;

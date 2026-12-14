@@ -65,6 +65,11 @@ export const STYLE = `
 .et-input::placeholder { color: var(--chrome); }
 .et-msg { margin: 2px 4px 4px calc(4px + var(--depth, 0) * 16px + 22px); font-size: 12px; line-height: 1.4; color: var(--soft); }
 .et-msg.error { color: #c2410c; }
+/* A new page's From a template… (and, with one picked, its name and Blank page). */
+.et-msg.et-from { margin: -1px 4px 6px; padding-left: calc(var(--depth, 0) * 16px + 45px); }
+.et-link { padding: 0; border: 0; background: none; color: var(--soft); font: inherit; text-decoration: underline; text-decoration-color: var(--rule); text-underline-offset: 2px; cursor: pointer; }
+.et-link:hover { color: var(--fg-strong, var(--fg)); text-decoration-color: currentColor; }
+.et-link:focus-visible { outline: 2px solid var(--caret); outline-offset: 1px; border-radius: 3px; }
 .et-note { margin: 0; padding: 6px 4px 6px calc(4px + var(--depth, 0) * 16px + 26px); font-size: 12.5px; color: var(--soft); }
 .et-banner { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 6px; padding: 7px 10px; border-radius: 8px; font-size: 12.5px; line-height: 1.4; color: #c2410c; background: color-mix(in srgb, #c2410c 9%, transparent); }
 .et-banner span { flex: 1; }

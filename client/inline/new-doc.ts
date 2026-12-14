@@ -19,7 +19,8 @@ export default function newDoc(): void {
   async function load() {
     const answer = await runTool("list_documents", { templates: true, ...WHOLE_LIST }).catch((e: Error) => e);
     const failed = answer instanceof Error;
-    const docs = failed ? [] : answer.documents;
+    // (The built-in ones are in the dialog already, as links of their own.)
+    const docs = failed ? [] : answer.documents.filter((d) => !d.builtIn);
     const link = (d: (typeof docs)[number], line: string) => {
       const a = Object.assign(document.createElement("a"), { href: asUser(`/new?from=${encodeURIComponent(d.id)}`) });
       a.dataset.from = d.id;
@@ -27,7 +28,7 @@ export default function newDoc(): void {
       return a;
     };
     for (const a of standard.querySelectorAll("a[data-from]")) a.remove();
-    standard.append(...docs.filter((d) => d.standard).map((d) => link(d, templateLine(d.description, d.owner, me))));
+    standard.append(...docs.filter((d) => d.standard).map((d) => link(d, templateLine(d.description, d.owner ?? "", me))));
     const mine = docs.filter((d) => !d.standard);
     grid.replaceChildren(...mine.map((d) => link(d, d.description ?? "")));
     error.textContent = failed ? `Couldn't read your templates: ${answer.message}` : "";

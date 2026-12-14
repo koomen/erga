@@ -167,7 +167,7 @@ async function tokens() {
   if (load != loads) return;
   moreButton().disabled = false;
   const doc = $<HTMLSelectElement>("select[name=doc]");
-  doc.innerHTML = docs.map((d) => `<option value="${esc(d.id)}">${esc(d.title)} (${esc(d.address)})</option>`).join("");
+  doc.innerHTML = docs.map((d) => `<option value="${esc(d.id)}">${esc(d.title)} (${esc(d.address ?? "")})</option>`).join("");
   const scope = $<HTMLSelectElement>("select[name=scope]");
   if (!(me instanceof Error) && me.adminPower && !scope.querySelector("option[value=admin]")) scope.append(new Option("Admin", "admin"));
   if (me instanceof Error) {

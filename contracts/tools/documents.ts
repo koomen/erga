@@ -56,9 +56,10 @@ const SitePageEntry = Schema.Struct({
 const ListedDocument = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
-  address: Schema.String,
+  /** (A built-in template has no address and no owner.) */
+  address: Schema.optionalKey(Schema.String),
   url: Schema.optionalKey(Schema.String),
-  owner: Schema.String,
+  owner: Schema.optionalKey(Schema.String),
   role: Schema.optionalKey(Schema.String),
   modified: Schema.optionalKey(Schema.NullOr(Schema.String)),
   expires: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -67,6 +68,9 @@ const ListedDocument = Schema.Struct({
   /** With templates: its page's description, if it has one; and whether it is one of the server's standard templates. */
   description: Schema.optionalKey(Schema.String),
   standard: Schema.optionalKey(Schema.Literal(true)),
+  /** With templates: one of the server's built-in templates (its id is create_document's template); how many pages it has. */
+  builtIn: Schema.optionalKey(Schema.Literal(true)),
+  pages: Schema.optionalKey(Schema.Int),
 });
 
 export const DOCUMENT_TOOL_SPECS = {
@@ -121,7 +125,7 @@ export const DOCUMENT_TOOL_SPECS = {
       archived: bool("Only those you archived (archive_document); else none of them."),
       scratch: bool("Only the scratch ones that still exist (expires: when each goes); else none of them."),
       templates: bool(
-        "Only templates: the server's standard ones that are documents (standard: true), then your own (template_document). create_document's from copies one, by its id."
+        "Only templates: the built-in ones (builtIn: true; create_document's template), the server's standard ones that are documents (standard: true), then your own (template_document; create_document's from). edit's new makes a page of one with pages: 1."
       ),
       limit: Schema.optionalKey(Schema.Int),
     }),

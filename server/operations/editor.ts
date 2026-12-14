@@ -9,13 +9,14 @@
 // they need: write's one file (its differences, one undo step: documents.ts) and versions' diff (from "last_turn").
 
 import * as Effect from "effect/Effect";
-import { roleMay, type DocRow } from "../directory/index.ts";
+import { ID, roleMay, type DocRow } from "../directory/index.ts";
 import type { DocName } from "../../contracts/http/document.ts";
 import type { DocumentBehind } from "../platform.ts";
 import { EDITORS_READ_VERSIONS } from "../../document/model/content.ts";
 import { describeUnapplied } from "../../document/model/merge.ts";
 import { addressOf, nameOf } from "../../document/model/names.ts";
-import { forgetAddress, forgetDecisions } from "../documents/index.ts";
+import { forgetAddress, forgetDecisions, placeTemplatePage, startingFiles } from "../documents/index.ts";
+import { templateById } from "../pages/index.ts";
 import { pageAddress, type TreeOp } from "../../document/model/pages.ts";
 import { globToRegExp } from "../../shared/glob.ts";
 import { accessOf, cleanFilePath, viewersOf } from "./documents.ts";
@@ -128,6 +129,53 @@ const copyFiles = Effect.fnUntraced(function* (caller: Caller, args: Args, move:
   };
 });
 
+/**
+ * new with a template: the template's one page at `path` in a document the caller may edit, its files beside it
+ * (server/documents/template-page.ts). The template is a built-in one by its id, a standard template, or a document
+ * the caller may open: a copy gives them nothing they could not read already. A token of one document takes built-in
+ * ones, and its own document.
+ */
+const pageFromTemplate = Effect.fnUntraced(function* (caller: Caller, ref: unknown, path: string, named: string) {
+  const doc = yield* findDocument(caller, ref, "edit");
+  const platform = yield* platformOf(caller);
+  const builtIn = templateById(named);
+  let from: string | null = null;
+  if (!builtIn) {
+    const standard = caller.who.onlyDoc == null && ID.test(named) && (yield* Effect.promise(() => caller.dir.lists.isStandard(named)));
+    if (standard) from = named;
+    else {
+      const found = yield* Effect.mapError(
+        findDocument({ ...caller, here: undefined }, named, "open"),
+        (e) =>
+          new OperationError({
+            message: `There's no template "${named}" you can use: list_documents with templates lists them.`,
+            status: e.status == 403 ? 403 : 404,
+          })
+      );
+      from = found.id;
+    }
+  }
+  const [start, tree] = yield* Effect.all(
+    [ofDocument(() => startingFiles(platform, from, caller.who, builtIn)), ofDocument(() => platform.docs.tree(doc))],
+    { concurrency: "unbounded" }
+  );
+  if (!start) return yield* new OperationError({ message: `There's nothing in the template "${named}" to copy.`, status: 404 });
+  if (!tree) return yield* new OperationError({ message: "There's no such document.", status: 404 });
+  if (tree.single)
+    return yield* new OperationError({ message: "This document is a single file from disk: it can't hold other pages.", status: 403 });
+  const placed = placeTemplatePage(start, path, tree.entries);
+  if (!placed.ok) return yield* new OperationError({ message: placed.error, status: placed.status });
+  const r = yield* ofDocument(() => platform.docs.write(doc, placed.files, [], actOf(caller)));
+  if (r.refused.length) return yield* new OperationError({ message: `${r.refused[0].path}: ${r.refused[0].why}`, status: 409 });
+  const after = yield* ofDocument(() => platform.docs.tree(doc));
+  return {
+    document: described(doc, caller),
+    entries: after?.entries ?? tree.entries,
+    made: Object.keys(placed.files),
+    ...(Object.keys(placed.renamed).length ? { renamed: placed.renamed } : {}),
+  };
+});
+
 export const EDITOR_OPERATIONS = byContract([
   {
     ...EDITOR_TOOL_SPECS.ls,
@@ -207,6 +255,8 @@ export const EDITOR_OPERATIONS = byContract([
     ...EDITOR_TOOL_SPECS.new,
     run: (args: Args, caller: Caller): Effect.Effect<ToolResult<"new">, OperationError | DocumentBehind> => {
       const path = String(args.path ?? "").trim();
+      const template = typeof args.template == "string" ? args.template.trim() : "";
+      if (template && template != "blank") return pageFromTemplate(caller, args.document, path, template);
       return treeOp(
         caller,
         args.document,

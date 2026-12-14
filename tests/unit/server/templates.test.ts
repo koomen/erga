@@ -7,7 +7,7 @@
 import { expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import { Directory } from "../../../server/directory/index.ts";
-import { OPERATIONS, runOperation } from "../../../server/operations/index.ts";
+import { type Caller, guideForToolCall, OPERATIONS, resolveDocumentGuide, runOperation } from "../../../server/operations/index.ts";
 import { person, server } from "../../helpers/app";
 import { memory } from "../../helpers/memory-sql";
 import { templateLine } from "../../../shared/templates";
@@ -54,13 +54,18 @@ test("list_documents with templates: a person's own, in the order they made them
   const [notes, plan] = [await ada.make(), await ada.make()];
   await ada.tool("rename_document", { document: plan, title: "Project plan" });
   await ada.tool("set_head", { document: plan, description: "Proposal, mocks, risks." });
-  const own = async () =>
-    ((await ada.tool("list_documents", { templates: true })).result.documents as Record<string, unknown>[]).map((d) => [
-      d.id,
-      d.title,
-      d.description ?? null,
-    ]);
+  const all = async () => (await ada.tool("list_documents", { templates: true })).result.documents as Record<string, unknown>[];
+  const own = async () => (await all()).filter((d) => !d.builtIn).map((d) => [d.id, d.title, d.description ?? null]);
   expect(await own()).toEqual([]);
+  // The built-in ones come first, as New's dialog has them, each with how many pages it has (edit's new makes a page of
+  // one with one), but those an admin took off.
+  const builtIn = async () => (await all()).filter((d) => d.builtIn).map((d) => [d.id, d.pages]);
+  expect((await builtIn()).filter(([id]) => id == "design-board" || id == "project")).toEqual([
+    ["design-board", 1],
+    ["project", 2],
+  ]);
+  await Effect.runPromise(s.dir.config.set({ login: "tester", admin: true }, "templates_off", ["design-board"]));
+  expect((await builtIn()).map(([id]) => id)).not.toContain("design-board");
   // The first made is first, whichever was edited last; one with no description has none.
   for (const document of [plan, notes]) await ada.tool("template_document", { document, make_template: true });
   expect(await own()).toEqual([
@@ -128,12 +133,9 @@ test("the standard templates in list_documents with templates: first, each with 
   for (const document of [notes, plan]) await ada.tool("template_document", { document, make_template: true });
   await s.dir.lists.setStandard(plan, true);
   const listed = async (p: typeof ada) =>
-    ((await p.tool("list_documents", { templates: true })).result.documents as Record<string, unknown>[]).map((d) => [
-      d.id,
-      d.standard ?? false,
-      d.owner,
-      d.description ?? null,
-    ]);
+    ((await p.tool("list_documents", { templates: true })).result.documents as Record<string, unknown>[])
+      .filter((d) => !d.builtIn)
+      .map((d) => [d.id, d.standard ?? false, d.owner, d.description ?? null]);
   expect(await listed(ada)).toEqual([
     [plan, true, "ada", "Proposal, mocks, risks."],
     [notes, false, "ada", null],
@@ -196,4 +198,20 @@ test("Admin › Documents, Standard templates: a document on the list shows its 
       [shared, "|Shared &amp; co|ada’s; you may share it|"],
     ].sort()
   );
+});
+
+test("a page added from a template has its own template's guide; the document's page keeps the document's", async () => {
+  const s = server();
+  const ada = await person(s, "ada");
+  const id = await ada.make();
+  expect((await ada.tool("new", { document: id, path: "board", template: "design-board" })).result.made).toEqual(["board.html", "api.js"]);
+  expect((await ada.tool("new", { document: id, path: "plain", template: "blank" })).result.made).toBeUndefined();
+  const doc = (await s.dir.get(id))!;
+  expect((await resolveDocumentGuide(s.platform, doc, "board.html")).template).toBe("design-board");
+  expect((await resolveDocumentGuide(s.platform, doc)).template).toBe("page");
+  // An agent's new of that page brings that guide with its answer, the first time.
+  const caller = { who: { login: "ada" }, dir: s.dir, platform: s.platform } as unknown as Caller;
+  const args = { document: id, path: "board.html" };
+  const guide = await guideForToolCall({ op: "new", args, result: {}, caller, seenFor: () => new Set() });
+  expect(guide?.text).toContain("# Template: Design Board");
 });
