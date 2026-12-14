@@ -1,8 +1,8 @@
 // Machine-wide coordination of heavy jobs across all worktrees, via `.erga/jobs/` in the main clone:
 //   - `takeTurn`: one `bun run test` at a time (`tests.lock`, FIFO `tests.queue/`), yielding first to active `live` slots.
-//   - `takeSlot`: bounded FIFO concurrency slots (`<kind>.slots/`): `live` (max 3), `gaps` (max 1), `check` (max 2). A
-//     real queue: a waiter never takes a live holder's slot, however long it waits; a dead holder's slot is freed. A
-//     short run (`small`) goes before the long runs that wait.
+//   - `takeSlot`: bounded FIFO concurrency slots (`<kind>.slots/`): `live` (max 3), `gaps` (max 1 a worktree), `check`
+//     (max 2). A real queue: a waiter never takes a live holder's slot, however long it waits; a dead holder's slot is
+//     freed. A short run (`small`) goes before the long runs that wait. With a `lane`, only the same lane's runs count.
 //   - `waitUntilClear`: yields before starting when higher-priority locks/slots are held by a non-ancestor process.
 //   - `pauseHeavyJobs`: branch-independent SIGSTOP/SIGCONT gate guard for unslotted/non-yielding heavy test or gaps.ts
 //     processes (with a crash-safe watchdog so even SIGKILL resumes every paused PID within 1 s).
@@ -49,6 +49,8 @@ export interface SlotHolder {
   small?: boolean;
   /** The folder it runs in: whose run it is. */
   cwd?: string;
+  /** Its queue: runs of other lanes neither wait for it nor make it wait. */
+  lane?: string;
   /** How far a long run is: `since`, when its work began; `eta`, when it will end at its pace so far. */
   progress?: { done: number; total: number; since: string; eta?: string };
 }
@@ -221,6 +223,9 @@ export async function takeSlot(o: {
   yields?: boolean;
   /** A short run (gaps.ts: SMALL_GAPS faults at most): it goes before the long runs that wait, and beside a long one that holds. */
   small?: boolean;
+  /** Its own queue: gaps.ts gives its worktree, so a branch's run never waits for another branch's (2026-12-13: a
+   * branch's fault runs waited 87 to 177 min behind other branches' runs). */
+  lane?: string;
   isAlive?: (pid: number, start: unknown) => boolean;
 }): Promise<Turn> {
   if (process.env.ERGA_NO_LOAD_WAIT == "1") return { waitedMs: 0, free() {}, setActive() {} };
@@ -242,6 +247,7 @@ export async function takeSlot(o: {
     cwd: process.cwd(),
     ...(o.yields ? { yields: true } : {}),
     ...(o.small ? { small: true } : {}),
+    ...(o.lane ? { lane: o.lane } : {}),
   };
   let held = false;
   let progress: SlotHolder["progress"];
@@ -285,6 +291,7 @@ export async function takeSlot(o: {
       try {
         const h = JSON.parse(readFileSync(p, "utf8")) as SlotHolder;
         if (h && isAlive(h.pid, h.pidStart)) {
+          if (h.lane != o.lane) continue;
           // (A file without the mark, an older run's, holds while it runs. One that waits ranks the others as the
           // older code does, which this one's rank keeps: counted as a holder, the two would wait for each other, as
           // a queue of 10 did on 2026-12-13. The cost: a holder of the code before any mark looks like a waiter while it
@@ -414,19 +421,28 @@ export interface PsEntry {
   pid: number;
   ppid: number;
   stat: string;
+  /** Seconds since it started. */
+  age: number;
   args: string;
 }
 
-/** Parses `ps -axo pid=,ppid=,stat=,args=` output into process entries. */
+/** Parses `ps -axo pid=,ppid=,stat=,etime=,args=` output (etime: [[dd-]hh:]mm:ss) into process entries. */
 export function parsePsTable(output: string): PsEntry[] {
   const out: PsEntry[] = [];
   for (const line of output.split("\n")) {
-    const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
+    const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s+(.*)$/.exec(line);
     if (!m) continue;
-    out.push({ pid: Number(m[1]), ppid: Number(m[2]), stat: m[3]!, args: m[4]!.trim() });
+    const age = ((Number(m[4] ?? 0) * 24 + Number(m[5] ?? 0)) * 60 + Number(m[6])) * 60 + Number(m[7]);
+    out.push({ pid: Number(m[1]), ppid: Number(m[2]), stat: m[3]!, age, args: m[8]!.trim() });
   }
   return out;
 }
+
+/** A gaps or law run this old with no parent is a stray: what a run that ended left behind (2026-12-14: three law runs
+ * of a branch ran on 40 min after their shell, through four gates). */
+export const STRAY_AFTER_S = 30 * 60;
+export const isStrayRun = (e: PsEntry): boolean =>
+  e.ppid == 1 && e.age >= STRAY_AFTER_S && /dev\/oracles\/gaps\.ts|\btest\b.*dev\/oracles\//.test(e.args);
 
 /**
  * True when a process command line is a heavy local test, oracle, typecheck, build, or lint job (never a shell wrapper,
@@ -591,7 +607,8 @@ export function pauseHeavyJobs(o: {
     return { pausedCount: () => 0, pausedCommands: () => [], resume() {} };
   }
   const readPs =
-    o.readPs ?? (() => Bun.spawnSync(["ps", "-axo", "pid=,ppid=,stat=,args="], { stdout: "pipe", stderr: "ignore" }).stdout.toString());
+    o.readPs ??
+    (() => Bun.spawnSync(["ps", "-axo", "pid=,ppid=,stat=,etime=,args="], { stdout: "pipe", stderr: "ignore" }).stdout.toString());
   const sendSig =
     o.signal ??
     ((pid: number, sig: "SIGSTOP" | "SIGCONT") => {
@@ -656,7 +673,12 @@ export function pauseHeavyJobs(o: {
     }
     if (newRoots.length) {
       // A root with no parent (pid 1) may be what a run that ended left behind: it is named, to be found and stopped.
-      const desc = newRoots.map((r) => `${r.pid} (${r.args.slice(0, 80)})${r.ppid == 1 ? " [no parent: left behind?]" : ""}`).join(", ");
+      const desc = newRoots
+        .map(
+          (r) =>
+            `${r.pid} (${r.args.slice(0, 80)})${isStrayRun(r) ? ` [STRAY: ${Math.round(r.age / 60)} min with no parent; its owner stops it]` : r.ppid == 1 ? " [no parent: left behind?]" : ""}`
+        )
+        .join(", ");
       o.log(
         `NOTE  Paused ${fresh.length} heavy process(es) during gate: ${desc}. A wait that says exit 145 for a paused child is the pause: not a failure, never retry on it; it resumes after the gate.`
       );

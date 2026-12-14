@@ -764,6 +764,7 @@ async function runCoordinator(): Promise<void> {
         limit: 1,
         yields: true,
         small: allSites.length <= SMALL_GAPS,
+        lane: ROOT,
         what: `gaps.ts ${relative(ROOT, oraclePath)}`,
         log: (l) => console.error(`NOTE  ${l}`),
       });

@@ -129,6 +129,23 @@ test("takeSlot caps concurrent heavy jobs in FIFO order and reaps dead processes
   expect(activeSlots(d, "gaps")).toEqual([]);
 });
 
+test("takeSlot with a lane waits only for its own lane: a branch's gaps run never waits for another branch's", async () => {
+  const d = dir();
+  const take = (lane: string, said: string[] = []) =>
+    takeSlot({ dir: d, kind: "gaps", limit: 1, lane, what: `gaps ${lane}`, log: (l) => said.push(l), pollMs: 5, parents: [] });
+  const a = await take("/wt/a");
+  const said: string[] = [];
+  const a2 = take("/wt/a", said);
+  while (!said.length) await Bun.sleep(1);
+  expect(said[0]).toContain("place 1 in queue");
+  // Branch b's run starts at once, beside a's run and before a's waiter.
+  const b = await take("/wt/b");
+  expect(b.waitedMs).toBeLessThan(500);
+  b.free();
+  a.free();
+  (await a2).free();
+});
+
 test("takeSlot never hands a live holder's slot to a waiter: it takes over only from a dead pid", async () => {
   // 2026-12-11: a waiter took the gaps slot after 120 s while its holder ran on, and five gaps runs held it at once.
   const d = dir();
@@ -462,19 +479,19 @@ test("isHeavyJobCommand and heavyProcessesToPause select unslotted heavy trees a
   expect(isHeavyJobCommand("bun start")).toBe(false);
 
   const psText = [
-    "  100     1 S    /bin/zsh",
-    "  200   100 S    bun dev/workflow/test-run.ts", // gate (self)
-    "  201   200 S    bun tests/e2e/run.ts", // gate child
-    "  202   201 S    node /tmp/node_modules/.bin/e2e run", // gate grandchild
-    "  300     1 S    bun dev/oracles/gaps.ts --oracle old-branch.oracle.test.ts", // unslotted rogue gaps.ts!
-    "  301   300 R    /Users/x/.bun/bin/bun run /repo/dev/oracles/gaps.ts", // rogue worker 1
-    "  302   300 R    /Users/x/.bun/bin/bun run /repo/dev/oracles/gaps.ts", // rogue worker 2
-    "  400     1 S    bun dev/oracles/gaps.ts --oracle yielding.oracle.test.ts", // cooperative slot holder
-    "  401   400 S    /Users/x/.bun/bin/bun run /repo/dev/oracles/gaps.ts", // cooperative worker
-    "  500     1 S    bun erga live staging.erga.dev", // live slot holder
-    "  501   500 S    node /tmp/node_modules/.bin/e2e run", // child of live
-    "  600     1 T    bun test already-stopped.test.ts", // already stopped
-    "  700     1 S    bun test unslotted-unit.test.ts", // unslotted bun test
+    "  100     1 S 00:05    /bin/zsh",
+    "  200   100 S 00:05    bun dev/workflow/test-run.ts", // gate (self)
+    "  201   200 S 00:05    bun tests/e2e/run.ts", // gate child
+    "  202   201 S 00:05    node /tmp/node_modules/.bin/e2e run", // gate grandchild
+    "  300     1 S 00:05    bun dev/oracles/gaps.ts --oracle old-branch.oracle.test.ts", // unslotted rogue gaps.ts!
+    "  301   300 R 00:05    /Users/x/.bun/bin/bun run /repo/dev/oracles/gaps.ts", // rogue worker 1
+    "  302   300 R 00:05    /Users/x/.bun/bin/bun run /repo/dev/oracles/gaps.ts", // rogue worker 2
+    "  400     1 S 00:05    bun dev/oracles/gaps.ts --oracle yielding.oracle.test.ts", // cooperative slot holder
+    "  401   400 S 00:05    /Users/x/.bun/bin/bun run /repo/dev/oracles/gaps.ts", // cooperative worker
+    "  500     1 S 00:05    bun erga live staging.erga.dev", // live slot holder
+    "  501   500 S 00:05    node /tmp/node_modules/.bin/e2e run", // child of live
+    "  600     1 T 00:05    bun test already-stopped.test.ts", // already stopped
+    "  700     1 S 00:05    bun test unslotted-unit.test.ts", // unslotted bun test
   ].join("\n");
   const entries = parsePsTable(psText);
   expect(entries.length).toBe(13);
@@ -509,8 +526,8 @@ test("pauseHeavyJobs pauses initial and mid-gate heavy jobs and resumes every PI
   const readPs = () => {
     scan++;
     return scan == 1
-      ? `  9001     1 R    bun dev/oracles/gaps.ts --oracle a.oracle.test.ts\n  9002  9001 R    bun run /x/dev/oracles/gaps.ts\n`
-      : `  9001     1 T    bun dev/oracles/gaps.ts --oracle a.oracle.test.ts\n  9002  9001 T    bun run /x/dev/oracles/gaps.ts\n  9003     1 R    bun test late.test.ts\n`;
+      ? `  9001     1 R 00:05    bun dev/oracles/gaps.ts --oracle a.oracle.test.ts\n  9002  9001 R 00:05    bun run /x/dev/oracles/gaps.ts\n`
+      : `  9001     1 T 00:05    bun dev/oracles/gaps.ts --oracle a.oracle.test.ts\n  9002  9001 T 00:05    bun run /x/dev/oracles/gaps.ts\n  9003     1 R 00:05    bun test late.test.ts\n`;
   };
   const guard = pauseHeavyJobs({
     dir: d,
@@ -595,7 +612,7 @@ test("pauseHeavyJobs really SIGSTOPs and SIGCONT-resumes a live subprocess witho
       log: () => {},
       what: "bun erga test: a branch",
       pollMs: 5000,
-      readPs: () => `  ${child.pid}     1 S    bun dev/oracles/gaps.ts --oracle fake.oracle.test.ts\n`,
+      readPs: () => `  ${child.pid}     1 S 00:05    bun dev/oracles/gaps.ts --oracle fake.oracle.test.ts\n`,
     });
     expect(guard.pausedCount()).toBe(1);
     const statPaused = Bun.spawnSync(["ps", "-o", "stat=", "-p", String(child.pid)], { stdout: "pipe" })
@@ -671,11 +688,11 @@ test("heavyProcessesToPause skips check slots that declare yields:true while sti
   );
   const entries = parsePsTable(
     [
-      "  100     1 S    bun deploy/cli/main.ts test dev-velocity",
-      " 7001     1 S    bun dev/check.ts --no-limit",
-      " 7011  7001 S    bun test ./tests/unit/server/access.test.ts",
-      " 7002     1 S    bun dev/check.ts --no-limit",
-      " 7012  7002 S    bun test ./tests/unit/server/other.test.ts",
+      "  100     1 S 00:05    bun deploy/cli/main.ts test dev-velocity",
+      " 7001     1 S 00:05    bun dev/check.ts --no-limit",
+      " 7011  7001 S 00:05    bun test ./tests/unit/server/access.test.ts",
+      " 7002     1 S 00:05    bun dev/check.ts --no-limit",
+      " 7012  7002 S 00:05    bun test ./tests/unit/server/other.test.ts",
     ].join("\n")
   );
   const res = heavyProcessesToPause({ entries, selfPid: 100, dir: d, isAlive: () => true });
@@ -691,15 +708,40 @@ test("heavyProcessesToPause leaves a run that waits in the tests' queue: it uses
   writeFileSync(join(queue, "000001796900000-9002"), JSON.stringify({ pid: 9002, pidStart: null }));
   const entries = parsePsTable(
     [
-      "  100     1 S    bun deploy/cli/main.ts test dev-velocity",
-      " 9001     1 S    bun run test tests/e2e/shell/offline.e2e.ts",
-      " 9002  9001 S    bun tests/e2e/run.ts tests/e2e/shell/offline.e2e.ts",
-      " 9101     1 S    bun run test tests/e2e/agent/tools.e2e.ts",
-      " 9102  9101 S    bun tests/e2e/run.ts tests/e2e/agent/tools.e2e.ts",
+      "  100     1 S 00:05    bun deploy/cli/main.ts test dev-velocity",
+      " 9001     1 S 00:05    bun run test tests/e2e/shell/offline.e2e.ts",
+      " 9002  9001 S 00:05    bun tests/e2e/run.ts tests/e2e/shell/offline.e2e.ts",
+      " 9101     1 S 00:05    bun run test tests/e2e/agent/tools.e2e.ts",
+      " 9102  9101 S 00:05    bun tests/e2e/run.ts tests/e2e/agent/tools.e2e.ts",
     ].join("\n")
   );
   const res = heavyProcessesToPause({ entries, selfPid: 100, dir: d, isAlive: () => true });
   expect(res.pids).toEqual([9101, 9102]);
+});
+
+test("pauseHeavyJobs names a gaps or law run with no parent that has run 30 min or more as a stray", () => {
+  const entries = parsePsTable("  9001     1 S    1-02:03:04 bun test x\n");
+  expect(entries[0]!.age).toBe(((24 + 2) * 60 + 3) * 60 + 4);
+  const logs: string[] = [];
+  pauseHeavyJobs({
+    dir: dir(),
+    log: (l) => logs.push(l),
+    pollMs: 5000,
+    isAlive: () => true,
+    readPs: () =>
+      [
+        " 8001     1 S    47:00 bun dev/oracles/gaps.ts --oracle dev/oracles/room/room.oracle.test.ts",
+        " 8002     1 S    1:02:00 bun test dev/oracles/room/room.oracle.test.ts -t moves",
+        " 8003     1 S    05:00 bun dev/oracles/gaps.ts --oracle dev/oracles/api/api.oracle.test.ts",
+        " 8004  7000 S    47:00 bun test dev/oracles/edits/edits.oracle.test.ts",
+        " 8005     1 S    47:00 bun test tests/unit/document/moves.test.ts",
+      ].join("\n"),
+    signal: () => {},
+    mark: () => {},
+  }).resume();
+  const paused = logs.find((l) => l.includes("Paused"))!;
+  expect(paused.match(/\d+ (?=\([^)]*\) \[STRAY)/g)).toEqual(["8001 ", "8002 "]);
+  expect(paused).toContain("[STRAY: 62 min with no parent; its owner stops it]");
 });
 
 test("pauseHeavyJobs pauses a gaps run in its slot, and unslotted tsc/biome jobs", () => {
@@ -726,8 +768,8 @@ test("pauseHeavyJobs pauses a gaps run in its slot, and unslotted tsc/biome jobs
     isAlive: () => true,
     readPs: () =>
       [
-        " 8001     1 S    bun dev/oracles/gaps.ts --oracle dev/oracles/room/room-wire.oracle.test.ts",
-        " 8002     1 R    /repo/node_modules/@typescript/typescript-darwin-arm64/lib/tsc --noEmit",
+        " 8001     1 S 00:05    bun dev/oracles/gaps.ts --oracle dev/oracles/room/room-wire.oracle.test.ts",
+        " 8002     1 R 00:05    /repo/node_modules/@typescript/typescript-darwin-arm64/lib/tsc --noEmit",
       ].join("\n"),
     signal: (pid, sig) => events.push(`${sig}:${pid}`),
     mark: () => {},
