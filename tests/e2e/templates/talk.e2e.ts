@@ -6,38 +6,33 @@
 // with more text than it holds is split. Each change is in the page's source, and undo takes it
 // back, with the talk on the stop that it changed: also on a phone, where a finger that types has the text tools' row
 // and the stop to itself, and a reader's finger steps or moves across a stop brought closer. A person who may comment
-// selects a stop's text. The same files run as a talk on a plain server,
-// with no viewer: there Tidy lays the stops in rows, a skipped stop is no step of a reader's talk, a pill brings
-// the stop back after a drag on the ground, and a line that says data-build comes at a step of its own.
+// selects a stop's text. (The same files on a plain server, with no viewer: talk-plain.e2e.ts.)
 //
-// T5, budget 8.5 s (tests/e2e/budget.ts). The risk it covers: A talk on a canvas does not move its camera to a stop, or
+// T5, budget 7 s (tests/e2e/budget.ts). The risk it covers: A talk on a canvas does not move its camera to a stop, or
 // leaves it away from one; the strip, the stop's bar, a drag or an agent's edit changes the wrong stop, or the source
 // keeps no trace of it; a layout or a tone changes the stop's words, the bar's menus take no keys or stay open over
 // another stop, or neither Alt+← nor a finger's button moves a stop; undo does nothing after a drag; a drag on an image
-// moves its stop, or moves nothing in the page's own editor on a plain server, its bar lies on it, its corner does not
+// moves its stop, its bar lies on it, its corner does not
 // size it, or sizes it past the edit's least width, a press off it keeps it selected, or Delete does not take the image
-// out; the image's bar gives it no shape, or a shape takes it from its layout's place, an image dropped on an image
-// lands beside it, or Zoom in makes no stop in the stop; the talk's keys pressed in the viewer do not reach it; a stop
+// out; the image's bar gives it no shape, an image dropped on an image lands beside it, or Zoom in makes no stop in the stop; the talk's keys pressed in the viewer do not reach it; a stop
 // with more text than it holds says nothing, to a person or to an agent that asks the page, or a split leaves it too
 // full; on a phone, where no text has the caret
 // yet, undo of a stop's tone takes the talk to the first stop; there the steps' bar lies under the text tools' row
 // while a finger types, a phone on its side leaves the stop less room than the strip, or one finger on a stop that two
 // brought closer goes to the next stop; a person who may comment cannot select a stop's text; Start blank leaves more
-// than one empty stop, or undo does not bring the example back; the ground's dots leave the canvas, a move has no
-// arrowhead, a zoom-in shows the words of the stop around it, or a palette does not colour the paper; Tidy leaves the
-// stops where they are, a skipped stop is a step of a reader's talk, on its path or in sight, or the pill does not
-// bring the stop back; a build shows before its step, or the editor hides one; the talk does not get Erga's text editor beside its own.
+// than one empty stop, or undo does not bring the example back; a palette does not colour the paper; the talk does
+// not get Erga's text editor beside its own.
 import { selectText } from "../comments/comments";
 import { dragTo as dragFiles, onDisk } from "../helpers/drops";
 import { editor } from "../helpers/editor";
 import { agentClosed, expect, goto, journey, servers, settle, test, type Page } from "../helpers/fixtures";
-import { pointerOnPage } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
 import {
   atStep,
   bar,
   clickAway,
   clickOn,
+  dragTo,
   editorReady,
   ergaScripts,
   expected,
@@ -49,7 +44,6 @@ import {
   openTab,
   pageFrame,
   rawKey,
-  servedAsItIs,
   sign,
   touch,
 } from "./templates";
@@ -71,18 +65,6 @@ type Talk = {
   /** Where the caret is: its stop's id and its block's tag ("s2 h2"), "" in no stop. */
   caret: string;
 };
-
-/**
- * A drag from one point of the tab to another: on a chip of the strip, on a stop off its text, on an image. `framed`:
- * the talk is in Erga's frame, which has the pointer first.
- */
-async function dragTo(page: Page, from: { x: number; y: number }, to: { x: number; y: number }, framed = true) {
-  if (framed) await pointerOnPage(page, from.x, from.y);
-  else await page.mouse.move(from.x, from.y);
-  await page.mouse.down();
-  await page.mouse.move(to.x, to.y, { steps: 4 });
-  await page.mouse.up();
-}
 
 journey("the Canvas Slides template: a talk of five stops", () => {
   let page: Page, id: string, address: string;
@@ -642,192 +624,4 @@ journey("the Canvas Slides template: a talk of five stops", () => {
       page = desk;
     }
   });
-});
-
-test("served as it is, with no viewer: the bar shows the stops; → goes to the next one, and the ground's dots keep to the canvas; a build has a step of its own; an arrowed line joins each stop to the next; O shows them all, the bar's overview button leaves that; an address with a stop's id goes to it, and the stop that holds a zoom-in clears its words; in the page's own editor a drag on the canvas's image moves it, a shape leaves an image where its layout puts it, Tidy rows the stops, a skipped stop is no step", async ({
-  tab,
-}) => {
-  const page = tab.page,
-    SITE = "https://site.example/";
-  // (The talk as an agent could write it: with an image on its canvas, over a corner of the first stop.)
-  const image = `<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==" alt="" style="position: absolute; left: 20px; top: 20px; width: 96px; height: auto">`;
-  // (And stop 3 has the layout Split, with an image where the layout puts it: with no place of its own. The last
-  // lines of stops 1 and 5 are builds.)
-  await servedAsItIs(page, s, SITE, (html) =>
-    html
-      .replace(/<p>(?=What one|It adds)/g, "<p data-build>")
-      .replace("  </div>\n</main>", `    ${image}\n  </div>\n</main>`)
-      .replace('<section class="stop" id="s3"', '<section class="stop split" id="s3"')
-      .replace(
-        '    </section>\n    <section class="stop" id="s4"',
-        `      ${image.replace(/ style="[^"]*"/, "")}\n    </section>\n    <section class="stop" id="s4"`
-      )
-  );
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.goto(`${SITE}canvas-slides/index.html`);
-  const talk = () =>
-    page.evaluate(() => ({
-      at: document.querySelector("erga-steps")?.shadowRoot?.querySelector(".at")?.textContent ?? "",
-      current: [...document.querySelectorAll(".stop")].findIndex((f) => f.classList.contains("current")),
-      over: !!document.querySelector(".stage")?.classList.contains("overview"),
-      hash: location.hash,
-    }));
-  /** Whether the build of stop 1, and that of stop 5, shows (v or h), and its class. */
-  const built = () =>
-    page.evaluate(() =>
-      [...document.querySelectorAll("[data-build]")].map((b) => getComputedStyle(b).visibility[0] + (b.getAttribute("class") ?? "-")).join()
-    );
-  const step = async (key: string, at: string, hash: string, shows: string) => {
-    await (key == "ArrowRight" ? rawKey(page, key) : page.keyboard.press(key));
-    await expect.poll(async () => [await talk(), await built()]).toEqual([{ at, current: 0, over: false, hash }, shows]);
-  };
-  // A build is a step: the bar counts 1.1 and 1.2 of the 5 stops, and the address names it. Space shows the build,
-  // Page Up hides it and leaves no class, and the bar's → shows it again.
-  await step("Home", "1.1 / 5", "#s1", "h-,h-");
-  await step(" ", "1.2 / 5", "#s1.2", "vbuilt,h-");
-  await step("PageUp", "1.1 / 5", "#s1", "h-,h-");
-  await step("ArrowRight", "1.2 / 5", "#s1.2", "vbuilt,h-");
-  // (The list's picture of step 1.1 has no build in it: step 1.2's is another.)
-  const drawn = (i: number): Promise<string> => page.evaluate(`ergaSteps.image(${i}, { width: 320, height: 180 }).toDataURL()`);
-  const whole = await drawn(1);
-  expect(await drawn(0)).not.toBe(whole);
-  // (An agent's question, which stops hold too much text, has its answer with no editor on the page: none here.)
-  expect(await page.evaluate(() => (window as unknown as { talkOverflow(): Promise<unknown[]> }).talkOverflow())).toEqual([]);
-  await rawKey(page, "ArrowRight");
-  await expect.poll(talk).toEqual({ at: "2 / 5", current: 1, over: false, hash: "#s2" });
-  /** How far apart the ground's dots are on the canvas, and how far stop 1's corner (the canvas's 0, 0) is from one, in px of the canvas. */
-  const ground = () =>
-    page.evaluate(() => {
-      const stage = document.querySelector<HTMLElement>(".stage")!,
-        g = (n: string) => Number.parseFloat(getComputedStyle(stage).getPropertyValue(`--ground-${n}`)),
-        r = document.querySelector("#s1")!.getBoundingClientRect(),
-        zoom = r.width / 960,
-        off = (at: number, start: number) => Math.round(((((at - start) % g("step")) + g("step")) % g("step")) / zoom) % 40;
-      return [Math.round(g("step") / zoom), off(r.left, g("x") - stage.clientWidth / 2), off(r.top, g("y") - stage.clientHeight / 2)];
-    });
-  // (The camera is at stop 2 first: at stop 1 the dots are right wherever they start.)
-  await expect.poll(() => page.evaluate(() => document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest(".stop")?.id)).toBe("s2");
-  await expect.poll(ground).toEqual([40, 0, 0]);
-  // One line for each move, but the move into the zoom-in, which is inside its stop: each ends in the page's arrowhead.
-  expect(
-    await page.evaluate(() =>
-      [...document.querySelectorAll(".path > path")].map((p) => getComputedStyle(p).markerEnd.replace(/^.*#|["')]+$/g, ""))
-    )
-  ).toEqual(["path-end", "path-end", "path-end"]);
-  await page.keyboard.press("o");
-  await expect.poll(talk).toEqual({ at: "2 / 5", current: 1, over: true, hash: "#s2@all" });
-  // (The overview shows every build.)
-  expect(await built()).toBe("vbuilt,v-");
-  await expect.poll(ground).toEqual([40, 0, 0]);
-  await page.evaluate(() => document.querySelector("erga-steps")!.shadowRoot!.querySelector<HTMLElement>(".over")!.click());
-  await expect.poll(talk).toEqual({ at: "2 / 5", current: 1, over: false, hash: "#s2" });
-  // An address that names a stop by its id goes to it. Stop 4 is a zoom-in of stop 3, whose words then give way.
-  await page.evaluate(() => void (location.hash = "#s4"));
-  await expect.poll(talk).toEqual({ at: "4 / 5", current: 3, over: false, hash: "#s4" });
-  expect(
-    await page.evaluate(() =>
-      [...document.querySelectorAll(".stop.host")].map((e) => `${e.id} ${getComputedStyle(e.querySelector("h2")!).opacity}`)
-    )
-  ).toEqual(["s3 0"]);
-  // The page's own editor (?edit), with no Erga: a drag on the canvas's image moves it a tenth of the stop's width to
-  // the right, 96 px of the canvas, by the talk's own edit made on the page.
-  await page.goto(`${SITE}canvas-slides/index.html?edit#s1`);
-  const pic = () =>
-    page.evaluate(() => {
-      const img = document.querySelector<HTMLElement>(".canvas > img")!,
-        r = img.getBoundingClientRect(),
-        on = !!document.querySelector("talk-tools")?.shadowRoot?.querySelector(".strip:not([hidden])");
-      return {
-        x: r.left + r.width / 2,
-        y: r.top + r.height / 2,
-        left: Number.parseFloat(img.style.left),
-        on,
-      };
-    });
-  await expect.poll(async () => (await pic()).on).toBe(true);
-  await expect.poll(() => page.evaluate(() => document.querySelector("#s1")!.getBoundingClientRect().width > innerWidth / 2)).toBe(true);
-  const from = await pic(),
-    wide = await page.evaluate(() => document.querySelector("#s1")!.getBoundingClientRect().width);
-  await dragTo(page, from, { x: from.x + wide / 10, y: from.y }, false);
-  await expect.poll(async () => Math.abs((await pic()).left - 116) <= 1).toBe(true);
-  // Tidy lays the stops in rows of two, where the talk is, and the zoom-in goes with its stop. Then the bar's eye
-  // skips stop 3: it and its zoom-in are pale, their chips too, and the path goes from stop 2 to stop 5. The eye again
-  // takes that back, and stop 2 is skipped in its place.
-  const press = (control: string) =>
-    page.evaluate((c) => document.querySelector("talk-tools")!.shadowRoot!.querySelector<HTMLElement>(c)!.click(), control);
-  const places = () =>
-    page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".stop")].map((e) => `${e.style.left} ${e.style.top}`).join());
-  await page.keyboard.press("Escape");
-  await press('[data-act="tidy"]');
-  await expect.poll(places).toBe("0px -300px,1200px -300px,0px 480px,680px 770px,1200px 480px");
-  const out = () =>
-    page.evaluate(() => ({
-      stops: [...document.querySelectorAll(".stop.out")].map(
-        (e) => `${e.id} ${e.className.includes("skip")} ${getComputedStyle(e).opacity}`
-      ),
-      chips: [...document.querySelector("talk-tools")!.shadowRoot!.querySelectorAll(".chip.out b")].map((b) => b.textContent).join(),
-      lines: document.querySelectorAll(".path > path").length,
-    }));
-  const skip = async (id: string) => {
-    await page.evaluate((to) => void (location.hash = to), `#${id}`);
-    await expect.poll(() => page.evaluate(() => document.querySelector(".stop.current")?.id)).toBe(id);
-    await press('.bar [data-act="skip"]');
-  };
-  await skip("s3");
-  // (The editor shows every build and marks none; its steps are the stops, and stop 1's picture has its build.)
-  expect([await page.evaluate("ergaSteps.count()"), await built(), await drawn(0)]).toEqual([5, "v-,v-", whole]);
-  await expect.poll(out).toEqual({ stops: ["s3 true 0.4", "s4 false 0.4"], chips: "3,4", lines: 2 });
-  await press('.bar [data-act="skip"]');
-  await expect.poll(out).toEqual({ stops: [], chips: "", lines: 3 });
-  // Stop 3's image is where its layout puts it, as high as wide. Wide from the image's bar makes it 16 to 9, and it
-  // stays there: the source has the shape, and no place.
-  const laid = () =>
-    page.evaluate(() => {
-      const i = document.querySelector<HTMLElement>("#s3 > img")!,
-        r = i.getBoundingClientRect(),
-        of = document.querySelector("#s3")!.getBoundingClientRect();
-      return `${Math.round(((r.left - of.left) / of.width) * 100)} ${Math.round((r.width / of.width) * 100)} ${Math.round((r.height / r.width) * 100)} ${i.getAttribute("style")}`;
-    });
-  expect(await laid()).toBe("54 38 100 null");
-  const corner = await page.evaluate(() =>
-    ((r) => ({ x: r.left + 8, y: r.top + 8 }))(document.querySelector("#s3 > img")!.getBoundingClientRect())
-  );
-  await dragTo(page, corner, corner, false);
-  await press('.bar [data-act="shape"]');
-  await press('.erga-mi[data-id="wide"]');
-  await expect.poll(laid).toBe("54 38 56 aspect-ratio: 16 / 9; object-fit: cover");
-  await skip("s2");
-  await expect.poll(out).toEqual({ stops: ["s2 true 0.4"], chips: "2", lines: 2 });
-  // With the editor left, the talk has four steps, and stop 2 does not show: the talk is at the next one, Page Up
-  // goes back over stop 2, and → twice comes to the third step. A drag on the ground takes the camera away; the pill
-  // names the step and brings it back.
-  await press('[data-act="done"]');
-  await expect.poll(talk).toEqual({ at: "2 / 4", current: 2, over: false, hash: "#s3" });
-  expect(
-    await page.evaluate(() => [...document.querySelectorAll(".stop")].filter((e) => !e.getClientRects().length).map((e) => e.id))
-  ).toEqual(["s2"]);
-  // (Back to a stop is to all of it: its last step.)
-  await page.keyboard.press("PageUp");
-  await expect.poll(talk).toEqual({ at: "1.2 / 4", current: 0, over: false, hash: "#s1.2" });
-  await rawKey(page, "ArrowRight");
-  await expect.poll(talk).toEqual({ at: "2 / 4", current: 2, over: false, hash: "#s3" });
-  await rawKey(page, "ArrowRight");
-  await expect.poll(talk).toEqual({ at: "3 / 4", current: 3, over: false, hash: "#s4" });
-  const pill = () =>
-    page.evaluate(() =>
-      ((b) => (b.hidden ? "" : b.shadowRoot!.querySelector("button")!.textContent))(document.querySelector<HTMLElement>("talk-back")!)
-    );
-  expect(await pill()).toBe("");
-  await dragTo(page, { x: 40, y: 300 }, { x: 160, y: 380 }, false);
-  await expect.poll(pill).toBe("Back to stop 3");
-  await page.evaluate(() => document.querySelector("talk-back")!.shadowRoot!.querySelector("button")!.click());
-  await expect.poll(async () => `${await pill()} ${(await talk()).hash}`).toBe(" #s4");
-  // An address opens at the step that it names: stop 5 with its build, and then without it.
-  for (const [hash, shows] of [
-    ["#s5.2", "vbuilt,vbuilt"],
-    ["#s5", "vbuilt,h-"],
-  ]) {
-    await page.evaluate((to) => void (location.hash = to), hash);
-    await expect.poll(async () => `${(await talk()).hash} ${await built()}`).toBe(`${hash} ${shows}`);
-  }
 });

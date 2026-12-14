@@ -196,6 +196,18 @@ export async function clickTextEnd(page: Page, selector: string, back = 2) {
   await settle(page);
 }
 
+/**
+ * A drag from one point of the tab to another, on a talk: on a chip of the strip, on a stop off its text, on an image.
+ * `framed`: the talk is in Erga's frame, which has the pointer first.
+ */
+export async function dragTo(page: Page, from: { x: number; y: number }, to: { x: number; y: number }, framed = true) {
+  if (framed) await pointerOnPage(page, from.x, from.y);
+  else await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 4 });
+  await page.mouse.up();
+}
+
 /** A click in the page away from its text, and nothing selected: the page has the keys. (`count`: 2 a double click.) */
 export async function clickAway(page: Page, x: number, y: number, count = 1) {
   const f = await frameAt(page);
