@@ -29,7 +29,7 @@ import { ergaDir } from "../../deploy/cli/config";
 import { ownTemp } from "../../dev/own-temp";
 import { noteRun, pauseHeavyJobs, type PauseGuard, takeTurn, type Turn } from "../../dev/turn";
 import { fastGitEnv, markErgaNoIndex, scratchRoot } from "../../deploy/root";
-import { MODEL, oracles, runUnit } from "../../dev/unit";
+import { MODEL, oracles, runUnit, UNIT_TIMES } from "../../dev/unit";
 import { failuresOf, flakeRows, rerunFiles } from "../../dev/workflow/flakes";
 import { recordTelemetry } from "../../dev/workflow/telemetry";
 import { overBudget, suiteBudgets } from "./budget";
@@ -234,7 +234,7 @@ const unit = async (): Promise<Step> => {
   // when browser tests are skipped, use up to 12 workers (leaving 4 cores headroom on 16-core machines).
   const cores = availableParallelism();
   const jobs = skipE2e ? Math.max(1, Math.min(12, cores - 4)) : Math.max(1, Math.ceil((cores * 3) / 8));
-  const r = await runUnit(files, { env, jobs, releaseGate: workerBuildP });
+  const r = await runUnit(files, { env, jobs, releaseGate: workerBuildP, times: UNIT_TIMES });
   const said = `the gate model's check among them (${MODEL.map((f) => `${f.split("/").pop()?.split(".")[0]} ${Math.round((r.ms[f] ?? 0) / 1000)} s`).join(", ")})`;
   // The longest batches of this run, for whoever makes the step shorter (a batch's files share its time).
   const longest = [...r.batches]

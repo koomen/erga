@@ -6,15 +6,18 @@
 // The files that read the one release in .build/release (tests/helpers/deploys.ts) wait for a single background build
 // (tests/helpers/release.ts) without blocking workers on ready jobs; ERGA_RELEASE_READY tells each file to build none.
 //
+// The suite's batches start longest first by their times in its last run on this machine (`UNIT_TIMES`; a batch with
+// no time yet, first): the gate's step was a 40 s oracle that started after the dev tools' files, and ended last.
+//
 // A file's output shows only when it fails. `limitMs` stops the run: the files that did not end are `unfinished`.
 //
 // The gate model's check (dev/machines/gate/model/) is three files more, in the suite only (`MODEL`).
 
 import { Glob } from "bun";
-import { readFileSync } from "node:fs";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { availableParallelism, loadavg } from "node:os";
 import { join } from "node:path";
-import { fastGitEnv } from "../deploy/root";
+import { fastGitEnv, scratchRoot } from "../deploy/root";
 import { timeFactor } from "../tests/e2e/helpers/cores";
 import { ROOT } from "./graph";
 
@@ -56,6 +59,19 @@ const VERY_SLOW = /helpers\/git-world|dev\/oracles\/gaps\.ts|bridge-updater/;
 const MODEL_MAIN = "dev/machines/gate/model/model.test.ts";
 const MODEL_BUGS = "dev/machines/gate/model/bugs.test.ts";
 const BATCH_SIZE = 14;
+/**
+ * Each batch's time in the suite's last run on this machine, by its first file: its order in the next one. (Read as
+ * tests/e2e/run.ts loads this module: it then gives the run a temp folder of its own, which goes at the end.)
+ */
+export const UNIT_TIMES = join(scratchRoot(), "erga-unit-times.json");
+const timesIn = (path?: string): Record<string, number> => {
+  if (!path) return {};
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return {};
+  }
+};
 
 function chunk(xs: string[], size: number): string[][] {
   const out: string[][] = [];
@@ -66,7 +82,8 @@ function chunk(xs: string[], size: number): string[][] {
 /** Plans ready and release-waiting batches: heavy/model first, isolated solo, clean fast files chunked by folder. */
 export function planUnitJobs(
   files: string[],
-  textOf: (file: string) => string = (f) => readFileSync(join(ROOT, f), "utf8")
+  textOf: (file: string) => string = (f) => readFileSync(join(ROOT, f), "utf8"),
+  last: Record<string, number> = {}
 ): { ready: string[][]; waiting: string[][]; shared: Set<string>; waits: Set<string> } {
   const contents = new Map(files.map((f) => [f, textOf(f)]));
   const shared = new Set(files.filter((f) => SHARED.test(contents.get(f)!)));
@@ -142,9 +159,12 @@ export function planUnitJobs(
   const fastReadyJobs = [...fastReadyByDir.values()].flatMap((g) => chunk(g, BATCH_SIZE));
   const fastWaitJobs = chunk(fastWait, BATCH_SIZE);
 
+  // Longest first by the last run's times; a batch with none keeps its place, ahead of those with one.
+  const at = (b: string[]) => last[b[0]!] ?? Infinity;
+  const byLast = (xs: string[][]) => [...xs].sort((a, b) => Number(at(a) < at(b)) - Number(at(a) > at(b)));
   return {
-    ready: [...modelJobs, ...heavyReady, ...oracleJobs, ...isolateReady, ...fastReadyJobs],
-    waiting: [...heavyWait, ...isolateWait, ...fastWaitJobs],
+    ready: byLast([...modelJobs, ...heavyReady, ...oracleJobs, ...isolateReady, ...fastReadyJobs]),
+    waiting: byLast([...heavyWait, ...isolateWait, ...fastWaitJobs]),
     shared,
     waits,
   };
@@ -157,12 +177,14 @@ export async function runUnit(
     limitMs?: number;
     env?: Record<string, string | undefined>;
     releaseGate?: Promise<unknown>;
+    /** A file of each batch's time from the last run (UNIT_TIMES): read for the order, written at the end. */
+    times?: string;
     /** Called before spawning each test batch or release build (e.g. cooperative yield to an active gate/live round). */
     beforeBatch?: () => Promise<void>;
   } = {}
 ): Promise<UnitRun> {
   const out: UnitRun = { failed: [], unfinished: [], passed: 0, ms: {}, batches: [] };
-  const { ready, waiting, shared, waits } = planUnitJobs(files);
+  const { ready, waiting, shared, waits } = planUnitJobs(files, undefined, timesIn(o.times));
   const totalBatches = ready.length + waiting.length;
   const running = new Set<ReturnType<typeof Bun.spawn>>();
   let stopped = false;
@@ -254,6 +276,13 @@ export async function runUnit(
   };
   await Promise.all(Array.from({ length: Math.min(o.jobs ?? Math.ceil(availableParallelism() / 2), totalBatches) }, worker));
   if (timer) clearTimeout(timer);
+  if (o.times && out.batches.length)
+    try {
+      writeFileSync(`${o.times}.${process.pid}`, JSON.stringify(Object.fromEntries(out.batches.map((b) => [b.files[0]!, b.ms]))));
+      renameSync(`${o.times}.${process.pid}`, o.times);
+    } catch {
+      /* the order stays the plan's */
+    }
   for (const batch of [...ready, ...waiting]) out.unfinished.push(...batch);
   return out;
 }

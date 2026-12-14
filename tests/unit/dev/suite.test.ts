@@ -101,6 +101,19 @@ test("unit runner batches clean files by folder, combines model+bugs, keeps isol
     ["tests/rules/worker-start.test.ts"],
     ["tests/unit/deploy/fast1.test.ts", "tests/unit/deploy/fast2.test.ts"],
   ]);
+  // With the last run's times: longest first, and a batch with no time yet ahead of them, in the plan's order.
+  const known = {
+    "dev/oracles/beta/c.oracle.test.ts": 40_000,
+    "tests/unit/server/a.test.ts": 900,
+    "dev/machines/gate/model/agreement.test.ts": 3_000,
+  };
+  const timed = planUnitJobs(Object.keys(texts), (f) => texts[f]!, known).ready;
+  expect(timed.slice(-3)).toEqual([
+    ["dev/oracles/beta/c.oracle.test.ts"],
+    ["dev/machines/gate/model/agreement.test.ts"],
+    ["tests/unit/server/a.test.ts", "tests/unit/server/b.test.ts"],
+  ]);
+  expect(timed.slice(0, -3)).toEqual(p.ready.filter((b) => !(b[0]! in known)));
 });
 
 test("GIT_BIN runs git and fastGitEnv preserves existing PATH entries", () => {
