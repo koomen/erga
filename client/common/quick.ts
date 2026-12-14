@@ -1,10 +1,10 @@
 // A document's breadcrumbs' room, in the viewer (bars.ts) and in the editor (client/shell/chrome.ts) alike: the
 // breadcrumbs' bar ends 8px before the buttons' bar (--nav-room). What fits is measured, the words at their full width,
-// not a window's width; a pointer or the keys change nothing. On another of the document's pages, its name (the last
+// not a window's width; a pointer decides only whether the bar folds (a finger), the keys nothing. On another of the document's pages, its name (the last
 // crumb, which opens the pages) comes first: the document's crumb gives up its room before it, down to a few letters,
 // and then goes too (`.no-up`; its pages' first row is it): out of sight and out of the keys' way, not out of a screen
 // reader's trail (client/inline/bars.css). On a phone the quick actions are always open. Where the trail does not show
-// whole beside them, the less used ones fold into More (more.ts): the title stays readable.
+// whole beside them, on a phone or under a finger, the less used ones fold into More (more.ts): the title stays readable.
 /** The document's crumb at its least, on another of its pages: four letters and the ellipsis (client/inline/bars.css). */
 const UP_LEAST = 64;
 
@@ -24,6 +24,7 @@ export function mountQuick(o: {
     o.nav.dataset.fits = "";
   }
   const phone = matchMedia("(max-width: 759.98px)"),
+    folds = matchMedia("(max-width: 759.98px), (pointer: coarse)"),
     body = o.on ?? document.body;
   // (On a phone the others' stack is hidden: client/styles/editor.css. Coalesced via rAF so toggling `.no-up` never
   // triggers a synchronous ResizeObserver loop in WebKit.)
@@ -51,12 +52,14 @@ export function mountQuick(o: {
       }
       rest += w;
     }
-    // The title readable: where the trail does not show whole beside every button, the bar folds its less used ones
-    // into More (more.ts), and the trail has that room too. (Measured unfolded each time: the buttons change as one edits.)
+    // The title readable on a phone or under a finger: where the trail does not show whole beside every button, the bar
+    // folds its less used ones into More (more.ts), and the trail has that room too. (Measured unfolded each time: the
+    // buttons change as one edits.) With a mouse on a wider window a long title ends in an ellipsis, and every button
+    // stays where the hand knows it.
     const roomNow = () => Math.max(0, barEdge(o.bar, phone.matches ? undefined : o.stack) - navLeft(o.nav) - 8);
     o.bar.classList.remove("erga-fold");
     let room = roomNow();
-    if (rest > room + 0.5 && o.bar.querySelector(".erga-more-button")) {
+    if (folds.matches && rest > room + 0.5 && o.bar.querySelector(".erga-more-button")) {
       o.bar.classList.add("erga-fold");
       room = roomNow();
     }
@@ -87,6 +90,7 @@ export function mountQuick(o: {
   addEventListener("resize", navRoom);
   o.nav.addEventListener("transitionend", navRoom);
   phone.addEventListener("change", navRoom);
+  folds.addEventListener("change", navRoom);
   update();
 }
 

@@ -186,8 +186,8 @@ html.page-dark body .erga-bar .save-card, :host(.page-dark) .erga-bar .save-card
 .erga-bar-l.no-up.erga-in-page > :is(.erga-here:not(.erga-sub), .nav-title, .erga-sub-sep) {
   position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-/* More (client/common/more.ts): where the trail would not show whole beside every button, the bar folds (.erga-fold,
-   client/common/quick.ts) and its less used buttons are rows of More's menu. With a finger for a pointer More always
+/* More (client/common/more.ts): on a phone or under a finger, where the trail would not show whole beside every button,
+   the bar folds (.erga-fold, client/common/quick.ts) and its less used buttons are rows of More's menu. With a finger for a pointer More always
    shows (Find has no other way in), and the bar's buttons are a finger's 44 px. */
 .erga-bar-r .erga-more-button { display: none; }
 .erga-bar-r.erga-fold .erga-more-button { display: grid; }

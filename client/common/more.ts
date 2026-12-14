@@ -1,6 +1,7 @@
-// More (⋯, server/pages/bars.ts) on a document's page: the title stays readable. Where the trail would not show whole
-// beside every button (quick.ts measures it, and folds the bar: .erga-fold), the less used buttons go into More's menu,
-// and More shows in their place. With a finger for a pointer More always shows, for Find: a phone has no ⌘F.
+// More (⋯, server/pages/bars.ts) on a document's page: the title stays readable. On a phone or under a finger, where
+// the trail would not show whole beside every button (quick.ts measures it, and folds the bar: .erga-fold), the less
+// used buttons go into More's menu, and More shows in their place. (With a mouse on a wider window nothing folds.)
+// With a finger for a pointer More always shows, for Find: a phone has no ⌘F.
 // Each row of the menu is the folded button's own: a tap on it presses that button, and what it opens opens under More
 // (anchorOf).
 

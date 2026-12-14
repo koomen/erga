@@ -338,6 +338,35 @@ journey("Erga's bars over a document, for its owner, a reader and someone signed
     await page.setViewportSize(was);
   });
 
+  // The release's live check (2026-12-14): at 1100 px with a mouse, a long title folded Share into More. The fold is
+  // for a phone or a finger; with a mouse the title ends in an ellipsis, and every button stays where it was.
+  test("at 1100 px with a mouse and the agent's panel open, a long title ends in an ellipsis and the bar keeps Share, with no More", async () => {
+    const made = await runTool<{ address: string }>(s.root, "create_document", {
+      title: "Quarterly planning notes for the whole team, with the dates of each review",
+      files: { "index.html": "<h1>Plan</h1><p>Words.</p>" },
+    });
+    const was = page.viewportSize()!;
+    await openViewer(page, `${s.root}${made.result!.address}?edit`, { width: 1100, height: 800, agent: true });
+    // The agent's panel open, as on a first visit: the breadcrumbs start right of it. (The pointer then over the bars:
+    // the quick actions come out, as for a hand on the mouse.)
+    if (!(await page.evaluate(() => document.body.classList.contains("agent-open")))) await clickOn(page, "#agent-fab");
+    await expect.poll(() => page.evaluate(() => document.body.classList.contains("agent-open"))).toBe(true);
+    await page.mouse.move(1000, 30);
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const t = document.getElementById("doc-title-text")!;
+          const shows = (id: string) => !!document.getElementById(id)?.checkVisibility();
+          const ready = document.body.classList.contains("erga-editor-ready") && t.textContent!.startsWith("Quarterly");
+          return [ready, t.scrollWidth > t.clientWidth, shows("btn-settings"), shows("btn-share"), shows("btn-more")];
+        })
+      )
+      .toEqual([true, true, true, true, false]);
+    await page.click("#agent-close");
+    await expect.poll(() => page.evaluate(() => document.body.classList.contains("agent-open"))).toBe(false);
+    await page.setViewportSize(was);
+  });
+
   // Pete: on a page of the document other than its own, the breadcrumbs said only the document's title.
   test("a page other than the document's own: a last crumb with its name (its first heading, <title> or file name) follows the links and Back, viewing and editing; the pages open from it; the document's title is a link to its own page", async () => {
     const LONG = "A field guide to the owls of the northern forests, at night and in the day, with their calls";

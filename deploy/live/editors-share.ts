@@ -35,7 +35,12 @@ export async function checkEditorsShare(c: FrameCheckDeps): Promise<FrameCheckOk
         .join(" ") ?? "";
     const card = () => shown(page);
 
-    await page.locator("#btn-share").click();
+    // Share is in the bar, or in More's menu where the bar folds it (a phone, a finger: client/common/more.ts).
+    const bar = page.locator("#btn-share:visible, #btn-more:visible").first();
+    if ((await bar.getAttribute("id")) == "btn-more") {
+      await bar.click();
+      await page.locator('#more-menu [data-of="btn-share"]').click();
+    } else await bar.click();
     if (!(await c.until(async () => ((await card()).form ? true : null))))
       return fail(`Bob, an editor by name, has no form in his Share card: ${JSON.stringify(await card())}`);
     const gave = await shares("cy", "viewer");
