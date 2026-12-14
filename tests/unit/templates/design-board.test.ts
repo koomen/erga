@@ -33,11 +33,12 @@ const START = [
   ["r2", "f4 laptop Trips, desktop", "f5 tablet Your trip, tablet", "f6 --w: 480px; --h: 300px Invite card"],
 ];
 
-test("the starter has two rows of mocks in every size, and the board's nine edits", () => {
+test("the starter has two rows of mocks in every size, and the board's ten edits", () => {
   expect(board(page)).toEqual(START);
   expect(api.edits.map((e) => e.name)).toEqual([
     "add_frame",
     "set_frame",
+    "set_note",
     "move_frame",
     "duplicate_frame",
     "delete_frame",
@@ -138,14 +139,15 @@ test("dark: set_frame makes a mock dark or light and keeps its other classes; ad
 
 test("duplicate_frame and duplicate_row: the copy comes after, named as a copy, with ids of its own in what names them", () => {
   const linked = page.replace(
-    '<p class="btn quiet">I have an account</p>',
-    '<p class="btn quiet" id="go" aria-describedby="go note-2">I have an account</p><a href="#go">Go</a><i id="note-2"></i>'
+    '<p class="btn quiet" data-to="f2">I have an account</p>',
+    '<p class="btn quiet" data-to="f2" id="go" aria-describedby="go note-2">I have an account</p><a href="#go">Go</a><i id="note-2"></i>'
   );
+  expect(linked).not.toBe(page);
   const one = made(linked, "duplicate_frame", { frame: "f1" });
   expect(board(one)[0]).toEqual(["r1", "f1 phone Welcome", "f7 phone Welcome copy", "f2 phone Sign in", "f3 phone Your trip"]);
   // (The mock is the frame's; "note-2" is taken, so its copy is the next number that is free.)
   expect(one).toContain(
-    '<p class="btn quiet" id="go-2" aria-describedby="go-2 note-3">I have an account</p><a href="#go-2">Go</a><i id="note-3"></i>'
+    '<p class="btn quiet" data-to="f2" id="go-2" aria-describedby="go-2 note-3">I have an account</p><a href="#go-2">Go</a><i id="note-3"></i>'
   );
   expect(one.split("Plan trips together").length).toBe(3);
   expect(one).toContain('data-last="f7 r2"');
@@ -226,7 +228,7 @@ test("an id is given one time: a board with no data-last gets it, and an id that
 test("only the board's own sections and figures are rows and frames; an id that two elements have names neither", () => {
   // A row and a frame written inside a mock are that mock's.
   const nested = page.replace(
-    '<p class="btn quiet">I have an account</p>',
+    '<p class="btn quiet" data-to="f2">I have an account</p>',
     '<section class="row" id="r9"><figure class="frame" id="f9"><figcaption>Inner</figcaption></figure></section>'
   );
   expect(made(nested, "add_frame", { row: "r9" })).toBe(`REFUSED: There's no row "r9": the rows are r1, r2.`);
@@ -252,4 +254,13 @@ test("set_frame with html: the mock's lines stand in the frame's div.screen, whi
   expect(out).toContain(
     `<figcaption>Invite card</figcaption>\n      <div class="screen wide" style="--tint: #2563eb">\n        <h2>Hi</h2>\n        <ul class="list">\n          <li>One</li>\n        </ul>\n      </div>\n    </figure>`
   );
+});
+
+test("set_note: a note is written at the frame's end, a paragraph a line, apart from the mock's text; taken away, the source is as it was", () => {
+  const one = made(page, "set_note", { frame: "f1", text: 'Why "this" & that?\n\n  Second <b>line</b>. ' });
+  expect(one).toContain(
+    `<p class="btn quiet" data-to="f2">I have an account</p>\n      </div>\n      <aside class="note" data-erga-apart>\n        <p>Why &quot;this&quot; &amp; that?</p>\n        <p>Second &lt;b&gt;line&lt;/b&gt;.</p>\n      </aside>\n    </figure>`
+  );
+  // (The oracle page.board has the rest: other words replace it, none take it away.) Taken away, the source is as before.
+  expect(made(one, "set_note", { frame: "f1", text: " \n" })).toBe(page);
 });
