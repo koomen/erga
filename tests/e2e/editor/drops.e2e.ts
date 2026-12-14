@@ -319,15 +319,19 @@ journey("files dropped and pasted on a page in a folder", () => {
     await drop(ed, "p.tail", 13, [onDisk("slow.png")], "top");
     await expect.poll(async () => (await ed.alerts()).head).toBe("slow.png");
     await ed.page.click("#alerts .alerts-pill");
-    expect((await ed.alerts()).alerts).toEqual([
-      {
-        title: "Uploading slow.png",
-        count: "",
-        detail: "Upload · by you",
-        rows: [expect.stringMatching(/^running slow\.png: 1 KB/)],
-        buttons: ["×"],
-      },
-    ]);
+    // (Polled: the row says "waiting" until the server answers the write, after the quiet second on a busy machine:
+    // 2026-12-10 11:28Z, 2026-12-14 03:33Z.)
+    await expect
+      .poll(async () => (await ed.alerts()).alerts)
+      .toEqual([
+        {
+          title: "Uploading slow.png",
+          count: "",
+          detail: "Upload · by you",
+          rows: [expect.stringMatching(/^running slow\.png: 1 KB/)],
+          buttons: ["×"],
+        },
+      ]);
     await clickBadge(ed, "cancel");
     await expect.poll(() => ed.source()).toBe(before);
     await expect.poll(async () => [(await ed.alerts()).view, await pendingParts(ed)]).toEqual(["none", []]);
@@ -418,15 +422,19 @@ journey("files dropped and pasted on a page in a folder", () => {
       .toEqual({ src: "images/chart.png", alt: "chart.png", size: "200x150", loaded: false });
     await expect.poll(async () => (await ed.alerts()).head).toBe("chart.png");
     await ed.page.click("#alerts .alerts-pill");
-    expect((await ed.alerts()).alerts).toEqual([
-      {
-        title: "Uploading chart.png",
-        count: "",
-        detail: expect.stringMatching(/^Upload · by .*your agent$/),
-        rows: ["waiting chart.png: 1 KB"],
-        buttons: ["Cancel", "×"],
-      },
-    ]);
+    // (Polled: the row says "waiting" until the server answers the write, after the quiet second on a busy machine:
+    // 2026-12-10 11:28Z, 2026-12-14 03:33Z.)
+    await expect
+      .poll(async () => (await ed.alerts()).alerts)
+      .toEqual([
+        {
+          title: "Uploading chart.png",
+          count: "",
+          detail: expect.stringMatching(/^Upload · by .*your agent$/),
+          rows: ["waiting chart.png: 1 KB"],
+          buttons: ["Cancel", "×"],
+        },
+      ]);
     expect((await fetch(`${s.root}/d/${id}/api/blobs/${hash}`, { method: "PUT", body: bytes })).status).toBe(200);
     await expect.poll(async () => (await images(ed)).find((i) => i.alt == "chart.png")?.loaded, UPLOAD).toBe(true);
     await expect.poll(() => pendingParts(ed)).toEqual([]);
