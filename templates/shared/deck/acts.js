@@ -6,7 +6,7 @@
 
 import { LAYOUTS, THEMES } from "./api.js";
 import { alignOf, isText, roleOf } from "./bars.js";
-import { clamp, fitSize, freeSpot, r1 } from "./hands.js";
+import { clamp, endsOn, fitSize, freeSpot, linesOf, r1 } from "./hands.js";
 import { countAt } from "./store.js";
 
 export function makeActs(h) {
@@ -173,7 +173,7 @@ export function makeActs(h) {
         was = el.style.fontSize,
         // (Its size as the page lays it out, over the slide's width so: a zoomed slide's rectangle is larger.)
         now = (parseFloat(getComputedStyle(el).fontSize) / el.parentElement.offsetWidth) * 100;
-      const size = fitSize(now, (v) => ((el.style.fontSize = v + "cqw"), el.getBoundingClientRect().bottom <= s.bottom + 1));
+      const size = fitSize(now, (v) => ((el.style.fontSize = v + "cqw"), endsOn(s, el.getBoundingClientRect())));
       el.style.fontSize = was;
       if (size == null) {
         h.nofit = { el, html: el.outerHTML };
@@ -187,11 +187,7 @@ export function makeActs(h) {
     /** Text too long for its place: the lines over the slide's edge go to a copy of the slide, after it. */
     async split(el) {
       const s = el.parentElement.getBoundingClientRect(),
-        // (Its lines, as split_box counts them: api.js.)
-        lines = [...el.children]
-          .filter((c) => !/^(STYLE|SCRIPT)$/.test(c.tagName))
-          .flatMap((c) => (/^(UL|OL)$/.test(c.tagName) ? [...c.children].filter((li) => li.tagName == "LI") : [c])),
-        keep = lines.findIndex((l) => l.getBoundingClientRect().bottom > s.bottom + 1);
+        keep = linesOf(el).findIndex((l) => !endsOn(s, l.getBoundingClientRect()));
       if (keep < 1)
         return say(
           keep

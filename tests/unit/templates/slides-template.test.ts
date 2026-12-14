@@ -8,6 +8,7 @@ import { describePageApi } from "../../../document/api/page-api";
 import { applyChanges, changesOf } from "../../../contracts/page/ops";
 import {
   fitSize,
+  linesOf,
   flowTop,
   freeSpot,
   isLong,
@@ -491,6 +492,12 @@ describe("a box of a slide under a hand", () => {
     expect(fitSize(2.8, (s: number) => s * 20 <= 50)).toBe(2.49);
     expect(fitSize(2.8, (s: number) => s * 20 <= 30)).toBeNull();
     expect(fitSize(2.8, () => true)).toBe(2.79);
+  });
+
+  test("a box's lines, for Split and for an agent's question: each paragraph, each item of a list, no style or script", () => {
+    const el = (tagName: string, ...children: object[]) => ({ tagName, children });
+    const box = el("DIV", el("H2"), el("STYLE"), el("UL", el("LI"), el("LI")), el("P"), el("OL", el("LI")), el("SCRIPT"));
+    expect(linesOf(box).map((l: { tagName: string }) => l.tagName)).toEqual(["H2", "LI", "LI", "P", "LI"]);
   });
 
   test("the boxes under a box that grows keep their distance from it, and come back as it shrinks, never above where they were", () => {

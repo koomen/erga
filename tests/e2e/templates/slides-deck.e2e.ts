@@ -228,11 +228,17 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
     expect((await t.ok("call_edit", { edit: "add_slide", input: { after: 3, title: "Why", text: "Fast\nA & B" } })).text).toMatch(
       /^Made slides's add_slide\./
     );
-    expect((await t.ok("call_edit", { edit: "set_box", input: { slide: 4, box: 2, w: 40, align: "center" } })).text).toMatch(
+    expect((await t.ok("call_edit", { edit: "set_box", input: { slide: 4, box: 2, x: 62, w: 40, align: "center" } })).text).toMatch(
       /^Made slides's set_box\./
     );
+    // The box now reaches past the slide's right edge. The agent asks the page, drawn in the editor, what runs off:
+    // that box, by its id and its place. It is not text that is too long: no size and no line mend it.
+    const said = (await t.ok("eval_in_page", { editor: true, expression: "return await deckOverflow()" })).text;
+    expect(JSON.parse(said.split("\n\n")[0]!)).toEqual([
+      { slide: 4, box: 2, id: expect.stringMatching(/^box-\w+$/), x: 62, y: 30, w: 40, h: expect.any(Number) },
+    ]);
     expect((await t.ok("read", { path: "index.html" })).text).toMatch(
-      /<h2>Why<\/h2><\/div>\s*<div class="box body" id="box-\w+" data-hint="Text" style="left: 6%; top: 30%; width: 40%; text-align: center"><p>Fast<\/p><p>A &amp; B<\/p><\/div>/
+      /<h2>Why<\/h2><\/div>\s*<div class="box body" id="box-\w+" data-hint="Text" style="left: 62%; top: 30%; width: 40%; text-align: center"><p>Fast<\/p><p>A &amp; B<\/p><\/div>/
     );
     expect(await t.fails("call_edit", { path: "index.html", edit: "delete_slide", input: { slide: 9 } })).toMatch(
       /no slide 9: the deck has slides 1 to 4/
@@ -299,12 +305,20 @@ async function runDeckKeysChecks(ed: Editor): Promise<void> {
   // moves the line that is over the edge to a copy of the slide, after it; one Undo brings it back.
   await ed.clickEnd(".box.body p");
   await ed.type("\nMore");
-  await ed.frame(`${F}.defaultView.ergaEditor.call("set_box", { slide: 1, box: 2, y: 89 }).then(() => true)`);
+  // An agent has no eyes on the slide: the editor's page tells it the box that runs off (deckOverflow), at once after
+  // the edit, with the size that Fit gives it and the line where Split cuts it. Asked again, the same: the question
+  // changes nothing.
+  const over = await ed.frame<{ size: number }[]>(
+    `${F}.defaultView.ergaEditor.call("set_box", { slide: 1, box: 2, y: 89 }).then(() => ${F}.defaultView.deckOverflow())`
+  );
   await expect.poll(() => ed.frame<boolean[]>(`[".fr.long", ".thumb.over"].map((s) => !!${root}.querySelector(s))`)).toEqual([true, true]);
+  expect(over).toEqual([{ slide: 1, box: 2, x: 6, y: 89, w: 88, h: expect.any(Number), size: expect.any(Number), keep: 1 }]);
+  expect(await ed.frame<unknown>(`${F}.defaultView.deckOverflow()`)).toEqual(over);
   // Fit makes the text smaller, to a size of its own that ends on the slide: no mark is left. Undo: the mark is back.
   await press('.fr.long [data-act="fit"]');
-  const fitted = /<div class="box body"[^>]*font-size: [\d.]+cqw/;
+  const fitted = /<div class="box body"[^>]*font-size: ([\d.]+)cqw/;
   await expect.poll(() => ed.source()).toMatch(fitted);
+  expect(Number(fitted.exec(await ed.source())![1])).toBeCloseTo(over[0]!.size, 1);
   await expect.poll(() => ed.frame<boolean>(`!${root}.querySelector(".fr.long")`)).toBe(true);
   await press('.deckbar [data-act="undo"]');
   await expect.poll(() => ed.source()).not.toMatch(fitted);

@@ -418,7 +418,7 @@ const EDITS = [
 export default {
   name: "slides",
   description:
-    "The deck: its slides (add, duplicate, delete, move, layout), the boxes on them (add, place, style, duplicate, order, move, delete, split) and its theme.",
+    "The deck: its slides (add, duplicate, delete, move, layout), the boxes on them (add, place, style, duplicate, order, move, delete, split) and its theme. A box that runs off its slide is cut on stage: eval_in_page with editor: true and `return await deckOverflow()` lists each one, with the size (set_box) and the lines to keep (split_box) that mend text.",
   edits: EDITS,
   apply(html, edit, input) {
     const slides = read(html),

@@ -72,6 +72,15 @@ export const isOver = (b) => b.x < -0.3 || b.y < -0.5 || b.x + b.w > 100.3 || b.
 /** Does it run off the slide's bottom alone: text that is too long for its place? (What Fit and Split mend.) */
 export const isLong = (b) => isOver(b) && !isOver({ ...b, h: Math.min(b.h, 100 - b.y) });
 
+/** A box's lines, as split_box counts them (api.js): its paragraphs and such, and each item of a list. */
+export const linesOf = (el) =>
+  [...el.children]
+    .filter((c) => !/^(STYLE|SCRIPT)$/.test(c.tagName))
+    .flatMap((c) => (/^(UL|OL)$/.test(c.tagName) ? [...c.children].filter((li) => li.tagName == "LI") : [c]));
+
+/** Does the rectangle `r` end on the slide `s` (both as drawn)? To a pixel of a slide 960 wide, at any zoom and in a small copy. */
+export const endsOn = (s, r) => r.bottom <= s.bottom + s.width / 960;
+
 /**
  * The largest size, from `now` down to six tenths of it, at which `fits(size)` holds, to a hundredth. Null: the
  * smallest does not fit either.
