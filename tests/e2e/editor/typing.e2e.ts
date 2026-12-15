@@ -387,24 +387,31 @@ journey("everyday editing in a page of plain blocks", () => {
       await expect.poll(() => ed.textOf("h1")).toContain(said.trim());
       for (const end = Date.now() + 600; Date.now() < end; await new Promise((r) => setTimeout(r, 100)))
         expect(reloadedAt, "a shown tab does not load again for a release its code can work with").toBe(0);
-      // The server's code can no longer talk to the page's: it loads again at once, the person being quiet.
+      // The server's code can no longer talk to the page's: it loads again at once, the person being quiet. The note
+      // that says why stays a few seconds (0.6 s at the tests' timescale): the page that comes keeps each it shows, so
+      // a slow load that ends after the note has gone still sees it ("" on a busy machine, 4 gates of 2026-12-15).
+      await page.evaluate(`sessionStorage.setItem("test:notes", "1")`);
+      await page.addInitScript(() => {
+        if (window.top != window || !sessionStorage.getItem("test:notes")) return;
+        const seen: string[] = ((window as unknown as { notes: string[] }).notes = []);
+        new MutationObserver(() => {
+          for (const n of document.querySelectorAll(".erga-live-note"))
+            if (n.textContent && !seen.includes(n.textContent)) seen.push(n.textContent);
+        }).observe(document, { subtree: true, childList: true, characterData: true });
+      });
       wire = 1;
       await release();
       await expect.poll(() => reloadedAt, { timeout: 15_000 }).toBeGreaterThan(0);
       await ed.loaded();
+      // As on a busy machine, the look comes once the note has gone.
+      await expect.poll(() => page.evaluate(() => (window as unknown as { notes?: string[] }).notes?.length ?? 0)).toBeGreaterThan(0);
+      await expect.poll(() => page.locator(".erga-live-note").count()).toBe(0);
       await expect
-        .poll(
-          () =>
-            page
-              .locator(".erga-live-note")
-              .textContent({ timeout: 100 })
-              .catch(() => ""),
-          {
-            message: "the page says why it loaded again",
-            interval: 50,
-          }
-        )
-        .toBe("Erga was updated");
+        .poll(() => page.evaluate(() => (window as unknown as { notes?: string[] }).notes ?? []), {
+          message: "the page says why it loaded again",
+        })
+        .toContain("Erga was updated");
+      await page.evaluate(`sessionStorage.removeItem("test:notes")`);
       await expect.poll(() => ed.disk(), { timeout: DISK_MS }).toContain(`${title}${said}</h1>`);
     } finally {
       page.off("request", reloaded);
