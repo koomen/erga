@@ -16,9 +16,10 @@
 // and a click on its ground, not its words, takes the caret out of the text, so that the keys are the board's: the
 // arrows move the frame, ⌘D copies it, ⌘C and ⌘V copy it after the one selected, Backspace deletes it, Escape lets
 // it go. The bar (under the frame, or at the window's end if the frame's end is out of view; on a phone a dock at the
-// thumb) has its size (a menu with the three sizes and its width and height), dark or light, Duplicate, a move left
-// and right, and under More its Delete, which a note with Undo follows. A handle sizes the frame (Shift keeps its
-// shape, Escape leaves it), a drag of the selected frame's ground with a mouse moves it to the mark between two
+// thumb) has Duplicate, for a finger a move left and right (a mouse drags, and the arrows move), and under More its
+// Delete, which a note with Undo follows. It has no control for a frame's size by name or number, nor for its dark
+// ground: those are an agent's edits (set_frame), which a person asks for in a comment. A handle sizes the frame
+// (Shift keeps its shape, Escape leaves it), a drag of the selected frame's ground with a mouse moves it to the mark between two
 // frames, a mock that is longer than its frame says how much is cut and fits the frame's height to it, a + at the end
 // of each row adds a frame, a row's ⋯ moves, copies or deletes it, and + Row adds a row. Each is one of the board's
 // own edits (the page's api.js), which agents call too. The tools are in an element of their own beside the page's
@@ -46,9 +47,7 @@ erga?.register({ text: true });
 const editing = () => !!erga?.editing;
 /** The blocks of text: in the editor a mouse's press on one places the caret. */
 const TEXT = "h1, h2, h3, h4, h5, h6, p, li, figcaption";
-const DIMS = { phone: [390, 844], tablet: [820, 1180], laptop: [1440, 900] },
-  SIZES = Object.keys(DIMS),
-  NAMES = { phone: "Phone", tablet: "Tablet", laptop: "Laptop", free: "Free size" },
+const SIZES = ["phone", "tablet", "laptop"],
   LEAST = 80,
   MOST = 4000;
 /** The room of Erga's agent button on a phone: 44 px wide, 16 px from a corner of the window's end. The dock stays over it. */
@@ -133,10 +132,6 @@ root.innerHTML = `<link rel="stylesheet" href="${new URL("../erga.css", import.m
   .tip { transform-origin: 0 0; translate: calc(12px * var(--inv)) calc(12px * var(--inv)); padding: 5px 8px; border-radius: 7px;
     white-space: nowrap; font-variant-numeric: tabular-nums; pointer-events: none; }
   .erga-menu { pointer-events: auto; }
-  .dims { display: flex; align-items: center; gap: 6px; padding: 6px 9px 5px; margin-top: 4px;
-    border-top: 1px solid var(--erga-pop-border); color: var(--erga-soft); }
-  .dims input { width: 58px; height: 26px; box-sizing: border-box; border: 1px solid var(--erga-pop-border); border-radius: 6px;
-    background: var(--bg); color: var(--erga-ink); font: inherit; font-variant-numeric: tabular-nums; padding: 0 6px; }
   :host(.far) .grips { display: none; }
   .toast { position: absolute; left: 50%; bottom: calc(var(--end, 0px) + 10px); translate: -50% 0; display: flex; align-items: center;
     gap: 4px; padding: 3px 3px 3px 12px; border-radius: 12px; white-space: nowrap; pointer-events: auto; }
@@ -300,7 +295,7 @@ function paint() {
     ? rows()
         .map(
           (r) =>
-            `${r.id} ${Object.values(box(r))} ${r.querySelector(":scope > h2")?.offsetWidth}:${framesOf(r).map((f) => `${f.id} ${sizeOf(f)} ${Object.values(box(screenOf(f)))} ${cut(screenOf(f))} ${screenOf(f).classList.contains("dark")}`)}`
+            `${r.id} ${Object.values(box(r))} ${r.querySelector(":scope > h2")?.offsetWidth}:${framesOf(r).map((f) => `${f.id} ${Object.values(box(screenOf(f)))} ${cut(screenOf(f))}`)}`
         )
         .join("|") +
       board().offsetHeight +
@@ -439,9 +434,7 @@ function cutOf(f) {
   fit.onclick = () => void edit("set_frame", { frame: f.id, height: Math.min(MOST, screen.offsetHeight + over) });
   return [el("span", "", { textContent: `${over} px hidden` }), fit];
 }
-const DARK =
-  '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7.25"/><path d="M12 4.75a7.25 7.25 0 0 0 0 14.5z" fill="currentColor" stroke="none"/></svg>';
-/** The selected frame's bar: what its frame cuts of its mock; its size, dark or light, Duplicate, left and right, More. */
+/** The selected frame's bar: what its frame cuts of its mock; Duplicate, for a finger left and right, More. */
 function drawBar() {
   const f = sel();
   bar.hidden = !f;
@@ -452,13 +445,11 @@ function drawBar() {
     keys = el("div", ""),
     notice = cutOf(f);
   if (notice.length) (notice[1].className = "erga-btn fit"), line.append(...notice);
-  keys.innerHTML = `${sep}${sep}`;
-  keys.prepend(b({ label: NAMES[sizeOf(f)], name: "The frame's size", act: "size", menu: true }));
-  keys.lastChild.before(
-    b({ icon: DARK, name: "Dark", act: "dark", pressed: screenOf(f).classList.contains("dark") }),
+  keys.innerHTML = sep;
+  keys.prepend(
     b({ icon: icons.dup, label: "Duplicate", name: "Duplicate  ⌘D", act: "dup", cls: "wide" }),
-    b({ icon: icons.back, name: "Move left  ←", act: "left" }),
-    b({ icon: icons.next, name: "Move right  →", act: "right" })
+    // (A finger has no drag of a frame and no arrow keys.)
+    ...(phone() ? [b({ icon: icons.back, name: "Move left", act: "left" }), b({ icon: icons.next, name: "Move right", act: "right" })] : [])
   );
   keys.append(b({ icon: icons.more, name: "More", act: "more", menu: true }));
   bar.replaceChildren(...(notice.length ? [line] : []), keys);
@@ -517,7 +508,7 @@ function clearDock() {
   if (over > 0) st.panBy(0, -over);
 }
 
-/** The one menu, open at a button; its items say what they do by data-act (and data-row, data-size). */
+/** The one menu, open at a button; its items say what they do by data-act (and data-row). */
 function open(anchor, items) {
   openMenu(menu, anchor, items, { left: 0, top: 0, width: innerWidth, height: innerHeight }, false);
   menu.anchor = anchor;
@@ -540,34 +531,6 @@ function rowMenu(row, anchor) {
     ...(rs.length > 1 ? [{ act: "row-del", label: `Delete “${nameOf(row)}”`, danger: true, data }] : []),
   ]);
 }
-/** The size menu: the three sizes, and the frame's own width and height in two fields. */
-function sizeMenu(f, anchor) {
-  const size = sizeOf(f),
-    b = box(screenOf(f));
-  open(
-    anchor,
-    SIZES.map((s) => ({ act: "sized", label: NAMES[s], on: s == size, key: DIMS[s].join(" × "), data: { size: s } }))
-  );
-  const fields = el("div", "dims"),
-    field = (name, v) =>
-      el("input", "", { type: "number", min: LEAST, max: MOST, step: 10, value: Math.round(v), title: name, ariaLabel: name });
-  const w = field("Width", b.w),
-    h = field("Height", b.h);
-  fields.append("W", w, "H", h);
-  // (A width of its own makes a free frame; a height alone keeps a phone a phone, a long one.)
-  w.onchange = h.onchange = () => {
-    const to = [w, h].map((n) => within(Math.round(Number(n.value)) || 0, LEAST, MOST));
-    // (The field goes with the menu: the frame is an object again.)
-    hold();
-    void edit(
-      "set_frame",
-      size != "free" && to[0] == DIMS[size][0] ? { frame: f.id, height: to[1] } : { frame: f.id, size: "free", width: to[0], height: to[1] }
-    );
-  };
-  const above = menu.getBoundingClientRect().top < anchor.getBoundingClientRect().top;
-  menu.append(fields);
-  if (above) menu.style.top = `${parseFloat(menu.style.top) - fields.offsetHeight}px`;
-}
 menu.addEventListener("click", (e) => {
   const item = e.target.closest?.("[data-act]");
   if (item) act(item.dataset.act, item.dataset);
@@ -577,10 +540,9 @@ menu.addEventListener("click", (e) => {
 function act(a, data = {}) {
   const f = sel(),
     anchor = bar.querySelector(`[data-act="${a}"]`);
-  if (a == "size" || a == "more") {
+  if (a == "more") {
     if (!menu.hidden && menu.anchor == anchor) return shut();
-    if (!f) return;
-    return a == "size" ? sizeMenu(f, anchor) : open(anchor, [{ act: "del", label: `Delete “${nameOf(f)}”`, danger: true }]);
+    return f && open(anchor, [{ act: "del", label: `Delete “${nameOf(f)}”`, danger: true }]);
   }
   shut();
   if (a.startsWith("row-")) {
@@ -596,8 +558,6 @@ function act(a, data = {}) {
     return void edit("move_row", { row: row.id, ...(after ? { after: after.id } : {}) });
   }
   if (!f) return;
-  if (a == "sized") return void edit("set_frame", { frame: f.id, size: data.size });
-  if (a == "dark") return void edit("set_frame", { frame: f.id, dark: !screenOf(f).classList.contains("dark") });
   // (A frame that is copied, moves or goes is an object: no caret is in it, to be left behind or to go to another frame.)
   hold();
   if (a == "dup") return void edit("duplicate_frame", { frame: f.id });
@@ -767,7 +727,7 @@ addEventListener(
 find({ st, tools, board, box, frameOf, words, dragged });
 
 // A press on a button of the tools leaves the caret where it is. (Before Erga's text editor, which puts the caret in
-// the text nearest a press beside it: after Fit height the keys went into another block. A field needs its press.)
+// the text nearest a press beside it: after Fit height the keys went into another block.)
 // The middle button moves the board: it scrolls and pastes nothing.
 addEventListener(
   "mousedown",
@@ -805,8 +765,8 @@ addEventListener(
     if (!editing()) return whole ? take(() => st.glide(all())) : undefined;
     // (Not while a handle or a frame is dragged: Escape is the drag's.)
     if (dragging || e.isComposing) return;
-    // An open menu: Escape shuts it, also from one of its fields, and the frame is an object again; its arrows.
-    if (!menu.hidden && e.key == "Escape") return take(() => (shut(), field && ((field.onchange = null), hold())));
+    // An open menu: Escape shuts it; its arrows.
+    if (!menu.hidden && e.key == "Escape") return take(shut);
     if (field) return;
     if (!menu.hidden && menuKey(menu, e)) return take();
     const f = sel(),

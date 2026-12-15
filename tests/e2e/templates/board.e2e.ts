@@ -17,8 +17,8 @@
 // words of two frames; a mock longer than its frame is cut without a word, Fit height moves the caret, a Delete stands
 // under the pointer for the next frame, or leaves a caret in it, or a key in the cut part scrolls the page from under
 // the tools; a click on a frame's ground does not select it, or leaves a caret; a handle does not resize it, shows no
-// size, or keeps no shape with Shift; Escape does not leave a drag, or the size menu from its field; the size menu sets
-// no size; ⌘D, ⌘C and ⌘V, an arrow or Backspace types in a mock, or does not copy, move or delete the selected frame; a
+// size, or keeps no shape with Shift; Escape does not leave a drag; the bar has a control for what is an agent's edit
+// (a size by name or number, a dark mock), or a finger's dock has no move left and right; ⌘D, ⌘C and ⌘V, an arrow or Backspace types in a mock, or does not copy, move or delete the selected frame; a
 // drag does not move it to the mark; Undo in the note does not bring a deleted frame back; Shift and the wheel moves
 // the board down, not sideways; a whole mock that an agent gives a frame does not show, or its sheet and switch from
 // the page's kit are not drawn; an arrow does not lead from the element that names a frame to that frame's mock; an
@@ -72,6 +72,13 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
     );
 
   const tools = () => page.frameLocator("#frame").locator("board-tools");
+  /** What the selected frame's bar does, by its buttons. */
+  const acts = () =>
+    tools()
+      .locator(".bar [data-act]")
+      .evaluateAll((bs) => bs.map((b) => (b as HTMLElement).dataset.act));
+  /** An agent's edit of the board. */
+  const edit = (name: string, input: object) => runTool(s.root, "call_edit", { document: id, path: "index.html", edit: name, input });
   /** The frame that the bar is for; "" with no frame selected. */
   const chosen = async () => ((await tools().locator(".bar").isHidden()) ? "" : await tools().locator(".bar").getAttribute("data-frame"));
   /** A point of a frame's ground, in the window: of its mock, with no words under it. */
@@ -209,7 +216,7 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
       .toBe(true);
   });
 
-  test("a click on f2's ground selects it: no caret, an outline, three handles and its bar; Dark makes its mock dark; the drag of its end makes a short phone, Escape leaves a drag, and the drag of its corner shows its size, keeps its shape with Shift, and resizes it in steps of 10 px: f3 after it moves along, with the same gaps; the size menu names a size, takes a height typed, and Escape in its field shuts it", async () => {
+  test("a click on f2's ground selects it: no caret, an outline, three handles and its bar, of Duplicate and More alone; the drag of its end makes a short phone, Escape leaves a drag, and the drag of its corner shows its size, keeps its shape with Shift, and resizes it in steps of 10 px: f3 after it moves along, with the same gaps; an agent's edit makes it a long phone", async () => {
     await clickGround("f2");
     await expect.poll(chosen).toBe("f2");
     expect(await tools().locator(".out").count()).toBe(1);
@@ -219,9 +226,8 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
         .evaluateAll((hs) => hs.map((h) => (h as HTMLElement).dataset.handle))
     ).toEqual(["e", "s", "se"]);
     expect(await inPage<number>(page, "getSelection().rangeCount")).toBe(0);
-    await clickInPage(page, tools().locator('.bar [data-act="dark"]'));
-    await expect.poll(source).toMatch(/id="f2">\s*<figcaption>Sign in<\/figcaption>\s*<div class="screen dark">/);
-    await expect.poll(() => tools().locator('.bar [data-act="dark"]').getAttribute("aria-pressed")).toBe("true");
+    // (A size by name or number and a dark mock are an agent's edits: the person has no control for them.)
+    expect(await acts()).toEqual(["dup", "more"]);
     /** f2's figure tag in the source: its size. */
     const f2 = async () =>
       (await source())
@@ -283,23 +289,8 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
         return laidOut([now]) && Math.round(now[2].x - was[2].x) == Math.round(100 * zoom);
       })
       .toBe(true);
-    // The size menu: Escape in a field shuts it; a size's name; a height typed keeps the phone a phone, a long one.
-    const size = tools().locator('.bar [data-act="size"]'),
-      high = tools().locator(".erga-menu .dims input").nth(1);
-    await handle("se", 490, 840);
-    await clickInPage(page, size);
-    await clickInPage(page, high);
-    await page.keyboard.press("Escape");
-    await expect.poll(() => tools().locator(".erga-menu").isHidden()).toBe(true);
-    await clickInPage(page, size);
-    await clickInPage(page, tools().locator('.erga-menu [data-size="phone"]'));
-    await expect.poll(f2).toBe('class="frame phone"');
-    await handle("se", 390, 844);
-    await clickInPage(page, size);
-    await clickInPage(page, high);
-    await page.keyboard.press("ControlOrMeta+a");
-    await page.keyboard.type("900");
-    await page.keyboard.press("Enter");
+    // (For the steps after this one: a long phone again, by an agent's edit.)
+    expect((await edit("set_frame", { frame: "f2", size: "phone", height: 900 })).ok).toBe(true);
     await expect.poll(f2).toBe('class="frame phone" style="--h: 900px"');
     await handle("se", 390, 900);
   });
@@ -573,8 +564,7 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
     expect(await inPage<number>(page, "getSelection().rangeCount")).toBe(0);
   });
 
-  test("a row's menu moves it up, and down again; a row whose frames are gone stays, and its + adds its first frame; with a finger for a pointer the bar is a dock at the window's end with targets of 44 px, a caret that Erga's strip of keys or the dock would cover moves the board, and one in the cut part of a mock moves nothing", async () => {
-    const edit = (name: string, input: object) => runTool(s.root, "call_edit", { document: id, path: "index.html", edit: name, input });
+  test("a row's menu moves it up, and down again; a row whose frames are gone stays, and its + adds its first frame; with a finger for a pointer the bar is a dock at the window's end with targets of 44 px and a move left and right, a caret that Erga's strip of keys or the dock would cover moves the board, and one in the cut part of a mock moves nothing", async () => {
     for (const frame of ["f4", "f5", "f6"]) expect((await edit("delete_frame", { frame })).ok).toBe(true);
     await expect.poll(async () => (await rows())[1]).toEqual([]);
     // (The whole board, to have the row in the window.)
@@ -619,6 +609,7 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
           least: Math.min(...[...t.querySelectorAll(".bar button")].map((x) => Math.min(x.offsetWidth, x.offsetHeight))) }; })()`
     );
     expect([Math.abs(dock.mid) <= 1, dock.least]).toEqual([true, 44]);
+    expect(await acts()).toEqual(["dup", "left", "right", "more"]);
     expect(dock.end).toBeLessThan(await strip());
     // The wheel moves the board until the caret's line is under the strip; the next key brings it over the strip, and
     // over the dock. (The dock covered the line that a person typed in.)
