@@ -10,14 +10,14 @@ import { ShellRoom, type EarlySocket, type SocketEvent } from "./shell-room";
 import { watchUnsaved } from "../../shared/browser/unsaved";
 import { mountPageFrame } from "./page-frame";
 import { pageForNav } from "./reload-state";
-import { mountCommentBox } from "../common/comment-box";
 import { isMac, type Keys } from "../../shared/browser/app-keys";
 import { describeProblem, ergaFileMissed } from "./problems";
 import { mountProblemHold } from "./problem-hold";
 import { normalizePageProblem } from "../../shared/browser/page-problems";
 import { colorFor, type Author } from "../../shared/author";
 import { isPage, pageUrl, resolvePage } from "../../document/model/pages";
-import { live } from "../live/client";
+import { importMissed, live } from "../live/client";
+import { decodeFromPage } from "../../contracts/page/messages";
 import { restoredFor } from "../live/restore";
 import { fastClick } from "../common/fast-click";
 import { asUser } from "../common/tools";
@@ -437,12 +437,33 @@ const TITLE_NOT_SAVED = {
         }
       ),
   }));
-  // The comment box, over the page, while it is in the editor: the page's comments ask for it.
-  mountCommentBox(
-    shell.docId,
-    () => shell.pagePath,
-    () => editing()
-  );
+  // The comment box, over the page, while it is in the editor: the page's comments ask for it. Its script loads at
+  // their first ask, so it isn't among the scripts before the editor takes typing (tests/e2e/shell/release.e2e.ts),
+  // and it hears the frame's messages from that ask on.
+  const heard: MessageEvent[] = [];
+  const ask = (e: MessageEvent) => {
+    if (!ergaFrames.from(e)) return;
+    const t = decodeFromPage(e.data)?.type;
+    if (!heard.length && t != "erga-comment-box" && t != "erga-comment-op") return;
+    if (heard.push(e) > 1) return;
+    void import("../common/comment-box").then(
+      ({ mountCommentBox }) => {
+        removeEventListener("message", ask);
+        mountCommentBox(
+          shell.docId,
+          () => shell.pagePath,
+          () => editing(),
+          heard
+        );
+      },
+      (err) => {
+        // (A new release: the page asks the server, and reloads: live.ts. Else the next ask loads it again.)
+        heard.length = 0;
+        importMissed("the comment box's script didn't load", err);
+      }
+    );
+  };
+  addEventListener("message", ask);
   rememberOrigin(pagesOrigin);
   const coarse = () => matchMedia("(pointer: coarse)").matches;
   // The page's editor starts, if it should (client/shell/editor.ts).

@@ -99,9 +99,10 @@ function askOf(m: Record<string, unknown>): { ask: Ask | null; place: Place | nu
 
 /**
  * The box over the page's frame, for document `doc` (its id) and the page the frame shows (`page`: its path). `on`:
- * whether the page may have one now (it is in the editor, or a commenter's).
+ * whether the page may have one now (it is in the editor, or a commenter's). `heard`: the frame's messages that came
+ * before it (the shell loads it at the page's first ask: client/shell/main.ts).
  */
-export function mountCommentBox(doc: string, page: () => string, on: () => boolean = () => true) {
+export function mountCommentBox(doc: string, page: () => string, on: () => boolean = () => true, heard: MessageEvent[] = []) {
   const host = document.createElement("erga-comment-box");
   const root = host.attachShadow({ mode: "open" });
   root.innerHTML = `<style>${STYLE}</style><div class="c" id="c"><div class="reply" id="box" hidden>
@@ -333,7 +334,7 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
     }
   }
 
-  addEventListener("message", (e) => {
+  const hear = (e: MessageEvent) => {
     if (!ergaFrames.from(e)) return;
     const m = decodeFromPage(e.data);
     if (!m) return;
@@ -378,7 +379,8 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
     // (Over the frame: a load of the page again puts a new frame in its place.)
     if (a.ask?.card != state.ask?.card && host.previousElementSibling != ergaFrames.frame) ergaFrames.frame.after(host);
     send({ type: "asked", ask: a.ask, focus: a.focus, text: text ?? null });
-  });
+  };
+  addEventListener("message", hear);
 
   // The person's agent ended a turn (its panel says so: client/agent/person-agent.ts): a thread that waits for its
   // reply, and has none, says why (page-runtime/room/comments-state.ts).
@@ -443,4 +445,5 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
   });
 
   ergaFrames.frame.after(host);
+  for (const e of heard) hear(e);
 }
