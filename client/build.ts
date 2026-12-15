@@ -42,7 +42,7 @@
 //
 // And .build/inline-code.ts, the scripts and styles the server puts in its pages inline (each file of client/inline/;
 // the scripts type-checked as the client is), as text, which server/pages/inline.ts imports. It's no static asset
-// (deploy/release.ts leaves it out). Usage: bun client/build.ts --inline makes only it: the typecheck and the unit
+// (deploy/release.ts leaves it out). Usage: bun client/build.ts --inline makes only it and templates.json: the typecheck and the unit
 // tests run that first (package.json, bunfig.toml).
 //
 // The build writes into a folder of its own, then moves each file into .build/
@@ -87,9 +87,6 @@ export const HEADERS = `${ASSET_PREFIX}*
 const sha = (bytes: Uint8Array, alg = "sha256") => new Bun.CryptoHasher(alg as "sha256").update(bytes);
 const hashOf = (bytes: Uint8Array) => sha(bytes).digest("hex").slice(0, 10);
 const integrityOf = (bytes: Uint8Array) => `sha384-${new Bun.CryptoHasher("sha384").update(bytes).digest("base64")}`;
-
-/** Where the inline scripts and styles go, as text (see above). */
-const INLINE_OUT = join(OUT, "inline-code.ts");
 
 /**
  * The inline code's file: each inline script of client/inline/, page-runtime/inline/, and page-runtime/reader/reader.ts
@@ -203,22 +200,29 @@ export function templates(): { id: string; name: string; description: string; fi
   return found.map(({ order: _, ...t }) => t);
 }
 
-/** Writes the inline code's file, if it changed. */
-export async function writeInline(): Promise<void> {
-  const text = await inlineCode();
-  const was = (() => {
-    try {
-      return readFileSync(INLINE_OUT, "utf8");
-    } catch {
-      return "";
-    }
-  })();
-  if (text == was) return;
-  // Into place at once: a server or a test that starts meanwhile never reads half of it.
-  mkdirSync(OUT, { recursive: true });
-  const next = join(OUT, `.inline-code.${process.pid}`);
-  writeFileSync(next, text);
-  renameSync(next, INLINE_OUT);
+/**
+ * Writes the inline code's file and templates.json, each if it changed: the server reads both, so the quick build
+ * (--inline, which `bun erga push` and the unit tests run) keeps them as the checkout is, also after a rebase.
+ */
+export async function writeInline(out = OUT): Promise<void> {
+  const write = (name: string, text: string) => {
+    const at = join(out, name);
+    const was = (() => {
+      try {
+        return readFileSync(at, "utf8");
+      } catch {
+        return "";
+      }
+    })();
+    if (text == was) return;
+    // Into place at once: a server or a test that starts meanwhile never reads half of it.
+    mkdirSync(out, { recursive: true });
+    const next = join(out, `.${name}.${process.pid}`);
+    writeFileSync(next, text);
+    renameSync(next, at);
+  };
+  write("inline-code.ts", await inlineCode());
+  write("templates.json", JSON.stringify(templateFiles()));
 }
 
 async function build(): Promise<void> {
@@ -426,7 +430,6 @@ async function build(): Promise<void> {
   };
   place("logo.png", readFileSync(join(ROOT, "shared/logo/logo.png")));
   place("_headers", HEADERS);
-  place("templates.json", JSON.stringify(templateFiles()));
   const last = (() => {
     try {
       return JSON.parse(readFileSync(join(OUT, "manifest.json"), "utf8")) as AssetManifest;

@@ -4,7 +4,9 @@
 // it asks Cloudflare for, a second deploy, what it refuses, its errors, and the pieces around it (the assets' hash,
 // the shared pages host).
 
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { beforeAll, describe, expect, test } from "bun:test";
 import { assetHash, HEADERS_FILE } from "../../../deploy/hosts/cloudflare/deployer/cloudflare";
 import { Cloudflare } from "../../../deploy/hosts/cloudflare/deployer/cloudflare-api";
@@ -18,7 +20,7 @@ import { pagesHost, pagesOrigin } from "../../../server/documents/index.ts";
 import { fakePlatform } from "../../helpers/platform";
 import { quietConsole } from "../../helpers/quiet.ts";
 import { readRelease } from "../../helpers/release.ts";
-import { templateGuides } from "../../../client/build.ts";
+import { templateFiles, templateGuides, writeInline } from "../../../client/build.ts";
 import { TEMPLATE_FILES, TEMPLATES as BUILT } from "../../../server/pages/templates.ts";
 
 quietConsole();
@@ -118,6 +120,17 @@ describe("deploying", () => {
       }
     for (const [id, guide] of Object.entries(templateGuides()))
       expect(guide.length, `templates' ${id} AGENTS.md: the Worker carries it`).toBeLessThan(3_000);
+  });
+
+  test("the quick build (--inline, which `bun erga push` runs) rewrites a stale templates.json, as after a rebase", async () => {
+    const out = mkdtempSync(join(tmpdir(), "erga-inline-"));
+    try {
+      writeFileSync(join(out, "templates.json"), "{}");
+      await writeInline(out);
+      expect(JSON.parse(readFileSync(join(out, "templates.json"), "utf8"))).toEqual(templateFiles());
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
   });
 
   test("to workers.dev, with a separate pages zone: every step, and what Cloudflare was asked for", async () => {
