@@ -327,7 +327,15 @@ export function toyBridgeStep(state: BridgeState, ev: BridgeEvent): BridgeStepRe
         docThreads[d] =
           (ev.reconnect ? (prev?.docThreads[d] ?? prevDiscFor(k)?.threadId) : undefined) || incomingTid || rest.sessionId || threadId;
       }
-      const bridge: ConnectedBridge = { ...rest, global: docs.length === 0, docs, docLabels: prev?.docLabels ?? {}, docThreads, threadId };
+      const bridge: ConnectedBridge = {
+        ...rest,
+        global: docs.length === 0,
+        doc: doc ?? null,
+        docs,
+        docLabels: prev?.docLabels ?? {},
+        docThreads,
+        threadId,
+      };
       const bridges = [...state.bridges.filter((b) => b.id !== bridge.id), bridge];
       const picks = { ...state.picks };
       const disconnected = { ...state.disconnected };
@@ -396,7 +404,8 @@ export function toyBridgeStep(state: BridgeState, ev: BridgeEvent): BridgeStepRe
       delete docLabels[ev.doc];
       const docThreads = { ...target.docThreads };
       delete docThreads[ev.doc];
-      const bridges = state.bridges.map((b) => (b.id === ev.id ? { ...b, docs, docLabels, docThreads } : b));
+      const global = target.global || (!docs.length && target.doc == null && target.onlyDoc == null);
+      const bridges = state.bridges.map((b) => (b.id === ev.id ? { ...b, global, docs, docLabels, docThreads } : b));
       const picks = { ...state.picks };
       const disconnected = { ...state.disconnected };
       if (wasActive) {

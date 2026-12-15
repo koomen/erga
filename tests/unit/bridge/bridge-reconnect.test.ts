@@ -79,6 +79,19 @@ test("bridgeStep preserves the reset thread on reconnect even when hello/bind ca
   expect(threadKeyFor(activeBridge(st, "doc1"), "doc1")).toBe("local:claude-local:attached-thread-2");
 });
 
+test("a global bridge whose last bound document is unbound serves every document again, as after a reconnect", () => {
+  const bridge = { id: "g", agent: "claude-code", label: "Global", version: "v1", grantId: "g1", onlyDoc: null, cwd: null };
+  const hello = (reconnect: boolean) =>
+    ({ on: "connect", fallbackThreadId: "fb", reconnect, bridge: { ...bridge, sessionId: "sess", connectedAt: 1 } }) as const;
+  let st = bridgeStep(EMPTY_BRIDGES, hello(false)).state;
+  st = bridgeStep(st, { on: "bind", id: "g", doc: "docA", sessionId: "sess-a", fallbackThreadId: "fb-a" }).state;
+  expect(activeBridge(st, "docB")).toBeNull();
+  st = bridgeStep(st, { on: "unbind", id: "g", doc: "docA", now: 2 }).state;
+  expect(threadKeyFor(activeBridge(st, "docB"), "docB")).toBe("local:g:sess");
+  st = bridgeStep(bridgeStep(st, { on: "disconnect", id: "g", now: 3 }).state, hello(true)).state;
+  expect(threadKeyFor(activeBridge(st, "docB"), "docB")).toBe("local:g:sess");
+});
+
 test("PersonAgents preserves thread history and in-flight reply across reset + mid-turn WS reconnect", async () => {
   const platform = fakePlatform({
     agentSettings: async () => ({ missing: "no API keys configured" }),

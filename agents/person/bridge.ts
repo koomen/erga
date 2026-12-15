@@ -30,8 +30,10 @@ export interface ConnectedBridge {
   readonly version: string;
   readonly grantId: string;
   readonly onlyDoc: string | null;
-  /** True when the bridge is global (connected without a document and never explicitly bound). */
+  /** True when the bridge is global: connected without a document, and no document bound to it now. */
   readonly global: boolean;
+  /** The document it connected for (its hello's), which a reconnect binds again; null for one that connected global. */
+  readonly doc: string | null;
   /** Documents explicitly bound to this bridge. */
   readonly docs: readonly string[];
   /** Optional per-document display label override. */
@@ -106,7 +108,7 @@ export const localScopeOf = (login: string, doc: string | null, bridgeId: string
 export type BridgeEvent =
   | {
       readonly on: "connect";
-      readonly bridge: Omit<ConnectedBridge, "global" | "docs" | "docLabels" | "docThreads" | "threadId"> & {
+      readonly bridge: Omit<ConnectedBridge, "global" | "doc" | "docs" | "docLabels" | "docThreads" | "threadId"> & {
         readonly doc?: string | null;
         readonly threadId?: string | null;
       };
@@ -322,6 +324,7 @@ export function bridgeStep(state: BridgeState, ev: BridgeEvent): BridgeStepResul
       const bridge: ConnectedBridge = {
         ...rest,
         global: docs.length == 0,
+        doc: doc ?? null,
         docs,
         docLabels: prev?.docLabels ?? {},
         docThreads,
@@ -403,7 +406,10 @@ export function bridgeStep(state: BridgeState, ev: BridgeEvent): BridgeStepResul
       delete docLabels[ev.doc];
       const docThreads = { ...target.docThreads };
       delete docThreads[ev.doc];
-      const bridges = state.bridges.map((b) => (b.id == ev.id ? { ...b, docs, docLabels, docThreads } : b));
+      // (With its last document unbound, a bridge that connected global is global again, as its next reconnect makes it:
+      // 2026-12-15, the panel of every other document had no agent until the bridge reconnected.)
+      const global = target.global || (!docs.length && target.doc == null && target.onlyDoc == null);
+      const bridges = state.bridges.map((b) => (b.id == ev.id ? { ...b, global, docs, docLabels, docThreads } : b));
       const picks = { ...state.picks };
       const disconnected = { ...state.disconnected };
       if (wasActive) {
