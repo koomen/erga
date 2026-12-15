@@ -69,30 +69,33 @@ export function decodeIncomingProblem(raw: unknown): IncomingProblem | null {
   return { kind, path, line, ...(column != null ? { column } : {}), message, page };
 }
 
-/** Extracts a document-relative file path from a rendered page's URL (e.g. `/t/<tok>/app.js` or `/doc/app.js`). */
-function relPathFromUrl(urlStr: string): string {
+/**
+ * The document's file that a rendered page's URL names: under the document's `address` (/<owner>/<slug>/app.js), or
+ * `/t/<tok>/app.js`, or `/doc/app.js`. Any other address (a file of Erga's own, another site's) is no file of the
+ * document: "". Nobody can save such a path, so a problem under it would never clear: it goes under its page. (A
+ * person's tab drops a failed file of Erga's release, and loads again for it: shared/browser/page-problems.ts. The
+ * render has one load, and its picture lacks the file: the agent hears it.) The host is not checked: the document
+ * does not know its pages' origin here.
+ */
+function relPathFromUrl(urlStr: string, address: string | null): string {
   try {
-    const u = new URL(urlStr);
-    const p = decodeURIComponent(u.pathname);
-    const tMatch = /^\/t\/[^/]+\/(.+)$/.exec(p);
-    if (tMatch) return cleanPath(tMatch[1]) ?? "";
-    const dMatch = /^\/(?:d\/[^/]+\/)?doc\/(.+)$/.exec(p);
-    if (dMatch) return cleanPath(dMatch[1]) ?? "";
-    const trimmed = p.replace(/^\/+/, "");
-    return cleanPath(trimmed) ?? "";
+    const p = decodeURIComponent(new URL(urlStr).pathname);
+    const rel = /^\/t\/[^/]+\/(.+)$/.exec(p)?.[1] ?? /^\/(?:d\/[^/]+\/)?doc\/(.+)$/.exec(p)?.[1];
+    if (rel) return cleanPath(rel) ?? "";
+    return address && p.startsWith(`${address}/`) ? (cleanPath(p.slice(address.length)) ?? "") : "";
   } catch {
     return "";
   }
 }
 
 /** Parses one CDP error line from headless render (`ViewResult.errors`) into an `IncomingProblem`. */
-export function parseRenderError(raw: string, pagePath: string): IncomingProblem | null {
+export function parseRenderError(raw: string, pagePath: string, address: string | null): IncomingProblem | null {
   const s = sanitizeProblemMessage(raw);
   if (!s || s.startsWith("Erga's viewer:") || /^ResizeObserver loop/.test(s)) return null;
   const page = cleanPath(pagePath) ?? "";
   // Look for a URL with optional :line(:col) in parentheses or stack frame.
   const loc = /(https?:\/\/[^\s)]+?)(?::(\d+)(?::(\d+))?)?(?=[)\s]|$)/.exec(s);
-  const path = loc ? relPathFromUrl(loc[1]) : "";
+  const path = loc ? relPathFromUrl(loc[1], address) : "";
   const line = loc?.[2] ? Number(loc[2]) : 0;
   const column = loc?.[3] ? Number(loc[3]) : undefined;
   const isRes = /Failed to load resource/i.test(s);

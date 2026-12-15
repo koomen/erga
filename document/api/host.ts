@@ -227,7 +227,7 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
               if (!job.req.preview && res.errors.length) {
                 const docAddr = (await this.readInfo())?.name?.address ?? null;
                 for (const err of res.errors) {
-                  const parsed = parseRenderError(err, res.page ?? job.path);
+                  const parsed = parseRenderError(err, res.page ?? job.path, docAddr);
                   if (parsed) deps.background(this.problems.report(info.id, docAddr, parsed).catch(() => {}));
                 }
               }

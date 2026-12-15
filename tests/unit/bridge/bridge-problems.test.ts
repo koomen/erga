@@ -452,13 +452,43 @@ test("save checks return syntax errors without blocking on Workspace edit/write,
   await Effect.runPromise(host.delete());
 });
 
+test("the render's problem about a file that is not the document's own is filed under its page, and a save of the page clears it", async () => {
+  const delivered: DeliveredProblem[] = [];
+  const cleared: string[][] = [];
+  const tracker = new ProblemTracker({
+    storage: new MemoryStorage(),
+    background: () => {},
+    holdMs: 60,
+    onDeliver: (p) => delivered.push(p),
+    onClear: (_login, _doc, _grant, paths) => cleared.push(paths),
+  });
+  const agent = { login: "ada", via: VIA.token("Claude Code"), grant: "grant-1" };
+  const now = Date.now();
+  tracker.onEdit("doc1", agent, ["paper/index.html"], () => "<main></main>", now);
+  // A shared part that the server's browser could not load, and another site's file: nobody can save their paths.
+  const failed = (url: string) =>
+    parseRenderError(`console.error: Failed to load resource: net::ERR_FAILED (${url})`, "paper/index.html", "/ada/doc1")!;
+  expect(failed("https://erga.example/_erga/shared/abc/Font.otf").path).toBe("");
+  expect(failed("https://cdn.example/lib/app.js").path).toBe("");
+  // (A file of the document, at the address that the render's page has, keeps its own path.)
+  expect(failed("https://doc1-ada.pages.example/ada/doc1/js/app.js").path).toBe("js/app.js");
+  await tracker.report("doc1", "/ada/doc1", failed("https://erga.example/_erga/shared/abc/Font.otf"), undefined, now + 10);
+  await waitFor(() => delivered.length == 1, 2_000, "the problem is delivered");
+  expect(delivered[0]).toMatchObject({ path: "paper/index.html", grant: "grant-1", source: "runtime" });
+  expect(delivered[0].message).toContain("Font.otf");
+  tracker.onEdit("doc1", agent, ["paper/index.html"], () => "<main></main>", Date.now());
+  expect(cleared).toEqual([["paper/index.html"]]);
+  tracker.dispose();
+});
+
 test("parseRenderError and decodeIncomingProblem normalize and filter errors cleanly", () => {
-  expect(parseRenderError("Erga's viewer: internal", "index.html")).toBeNull();
-  expect(parseRenderError("ResizeObserver loop limit exceeded", "index.html")).toBeNull();
+  expect(parseRenderError("Erga's viewer: internal", "index.html", null)).toBeNull();
+  expect(parseRenderError("ResizeObserver loop limit exceeded", "index.html", null)).toBeNull();
   expect(
     parseRenderError(
       "Uncaught SyntaxError: Unexpected token 'const' (https://p.example.com/t/tok/projects/app/auth.js:407:5)",
-      "index.html"
+      "index.html",
+      null
     )
   ).toEqual({
     kind: "script",
