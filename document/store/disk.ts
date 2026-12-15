@@ -257,6 +257,9 @@ class DiskStorage implements Storage {
   deleteAlarm(): Promise<void> {
     return this.inner.deleteAlarm();
   }
+  sync(): Promise<void> {
+    return this.inner.sync();
+  }
 
   // ------------------------------------------------------------ the folder, through the link
 

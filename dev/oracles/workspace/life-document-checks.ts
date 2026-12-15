@@ -171,6 +171,7 @@ function makeHarness(opts?: { closeIdleMs?: number; withBlobs?: boolean; withDis
       return rawStorage.setAlarm(t);
     },
     deleteAlarm: () => rawStorage.deleteAlarm(),
+    sync: () => rawStorage.sync(),
   };
 
   let tabsCount = 0;

@@ -45,7 +45,7 @@ export interface Open {
   /** Deletes a folder with what it holds, or makes one, as `by`. */
   removeFolder(path: string, by: Act): Effect.Effect<void, StoreError>;
   makeFolder(path: string, by: Act): Effect.Effect<void, StoreError>;
-  /** At a version: writes what's left, and makes a long log one snapshot. */
+  /** At a version: writes what's left, and asks for a long log to become one snapshot (after, not in this call). */
   settle(): Effect.Effect<void>;
 }
 

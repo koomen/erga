@@ -17,6 +17,7 @@ import {
   textAt,
 } from "../../../document/model/content.ts";
 import { Room, digest } from "../../../document/room/room.ts";
+import { until } from "../../../tests/helpers/until.ts";
 import {
   ADA,
   ADA_AUTHOR,
@@ -81,9 +82,11 @@ export async function checkWritesCommitsAndSayStored(failures: string[]): Promis
       await Effect.runPromise(room.save);
       check(failures, env.commits.length === 1, "repeated save while waiting with no new updates skips commit");
 
-      // Flush writes a.html with update=null, broadcasts MSG_STORED, compacts with "log"!
+      // Flush writes a.html with update=null, broadcasts MSG_STORED, compacts with "log"! The room's compactor runs
+      // after the call, apart from it (a version's call never waits for a snapshot).
       env.compactReasons.length = 0;
       await Effect.runPromise(room.flush);
+      await until(() => env.compactReasons.includes("log"));
       check(
         failures,
         env.commits.length === 2 &&
@@ -169,6 +172,7 @@ export async function checkWritesCommitsAndSayStored(failures: string[]): Promis
       env.setFailCompactOnce(true);
       room.as(ADA, () => textAt(room.doc, "rec.html")!.insert(0, "C"));
       await Effect.runPromise(room.flush);
+      await until(() => logs.some((l) => l.includes("compact log boom")));
       check(
         failures,
         logs.some((l) => l.includes("compact log boom")),
@@ -178,6 +182,7 @@ export async function checkWritesCommitsAndSayStored(failures: string[]): Promis
       env.compactReasons.length = 0;
       env.setFailCompactOnce(true);
       await Effect.runPromise(room.settle);
+      await until(() => logs.some((l) => l.includes("compact cut boom")));
       check(
         failures,
         env.compactReasons.includes("cut") && logs.some((l) => l.includes("compact cut boom")),

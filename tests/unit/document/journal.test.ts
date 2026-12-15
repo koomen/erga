@@ -26,6 +26,8 @@ const ada = { user: "ada", name: "Ada", color: "#2f6fec", kind: "person" as cons
 /** MemoryStorage that counts reads, and can be made to fail a write (a crash at that point). */
 class Shaky extends MemoryStorage {
   reads = 0;
+  /** The keys of every put asked for, as it was asked. */
+  puts: string[] = [];
   failPut: ((keys: string[]) => boolean) | null = null;
   failDelete = false;
   override async get(key: any): Promise<any> {
@@ -38,6 +40,7 @@ class Shaky extends MemoryStorage {
   }
   override async put(key: any, value?: any): Promise<void> {
     const keys = typeof key == "string" ? [key] : Object.keys(key);
+    this.puts.push(...keys);
     if (this.failPut?.(keys)) throw new Error("storage went away");
     return super.put(key, value);
   }
@@ -147,17 +150,18 @@ test("the log becomes a snapshot when it grows, and the history still loads whol
   for (let i = 0; i < 11; i++) {
     a.text().insert(3, "x");
     await until(a.written);
+    await until(() => journal.size.entries < 4);
   }
-  // 11 writes, a snapshot every 4: the log never holds more than 3.
-  expect(journal.size.entries).toBeLessThan(4);
-  expect(roomKeys(s).filter((k) => k.startsWith("room/s/")).length).toBe(1);
+  // 11 writes, a snapshot every 4: the log never holds more than 3 for long.
+  await until(() => roomKeys(s).filter((k) => k.startsWith("room/s/")).length == 1);
   // At a version, a shorter log is enough (2 here).
   a.text().insert(3, "y");
   await until(a.written);
   a.text().insert(3, "y");
   await tick();
   await Effect.runPromise(a.room.settle);
-  expect(journal.size.entries).toBeLessThan(2);
+  // (After the version, not in it.)
+  await until(() => journal.size.entries < 2);
   const want = a.room.text("index.html");
   await a.close();
   const b = await open(s);
@@ -179,6 +183,8 @@ test("a compaction stopped half way, or a write cut short, leaves a history that
   a.text().insert(3, "two ");
   await tick();
   await expect(Effect.runPromise(a.room.settle)).resolves.toBeUndefined();
+  // (The compaction goes on after the version: wait for its head.)
+  await until(() => s.puts.includes("room/head"));
   s.failPut = null;
   let b = await open(cloneOf(s));
   expect(b.room.text("index.html")).toBe("<p>two one </p>");
@@ -188,7 +194,10 @@ test("a compaction stopped half way, or a write cut short, leaves a history that
   s.failDelete = true;
   a.text().insert(3, "three ");
   await tick();
+  s.puts = [];
   await Effect.runPromise(a.room.settle);
+  await until(() => s.puts.includes("room/head"));
+  await tick();
   s.failDelete = false;
   const left = cloneOf(s);
   expect(roomKeys(left).filter((k) => k.startsWith("room/s/")).length).toBeGreaterThan(1);
@@ -297,3 +306,103 @@ function cloneOf(s: MemoryStorage): MemoryStorage {
   for (const [k, v] of s.data) c.data.set(k, v);
   return c;
 }
+
+/**
+ * A Durable Object's storage, as it holds the object: while a write is under way (until it is durable) the object
+ * takes no other event. A write costs `msPerMB` a MB; `deliver` runs a tab's message once the object takes events.
+ */
+class Gated extends MemoryStorage {
+  msPerMB = 0;
+  /** The most bytes one call wrote. */
+  biggest = 0;
+  private busy: Promise<void> = Promise.resolve();
+  private hold(bytes: number): Promise<void> {
+    this.biggest = Math.max(this.biggest, bytes);
+    const cost = (bytes / (1 << 20)) * this.msPerMB;
+    this.busy = this.busy.then(() => sleep(cost));
+    return this.busy;
+  }
+  override async put(key: any, value?: any): Promise<void> {
+    const values = typeof key == "string" ? [value] : Object.values(key);
+    await super.put(key, value);
+    await this.hold(values.reduce((n: number, v) => n + (v instanceof Uint8Array ? v.length : 64), 0));
+  }
+  override async delete(key: any): Promise<any> {
+    const n = await super.delete(key);
+    await this.hold(64 * (Array.isArray(key) ? key.length : 1));
+    return n;
+  }
+  override sync(): Promise<void> {
+    return this.busy;
+  }
+  /** When a message sent now is taken: after the write under way. */
+  async deliver(f: () => void): Promise<number> {
+    const sent = performance.now();
+    await this.busy;
+    f();
+    return performance.now() - sent;
+  }
+}
+
+// Was a bug (ec852nfj, 15 December: 654 texts, 21 MB): at a version with 100 entries in its log, the room wrote its
+// whole state as a snapshot in one write, inside the version's call. The object took nothing else for 17.9 s, and
+// twice it ran out of memory and was reset.
+test("a version of a 21 MB document leaves the room answering its tabs while its history becomes a snapshot", async () => {
+  const s = new Gated();
+  const page = "<p>" + "Lorem ipsum dolor sit amet, consectetur adipiscing elit. ".repeat(560) + "</p>\n";
+  for (let i = 0; i < 654; i++) await s.put(KEYS.file + `notes/${i}.html`, new TextEncoder().encode(page));
+  await s.put(KEYS.file + "index.html", new TextEncoder().encode("<p></p>"));
+  const journal = new Journal(s, { logEntries: 500, logBytes: 1 << 20, cutEntries: 2, cutBytes: 64 << 10 });
+  const a = await open(s, { journal });
+  const state = journal.size.snapshotBytes;
+  expect(state).toBeGreaterThan(20e6);
+  a.text().insert(3, "one ");
+  await until(a.written);
+  a.text().insert(3, "two ");
+  await until(a.written);
+
+  // Writing costs 50 ms a MB from here: the snapshot, about 1 s.
+  s.msPerMB = 50;
+  s.biggest = 0;
+  const started = performance.now();
+  let cut = 0;
+  const settled = Effect.runPromise(a.room.settle).then(() => (cut = performance.now() - started));
+  // A tab types a letter every 10 ms, until the version is cut and the snapshot is the history's.
+  const typing = 10;
+  const waits: number[] = [];
+  while (!cut || journal.size.snapshotBytes == state) {
+    waits.push(await s.deliver(() => a.text().insert(3, "x")));
+    await new Promise((r) => setTimeout(r, typing));
+  }
+  await settled;
+  // The version's call doesn't wait for the snapshot; each message waits for one part at most, never the whole state.
+  expect(cut).toBeLessThan(300);
+  expect(Math.max(...waits)).toBeLessThan(300);
+  expect(s.biggest).toBeLessThanOrEqual(PART + 4096);
+  s.msPerMB = 0;
+  const want = a.room.text("index.html");
+  expect(want).toStartWith("<p>x");
+  await a.close();
+  const b = await open(s);
+  expect(b.room.text("index.html")).toBe(want);
+  expect(b.room.text("notes/653.html")).toBe(page);
+  await b.close();
+}, 30_000);
+
+test("a snapshot written while a write goes on takes no key that a compaction stopped half way left", async () => {
+  const s = new MemoryStorage();
+  const enc = (t: string) => new TextEncoder().encode(t);
+  const a = new Journal(s);
+  await a.load();
+  await a.commit({ update: enc("one"), files: {}, remove: [], unwritten: [] });
+  await a.compact(enc("snap one"));
+  // Stopped after the next snapshot's part, before its head: the part is stale.
+  await s.put("room/s/000000000002/0000-0001", enc("half"));
+  const b = new Journal(s);
+  await b.load();
+  // The write deletes the stale part while the compaction writes its own.
+  const compacted = b.compact(enc("snap two"));
+  await b.commit({ update: enc("two"), files: {}, remove: [], unwritten: [] });
+  await compacted;
+  expect(await new Journal(s).load()).toMatchObject({ updates: [enc("snap two"), enc("two")] });
+});

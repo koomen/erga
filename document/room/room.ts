@@ -158,6 +158,9 @@ export class Room {
   private pending = Latch.makeUnsafe(false);
   /** Writes and merges, one at a time. */
   private turn = Semaphore.makeUnsafe(1);
+  /** Open while the history should become one snapshot, "cut" (at a version) or "log": the compactor waits on it. */
+  private compactor = Latch.makeUnsafe(false);
+  private compactWhen: "log" | "cut" = "log";
   /**
    * Where the room's messages for the tabs go: to every tab joined, but the one whose connection is `except`. Whoever
    * keeps the participants sets it (participants.ts): the room has no list of them.
@@ -266,6 +269,18 @@ export class Room {
             // After a commit that failed, longer each time; don't re-sleep writeDelay when waking solely because waiting files are due.
             if (!wokeByTimer || room.writes.failures > 0) yield* Effect.sleep(retryIn(room.writes, room.writeDelay));
             yield* Semaphore.withPermit(room.turn, room.write(false));
+          })
+        )
+      );
+      // The compactor: apart from the writes and from the call that asked, so the room takes its tabs' messages meanwhile.
+      yield* Effect.forkScoped(
+        Effect.forever(
+          Effect.gen(function* () {
+            yield* room.compactor.await;
+            room.compactor.closeUnsafe();
+            const when = room.compactWhen;
+            room.compactWhen = "log";
+            yield* Effect.uninterruptible(room.compact(when));
           })
         )
       );
@@ -666,12 +681,7 @@ export class Room {
           for (const path of c.remove) this.stored.delete(path);
           if (filed) this.sayStored(filed);
         }),
-        Effect.andThen(
-          Effect.catch(
-            this.state.compact(() => Y.encodeStateAsUpdate(this.doc), "log"),
-            (e) => Effect.sync(() => this.log(`  could not compact the room's history: ${e.message}`))
-          )
-        ),
+        Effect.andThen(Effect.sync(() => this.compactSoon("log"))),
         Effect.catch((e) =>
           Effect.sync(() => {
             // Tried again with the next write, a little later each time: nothing is lost.
@@ -687,21 +697,27 @@ export class Room {
   }
 
   /**
-   * At a version: writes what's left, and makes the history one snapshot
+   * At a version: writes what's left, and asks the compactor to make the history one snapshot
    * if its log has grown long against the snapshot (document.ts cuts one).
    */
   get settle(): Effect.Effect<void> {
-    return Semaphore.withPermit(
-      this.turn,
-      this.write(true).pipe(
-        Effect.andThen(
-          Effect.catch(
-            Effect.suspend(() => this.state.compact(() => Y.encodeStateAsUpdate(this.doc), "cut")),
-            (e) => Effect.sync(() => this.log(`  could not compact the room's history: ${e.message}`))
-          )
-        )
-      )
-    );
+    return Semaphore.withPermit(this.turn, this.write(true).pipe(Effect.andThen(Effect.sync(() => this.compactSoon("cut")))));
+  }
+
+  /** Asks the compactor for a snapshot, if the log is long enough (`when`: at a version, a shorter log is). */
+  private compactSoon(when: "log" | "cut"): void {
+    if (when == "cut") this.compactWhen = when;
+    this.compactor.openUnsafe();
+  }
+
+  private compact(when: "log" | "cut"): Effect.Effect<unknown> {
+    const started = Date.now();
+    return this.state
+      .compact(() => Y.encodeStateAsUpdate(this.doc), when)
+      .pipe(
+        Effect.map((done) => done && this.log(`  the room's history is one snapshot (${when}): ${Date.now() - started} ms`)),
+        Effect.catch((e) => Effect.sync(() => this.log(`  could not compact the room's history: ${e.message}`)))
+      );
   }
 
   /**

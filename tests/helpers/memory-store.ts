@@ -94,6 +94,7 @@ export class MemoryStorage implements Storage {
     this.timer = null;
     this.alarm = null;
   }
+  async sync(): Promise<void> {}
 }
 
 /** A document's files in memory, as a room reads and writes them. */

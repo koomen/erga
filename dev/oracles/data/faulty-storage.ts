@@ -89,4 +89,5 @@ export class FaultyStorage implements Storage {
   async deleteAlarm(): Promise<void> {
     this.alarm = null;
   }
+  async sync(): Promise<void> {}
 }

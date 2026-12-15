@@ -149,6 +149,8 @@ export interface Storage {
   getAlarm(): Promise<number | null>;
   setAlarm(at: number): Promise<void>;
   deleteAlarm(): Promise<void>;
+  /** Resolves once every write asked for before it is durable (a Durable Object holds its messages out until then). */
+  sync(): Promise<void>;
 }
 
 /**
@@ -383,14 +385,15 @@ interface Head {
   bytes: number;
 }
 
-/** A record (a snapshot, a log entry) as keys of at most PART bytes each. */
-function partsOf(record: string, bytes: Uint8Array): [string, Uint8Array][] {
+/** A record (a snapshot, a log entry) as keys of at most PART bytes each, each part cut only as it is asked for. */
+function* partsOf(record: string, bytes: Uint8Array): Generator<[string, Uint8Array]> {
   const count = Math.max(1, Math.ceil(bytes.length / PART));
-  return Array.from({ length: count }, (_, i) => [
-    `${record}/${pad(i, 4)}-${pad(count, 4)}`,
-    // A view on a bigger buffer would be stored with all of it: each part gets its own.
-    count == 1 && bytes.byteOffset == 0 && bytes.byteLength == bytes.buffer.byteLength ? bytes : bytes.slice(i * PART, (i + 1) * PART),
-  ]);
+  for (let i = 0; i < count; i++)
+    yield [
+      `${record}/${pad(i, 4)}-${pad(count, 4)}`,
+      // A view on a bigger buffer would be stored with all of it: each part gets its own.
+      count == 1 && bytes.byteOffset == 0 && bytes.byteLength == bytes.buffer.byteLength ? bytes : bytes.slice(i * PART, (i + 1) * PART),
+    ];
 }
 
 function concat(parts: Uint8Array[]): Uint8Array {
@@ -542,7 +545,7 @@ export class Journal {
     let entry: Journal["log"][number] | null = null;
     if (c.update) {
       const seq = this.seq + 1;
-      const parts = partsOf(LOG + pad(seq, 12), c.update);
+      const parts = [...partsOf(LOG + pad(seq, 12), c.update)];
       for (const [k, v] of parts) put[k] = v;
       entry = { seq, keys: parts.map(([k]) => k), bytes: c.update.length };
     }
@@ -557,7 +560,9 @@ export class Journal {
       this.log.push(entry);
     }
     this.unwritten = unwritten;
-    this.stale = [];
+    // (Only those it deleted: a compaction under way may have named more.)
+    const gone = new Set(del);
+    this.stale = this.stale.filter((k) => !gone.has(k));
   }
 
   /** Whether the log is long enough to become a snapshot: at a write ("log"), at a version ("cut"), or "always". */
@@ -570,19 +575,34 @@ export class Journal {
     return n >= this.limits.cutEntries || bytes >= Math.max(this.limits.cutBytes, this.head.bytes / 4);
   }
 
-  /** Makes `state` (the whole Yjs state, holding every entry logged so far) the snapshot, in place of the log. */
+  /**
+   * Makes `state` (the whole Yjs state, holding at least every entry logged so far) the snapshot, in place of the
+   * entries logged before it. One part a transaction, each durable before the next, and each cut from `state` only
+   * as it is written: a Durable Object holds its events and messages while a write is under way, so one write of the
+   * whole state stalled the room for seconds and held the state twice (ec852nfj, 21 MB). Writes go on meanwhile:
+   * their entries come after the snapshot's and stay.
+   */
   async compact(state: Uint8Array): Promise<void> {
-    const gen = this.head.gen + 1;
-    const parts = partsOf(SNAP + pad(gen, 12), state);
-    const head: Head = { gen, parts: parts.length, through: this.seq, bytes: state.length };
-    await writeAll(this.storage, Object.fromEntries(parts), []);
+    const through = this.seq;
+    // After any snapshot a compaction stopped half way left (its keys are stale): none of its keys is written again.
+    const gens = this.stale.map((k) => (k.startsWith(SNAP) ? Number(PART_KEY.exec(k.slice(SNAP.length))?.[1] ?? 0) : 0));
+    const gen = Math.max(this.head.gen, ...gens) + 1;
+    const snapKeys: string[] = [];
+    for (const [key, part] of partsOf(SNAP + pad(gen, 12), state)) {
+      await this.storage.put(key, part);
+      await this.storage.sync();
+      snapKeys.push(key);
+    }
+    const head: Head = { gen, parts: snapKeys.length, through, bytes: state.length };
     await this.storage.put(HEAD, head);
-    const snapKeys = parts.map(([k]) => k);
-    const kept = new Set(snapKeys);
-    const replaced = [...this.snapKeys, ...this.log.flatMap((e) => e.keys), ...this.stale].filter((k) => !kept.has(k));
-    Object.assign(this, { head, snapKeys, log: [], stale: replaced });
-    await writeAll(this.storage, {}, replaced);
-    this.stale = [];
+    const replaced = [...this.snapKeys, ...this.log.filter((e) => e.seq <= through).flatMap((e) => e.keys), ...this.stale];
+    Object.assign(this, { head, snapKeys, log: this.log.filter((e) => e.seq > through), stale: replaced });
+    for (let i = 0; i < replaced.length; i += BATCH) {
+      await this.storage.delete(replaced.slice(i, i + BATCH));
+      await this.storage.sync();
+    }
+    const gone = new Set(replaced);
+    this.stale = this.stale.filter((k) => !gone.has(k));
   }
 
   /** The log's length and size, and the snapshot's size (for the tests and the benchmark). */
