@@ -6,10 +6,11 @@
 // the things, and each thing its keys (index.html of the template says how they are written). This script makes one
 // Web Animation for each property of a thing that has a key (motion.js), fits the stage in the window, and shows the
 // controls: play and pause (Space too, and a reader's click on the stage), the playhead to drag, the time, and loop.
-// While it plays for a reader the controls go away, until the pointer moves. A pause is in the address
-// (#t=1.20). It plays when the page opens; it opens paused for a reader who asked for less motion, and at a moment
-// that the address names (#t=1.2), then or later. When the page changes (an agent's edit), it makes the animations
-// again and stays at its moment.
+// A reader sees the controls at first. While it plays they go away, two seconds after the page opened or the pointer
+// last moved; on a stage with data-controls="hidden" they are away from the start, until the pointer moves. A pause
+// is in the address (#t=1.20). It plays when the page opens; it opens paused for a reader who asked for less motion,
+// and at a moment that the address names (#t=1.2), then or later. When the page changes (an agent's edit), it makes
+// the animations again and stays at its moment.
 // window.ergaAnimation.time is its moment, in seconds.
 // With Erga's pencil it loads a person's hands (editor.js): select, move, the timeline. The page uses no text editor:
 // its things change through its own edits (api.js).
@@ -20,8 +21,9 @@ import { baseOf, PROPS, tracks } from "./motion.js";
 window.ergaEditor?.register();
 
 const html = document.documentElement;
-const style = document.createElement("style");
-style.textContent = `
+// (The controls' look is a sheet of the script's own: an agent's edit of the page takes a style element of ours away.)
+const sheet = new CSSStyleSheet();
+sheet.replaceSync(`
   .anim-ctl { position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 5;
     display: flex; align-items: center; gap: 10px; width: min(520px, calc(100vw - 24px)); box-sizing: border-box; padding: 6px 10px;
     border-radius: 16px; font: 500 14px/1 var(--erga-ui, system-ui, sans-serif); color: var(--ink); cursor: default; touch-action: manipulation;
@@ -29,8 +31,8 @@ style.textContent = `
   .anim-ctl.away:not(:has(:focus-visible)) { opacity: 0; }
   .anim-ctl input { flex: 1; min-width: 0; height: 28px; margin: 0; accent-color: var(--ink); cursor: pointer; }
   .anim-ctl output { min-width: 5.2em; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-`;
-document.head.append(style);
+`);
+document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
 
 const ctl = document.createElement("div");
 ctl.className = "anim-ctl erga-glass";
@@ -46,7 +48,9 @@ let all = []; // The clock first, then one animation for each property of a thin
 let length = 3;
 let loops = false;
 let looped = null; // A reader's own choice of loop, which the page does not keep.
-let stirred = -Infinity; // When the pointer last moved, on the page's clock: not yet.
+let stirred = null; // When the pointer last moved, on the page's clock: null, not yet.
+let shy = false; // The stage has data-controls="hidden": the controls are away until the pointer moves.
+const opened = performance.now();
 const clock = () => all[0];
 const now = () => (clock()?.effect.getComputedTiming().progress ?? 0) * length;
 const playing = () => clock()?.playState == "running";
@@ -59,6 +63,7 @@ function build(time, play) {
   if (!stage) return;
   length = Number.parseFloat(stage.dataset.duration) > 0 ? Number.parseFloat(stage.dataset.duration) : 3;
   loops = looped ?? stage.hasAttribute("data-loop");
+  shy = stage.dataset.controls == "hidden";
   const timing = { duration: length * 1000, iterations: loops ? Infinity : 1, fill: "both" };
   all.push(stage.animate(null, timing));
   for (const el of stage.querySelectorAll(":scope > .thing")) {
@@ -86,8 +91,9 @@ function show() {
     playBtn.setAttribute("aria-label", label);
   }
   loopBtn.setAttribute("aria-pressed", String(loops));
-  // (While it plays for a reader, the controls go away two seconds after the pointer's last move.)
-  ctl.classList.toggle("away", playing() && !editor && performance.now() - stirred > 2000);
+  // (While it plays for a reader, the controls go away two seconds after the pointer's last move, or after the page
+  // opened; on a shy stage they are away until its first move.)
+  ctl.classList.toggle("away", playing() && !editor && performance.now() - (stirred ?? (shy ? -Infinity : opened)) > 2000);
   range.value = String(t);
   out.textContent = `${t.toFixed(2)} s / ${length.toFixed(2)} s`;
 }

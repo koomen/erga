@@ -5,11 +5,11 @@
 // diamond in the timeline is dragged to another time; a move's bar has its ease, and is dragged, by its end or whole.
 //
 // T11, budget 5.5 s (tests/e2e/budget.ts; 4.5 s until 2026-12-15: eight steps by then, and a comment on a thing). The risk it covers: A new animation does not play, or loads Erga's text
-// editor; a reader cannot pause it or go to a moment; an agent's key does not reach the open page; a person's drag
-// writes no key, or the wrong one; a key cannot be retimed or removed by hand; a move's ease cannot be chosen, or its
-// start cannot be put later; a person cannot add a text and type in it, or a dropped picture is not on the stage;
-// a thing cannot be sized or turned by hand, or by two fingers, or its path does not show; an unseen thing cannot be
-// found, or a phone's timeline has no room.
+// editor; a reader sees no controls at first, or cannot pause it or go to a moment; an agent's key does not reach the
+// open page; a person's drag writes no key, or the wrong one; a key cannot be retimed or removed by hand; a move's
+// ease cannot be chosen, or its start cannot be put later; a person cannot add a text and type in it, or a dropped
+// picture is not on the stage; a thing cannot be sized or turned by hand, or by two fingers, or its path does not
+// show; an unseen thing cannot be found, or a phone's timeline has no room.
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { dragTo as dragFiles, onDisk } from "../helpers/drops";
 import { idOf, runTool } from "../helpers/tools";
@@ -29,8 +29,14 @@ journey("the Animation template: it plays on open, a reader pauses it and goes t
     const made = await newDoc(s, "animation");
     id = await idOf(made.address);
     await openTab(tab, made.address, { width: 1200, height: 800 }); // the journey's one page load
+    // A reader sees the controls at first: they are not away in the page's first two seconds.
+    await expect.poll(label).toBe("Pause");
+    const first = await inPage<{ away: boolean; at: number }>(
+      page,
+      `({ away: document.querySelector(".anim-ctl").classList.contains("away"), at: performance.now() })`
+    );
+    expect(first.away ? first.at : Infinity).toBeGreaterThan(2000);
     await expect.poll(dotX).toBe(960);
-    expect(await label()).toBe("Pause");
     expect((await ergaScripts(page)).text).toBe(false);
     // The stage fits the page's window, in its own shape (16 to 9), between Erga's bar and the controls.
     const fit = await inPage<{ w: number; h: number; top: number; bottom: number; high: number }>(
@@ -44,9 +50,14 @@ journey("the Animation template: it plays on open, a reader pauses it and goes t
   });
 
   test("a click on the stage pauses it, and Space plays and pauses; a click on the playhead's line goes to that moment, with the dot on its way", async () => {
-    // While it plays, the controls go away; the pointer's move brings them back, and the click pauses.
+    // An agent writes data-controls="hidden" on the stage: the controls are away at once, while it plays and the pointer
+    // has not moved, and keep their look after the edit. The pointer's move brings them back, and the click pauses.
     const away = () => inPage<boolean>(page, `document.querySelector(".anim-ctl").classList.contains("away")`);
-    await expect.poll(away).toBe(true);
+    const edits = [{ oldText: "data-loop>", newText: 'data-loop data-controls="hidden">' }];
+    expect((await runTool(s.root, "edit", { document: id, path: "index.html", edits })).ok).toBe(true);
+    await expect.poll(() => inPage<string>(page, `document.querySelector(".stage").dataset.controls`)).toBe("hidden");
+    expect(await away()).toBe(true);
+    expect(await inPage<string>(page, `getComputedStyle(document.querySelector(".anim-ctl")).position`)).toBe("fixed");
     await clickAway(page, 600, 150);
     await expect.poll(label).toBe("Play");
     expect(await away()).toBe(false);

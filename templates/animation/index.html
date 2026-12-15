@@ -10,7 +10,8 @@
 <style>
   /* An animation: things on a stage, which move between keys.
      The stage is main.stage: its size is --w and --h in its style, its length data-duration in seconds, and
-     data-loop makes it start again at its end.
+     data-loop makes it start again at its end. A reader sees the controls when the page opens;
+     data-controls="hidden" keeps them away until the pointer moves.
      A thing is a child of the stage, with an id that is a word. Its style is the thing at 0 s, and left and top
      place its centre:
        A shape:   div class="thing" id="card" style="left: 640px; top: 360px; width: 240px; height: 160px; background: #3b7cf0"
