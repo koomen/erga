@@ -89,10 +89,14 @@ export function timeFactor(load: number, cores: number, busy = 0): number {
   return Math.min(3, Math.max(1, Math.round(Math.max(load / n, 1 + busy / n) * 10) / 10));
 }
 
-/** The suite's whole-run time limit in seconds on a 16+ core machine (60 s quiet, scaled by `factor`); 0 on smaller machines. */
-export function suiteLimit(cores: number, factor: number, explicit = 0): number {
+/**
+ * The suite's whole-run time limit in seconds on a 16+ core machine: 60 s quiet, scaled by the larger of the load
+ * factors at the run's start and at its end (the load rises while it runs: 1.3 at the start and 3 at the end failed a
+ * passing gate at 78 s, 2026-12-15); 0 on smaller machines.
+ */
+export function suiteLimit(cores: number, start: number, end: number, explicit = 0): number {
   if (explicit > 0) return explicit;
-  return cores >= 16 ? Math.round(60 * Math.max(1, factor)) : 0;
+  return cores >= 16 ? Math.round(60 * Math.max(1, start, end)) : 0;
 }
 
 /** Scales a millisecond timeout by `factor`, always returning a positive safe integer (e.g. `25_000 * 1.1` is a float). */

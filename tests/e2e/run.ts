@@ -187,11 +187,11 @@ if (erga) {
   turn = await takeTurn({ dir: erga, what: `bun run test in ${ROOT}`, log: console.log });
   if (!turn.inherited) heavyGuard = pauseHeavyJobs({ dir: erga, log: console.log, what: "bun run test:e2e" });
 }
-// Measure load once the run actually starts (after any wait for the turn), and scale both per-test limits and the
-// 60 s whole-suite limit by the same factor (1 on a quiet 16-core machine).
-const factor = Number(process.env.ERGA_TIME_FACTOR) || timeFactor(loadavg()[0], availableParallelism(), busyCores());
+// Measure load once the run actually starts (after any wait for the turn), and scale the per-test limits by it (1 on a
+// quiet 16-core machine); the 60 s whole-suite limit takes the larger of it and the factor at the end.
+const given = Number(process.env.ERGA_TIME_FACTOR) || 0;
+const factor = given || timeFactor(loadavg()[0], availableParallelism(), busyCores());
 env.ERGA_TIME_FACTOR = String(factor);
-const LIMIT_S = suiteLimit(availableParallelism(), factor, Number(process.env.ERGA_TEST_LIMIT_S) || 0);
 const t0 = Date.now();
 let aborted = false;
 /** A static check: when it fails, the browser tests stop at once (the code is wrong before any test runs). */
@@ -297,6 +297,9 @@ if (left.length) {
   console.log("Remove each where it is made (afterAll, finally), also when the test fails.\n== temp folders: FAILED");
 }
 const run = seconds(t0);
+// The whole-suite limit, from the load at the start and now: the larger.
+const endFactor = given || timeFactor(loadavg()[0], availableParallelism(), busyCores());
+const LIMIT_S = suiteLimit(availableParallelism(), factor, endFactor, Number(process.env.ERGA_TEST_LIMIT_S) || 0);
 // Each journey's time, from e2e's report, against the budget in its opening comment.
 const report = skipE2e ? null : readReport(rerunSeconds ? FIRST_REPORT : REPORT);
 const over = named.length ? [] : overBudget(report, suiteBudgets(ROOT));
@@ -306,7 +309,11 @@ console.log(
 );
 if (!e2eOnly && ok && LIMIT_S && run - rerunSeconds > LIMIT_S) {
   ok = false;
-  const scaled = factor > 1 && !Number(process.env.ERGA_TEST_LIMIT_S) ? ` (60 s × ${factor} load factor)` : "";
+  const most = Math.max(factor, endFactor);
+  const scaled =
+    most > 1 && !Number(process.env.ERGA_TEST_LIMIT_S)
+      ? ` (60 s × ${most}, the larger load factor of ${factor} at the start and ${endFactor} at the end)`
+      : "";
   console.log(`\n== time limit\nThe suite took ${Math.round(run - rerunSeconds)} s: its limit is ${LIMIT_S} s on this machine${scaled}.`);
   console.log(
     over.length

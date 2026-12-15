@@ -68,10 +68,14 @@ test("the time limits' factor: 1 on a quiet machine, the load or the busy cores 
   expect([timeFactor(0, 4), timeFactor(0, 15), timeFactor(0, 16)]).toEqual([3, 3, 1]);
 });
 
-test("the suite's time limit scales with the load factor (60 s quiet, explicit override wins, none under 16 cores)", () => {
-  expect([5, 20, 50, 100].map((load) => suiteLimit(16, timeFactor(load, 16)))).toEqual([60, 78, 180, 180]);
-  expect(suiteLimit(16, 2.5, 45)).toBe(45);
-  expect(suiteLimit(8, 3)).toBe(0);
+test("the suite's time limit scales with the larger load factor, at the start or the end (60 s quiet, explicit override wins, none under 16 cores)", () => {
+  expect([5, 20, 50, 100].map((load) => suiteLimit(16, timeFactor(load, 16), 1))).toEqual([60, 78, 180, 180]);
+  expect(suiteLimit(16, 2.5, 1, 45)).toBe(45);
+  expect(suiteLimit(8, 3, 3)).toBe(0);
+  // The load rises while the suite runs: typst-cancel-wait's gate started at load 20.65 and ended at 56.3, and took
+  // 104 s with every test passing. The larger of the two factors is its limit.
+  expect(suiteLimit(16, timeFactor(20.65, 16), timeFactor(56.3, 16))).toBe(180);
+  expect(suiteLimit(16, timeFactor(40, 16), timeFactor(10, 16))).toBe(150);
 });
 
 test("scaleMs always yields a positive safe integer across all load factors (25_000 * 1.1 is not an integer in IEEE-754)", () => {
