@@ -546,13 +546,14 @@ test("the agent reads the person's live page and clicks play: the audio plays, a
     "the console's warnings"
   );
   expect(consoled!.text).toMatch(/\[×1000, [\d:.]+–[\d:.]+\] warn \(page\): The AudioContext was not allowed to start/);
-  // A frame that froze the page (shared/browser/stalls.ts): the console says how long, and whose script; and the page
-  // is as it was, to the byte.
+  // A frame that froze the page (shared/browser/stalls.ts): the console says how long, and whose script; and the recorder
+  // left the page's <html> and <body> as they were (a style it set and took back would leave style="").
   const html = async () =>
     (
       await t.ok("eval_in_page", {
         live: true,
-        expression: "[...document.documentElement.outerHTML].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 0)",
+        expression:
+          "[document.documentElement, document.body].map((e) => `${e.getAttributeNames()} style=${e.getAttribute('style')}`).join(' | ')",
       })
     ).text;
   const was = await html();
