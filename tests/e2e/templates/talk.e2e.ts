@@ -281,6 +281,9 @@ journey("the Canvas Slides template: a talk of five stops", () => {
       new RegExp(`<section class="stop" id="${name}" data-in="s6" style="([^"]*)">`).exec(
         await (await fetch(`${s.root}/d/${id}/doc/index.html`)).text()
       )?.[1];
+    // (The stop's bar goes with the stop: the camera is on it before the press. A press before the camera's cut and
+    // a click after it missed the button, on a busy machine.)
+    await expect.poll(() => rests(5)).toBe(true);
     await press("zoom");
     await atStep(page, 6, 7);
     await expect

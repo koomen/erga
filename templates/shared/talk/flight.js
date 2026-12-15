@@ -1,4 +1,7 @@
-// talk/flight.js: the camera's path from one place to another (talk.js, fly). Pure.
+// talk/flight.js: the talk's geometry (talk.js): the camera's path from one place to another (fly), and the dotted
+// path's lines from stop to stop. Pure.
+
+import { turn } from "../stage.js";
 
 /**
  * The path from camera a to camera b: van Wijk and Nuij's smooth zoom and pan, which pulls back a little on a long
@@ -30,4 +33,37 @@ export function glide(a, b, vw, RHO) {
       return { x: a.x + u * dx, y: a.y + u * dy, s: (vw * Math.cosh(r)) / (w0 * Math.cosh(r0)) };
     },
   };
+}
+
+/** The middle of a box. */
+export const middle = (b) => ({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
+
+/** The dotted path from each stop's edge to the next one's, in their order: one line for each (none into a zoom-in: it is inside its stop). */
+export function pathD(boxes) {
+  /** Where the line from a's middle towards (x, y) leaves a, and a little further; null if (x, y) is inside a. */
+  const edge = (a, x, y) => {
+    const m = middle(a),
+      d = turn(x - m.x, y - m.y, -a.r),
+      t = Math.min(a.w / 2 / Math.max(1e-6, Math.abs(d.x)), a.h / 2 / Math.max(1e-6, Math.abs(d.y)));
+    if (t >= 1) return null;
+    const k = Math.min(1, t + 34 / Math.hypot(x - m.x, y - m.y));
+    return [m.x + (x - m.x) * k, m.y + (y - m.y) * k];
+  };
+  const f = (n) => n.toFixed(1);
+  const d = [];
+  for (let i = 0; i < boxes.length - 1; i++) {
+    const a = boxes[i],
+      b = boxes[i + 1],
+      from = edge(a, middle(b).x, middle(b).y),
+      to = edge(b, middle(a).x, middle(a).y);
+    if (!from || !to) continue;
+    const dx = to[0] - from[0],
+      dy = to[1] - from[1],
+      bend = 0.14;
+    d.push([
+      i + 1,
+      `M${f(from[0])} ${f(from[1])}C${f(from[0] + dx / 3 - dy * bend)} ${f(from[1] + dy / 3 + dx * bend)} ${f(to[0] - dx / 3 - dy * bend)} ${f(to[1] - dy / 3 + dx * bend)} ${f(to[0])} ${f(to[1])}`,
+    ]);
+  }
+  return d;
 }

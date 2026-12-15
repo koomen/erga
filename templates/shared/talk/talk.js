@@ -19,7 +19,7 @@
 // page in this browser only, and "Save a copy" downloads it.
 
 import { createStage, turn } from "../stage.js";
-import { glide } from "./flight.js";
+import { glide, middle, pathD } from "./flight.js";
 import { picture } from "./picture.js";
 
 const stageEl = document.querySelector(".stage"),
@@ -445,7 +445,6 @@ function box(el) {
     r: Number.parseFloat(getComputedStyle(el).rotate) || 0,
   };
 }
-const middle = (b) => ({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
 /** A stop's name, for an edit (api.js) and for the address: its id, or its number from 1 where it has no id of its own. */
 function nameOf(el) {
   const all = stops();
@@ -695,35 +694,6 @@ addEventListener("hashchange", () => fromAddress(true));
 
 // ---------------------------------------------------------------- the path, and the page as it changes
 
-/** The dotted path from each stop's edge to the next one's, in their order: one line for each (none into a zoom-in: it is inside its stop). */
-function pathD(boxes) {
-  /** Where the line from a's middle towards (x, y) leaves a, and a little further; null if (x, y) is inside a. */
-  const edge = (a, x, y) => {
-    const m = middle(a),
-      d = turn(x - m.x, y - m.y, -a.r),
-      t = Math.min(a.w / 2 / Math.max(1e-6, Math.abs(d.x)), a.h / 2 / Math.max(1e-6, Math.abs(d.y)));
-    if (t >= 1) return null;
-    const k = Math.min(1, t + 34 / Math.hypot(x - m.x, y - m.y));
-    return [m.x + (x - m.x) * k, m.y + (y - m.y) * k];
-  };
-  const f = (n) => n.toFixed(1);
-  const d = [];
-  for (let i = 0; i < boxes.length - 1; i++) {
-    const a = boxes[i],
-      b = boxes[i + 1],
-      from = edge(a, middle(b).x, middle(b).y),
-      to = edge(b, middle(a).x, middle(a).y);
-    if (!from || !to) continue;
-    const dx = to[0] - from[0],
-      dy = to[1] - from[1],
-      bend = 0.14;
-    d.push([
-      i + 1,
-      `M${f(from[0])} ${f(from[1])}C${f(from[0] + dx / 3 - dy * bend)} ${f(from[1] + dy / 3 + dx * bend)} ${f(to[0] - dx / 3 - dy * bend)} ${f(to[1] - dy / 3 + dx * bend)} ${f(to[0])} ${f(to[1])}`,
-    ]);
-  }
-  return d;
-}
 /**
  * Draws the path through the stops, each where it shows now (a stop in a hand: where the hand has it). For the page's
  * style, which shows it in a reader's talk: a line that the talk has gone is "walked", the line to the stop of a
