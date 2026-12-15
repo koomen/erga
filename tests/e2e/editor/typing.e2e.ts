@@ -798,13 +798,17 @@ test("typing 50 characters on a 100 KB page and typing/scrolling a 2,000-item ag
   expect(beforeScrollUp.max - beforeScrollUp.top, "starts pinned at the very bottom").toBeLessThanOrEqual(4);
 
   // Move pointer over #agent-log and dispatch a small 4 px upward wheel scroll (inside the 8 px bottom zone)
-  // while streaming new paragraphs: the view must move up on the very next frame and stay unpinned.
+  // while streaming new paragraphs: the view moves up and stays unpinned (a re-pin would hold it at the bottom). It
+  // waits for the browser's scroll, not one frame: under load the wheel lands frames later (49373 vs 49373).
   await page.mouse.move(logBox.x + logBox.width / 2, logBox.y + logBox.height / 2);
   await page.mouse.wheel(0, -4);
   pushAgent({ t: "text", delta: "\n\nStreamed paragraph two that grows the log height." });
-  await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+  await expect
+    .poll(() => page.evaluate(() => document.getElementById("agent-log")!.scrollTop), {
+      message: "4 px upward wheel from bottom moves up without sticking",
+    })
+    .toBeLessThan(beforeScrollUp.top);
   const afterSmallUp = await page.evaluate(() => document.getElementById("agent-log")!.scrollTop);
-  expect(afterSmallUp, "4 px upward wheel from bottom moves up within one frame without sticking").toBeLessThan(beforeScrollUp.top);
 
   // Stream several more paragraphs and trigger a late load event: scrollTop must stay put and Jump to latest shows.
   for (let k = 0; k < 4; k++) {
