@@ -45,6 +45,34 @@ function wordsOf(part) {
   words.set(part, out);
   return out;
 }
+/**
+ * The words of a block's piece down to the point (x, y) of the window: { seen, at }, the text of its lines to the
+ * line at the point, and the place in it of the character there. null where the point is on no line, or the piece
+ * has no words yet.
+ */
+export function wordsAt(piece, x, y) {
+  let seen = "";
+  for (const line of piece.querySelectorAll(".words .tsel")) {
+    const r = line.getBoundingClientRect(),
+      text = line.firstChild;
+    if (y < r.top || y > r.bottom || x < r.left || x > r.right || text?.nodeType != 3 || line.childNodes.length > 1) {
+      seen += `${line.textContent}\n`;
+      continue;
+    }
+    const range = document.createRange();
+    let i = 0;
+    for (; i < text.length; i++) {
+      range.setStart(text, i);
+      range.setEnd(text, i + 1);
+      const c = range.getBoundingClientRect();
+      // (The caret goes before the character whose middle is right of the point.)
+      if ((c.left + c.right) / 2 > x) break;
+    }
+    return { seen: seen + line.textContent, at: seen.length + i };
+  }
+  return null;
+}
+
 const waiting = new Map();
 let asked = false;
 const soon = () => {

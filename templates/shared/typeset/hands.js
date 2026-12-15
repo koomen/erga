@@ -4,7 +4,8 @@
 
 import { blockKeys, boxKeys } from "./keys.js";
 import { filesIn } from "./files.js";
-import { PAIRS, blockAt, indentAt } from "./text.js";
+import { wordsAt } from "./layout.js";
+import { PAIRS, blockAt, indentAt, wordAt } from "./text.js";
 
 export function handsOf(c) {
   const {
@@ -90,7 +91,10 @@ export function handsOf(c) {
     if (blk) {
       const b = shown().list[Number(blk.dataset.i)];
       if (!b) return;
-      return go(mode() == "side" ? b.from : b.to);
+      // The caret goes to the word under the click, where the source has it; else to the block's start or end.
+      const w = wordsAt(blk, e.clientX, e.clientY),
+        at = w ? wordAt(w.seen, w.at, st.src.slice(b.from, b.to)) : -1;
+      return go(at >= 0 ? b.from + at : mode() == "side" ? b.from : b.to);
     }
     if (mode() != "line") return;
     if (t.closest(".tail")) {

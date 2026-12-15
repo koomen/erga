@@ -844,3 +844,16 @@ test("the file that the address asks for in the editor is inside the paper's fol
   // (Another server's address is a name like any other: a file inside the folder.)
   expect(at("https://evil.example/ch.typ")).toBe(`${folder}https%3A//evil.example/ch.typ`);
 });
+
+test("a click on a typeset word lands on that word in its block's source: the second of its like is the second there", () => {
+  const src = "Take *the* cat to the vet's house.",
+    seen = "Take the cat\nto the vet’s house.";
+  expect(text.wordAt(seen, 5, src)).toBe(6);
+  expect(text.wordAt(seen, 17, src)).toBe(src.lastIndexOf("the") + 1);
+  // (After a word's last letter: its end. On a mark between words, and on a word that the source has not: nowhere.)
+  expect(text.wordAt(seen, 12, src)).toBe(src.indexOf("cat") + 3);
+  expect(text.wordAt("a, b", 2, "a, b")).toBe(-1);
+  expect(text.wordAt("1 Method", 0, "= Method")).toBe(-1);
+  // (A function's name is not one of the page's words.)
+  expect(text.wordAt("Use emph here.", 5, "Use #emph[emph] here.")).toBe(11);
+});

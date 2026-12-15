@@ -81,6 +81,8 @@ journey("the Typst template served as it is, on a plain server", () => {
     // (The pencil's bar counts the pages, which nobody asked for while the paper was only read.)
     await expect.poll(() => paper<string>(`r.querySelector(".count").textContent`)).toMatch(/^1 page · \d+ words$/);
     await page.locator("[data-typeset] .blk").nth(1).click();
+    // (The caret is in the word that the click was on: to the block's end.)
+    await page.keyboard.press("ControlOrMeta+ArrowDown");
     await page.keyboard.type(" Kept.");
     await expect
       .poll(() =>
