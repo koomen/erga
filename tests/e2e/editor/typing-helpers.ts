@@ -1,6 +1,7 @@
 // Helpers of the typing journeys (typing.e2e.ts): keys sent with no wait between, and the caret put at a block's
-// start or end, to join blocks with Backspace and Delete.
+// start or end, to join blocks with Backspace and Delete; and the agent log's calls in a live turn.
 import { F, type Editor } from "../helpers/editor";
+import type { Page } from "playwright-core";
 import { expect } from "../helpers/fixtures";
 
 /**
@@ -126,4 +127,20 @@ export async function moves(ed: Editor, a: string, b: string) {
   await ed.press("Delete");
   await expect.poll(() => beforeCaret(ed, b)).toBe("");
   expect(await ed.source()).toBe(original);
+}
+
+/**
+ * The agent's calls, each running and then done, in its turn: the log stays a window of the transcript. (A call's row,
+ * drawn new when it is done, was measured out of the page: a height of NaN put every row of the transcript in the
+ * window, and at the turn's end each row left with its own layout: a frame of 24 s.)
+ */
+export async function callsKeepTheWindow(page: Page, pushAgent: (ev: Record<string, unknown>) => void) {
+  for (let k = 0; k < 30; k++) {
+    const call = { id: `bench-call-${k}`, name: "Bash", path: null, detail: `step ${k}` };
+    pushAgent({ t: "tool", ...call, status: "running" });
+    pushAgent({ t: "tool", ...call, status: "done" });
+  }
+  await expect.poll(() => page.evaluate(() => document.getElementById("agent-log")!.textContent?.includes("step 29") ?? false)).toBe(true);
+  const rows = await page.evaluate(() => document.getElementById("agent-log")!.children.length);
+  expect(rows, "the turn's calls keep the window").toBeLessThanOrEqual(80);
 }

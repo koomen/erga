@@ -19,7 +19,7 @@ import { DISK_MS, editor, F, openEditor, type Editor } from "../helpers/editor";
 import { newToken } from "../helpers/new-token";
 import { idOf, runTool, textOf } from "../helpers/tools";
 import { keysOf, looksAsItsFile, pressKeys } from "./keys-helpers";
-import { backspaceAt, burst, editable, html, joins, list, moves, textNow, weight } from "./typing-helpers";
+import { backspaceAt, burst, callsKeepTheWindow, editable, html, joins, list, moves, textNow, weight } from "./typing-helpers";
 import { pressOn } from "../helpers/press";
 
 const s = await servers.main();
@@ -929,7 +929,7 @@ test("typing 50 characters on a 100 KB page and typing/scrolling a 2,000-item ag
   expect(scrollPerf.loafScriptMs, `scroll LoAF script time (${scrollPerf.loafScriptMs} ms) stays low`).toBeLessThanOrEqual(150);
   expect(scrollPerf.snapshotBytes, "pagehide sessionStorage snapshot stays bounded").toBeLessThanOrEqual(100_000);
 
-  // Scrolling back down to the bottom (via Jump to latest) re-pins and follows new streamed output.
+  // Jump to latest pins the log; it follows new output.
   await pressOn(page, "#agent-jump");
   await expect.poll(() => page.evaluate(() => document.getElementById("agent-jump")!.hidden)).toBe(true);
   pushAgent({ t: "busy", busy: true });
@@ -942,6 +942,7 @@ test("typing 50 characters on a 100 KB page and typing/scrolling a 2,000-item ag
       })
     )
     .toBe(true);
+  await callsKeepTheWindow(page, pushAgent);
   pushAgent({ t: "busy", busy: false });
 
   // Phone-sized pane (~499x510): ResizeObserver invalidates stale row heights on width change, and scrolling
