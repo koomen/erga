@@ -12,6 +12,9 @@
 // is the text selected. They are kept as given: what they name in the room is the anchors' code's.
 //
 // A thread is open, resolved (it disappears; reopen brings it back) or hidden (its text was deleted). Its rows stay.
+//
+// A suggestion is a thread with a replacement for its quote (`replace`, in a table of its own): words, which change
+// nothing here. Someone who edits takes it in their own tab, as an edit of theirs (page-runtime/room/comments.ts).
 // A Durable Object's deleteAll drops these tables too, so each call makes them again if they're gone.
 
 import type * as Y from "yjs";
@@ -63,6 +66,8 @@ export interface Thread {
   created_by: string;
   resolved_at?: string;
   resolved_by?: string;
+  /** A suggestion: what would take the quote's place. */
+  replace?: string;
   comments: Comment[];
 }
 
@@ -75,7 +80,7 @@ export interface Author {
 /** What a caller asks of the tables. The caller checked the person may comment; `own` limits a change to their own thread. */
 export type CommentCall =
   | { op: "list"; page?: string | null; all?: boolean }
-  | ({ op: "add"; page: string; anchor: Anchor | null; text: string; quote?: string; about?: string } & Author)
+  | ({ op: "add"; page: string; anchor: Anchor | null; text: string; quote?: string; about?: string; replace?: string } & Author)
   | ({ op: "reply"; thread: string; text: string } & Author)
   | { op: "resolve"; thread: string; by: string; own: boolean }
   | { op: "reopen"; thread: string; by: string; own: boolean }
@@ -140,6 +145,7 @@ export class CommentTables {
       "CREATE TABLE IF NOT EXISTS comments (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, by TEXT NOT NULL, via TEXT, text TEXT NOT NULL, at INTEGER NOT NULL, edited_at INTEGER)"
     );
     this.sql.exec("CREATE INDEX IF NOT EXISTS comments_thread ON comments (thread_id, at)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS comment_suggestions (thread_id TEXT PRIMARY KEY, text TEXT NOT NULL)");
     return this.sql.transaction(() => this.step(call, files, now));
   }
 
@@ -182,6 +188,7 @@ export class CommentTables {
           now,
           call.by
         );
+        if (call.replace != null) this.sql.exec("INSERT INTO comment_suggestions (thread_id, text) VALUES (?, ?)", id, call.replace);
         this.insert(id, call, call.text, now);
         return { ok: true, thread: thread(id) };
       }
@@ -215,7 +222,10 @@ export class CommentTables {
           this.sql.exec("DELETE FROM comments WHERE id = ?", c.id);
           // A thread with no comments left goes with its last one.
           const left = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM comments WHERE thread_id = ?", c.thread_id)[0].n;
-          if (!left) this.sql.exec("DELETE FROM comment_threads WHERE id = ?", c.thread_id);
+          if (!left) {
+            this.sql.exec("DELETE FROM comment_threads WHERE id = ?", c.thread_id);
+            this.sql.exec("DELETE FROM comment_suggestions WHERE thread_id = ?", c.thread_id);
+          }
         }
         return { ok: true, thread: thread(c.thread_id) };
       }
@@ -240,6 +250,7 @@ export class CommentTables {
 
   private threadOf(r: ThreadRow, files: FileNames): Thread {
     const comments = this.sql.exec<CommentRow>("SELECT * FROM comments WHERE thread_id = ? ORDER BY at, rowid", r.id);
+    const suggested = this.sql.exec<{ text: string }>("SELECT text FROM comment_suggestions WHERE thread_id = ?", r.id)[0];
     return {
       id: r.id,
       page: files.pathOf(r.page) ?? "",
@@ -250,6 +261,7 @@ export class CommentTables {
       created_at: iso(r.created_at),
       created_by: r.created_by,
       ...(r.resolved_at != null ? { resolved_at: iso(r.resolved_at), resolved_by: r.resolved_by ?? "" } : {}),
+      ...(suggested ? { replace: suggested.text } : {}),
       comments: comments.map((c) => ({
         id: c.id,
         by: c.by,

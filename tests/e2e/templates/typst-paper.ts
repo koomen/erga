@@ -36,7 +36,7 @@ export function paperIn(at: () => Page) {
       return { x: r.left, y: r.top, k: r.width / el.offsetWidth };
     });
     const r = await paper<{ x: number; y: number; w: number; h: number }>(
-      `(() => { const q = r.querySelectorAll(${JSON.stringify(selector)})[${n}].getBoundingClientRect(); return { x: q.left, y: q.top, w: q.width, h: q.height }; })()`
+      `(() => { const q = (${n < 0 ? selector : `r.querySelectorAll(${JSON.stringify(selector)})[${n}]`}).getBoundingClientRect(); return { x: q.left, y: q.top, w: q.width, h: q.height }; })()`
     );
     return { x: f.x + r.x * f.k, y: f.y + r.y * f.k, width: r.w * f.k, height: r.h * f.k };
   };
@@ -45,7 +45,7 @@ export function paperIn(at: () => Page) {
     const b = await onScreen(selector);
     return { middle: Math.round(b.x + b.width / 2), width: Math.round(b.width), bottom: Math.round(b.y + b.height) };
   };
-  /** A click in the middle of one of the paper's elements, where the tab draws it. */
+  /** A click in the middle of one of the paper's elements, where the tab draws it (`n` < 0: of what the code `selector` gives). */
   const clickDrawn = async (selector: string, n = 0) => {
     const b = await onScreen(selector, n);
     await pointerOnPage(at(), b.x + b.width / 2, b.y + b.height / 2);

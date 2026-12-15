@@ -31,6 +31,7 @@ export const ThreadSchema = Schema.Struct({
   created_by: Schema.String,
   resolved_at: Schema.optionalKey(Schema.String),
   resolved_by: Schema.optionalKey(Schema.String),
+  replace: Schema.optionalKey(Schema.String),
   comments: Schema.Array(CommentSchema),
 });
 
@@ -88,6 +89,11 @@ export const COMMENT_TOOL_SPECS = {
       text: Schema.optionalKey(
         str(
           'add, reply, edit: what it says. "@agent" in a user\'s own comment asks their agent; so does their reply in a thread where an agent of theirs commented.'
+        )
+      ),
+      replace: Schema.optionalKey(
+        str(
+          "add, with a quote or an anchor: a suggestion, the text to put in the quote's place (\"\": take the quote out). It changes nothing: someone who edits accepts it in the comment's card, or you make the edit and resolve the thread."
         )
       ),
       thread: Schema.optionalKey(str("reply, resolve, reopen: the thread's id.")),

@@ -197,6 +197,13 @@ export const COMMENT_OPERATIONS = byContract([
           quote = typeof args.quote == "string" && args.quote.trim() && !anchor ? args.quote : null;
         // (The page's words for a thing with no text, a selected shape: one line, as the thread's quote.)
         const about = anchor || quote ? "" : aboutOf(args.about);
+        // A suggestion: what would take the quote's place. Words only: nothing in the page changes by it.
+        const replace = typeof args.replace == "string" ? args.replace : null;
+        if (replace != null && (!(anchor || quote) || replace.length > TEXT_MAX))
+          return yield* new OperationError({
+            message: `comment add: "replace" needs a quote or an anchor, and is at most ${TEXT_MAX} characters.`,
+            status: 400,
+          });
         // A quote (an agent's): the document's object finds it in the page's text, and gives it positions.
         call = {
           op: "add",
@@ -207,6 +214,7 @@ export const COMMENT_OPERATIONS = byContract([
           via,
           ...(quote ? { quote } : {}),
           ...(about ? { about } : {}),
+          ...(replace != null ? { replace } : {}),
         };
       } else if (action == "reply")
         call = { op: "reply", thread: yield* need(args, "thread", action), text: yield* textOf(args, action), by, via };

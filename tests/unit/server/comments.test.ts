@@ -215,3 +215,23 @@ test("a thread can be on a text file that a page draws (a paper's main.typ)", as
   }
   expect((await ada("comments", { page: "main.typ" })).threads).toHaveLength(2);
 });
+
+test("a suggestion is a thread with a replacement for its words: a commenter's too, and it changes nothing", async () => {
+  const { as, page } = await world();
+  const di = await as("di");
+  const before = page.toString();
+  const { thread } = await di("comment", {
+    action: "add",
+    page: "index.html",
+    quote: "Lisbon in May",
+    text: "Later?",
+    replace: "Porto in June",
+  });
+  expect([thread.quote, thread.replace, page.toString() == before]).toEqual(["Lisbon in May", "Porto in June", true]);
+  // (An empty replacement: take the words out.)
+  expect((await di("comment", { action: "add", page: "main.typ", quote: "fly to", text: "Cut.", replace: "" })).thread.replace).toBe("");
+  expect((await di("comments")).threads.map((t: { replace?: string }) => t.replace)).toEqual(["Porto in June", ""]);
+  // A thread that is no suggestion has none; a replacement needs words to take the place of.
+  expect("replace" in (await di("comment", { action: "add", page: "index.html", quote: "warm", text: "Is it?" })).thread).toBe(false);
+  await expect(di("comment", { action: "add", page: "index.html", text: "x", replace: "y" })).rejects.toThrow(/"replace" needs a quote/);
+});

@@ -52,6 +52,8 @@ export interface Thread {
   quote: string;
   anchor: AnchorJSON | null;
   created_by: string;
+  /** A suggestion: what would take the quote's place. */
+  replace?: string;
   comments: Comment[];
 }
 

@@ -60,6 +60,7 @@ import { tagOut, typedTag } from "./agent-tag";
 import { dispatch } from "./change";
 import { ICON, RAIL, STYLE, svg, UNDER } from "./comments-look";
 import { EDGE, place } from "./comments-place";
+import { acceptAt, suggestHTML } from "./comments-suggest";
 import { src, type EditorCore } from "./core";
 import { watchMoves } from "./moves";
 
@@ -99,6 +100,12 @@ export interface CommentsOptions {
   box: (box: unknown) => void;
   /** The editor's page: "@agent" typed in its text starts a comment that tags the person's agent. */
   tags?: EditorCore;
+  /**
+   * Puts `insert` over the page's text [from, to), as an edit of the person's own; false while they do not edit.
+   * (`(0, 0, "")` changes nothing, and so only asks.) Only a page on a text file has it (comments-file.ts): there a
+   * suggestion has Accept.
+   */
+  replace?: (from: number, to: number, insert: string) => boolean;
 }
 
 /** How long "Resolved · Undo" stays. */
@@ -521,7 +528,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       const had = cards.get(t.id)?.el;
       if (had && !on && !had.classList.contains("dim")) up.delete(had);
       const editing = state.editing?.thread == t.id ? state.editing : null;
-      const drawn = [t.comments, on, state.sending, state.errors, editing, state.asked[t.id], on && !!state.asking];
+      const drawn = [t.comments, on, state.sending, state.errors, editing, state.asked[t.id], on && !!state.asking, accepts(t)];
       const el = card(t.id, JSON.stringify(drawn), () => threadHTML(t, on));
       el.classList.toggle("dim", !on);
       el.classList.toggle("sheet", narrow);
@@ -795,8 +802,19 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
   };
   /** What a thread with no text is on, in its page's words (a selected shape). */
   const aboutHTML = (about: string | undefined) => (about ? `<p class="about">${esc(about)}</p>` : "");
+  /** Whether a thread is a suggestion that this person can take here: the page puts text, and they edit. */
+  const accepts = (t: Thread) => t.replace != null && !!o.replace?.(0, 0, "");
+  /** Accept: the suggestion over the thread's words, if they are still what was quoted; then the thread is resolved. */
+  function accept(id: string) {
+    const t = state.threads.find((x) => x.id == id);
+    if (!t || t.replace == null) return;
+    const at = acceptAt(o.text(), anchorOfThread(t), t.quote);
+    if (!at) return o.explain("The text has changed since this was suggested, so it was not replaced.");
+    if (o.replace?.(at.from, at.to, t.replace)) press({ type: "resolve", id });
+    else o.explain("Only someone who edits can accept this.");
+  }
   const threadHTML = (t: Thread, on: boolean) =>
-    `<div class="msgs">${aboutHTML(t.anchor ? "" : t.quote)}${t.comments.map((c, i) => commentHTML(c, i == 0)).join("") + sentHTML(t.id, false) + agentHTML(t)}</div><div class="more" hidden></div>` +
+    `<div class="msgs">${aboutHTML(t.anchor ? "" : t.quote)}${suggestHTML(t.replace, accepts(t))}${t.comments.map((c, i) => commentHTML(c, i == 0)).join("") + sentHTML(t.id, false) + agentHTML(t)}</div><div class="more" hidden></div>` +
     (!on ? "" : state.editing?.thread != t.id ? slotHTML(t.id, "Reply") : hint(" gap"));
   /** The new comment's card: who writes it, and its box; sent, as the thread that it will be. */
   const draftHTML = () =>
@@ -814,6 +832,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     const id = threadOf(target);
     const act = (target.closest("button") as HTMLButtonElement | null)?.dataset.act;
     if (act == "resolve" && id != null) return press({ type: "resolve", id });
+    if (act == "accept" && id != null) return accept(id);
     if (act == "keep" || act == "discard") {
       // (The keys back to the box that is open then: the one kept, or the one that the press opens.)
       boxFocus = true;

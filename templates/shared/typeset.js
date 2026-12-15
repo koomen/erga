@@ -191,7 +191,9 @@ async function mount(host) {
 
   // In Erga, the comments are on the paper's own file (typeset/notes.js). (Before the first wait: Erga asks one time.)
   if (erga() && !asked) {
-    const now = () => ({ ...shown, mode: mode(), ta: activeTa(), length: st.src.length, editing: st.editing, parts });
+    const put = (from, to, text) =>
+      commit(st.src.slice(0, from) + text + st.src.slice(to), st.sel < 0 ? -1 : from + text.length, false, true);
+    const now = () => ({ ...shown, mode: mode(), ta: activeTa(), length: st.src.length, editing: st.editing, parts, put });
     erga().register({ comments: { file: main, ...notesOf(root, now) } });
   }
 

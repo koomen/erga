@@ -4,8 +4,11 @@
 // the page says where its selection is in that text (`selection()`: { from, to }), and which DOM ranges show a part
 // of it (`ranges(from, to)`). Erga draws the cards and the highlights as on any page (comments.ts; the CSS highlights
 // erga-comment and erga-comment-on: a page that draws in a shadow root styles them there), and the page draws any
-// other mark itself. It says that its text moved with the window's event `ergaplaced`.
-// Trap: what the page says is its authors' code. It is read as a file's name, two numbers and ranges, and no more.
+// other mark itself. It says that its text moved with the window's event `ergaplaced`. A page where the person edits
+// that file also gives `replace(from, to, insert)`, for a suggestion's Accept: it puts `insert` there as the person's
+// own edit and answers true; with nothing to put (0, 0, ""), it only answers whether the person edits.
+// Trap: what the page says is its authors' code. It is read as a file's name, two numbers, ranges and true, and no
+// more.
 
 import type * as Y from "yjs";
 import { textAt } from "../../document/model/content";
@@ -22,10 +25,10 @@ export function fileComments(
   doc: () => Y.Doc | null | undefined,
   call: CommentsOptions["call"],
   box: CommentsOptions["box"]
-): { page: CommentsPage; options: Pick<CommentsOptions, "text" | "call" | "box" | "button"> } | null {
-  const s = said as { file?: unknown; selection?: unknown; ranges?: unknown } | null;
+): { page: CommentsPage; options: Pick<CommentsOptions, "text" | "call" | "box" | "button" | "replace"> } | null {
+  const s = said as { file?: unknown; selection?: unknown; ranges?: unknown; replace?: unknown } | null;
   const file = s && typeof s.file == "string" ? filePathOf(path, s.file) : null;
-  const { selection, ranges } = s ?? {};
+  const { selection, ranges, replace } = s ?? {};
   if (!file || typeof selection != "function" || typeof ranges != "function") return null;
   return {
     page: {
@@ -50,6 +53,8 @@ export function fileComments(
       call: (op, args) => call(op, op == "comments" ? { ...args, page: file } : args),
       box: (word) => box(word && typeof word == "object" ? { ...word, page: file } : word),
       button: true,
+      // (The page puts the words in its file itself, as the person's own edit there: its Undo takes them back.)
+      replace: (from, to, insert) => typeof replace == "function" && replace(from, to, insert) === true,
     },
   };
 }

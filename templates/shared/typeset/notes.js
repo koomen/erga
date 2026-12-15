@@ -70,6 +70,10 @@ export function notesOf(root, now) {
   // (The keys go to Erga's box, for the comment: the block is picked no longer.)
   window.addEventListener("blur", () => ((picked = -1), place(), said()));
   paper.addEventListener("click", (e) => {
+    // (A press on a thread's bar is for the thread, which Erga opens. A bar whose thread is gone has no highlight.)
+    const bar = e.target.closest?.(".note"),
+      lit = (name) => [...(CSS.highlights?.get(name) ?? [])].some((r) => r.intersectsNode(bar));
+    if (bar && (lit("erga-comment") || lit("erga-comment-on"))) return;
     // (Only where Erga has its comments: for someone who may comment.)
     if (now().editing || !document.querySelector("erga-comments") || e.target.closest?.("a")) return;
     const box = master.getBoundingClientRect(),
@@ -106,6 +110,12 @@ export function notesOf(root, now) {
           else out.push(range(bar(el, i)));
         }
       return out.filter(Boolean);
+    },
+    /** A suggestion that the person takes: `insert` over the file's text, a step of their own that Undo takes back. With nothing to change, it only says whether they edit. */
+    replace(from, to, insert) {
+      const { editing, put } = now();
+      if (editing && (from < to || insert)) put(from, to, insert);
+      return editing;
     },
   };
 }

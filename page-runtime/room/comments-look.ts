@@ -37,6 +37,10 @@ ${LOOK}
 .mention { background: color-mix(in srgb, var(--caret) 14%, transparent); color: var(--link); border-radius: 5px; padding: 1px 4px; }
 .dim .msg:last-child { margin-bottom: 0; }
 .err { margin: 0 0 6px; color: #c2410c; font-size: 12.5px; }
+/* A suggestion: what would take the thread's words' place, and Accept (for someone who edits). */
+.sug { margin: 0 6px 8px; display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 18px; }
+.sug ins { flex: 1; text-decoration: none; white-space: pre-wrap; overflow-wrap: anywhere; padding: 2px 6px; border-radius: 6px; background: color-mix(in srgb, #16a34a 14%, transparent); }
+.sug button { height: 24px; padding: 0 9px; border-radius: 6px; font: 600 12px/1 var(--font); background: var(--caret); color: #fff; }
 /* Words that are not sent, and a press that would lose them: the question, over their box. */
 .ask { margin: 0 0 6px; display: flex; align-items: center; gap: 6px; font-size: 12.5px; }
 .ask span { flex: 1; }

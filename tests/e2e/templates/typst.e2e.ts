@@ -28,6 +28,7 @@
 // In a window too short for three lines of each pane, both panes stay, or the key for the page takes the keyboard.
 // A comment on a paper is not on its file (a person's on a block's source, an agent's on a quote), or Erga marks
 // neither the source's words nor the block that shows none. Who may only comment sees no thread, or can pick nothing.
+// A suggestion's card has no Accept for someone who edits, or Accept does not put its words in the file.
 // (13.5 s until the journey on a plain server, 1.5 s, went to a file of its own, T10, as this file passed 48 KB, and
 // the steps for a paper's files came, about 1 s, with the step for a click on the bar on its way over Erga's card,
 // 0.3 s: 11 s alone, 2026-12-14. With the chapter's step, where the paper comes anew twice, 13 s, and over 14 s at
@@ -49,6 +50,7 @@ import { cost } from "../helpers/cost";
 import { idOf, runTool } from "../helpers/tools";
 import { editorReady, ergaScripts, exportPdfCheck, inPage, newDoc, openTab, pageFrame } from "./templates";
 import { paperIn } from "./typst-paper";
+import { reviewIn } from "./typst-review";
 
 const s = await servers.main();
 
@@ -56,7 +58,12 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
   let page: Page;
   let address = "";
   let file: () => Promise<string>;
-  const { paper, typeset, click, bar, laidOut, onScreen, drawn, clickDrawn, level, zoomKey, commentBox } = paperIn(() => page);
+  const { paper, typeset, click, bar, laidOut, onScreen, drawn, clickDrawn, level, zoomKey } = paperIn(() => page);
+  const review = reviewIn(
+    () => page,
+    () => s.root,
+    () => file()
+  );
   /** The paper's layout at 100% in the wide window, for the reader's step. */
   let wideLayout: Awaited<ReturnType<typeof laidOut>>;
 
@@ -224,28 +231,8 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     await page.emulateMedia({ media: "print" });
     expect(await paper<string>(`getComputedStyle(r.querySelector(".master")).visibility`)).toBe("visible");
     await page.emulateMedia({ media: null });
-    // Comments are on the file's text (main.typ), and Erga draws them. A block's source, selected, and ⌘⌥M: the
-    // comment goes in Erga's box, and its thread has Erga's highlight on those words. An agent's comment on words of
-    // a block that shows no source: that block has a bar in its margin, which Erga highlights as it does text.
-    const marked = () =>
-      paper<string[]>(`["erga-comment-on", "erga-comment"].map((name) => [...(CSS.highlights.get(name) ?? [])].join("|"))`);
-    const threads = async () =>
-      (await runTool(s.root, "comments", { document: id })).result.threads.map(
-        (t: { page: string; quote: string }) => `${t.page}: ${t.quote}`
-      );
-    await click(".strip .ta");
-    await expect.poll(() => paper<string>(`r.activeElement?.value`)).toBe("= Thesis");
-    await page.keyboard.press("ControlOrMeta+a");
-    await page.keyboard.press("ControlOrMeta+Alt+m");
-    await commentBox();
-    expect(await marked()).toEqual(["= Thesis", ""]);
-    await page.keyboard.type("A better title?");
-    await page.keyboard.press("ControlOrMeta+Enter");
-    await expect.poll(threads).toEqual(["main.typ: = Thesis"]);
-    const said = { document: id, action: "add", page: "main.typ", quote: "ask your agent", text: "Done." };
-    expect((await runTool(s.root, "comment", said)).ok).toBe(true);
-    await expect.poll(marked).toEqual(["= Thesis", "\u00a0"]);
-    expect(await paper<string>(`[...r.querySelectorAll(".blk")].map((b) => !!b.querySelector(".note")).join()`)).toBe("false,true,false");
+    // Comments are on the file's text, and Erga draws them (typst-review.ts).
+    await review.inBlocks(id);
     // Source: the whole file as text, at once where it stays: at each frame from the click on, the panes are never side
     // by side on their way, and the file's first line is where it ends. (The source came in from the side, then moved
     // to the middle: Pete, 2026-12-12.)
@@ -265,11 +252,7 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     // Each line has its number.
     const lines = (await file()).split("\n").map((_, i) => i + 1);
     expect(await paper<string>(`[...r.querySelectorAll(".code.full .n")].map((n) => n.dataset.n).join()`)).toBe(lines.join());
-    // Both threads have their words marked in the source. Resolved, nothing is.
-    await expect.poll(async () => (await marked()).join("|").split("|").filter(Boolean)).toEqual(["= Thesis", "ask your agent"]);
-    for (const t of (await runTool(s.root, "comments", { document: id })).result.threads)
-      await runTool(s.root, "comment", { document: id, action: "resolve", thread: t.id });
-    await expect.poll(marked).toEqual(["", ""]);
+    await review.inSource(id);
     // A breadcrumb name overrides the source without rewriting it. Clearing it follows the paper again.
     const rename = async (title: string) => {
       await openCard(page);
@@ -676,27 +659,6 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     expect(await laidOut()).toEqual(narrow);
     await zoomKey("Digit0");
     await expect.poll(level).toBe(null);
-    // Someone who may comment and not edit sees no source to select. A click on the paper picks the block under it:
-    // ⌘⌥M is then a comment on that block's source, and its bar stands beside the block's part of the picture.
-    const doc = await idOf(address),
-      bo = `bo${crypto.randomUUID().slice(0, 8)}`;
-    expect((await runTool(s.root, "share_document", { document: doc, login: bo, role: "commenter" })).error).toBeUndefined();
-    await page.goto(`${address}?user=${bo}`);
-    await typeset();
-    await expect.poll(() => inPage<boolean>(page, `!!document.querySelector("erga-comments")`)).toBe(true);
-    await click(".paper");
-    await expect.poll(() => paper<boolean>(`r.querySelector(".pick").checkVisibility()`)).toBe(true);
-    await page.keyboard.press("ControlOrMeta+Alt+m");
-    await commentBox();
-    await page.keyboard.type("Is this so?");
-    await page.keyboard.press("ControlOrMeta+Enter");
-    const threads = async () =>
-      (await runTool(s.root, "comments", { document: doc })).result.threads.map((t: { page: string; quote: string }) => [t.page, t.quote]);
-    await expect.poll(async () => (await threads()).length).toBe(1);
-    // (The thread's words are one whole block of the file.)
-    const [[where, quote]] = await threads();
-    expect([where, quote.length > 1, `\n${await file()}\n`.includes(`\n${quote}\n`)]).toEqual(["main.typ", true, true]);
-    const bars = `[r.querySelectorAll(".notes .note").length, [...(CSS.highlights.get("erga-comment-on") ?? [])].join("|"), r.querySelector(".pick").hidden].join()`;
-    await expect.poll(() => paper<string>(bars)).toBe("1,\u00a0,true");
+    await review.asCommenter(address, await idOf(address));
   });
 });
