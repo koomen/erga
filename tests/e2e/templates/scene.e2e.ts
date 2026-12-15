@@ -259,6 +259,10 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
     expect(await tool("pause").textContent()).toBe("Play");
     await clickInPage(page, tool("copy"));
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toMatch(/\/3d-scene#@(-?[\d.]+,){5}-?[\d.]+$/);
+    // On a phone the scene's buttons stand over Erga's steps bar, not under it.
+    await page.setViewportSize({ width: 390, height: 844 });
+    const clear = `document.querySelector(".scene-tools").getBoundingClientRect().bottom <= document.querySelector("erga-steps").shadowRoot.querySelector(".bar").getBoundingClientRect().top`;
+    await expect.poll(() => inPage<boolean>(page, clear)).toBe(true);
   });
 
   // (The last test: its tab has no WebGL from here on.)

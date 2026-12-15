@@ -58,6 +58,9 @@
     background: var(--bg); color: var(--ink); font: inherit; }
   .scene-tools input { width: 160px; outline: 2px solid var(--erga-caret, #2f6fed); }
   @media (pointer: coarse) { .scene-tools button, .scene-tools input { height: 44px; } }
+  /* (In a narrow window they stand over Erga's steps bar, which is in the middle there: up to the width where the
+     widest row, Copy view and the field for a view's name, clears it.) */
+  @media (max-width: 860px) { .scene-tools { bottom: 66px; } }
   .scene-view.flat { color: var(--ink); }
   .scene-view.flat canvas { cursor: default; }
   .scene-view.flat p { position: absolute; left: 0; right: 0; top: 14px; margin: 0; text-align: center; color: var(--muted);
