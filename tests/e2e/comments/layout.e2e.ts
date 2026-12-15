@@ -1,17 +1,18 @@
 // Where the comments' cards stand, and what closes one (Pete's reports of 2026-12-13): on a short page with four long
-// threads, the page scrolls to the last card's end; a new comment's card stands at its text, on the screen, and the
+// threads, the page scrolls to the last card's end, and the cards scroll with their text (2026-12-15); a new comment's card stands at its text, on the screen, and the
 // others make room; every card has ✓ and ✎; a box that is emptied stays open, and words that are not sent go only
 // with Discard; a box of many lines shows one send button. Then the same on a phone, in the sheet; and the sheet with
 // the phone's keyboard up (Pete's iPhone, 2026-12-14: comments.ts, phoneKeyboard).
 //
 // C5, budget 3.5 s (tests/e2e/budget.ts; 3 until the phone's keyboard, 2026-12-14). The risk it covers: A new comment's
 // card, or the open thread's, stands under the others or off the screen; the page cannot scroll to the last card's
-// end. A card shows without ✓ or ✎. A box closes as its last letter goes, or a press loses words that are not sent
+// end. A card at rest trails its text by a frame as the page scrolls. A card shows without ✓ or ✎. A box closes as its last letter goes, or a press loses words that are not sent
 // with no question. A second send button shows behind the box's. On a phone with its keyboard up, the box stands
 // apart from its sheet, or the sheet's box and note are under the phone's bars or the keyboard, or the note is over
 // the box, or the sheet has empty room or the agent's circle under them.
 import { expect, journey, servers, test, until } from "../helpers/fixtures";
-import { openEditor, type Editor } from "../helpers/editor";
+import { decodePng } from "../../../dev/demos/png-diff";
+import { cdpOf, openEditor, type Editor } from "../helpers/editor";
 import { runTool } from "../helpers/tools";
 import { boxFocused, cards, clickBox, conversation, phoneKeyboard, theBox, threadsOf } from "./comments";
 
@@ -125,6 +126,60 @@ journey("where the comments' cards stand, and what closes one", () => {
     // Pete could not scroll to the last card's end: the page scrolls that far.
     await toEnd();
     await expect.poll(async () => (await layout(ed)).cards.find((c) => c.id == ids[3])!.bottom).toBeLessThanOrEqual(at.tall - 7);
+    await ed.frame(`window.scrollTo(0, 0)`);
+  });
+
+  test("the cards move with their text as the page scrolls, in every frame the browser draws", async ({ tab }) => {
+    // (Pete, 2026-12-15: "jerkiness when I scroll". A card that the page's script placed again after each scroll stood
+    // where its text had been a frame before: 7 to 33 px behind it at a trackpad's speed.) Marked to be found in a
+    // picture: Alpha's highlight green, the cards' tops magenta.
+    await ed.frame(
+      `document.head.insertAdjacentHTML("beforeend", "<style>::highlight(erga-comment) { background-color: #00ff00 }</style>")`
+    );
+    await ed.comments(
+      `C.append(Object.assign(document.createElement("style"), { textContent: ".card.th { border-top: 6px solid #ff00ff }" }))`
+    );
+    const cdp = await cdpOf(tab.page);
+    const shots: Buffer[] = [];
+    const shot = (e: { data: string; sessionId: number }) => {
+      shots.push(Buffer.from(e.data, "base64"));
+      void cdp.send("Page.screencastFrameAck", { sessionId: e.sessionId }).catch(() => {});
+    };
+    cdp.on("Page.screencastFrame", shot);
+    await cdp.send("Page.startScreencast", { format: "png", everyNthFrame: 1 });
+    try {
+      // (30 px: Alpha's card stays clear of the window's bar over the page's top right.)
+      const f = await ed.frameAt();
+      await cdp.send("Input.synthesizeScrollGesture", {
+        x: f.x + 300,
+        y: f.y + 300,
+        yDistance: -30,
+        speed: 300,
+        gestureSourceType: "mouse",
+      });
+    } finally {
+      await cdp.send("Page.stopScreencast");
+      cdp.off("Page.screencastFrame", shot);
+    }
+    // In each picture: the first row of the card's top, less the first row of its text's highlight.
+    const first = (png: { width: number; height: number; rgba: Uint8Array }, [r, g, b]: number[]) => {
+      for (let y = 0; y < png.height; y++)
+        for (let x = 0, n = 0; x < png.width; x++) {
+          const i = (y * png.width + x) * 4;
+          if (Math.abs(png.rgba[i] - r) + Math.abs(png.rgba[i + 1] - g) + Math.abs(png.rgba[i + 2] - b) < 60 && ++n == 8) return y;
+        }
+      return null;
+    };
+    // (Alpha's card stands at its text's top: 0 apart. A picture that misses either is one without a card or a page.)
+    const apartBy = shots
+      .map((s) => decodePng(s))
+      .flatMap((png) => {
+        const card = first(png, [255, 0, 255]),
+          text = first(png, [0, 255, 0]);
+        return card == null || text == null ? [] : [card - text];
+      });
+    expect(apartBy.length).toBeGreaterThan(5);
+    expect(apartBy.filter((d) => Math.abs(d) > 2)).toEqual([]);
     await ed.frame(`window.scrollTo(0, 0)`);
   });
 

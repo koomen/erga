@@ -523,6 +523,7 @@ export function makeCommentsHarness(opts: { innerWidth?: number; innerHeight?: n
     CSS: { highlights },
     Highlight: FakeHighlight,
     getComputedStyle: (el: CommentEl) => el.computed,
+    scrollX: 0,
     scrollY: 0,
     scrollBy() {},
     requestAnimationFrame(cb: FrameRequestCallback) {

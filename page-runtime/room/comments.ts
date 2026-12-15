@@ -598,7 +598,16 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       }));
       const used = shown.findIndex((c) => c.id == open);
       const stand = place(spots, used, tall, floor);
-      shown.forEach(({ el }, i) => Object.assign(el.style, { top: stand.tops[i] + "px", left: railLeft + "px", width: "", bottom: "" }));
+      // (A card at rest stands on the page, so it scrolls with its text, never a frame after it: comments-look.ts, .dim.)
+      shown.forEach(({ el }, i) => {
+        const by = el.classList.contains("dim") ? z : 0;
+        Object.assign(el.style, {
+          top: stand.tops[i] + win.scrollY * by + "px",
+          left: railLeft + win.scrollX * by + "px",
+          width: "",
+          bottom: "",
+        });
+      });
       end = stand.end;
       // Its text into view, once each time it opens: a card that stood far from its text goes to it, and stays in sight.
       const line = lifted == open ? null : shown[used]?.rects[0];
