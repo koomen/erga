@@ -23,8 +23,8 @@
 //                                                   --cancel--> as it was         --failed--> its box again
 //   answered with @agent: the thread shows the person's agent at work, or why it didn't start, until its reply comes;
 //   ended (the agent's turn) --> (the threads read again) --listed--> no reply in the thread: why, in its place
-//   compose with a tag ("@agent" typed in the page's text: agent-tag.ts): the box starts with the tag (boxOf);
-//   --sent--> the typed tag goes out of the text (untag); --cancel, or a click elsewhere--> the text stays as typed
+//   compose with a tag (a mention put in the page's text: "@agent" typed, agent-tag.ts, or one picked from the "@"
+//   list): on the mention, which stays in the text; its box starts with it (boxOf); a click elsewhere closes it
 //   resolve --> gone, with "Resolved · Undo" --undo--> (reopen) --answered--> back
 //                                            --expired--> the pill goes
 //   words in the open box, not sent (`words`: the window says that it has some, never which): a box that is emptied
@@ -66,10 +66,10 @@ export interface State {
   /** The thread in use: its highlight stronger, its card with Reply. */
   active: string | null;
   /**
-   * The new comment being written, on this text. `tag`: "@agent" typed in the text started it; where that is, to take
-   * out when the comment goes. No anchor: on a thing of the page's with no text, in the page's words for it (`about`).
+   * The new comment being written, on this text. `tag`: a mention put in the text started it, and it is on that
+   * mention. No anchor: on a thing of the page's with no text, in the page's words for it (`about`).
    */
-  draft: { anchor: AnchorJSON | null; about?: string; tag?: AnchorJSON } | null;
+  draft: { anchor: AnchorJSON | null; about?: string; tag?: true } | null;
   /** The comment open for editing, in its thread. */
   editing: { thread: string; comment: string } | null;
   /** The text each card sent, until the server answers: it shows in the card as its comment. (An edit's key: "e:" and its comment.) */
@@ -96,7 +96,7 @@ export interface State {
   asked: Record<string, { after: string; reason?: string; ending?: string }>;
 }
 
-/** The box the open card asks the window around the page for: a new comment's (`tag`: it starts with "@agent"), an edit's, or a reply's. */
+/** The box the open card asks the window around the page for: a new comment's (`tag`: it starts with the mention, its anchor's quote), an edit's, or a reply's. */
 export type Box =
   | { card: ""; act: "add"; anchor: AnchorJSON | null; about?: string; tag?: true }
   | { card: string; act: "edit"; comment: string }
@@ -110,8 +110,8 @@ export type Press = Extract<CommentEvent, { type: "compose" | "cancel" | "edit" 
 export type CommentEvent =
   | { type: "listed"; threads: Thread[] }
   | { type: "show"; on: boolean }
-  /** The Comment button, or ⌘⌥M, on a selection; or "@agent" typed in the text (`tag`: as the draft's). */
-  | { type: "compose"; anchor: AnchorJSON | null; about?: string; tag?: AnchorJSON }
+  /** The Comment button, or ⌘⌥M, on a selection; or a mention put in the text (`tag`: as the draft's). */
+  | { type: "compose"; anchor: AnchorJSON | null; about?: string; tag?: true }
   /** Esc: the new comment closes, or the thread in use. */
   | { type: "cancel" }
   /** The window around the page: the open box has words that are not sent, or none. */
@@ -142,8 +142,6 @@ export type Effect =
   | { do: "explain"; message: string }
   /** The focus back to the page's text. */
   | { do: "focus" }
-  /** The typed "@agent" that started the comment just sent goes out of the text. */
-  | { do: "untag"; tag: AnchorJSON }
   /** The page's caret goes after the text of the comment just sent: the next key takes none of it. */
   | { do: "caret"; after: AnchorJSON }
   /** The server's threads again (a reply may have come just before the turn's end). */
@@ -306,10 +304,10 @@ function move(was: State, e: Exclude<CommentEvent, { type: "words" | "keep" | "d
         return done({ ...s, editing: null, sending, errors });
       }
       if (!e.card && !s.draft) return done(s);
-      // (A new comment: the focus back to the page's text, as its text goes; and the tag that started it, out of the
-      // text. One on a selection: the caret after it.)
+      // (A new comment: the focus back to the page's text, as its text goes. One on a selection: the caret after it;
+      // one that a mention started leaves the caret where the person typed.)
       const d = s.draft;
-      const first: Effect[] = !d ? [] : d.tag ? [{ do: "untag", tag: d.tag }] : d.anchor ? [{ do: "caret", after: d.anchor }] : [];
+      const first: Effect[] = d?.anchor && !d.tag ? [{ do: "caret", after: d.anchor }] : [];
       return done({ ...s, sending, errors, words: false, asking: null }, e.card ? [] : [...first, { do: "focus" }]);
     }
     case "edit": {
@@ -323,7 +321,7 @@ function move(was: State, e: Exclude<CommentEvent, { type: "words" | "keep" | "d
     }
     case "activate":
       if (s.draft && "" in s.sending) return done({ ...s, after: { card: "", act: "open", id: e.id, edit: null } });
-      // (A click elsewhere leaves a new comment's box open, but closes the one that a typed tag started.)
+      // (A click elsewhere leaves a new comment's box open, but closes the one that a mention started.)
       return done({
         ...s,
         active: e.id,

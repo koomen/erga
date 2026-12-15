@@ -29,7 +29,7 @@
 import { decodeFromPage, drawnFile } from "../../contracts/page/messages";
 import { messageHTML } from "../../shared/browser/mentions";
 import { BOX, LOOK } from "../../shared/browser/look";
-import { hintOf, initial, step, TAG_START, wordsIn, type Ask, type BoxEvent, type Effect, type Pic } from "./comment-box-state";
+import { hintOf, initial, startOf, step, wordsIn, type Ask, type BoxEvent, type Effect, type Pic } from "./comment-box-state";
 import { base64 } from "../../shared/bytes";
 import { COMMENT_IMAGE_MAX as IMAGE_MAX, IMAGE_TYPES } from "../../shared/attach";
 import * as mentions from "../../shared/browser/mention-state";
@@ -483,9 +483,8 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
   });
   // (The space a person types after "@agent" in the page's text: the box that the tag started has it already.)
   area.addEventListener("beforeinput", (e) => {
-    const ask = state.ask;
-    if (ask?.act == "add" && ask.tag && e.data == " " && area.value == TAG_START && area.selectionStart == TAG_START.length)
-      e.preventDefault();
+    const start = state.ask && startOf(state.ask);
+    if (start && e.data == " " && area.value == start && area.selectionStart == start.length) e.preventDefault();
   });
   // Pictures dropped or pasted on a new comment's or a reply's box go with its comment (only images; each up to IMAGE_MAX).
   const attach = (files: File[]) => {

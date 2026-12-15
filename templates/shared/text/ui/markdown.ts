@@ -31,13 +31,15 @@ export function mentionText(ts: TextState): string | null {
 
 /**
  * The "@" list's pick: `text` in place of the `back` characters before the caret, and a space after it unless one
- * (or a stop) is there. Not typed: an "@agent" picked opens no comment (page-runtime/room/agent-tag.ts).
+ * (or a stop) is there. Not typed: its comment comes from the pick (slash.ts), not from page-runtime/room/agent-tag.ts.
  */
-export function mention(ts: TextState, back: number, text: string): boolean {
-  const head = ts.host.state.selection.main.head;
+export function mention(ts: TextState, back: number, text: string): { from: number; to: number } | null {
+  const head = ts.host.state.selection.main.head,
+    from = head - back;
   // (A space of the source may be "&nbsp;".)
   const next = ts.host.src().slice(head, head + 6);
-  return replaceRange(ts, head - back, head, text + (next == "&nbsp;" ? "" : spaced(next)), "input.complete");
+  const done = replaceRange(ts, from, head, text + (next == "&nbsp;" ? "" : spaced(next)), "input.complete");
+  return done ? { from, to: from + text.length } : null;
 }
 
 /**

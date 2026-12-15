@@ -342,8 +342,8 @@ journey("where the comments' cards stand, and what closes one", () => {
     tab,
   }) => {
     // Pete's iPhone: a loose box with his words stood over the page's text, far over the sheet; the sheet's own box
-    // and its note were under the phone's bars; and the typed "@agent" was marked with the line. (His page was
-    // drawn smaller than 100%.) Then, 2026-12-13: the note was over the box, and 72 px of empty sheet under it.
+    // and its note were under the phone's bars. (His page was drawn smaller than 100%.) Then, 2026-12-13: the note
+    // was over the box, and 72 px of empty sheet under it. (The comment is on the typed "@agent" itself: agent-tag.e2e.ts.)
     const right = { box: [0, 0], bars: 0, note: 0, sheet: 0, gap: 0, end: 0, circle: 0 };
     await ed.clickEnd("p:nth-of-type(5)");
     await ed.idle();
@@ -354,7 +354,7 @@ journey("where the comments' cards stand, and what closes one", () => {
       await boxFocused(ed, "Comment");
       await phone.show();
       await expect.poll(phone.sees).toEqual(right);
-      expect(await ed.comments(`[...CSS.highlights.get("erga-comment-on")].map(String)`)).toEqual(["Echo is the last line."]);
+      expect(await ed.comments(`[...CSS.highlights.get("erga-comment-on")].map(String)`)).toEqual(["@agent"]);
       // His words, sent (the scripted model's answer rides in them): one box, the thread's, empty, in its place.
       await tab.page.keyboard.insertText(`what devbox? @script ${JSON.stringify([{ text: "None." }])}`);
       await ed.press("Enter");

@@ -30,8 +30,8 @@ export interface Pic {
   url: string;
 }
 
-/** What the box of a comment that a typed tag started opens with. */
-export const TAG_START = "@agent ";
+/** What a new comment's box opens with: the mention that started it (its anchor's quote: "@agent", "@[login]") and a space; else nothing. */
+export const startOf = (ask: Ask): string => (ask.act == "add" && ask.tag && ask.anchor ? ask.anchor.quote + " " : "");
 
 /** The page's word for a box (the page's own, checked: comment-box.ts). */
 export type Ask =
@@ -114,7 +114,7 @@ export function wordsIn(s: State, text: string): boolean {
   if (ask && ask.act != "edit" && s.pics.length) return true;
   if (!ask || !words) return false;
   if (ask.act == "edit") return !s.busy.includes(ask.card) && words != s.was;
-  return !(ask.act == "add" && ask.tag && words == TAG_START.trim());
+  return words != startOf(ask).trim();
 }
 
 export function step(s: State, e: BoxEvent): { state: State; effects: Effect[] } {
@@ -131,7 +131,7 @@ export function step(s: State, e: BoxEvent): { state: State; effects: Effect[] }
       if (held)
         return done({ ...s, ask: e.ask, was: held.was, held: null }, [{ do: "fill", text: held.text }, { do: e.focus ? "focus" : "page" }]);
       const text = e.ask.act == "edit" ? e.text : null,
-        start = e.ask.act == "add" && e.ask.tag ? TAG_START : "";
+        start = startOf(e.ask);
       return done({ ...s, ask: e.ask, was: text, pics: [] }, [
         { do: "fill", text: text ?? start },
         { do: e.focus ? "focus" : "page" },

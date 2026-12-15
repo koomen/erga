@@ -7,11 +7,17 @@ import type { People, Slash, TextEditor, TextRuntime } from "../../contracts/pag
 export function mountMenus(
   T: TextRuntime,
   editor: TextEditor,
-  o: { zoom: () => number; people: () => Promise<People>; drop: (list: File[], to: { at: number }) => unknown }
+  o: {
+    zoom: () => number;
+    people: () => Promise<People>;
+    mentioned: (at: { from: number; to: number }) => void;
+    drop: (list: File[], to: { at: number }) => unknown;
+  }
 ): Slash {
   return T.mountSlash(window, {
     zoom: o.zoom,
     people: o.people,
+    mentioned: o.mentioned,
     editor,
     choose: (kind) => {
       const at = editor.slashBlock(kind);

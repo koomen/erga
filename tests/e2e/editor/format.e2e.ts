@@ -9,6 +9,7 @@ import { expect, journey, servers, test } from "../helpers/fixtures";
 import { F, openEmpty, type Editor } from "../helpers/editor";
 import { clickOn, pointerOnPage } from "../helpers/press";
 import { play } from "../viewer/frames";
+import { boxFocused, theBox } from "../comments/comments";
 
 const s = await servers.main();
 
@@ -547,13 +548,14 @@ journey("the format bar, the link bar, Markdown and the slash menu", () => {
     await expect.poll(() => ed.source()).toContain("<p>https://example.com ok</p>");
   });
 
-  test("at a phone's width, @ and letters in the text open the comment box's list at the caret, in sight; Enter puts @agent in the text, as text alone", async ({
+  test("at a phone's width, @ and letters in the text open the comment box's list at the caret, in sight; a pick opens the comment box on the mention, which holds it", async ({
     tab,
   }) => {
     const wide = tab.page.viewportSize()!;
     await tab.page.setViewportSize({ width: 390, height: 760 });
-    const cardsNow = () => ed.comments<number>(`C.querySelectorAll(".card:not([hidden])").length`);
-    const cards = await cardsNow();
+    /** The words that the page highlights for its comments. */
+    const lit = () =>
+      ed.frame<string[]>(`["erga-comment", "erga-comment-on"].flatMap((n) => [...(CSS.highlights.get(n) ?? [])].map(String))`);
     await ed.clickEnd("body > p:last-child");
     await ed.press("Enter");
     await ed.type("Ask @");
@@ -568,22 +570,23 @@ journey("the format bar, the link bar, Markdown and the slash menu", () => {
     })()`);
     expect(room!.top).toBeGreaterThanOrEqual(0);
     expect(room!.bottom).toBeLessThanOrEqual(room!.floor);
+    // Picked: the mention in the text, and a new comment on it alone, whose box has the keys and starts with it.
     await ed.press("Enter");
     await expect.poll(() => people(ed)).toBeNull();
-    // Text alone: no comment for the agent opens.
-    await ed.type("x");
-    await expect.poll(() => ed.source()).toContain("<p>Ask @agent x</p>");
-    expect(await cardsNow()).toBe(cards);
-    // Picked before a space, it puts none: the list stays shut on the name just put in, and Enter is a new line.
-    await ed.press("ArrowLeft");
-    await ed.press("ArrowLeft");
-    await ed.type(" @ag");
-    await expect.poll(() => people(ed)).toEqual(["[@agent] Agent"]);
+    await boxFocused(ed, "Comment");
+    expect((await theBox(ed))!.value).toBe("@agent ");
+    await expect.poll(lit).toEqual(["@agent"]);
+    // Esc: the box closes, and the text keeps the mention, the caret after it.
+    await ed.press("Escape");
+    await expect.poll(() => theBox(ed)).toBeNull();
+    await ed.type("x @te");
+    await expect.poll(() => people(ed)).toEqual(["[@tester] Owner"]);
+    // A person picked: the same, with their mention.
     await ed.press("Enter");
-    await expect.poll(() => ed.source()).toContain("Ask @agent @agent x");
-    await ed.press("Enter");
-    await ed.type("z");
-    await expect.poll(() => ed.source()).toContain(">z x</p>");
+    await boxFocused(ed, "Comment");
+    expect((await theBox(ed))!.value).toBe("@[tester] ");
+    await ed.press("Escape");
+    await expect.poll(() => ed.source()).toContain("<p>Ask @agent x @[tester]");
     await tab.page.setViewportSize(wide);
   });
 
@@ -606,7 +609,7 @@ journey("the format bar, the link bar, Markdown and the slash menu", () => {
     await page.goto(ed.address); // the page as a reader has it: the journey's second page load
     await expect.poll(() => inPage<number>(`document.querySelectorAll("a").length || null`)).toBe(3);
     // The "@agent" picked in the editor was saved: it is there after the load.
-    expect(await inPage<string>(`document.body.textContent`)).toContain("Ask @agent @agent");
+    expect(await inPage<string>(`document.body.textContent`)).toContain("Ask @agent x");
     const popup = page.context().waitForEvent("page");
     await inPage(`(document.querySelector("p a").click(), 1)`);
     const other = await popup;

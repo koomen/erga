@@ -24,10 +24,10 @@
 // never stands alone. A comment shows as sent at once, as it will be when the server answers, with its buttons. An
 // edit's box is around its text, where the text was, and its card is as high as before.
 //
-// "@agent" typed in the page's text (agent-tag.ts, the editor's page alone) starts a new comment on its paragraph,
-// whose box starts with the tag, and whose highlight leaves the tag out. Sent, the typed tag goes out of the text; not
-// sent, the text stays as typed.
-// A thread whose place has no text (the empty line that such a tag left) has a mark at its line's start, which opens it.
+// A mention put in the page's text, the editor's page alone ("@agent" typed: agent-tag.ts; or one picked from the "@"
+// list) starts a new comment on that mention, whose box starts with it. The mention stays in the text, sent or not.
+// A thread whose place has no text (an empty line: once, a tag alone on its line took its comment there) has a mark
+// at its line's start, which opens it.
 //
 // A comment's pictures: comments-pics.ts.
 // The state and what moves it are comments-state.ts. This draws it, and does what its steps say: the edit op comment
@@ -57,7 +57,7 @@ import type { Shows } from "../../shared/browser/zoom";
 import { ms } from "../../shared/browser/timescale";
 import { TOP_ROOM } from "../../shared/browser/top-room";
 import { TAG_HINT } from "../../shared/agent-tag";
-import { tagOut, typedTag } from "./agent-tag";
+import { typedTag } from "./agent-tag";
 import { dispatch } from "./change";
 import { commentPictures } from "./comments-pics";
 import { ICON, PRESSES, RAIL, STYLE, svg, UNDER } from "./comments-look";
@@ -259,7 +259,6 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     if (f.do == "focus") page.focus();
     else if (f.do == "refresh") void refresh();
     else if (f.do == "explain") o.explain(f.message);
-    else if (f.do == "untag") untag(f.tag);
     else if (f.do == "caret") caretAfter(f.after);
     else if (f.do == "timer") {
       const t = win.setTimeout(() => {
@@ -516,7 +515,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     syncObserved(wantObserved);
     paint(
       placed.filter((p) => p.t.id != state.active).flatMap((p) => p.ranges),
-      [...(placed.find((p) => p.t.id == state.active)?.ranges ?? []), ...(draft ? (untagged() ?? draft.ranges) : [])]
+      [...(placed.find((p) => p.t.id == state.active)?.ranges ?? []), ...(draft ? draft.ranges : [])]
     );
     // The rail: beside the widest column of the threads' texts, where the room that shows there takes a card.
     const column = Math.max(...[...placed, ...(draft ? [draft] : [])].flatMap((p) => (p.el ? [columnRight(p.el) * z] : [])));
@@ -666,19 +665,6 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       bottom: view.under + "px",
       maxHeight: Math.floor((tall - view.under) / 2) + "px",
     });
-  }
-
-  /**
-   * The text of a new comment that a typed tag started, as its highlight shows it: without the tag, which goes as the
-   * comment is sent. Null: no tag started it.
-   */
-  function untagged(): Range[] | null {
-    const text = o.text(),
-      d = state.draft!,
-      a = text && d.anchor && resolveAnchor(text, anchorFromJSON(d.anchor)),
-      t = text && d.tag && resolveAnchor(text, anchorFromJSON(d.tag));
-    if (!a || a.kind != "found" || !t || t.kind != "found") return null;
-    return [...page.textRanges(a.from, t.from), ...page.textRanges(t.to, a.to)].filter((r) => visibleRects(r, win).length);
   }
 
   /** The "Comment" button under the end of the page's selection, while it has visible text and no comment is being written. */
@@ -897,16 +883,16 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     }
   }
 
-  /** The Comment button, or ⌘⌥M: a new comment on the selection. Or a typed tag's (`of`), on its paragraph. */
-  function compose(of?: { anchor: Anchor; tag: AnchorJSON }) {
+  /** The Comment button, or ⌘⌥M: a new comment on the selection. Or a mention's in the text (`of`), on the mention. */
+  function compose(of?: Anchor) {
     const text = o.text(),
       { from, to } = page.selectionNow();
-    const a = of ? of.anchor : text && anchorOf(text, from, to);
+    const a = of ?? (text && anchorOf(text, from, to));
     // (No text selected: the page may say what is, in its own words. The comment is on that.)
     const about = of || a ? "" : pageAbout();
     const was = state.draft;
     if (about) press({ type: "compose", anchor: null, about });
-    else if (a && placeOf(a).rects.length) press({ type: "compose", anchor: anchorToJSON(a), ...(of ? { tag: of.tag } : {}) });
+    else if (a && placeOf(a).rects.length) press({ type: "compose", anchor: anchorToJSON(a), ...(of ? { tag: true as const } : {}) });
     else return of ? undefined : o.explain("Select the text to comment on, then press Comment.");
     // (The comment just sent keeps its card until it has come: no keys go to its box for a reply meanwhile.)
     if (state.draft == was) return;
@@ -915,20 +901,13 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     draw();
   }
 
-  /** "@agent" typed in the text: a new comment on what the tag is on, whose box starts with the tag. */
-  function tagged(tag: NonNullable<ReturnType<typeof typedTag>>) {
+  /** A mention put in the text (`from` to `to`, in the source): "@agent" typed, or one picked from the "@" list. A new
+   * comment on it, whose box starts with it. */
+  function mentioned(from: number, to: number) {
     const text = o.text(),
-      a = text && anchorOf(text, tag.on.from, tag.on.to),
-      out = text && anchorOf(text, tag.out, tag.end);
-    if (a && out) compose({ anchor: { ...a, quote: tag.quote }, tag: anchorToJSON(out) });
-  }
-  /** The typed tag of the comment just sent goes out of the text, if it is still there. */
-  function untag(tag: AnchorJSON) {
-    const text = o.text(),
-      ed = o.tags!,
-      at = text && resolveAnchor(text, anchorFromJSON(tag));
-    const changes = at && at.kind == "found" && tagOut(ed.units, src(ed), at.from, at.to);
-    if (changes) dispatch(ed, { changes, userEvent: "delete" });
+      a = text && anchorOf(text, from, to);
+    // (After the change is whole: the card draws, and the keys go to its box.)
+    if (a && state.shown) void Promise.resolve().then(() => compose(a));
   }
   /** The caret after a sent comment's text, when that text is still the page's selection (the editor's page only). */
   function caretAfter(a: AnchorJSON) {
@@ -942,10 +921,9 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
   /** The editor just inserted text here, possibly before this module loaded. */
   function typed() {
     const ed = o.tags;
-    if (!ed || !state.shown) return;
+    if (!ed) return;
     const tag = typedTag(ed.units, src(ed), ed.typedSpan, ed.state.selection.main.head);
-    // (After the change is whole: the card draws, and the keys go to its box.)
-    if (tag) void Promise.resolve().then(() => tagged(tag));
+    if (tag) mentioned(tag.at, tag.end);
   }
 
   void refresh();
@@ -955,6 +933,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     refresh,
     compose,
     typed,
+    mentioned,
     fromShell,
     /** A box is open and has the keys (the page has no focus), or its card is where the style bar would be: the bar waits. */
     writing: () => boxOpen && (under || !doc.hasFocus()),

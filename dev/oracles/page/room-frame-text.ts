@@ -83,18 +83,18 @@ export const TEXT_EXPECTED: Record<TextMode, Record<string, unknown>> = {
     waits: [false, true],
     escape: [true, null, ["true", 1], 1, [["add", "Hello", true], null], [null, 0]],
     tags: [
-      ["add", "Hello", true, true],
+      ["add", "@agent", true, true],
       null,
       true,
       null,
       null,
       null,
-      ["add", "World", true, true],
+      ["add", "@agent", true, true],
       true,
       true,
-      ["add", "A Title", true, true],
+      ["add", "@agent", true, true],
       true,
-      ["add", 'empty line after "World"', true, true],
+      ["add", "@agent", true, true],
       true,
     ],
     off: [0, 0, 0],
@@ -417,10 +417,10 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
       h().key("Escape");
       escape.push(inText());
 
-      // "@agent" typed in the text starts a comment on its paragraph: the viewer's box has the keys and starts with the
-      // tag (the page says `tag`, never text), and its quote is the paragraph without the tag. The viewer's cancel
-      // leaves the text as typed. A tag whose last letter alone is typed, onto letters that stood there, starts none.
-      // Sent, the typed tag goes out of the text; a tag alone on its line names the empty line that it leaves.
+      // "@agent" typed in the text starts a comment on the tag itself: the viewer's box has the keys and starts with
+      // the tag (the page says `tag`, never text), and its quote is the tag. The viewer's cancel leaves the text as
+      // typed. A tag whose last letter alone is typed, onto letters that stood there, starts none. Sent, the tag stays
+      // in the text, alone on its line too.
       const tagBox = () => {
         const b = told("erga-comment-box").at(-1)!.box;
         return b && [b.act, b.anchor.quote, !!b.focus, b.tag];
@@ -453,7 +453,7 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
       tags.push(await typed(" @agent"));
       s.say({ type: "erga-comment-sent", card: "", text: "@agent shorter" });
       h().flushRafs();
-      tags.push(h().shown()!.includes(">World</p>"), h().shown()!.includes(">Hello @agent</p>"));
+      tags.push(h().shown()!.includes(">World @agent</p>"), h().shown()!.includes(">Hello @agent</p>"));
       s.say({ type: "erga-comment-answered", card: "", action: "add", thread: thread(room, "t4", "ada", "World") });
       h().key("Escape");
       h().flushRafs();
@@ -474,7 +474,7 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
       tags.push(await typed("@agent"));
       s.say({ type: "erga-comment-sent", card: "", text: "@agent an intro" });
       h().flushRafs();
-      tags.push(h().shown()!.includes("<p><br></p>") && !h().shown()!.includes("<p>@agent</p>"));
+      tags.push(h().shown()!.includes(">@agent"));
       s.say({ type: "erga-comment-cancel", card: "" });
       h().key("Escape");
       h().flushRafs();

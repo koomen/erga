@@ -7,8 +7,8 @@
 // The "@" list: "@" and letters typed in the text open the comment box's list (shared/browser/mention-state.ts): the
 // agent, then the document's editors, which the server gives (the tool mention_people, through the shell). The letters
 // filter it; the arrow keys, Enter or Tab (or a click) pick, and Esc closes it. A pick puts the comment box's mention
-// in the text ("@agent", "@[login]"), as text alone: an "@agent" picked asks no agent (only a comment asks it; and an
-// "@agent" typed whole by hand opens one, comments.ts).
+// in the text ("@agent", "@[login]"), and opens a new comment on it, whose box starts with it (comments.ts), as an
+// "@agent" typed whole by hand does.
 // Both draw in one shadow root of their own on the page, in the controls' look: under the caret, or over it where
 // there is more room, never under the on-screen keyboard or the editor's row of tools on a phone.
 
@@ -63,6 +63,7 @@ export function mountSlash(
     zoom: () => number;
     choose: (kind: SlashKind) => void;
     people: () => Promise<People>;
+    mentioned: (at: { from: number; to: number }) => void;
     editor: Pick<TextEditor, "slashText" | "mentionText" | "mention">;
   }
 ): Slash {
@@ -152,7 +153,8 @@ export function mountSlash(
       // (The pick is an edit too: its update must not open the list again on the name just put in.)
       picking = true;
       try {
-        o.editor.mention(effect.end - effect.start, effect.text);
+        const at = o.editor.mention(effect.end - effect.start, effect.text);
+        if (at) o.mentioned(at);
       } finally {
         picking = false;
       }

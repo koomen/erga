@@ -623,7 +623,12 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
               made.remove();
               if (controls == made) controls = null;
             });
-            const menu = mountMenus(T, editor, { zoom: () => zoom, people: commentBridge.people, drop: dropFiles });
+            const menu = mountMenus(T, editor, {
+              zoom: () => zoom,
+              people: commentBridge.people,
+              mentioned: (at) => comments?.mentioned(at.from, at.to),
+              drop: dropFiles,
+            });
             slash = menu;
             unwatch.push(() => {
               menu.remove();

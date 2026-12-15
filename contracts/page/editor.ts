@@ -269,8 +269,11 @@ export interface TextEditor extends TextHalf, ControlsPage {
   slashBlock(kind: SlashKind): number | false;
   /** The "@" list (slash.ts): the caret's paragraph's text before the caret, when it ends in "@" and letters typed in the text; else null. */
   mentionText(): string | null;
-  /** Puts `text` and a space (none before a space or a stop) in place of the `back` characters before the caret. */
-  mention(back: number, text: string): boolean;
+  /**
+   * Puts `text` and a space (none before a space or a stop) in place of the `back` characters before the caret. Where
+   * `text` is then in the source; null: it could not go in.
+   */
+  mention(back: number, text: string): { from: number; to: number } | null;
   handOver(): void;
   held(): HeldInput[];
   insertFiles(at: number, items: { href: string; name: string; image: boolean; width?: number; height?: number }[]): boolean;
@@ -330,6 +333,8 @@ export interface TextRuntime {
       zoom: () => number;
       choose: (kind: SlashKind) => void;
       people: () => Promise<People>;
+      /** A mention picked went in, here in the source: a new comment on it (comments.ts). */
+      mentioned: (at: { from: number; to: number }) => void;
       editor: Pick<TextEditor, "slashText" | "mentionText" | "mention">;
     }
   ): Slash;

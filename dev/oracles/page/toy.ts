@@ -354,9 +354,8 @@ function toyMove(was: CommentState, e: ToyMove): ToyStep {
       if (!text || e.card in s.sending) return out(s);
       if (e.card.startsWith("e:") && (!s.editing || toyEditKey(s.editing.comment) !== e.card)) return out(s);
       if (!e.card && !s.draft) return out(s);
-      // An edit sent closes its box; a new comment sent gives the page the focus, after the typed tag that started it
-      // went out of the text, or (one on a selection) after the caret went to the end of its text.
-      const untag: CommentEffect[] = e.card === "" && s.draft?.tag ? [{ do: "untag", tag: s.draft.tag }] : [];
+      // An edit sent closes its box; a new comment sent gives the page the focus, (one on a selection) after the caret
+      // went to the end of its text. The mention that started one stays in the text, its anchor.
       // (A comment on a thing with no text has no anchor: no caret to move.)
       const caret: CommentEffect[] =
         e.card === "" && s.draft?.anchor && !("tag" in s.draft) ? [{ do: "caret", after: s.draft.anchor }] : [];
@@ -370,7 +369,7 @@ function toyMove(was: CommentState, e: ToyMove): ToyStep {
           words: false,
           asking: null,
         },
-        e.card === "" ? [...untag, ...caret, { do: "focus" }] : []
+        e.card === "" ? [...caret, { do: "focus" }] : []
       );
     }
     case "edit": {
@@ -386,7 +385,7 @@ function toyMove(was: CommentState, e: ToyMove): ToyStep {
     }
     case "activate":
       if (s.draft && "" in s.sending) return out({ ...s, after: { card: "", act: "open", id: e.id, edit: null } });
-      // A click elsewhere closes the new comment that a typed tag started; any other stays open.
+      // A click elsewhere closes the new comment that a mention started; any other stays open.
       return out({
         ...s,
         active: e.id,

@@ -637,8 +637,8 @@ const BOX_ASKS: readonly (Ask | null)[] = [
   { card: "", act: "add", anchor: { start: "AQ==", end: "Ag==", quote: "hi" } },
   { card: "t1", act: "reply", thread: "t1" },
   { card: "e:c1", act: "edit", comment: "c1" },
-  // (The new comment that "@agent" typed in the page's text started.)
-  { card: "", act: "add", anchor: { start: "AQ==", end: "Ag==", quote: "hi" }, tag: true },
+  // (The new comment that "@agent" typed in the page's text started: on the tag.)
+  { card: "", act: "add", anchor: { start: "Aw==", end: "BA==", quote: "@agent" }, tag: true },
 ];
 
 const BoxEventSchema = Schema.Union([
@@ -681,7 +681,7 @@ defineOracle({
   law: {
     id: "comment-box-lifecycle",
     statement:
-      "comment-box-state opens an edit with its comment's text in the same step, cancels unchanged edits without network calls, prevents canceling in-flight edits, restores failed edit text via held, gives the page the focus as a new comment goes and makes its box the thread's at the answer or at the page's word for the thread's box before it, and defers agent turn-ended notices until in-flight sends complete. The box of a new comment that a tag typed in the page's text started opens with \"@agent \" and no other word; every other new comment's and reply's box opens empty. Esc on a box with words that are not sent (any in a new comment's or a reply's but the tag that it opened with; in an edit's, other words than its comment's; never an emptied box's) leaves the box open with them and tells the page so, which asks the person; on a box with none, an emptied one too, it closes the box.",
+      "comment-box-state opens an edit with its comment's text in the same step, cancels unchanged edits without network calls, prevents canceling in-flight edits, restores failed edit text via held, gives the page the focus as a new comment goes and makes its box the thread's at the answer or at the page's word for the thread's box before it, and defers agent turn-ended notices until in-flight sends complete. The box of a new comment that a mention put in the page's text started (\"@agent\" typed, or a mention picked) opens with that mention, its anchor's quote, and a space, and no other word; every other new comment's and reply's box opens empty. Esc on a box with words that are not sent (any in a new comment's or a reply's but the tag that it opened with; in an edit's, other words than its comment's; never an emptied box's) leaves the box open with them and tells the page so, which asks the person; on a box with none, an emptied one too, it closes the box.",
     authority: "client/common/comment-box-state.ts",
   },
   arbitrary: Arbitrary.schema(BoxHistorySchema),
@@ -806,11 +806,12 @@ defineOracle({
           s = { ...s, ask: e.ask, was: held.was, held: null };
           effects = [{ do: "fill", text: held.text }, { do: e.focus ? "focus" : "page" }];
         } else {
-          // An edit's box opens with its comment's text; a typed tag's new comment, with the tag; another, empty.
+          // An edit's box opens with its comment's text; a mention's new comment, with the mention (its anchor's
+          // quote) and a space; another, empty.
           const text = e.ask.act === "edit" ? (e.text ?? "") : null;
           s = { ...s, ask: e.ask, was: text };
           effects = [
-            { do: "fill", text: text ?? (e.ask.act === "add" && e.ask.tag === true ? "@agent " : "") },
+            { do: "fill", text: text ?? (e.ask.act === "add" && e.ask.tag === true && e.ask.anchor ? e.ask.anchor.quote + " " : "") },
             { do: e.focus ? "focus" : "page" },
           ];
         }
@@ -836,7 +837,7 @@ defineOracle({
         if (s.ask && !(s.ask.act === "edit" && s.busy.includes(s.ask.card))) {
           const card = s.ask.card;
           // What the box opened with: other words than that are the person's, not sent.
-          const opened = s.ask.act === "edit" ? s.was : s.ask.act === "add" && s.ask.tag === true ? "@agent" : "";
+          const opened = s.ask.act === "edit" ? s.was : s.ask.act === "add" && s.ask.tag === true ? (s.ask.anchor?.quote ?? "") : "";
           if (e.text.trim() !== "" && e.text.trim() !== opened) {
             effects = [{ do: "tell", message: { type: "erga-comment-cancel", card, words: true } }];
           } else {

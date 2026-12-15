@@ -4,7 +4,7 @@
 // rename or a new room has none of the old characters. The undo's characters start where the deletion did, which is
 // before the comment's text when the deletion took more than it (Backspace on a paragraph's last word takes the space
 // before it): the deleted characters that stand before the comment's first say how far into them its text is. A
-// comment on an empty line (page-runtime/room/agent-tag.ts) is on the line's element in the source, and its quote is
+// comment on an empty line (once made by a tag alone on its line; such threads are kept) is on the line's element in the source, and its quote is
 // the line's name: an undo's empty line is found by its form, at the same place.
 // Trap: Yjs keeps no order of deletions, and nothing tells an undo's characters from others. Characters deleted
 // earlier just before the comment's place count as that deletion's (the editor leaves six with each space typed, its
