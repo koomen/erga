@@ -12,6 +12,10 @@ others under their own licenses. This file lists them.
 | Libertinus Serif | `templates/shared/typst/fonts/LibertinusSerif-*.otf` (the Typst engine's text) | SIL OFL 1.1 | `templates/shared/typst/NOTICE.md` |
 | New Computer Modern Math | `templates/shared/typst/fonts/NewCMMath-Regular.otf` (the Typst engine's math) | GUST Font License | `templates/shared/typst/NOTICE.md` |
 | DejaVu Sans Mono | `templates/shared/typst/fonts/DejaVuSansMono.ttf` (the Typst engine's code) | DejaVu Fonts License (Bitstream Vera) | `templates/shared/typst/NOTICE.md` |
+| Noto Naskh Arabic | `templates/shared/typst/fonts/NotoNaskhArabic-Regular.ttf` (the Typst engine's Arabic text) | SIL OFL 1.1 | `templates/shared/typst/fonts/NotoNaskhArabic-OFL.txt` |
+| Noto Serif Bengali | `templates/shared/typst/fonts/NotoSerifBengali-Regular.ttf` (the Typst engine's Bengali text) | SIL OFL 1.1 | `templates/shared/typst/fonts/NotoSerifBengali-OFL.txt` |
+| Noto Serif Tamil | `templates/shared/typst/fonts/NotoSerifTamil-Regular.ttf` (the Typst engine's Tamil text) | SIL OFL 1.1 | `templates/shared/typst/fonts/NotoSerifTamil-OFL.txt` |
+| Noto Serif Thai | `templates/shared/typst/fonts/NotoSerifThai-Regular.ttf` (the Typst engine's Thai text) | SIL OFL 1.1 | `templates/shared/typst/fonts/NotoSerifThai-OFL.txt` |
 | Special Elite | `shared/logo/SpecialElite-Regular.ttf` (`shared/logo/make.ts` draws the logo with it) | Apache 2.0 | `shared/logo/SpecialElite-LICENSE.txt` |
 
 The copyright line of each font comes from the font's own name table.

@@ -10,6 +10,10 @@
 | `fonts/LibertinusSerif-*.otf` | Libertinus Serif, from [typst-assets](https://github.com/typst/typst-assets) 0.13.1 | SIL OFL 1.1 |
 | `fonts/NewCMMath-Regular.otf` | New Computer Modern Math, from typst-assets 0.13.1 | GUST Font License |
 | `fonts/DejaVuSansMono.ttf` | DejaVu Sans Mono, from typst-assets 0.13.1 | DejaVu Fonts License (Bitstream Vera) |
+| `fonts/NotoNaskhArabic-Regular.ttf` | Noto Naskh Arabic, from [notofonts.github.io](https://github.com/notofonts/notofonts.github.io) at `0e03236297f1` (`fonts/<Name>/hinted/ttf/`) | SIL OFL 1.1: `fonts/NotoNaskhArabic-OFL.txt` |
+| `fonts/NotoSerifBengali-Regular.ttf` | Noto Serif Bengali, from [notofonts.github.io](https://github.com/notofonts/notofonts.github.io) at `0e03236297f1` (`fonts/<Name>/hinted/ttf/`) | SIL OFL 1.1: `fonts/NotoSerifBengali-OFL.txt` |
+| `fonts/NotoSerifTamil-Regular.ttf` | Noto Serif Tamil, from [notofonts.github.io](https://github.com/notofonts/notofonts.github.io) at `0e03236297f1` (`fonts/<Name>/hinted/ttf/`) | SIL OFL 1.1: `fonts/NotoSerifTamil-OFL.txt` |
+| `fonts/NotoSerifThai-Regular.ttf` | Noto Serif Thai, from [notofonts.github.io](https://github.com/notofonts/notofonts.github.io) at `0e03236297f1` (`fonts/<Name>/hinted/ttf/`) | SIL OFL 1.1: `fonts/NotoSerifThai-OFL.txt` |
 
 The compiler is 28 MB. It is here as one gzip stream (11 MB) in parts of 4 MB at most, which `worker.js` joins and
 unpacks in the browser. Erga's view of a page for agents gives a page no file over 8 MB (`worker/render.ts`).

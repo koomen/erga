@@ -35,12 +35,13 @@ journey("the Typst template served as it is, on a plain server", () => {
       return there ? r.fallback() : r.fulfill({ status: 404, body: "" });
     });
     // The paper's own file names three font files of its folder at its end (one is there, one is no typeface, one is
-    // not there), and has text that no typeface has, as its chapter has.
-    const own = `${readFileSync("templates/typst/main.typ", "utf8")}\n// "fonts/Type.ttf"\n// "fonts/No.ttf" "fonts/Gone.otf"\n#text(font: "Special Elite")[Typed 你好.]\n#include "ch.typ"\n`;
+    // not there), and has text that no typeface has, as its chapter has. (Its Bengali and the chapter's Thai have one:
+    // the engine brings a typeface for a script when the paper first has it.)
+    const own = `${readFileSync("templates/typst/main.typ", "utf8")}\n// "fonts/Type.ttf"\n// "fonts/No.ttf" "fonts/Gone.otf"\n#text(font: "Special Elite")[Typed 你好 ওহে.]\n#include "ch.typ"\n`;
     await page.route(/typst\/main\.typ$/, (r) => r.fulfill({ body: wrong ? "= Notes\n\nThe sum is #total.\n" : own }));
     await page.route(/typst\/fonts\/Type\.ttf$/, (r) => r.fulfill({ path: "shared/logo/SpecialElite-Regular.ttf" }));
     await page.route(/typst\/fonts\/No\.ttf$/, (r) => r.fulfill({ body: "no typeface" }));
-    await page.route(/typst\/ch\.typ$/, (r) => r.fulfill({ body: "한" }));
+    await page.route(/typst\/ch\.typ$/, (r) => r.fulfill({ body: "한 ไทย" }));
     const warned: string[] = [],
       named = own.slice(0, own.indexOf("// ")).split("\n").length;
     page.on("console", (m) => m.type() == "warning" && warned.push(m.text().replace(/^.*typst\/|: put .*$/g, "")));

@@ -12,6 +12,19 @@ const FONTS = [
   "NewCMMath-Regular.otf",
   "DejaVuSansMono.ttf",
 ];
+/**
+ * The scripts that those typefaces lack, each with a typeface of its own (fonts/): it comes when the paper first has
+ * a character of the script, one time. (Chinese, Japanese, Korean and emoji are too large for the repository.)
+ * Trap: Typst takes the typeface that is most like the paper's own among those that have a text's first character,
+ * and no other after it. So one here for Hebrew (Libertinus Serif has its letters) or Devanagari (New Computer
+ * Modern Math has its letters) is never used: a paper names such a typeface itself, in `#set text(font: (…))`.
+ */
+const SCRIPTS = [
+  ["NotoNaskhArabic-Regular.ttf", /[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufeff]/],
+  ["NotoSerifBengali-Regular.ttf", /[\u0980-\u09ff]/],
+  ["NotoSerifTamil-Regular.ttf", /[\u0b80-\u0bff]/],
+  ["NotoSerifThai-Regular.ttf", /[\u0e00-\u0e7f]/],
+];
 const here = new URL(".", import.meta.url);
 
 // Request the bytes through the frame that owns the document. Only this worker loads the engine.
@@ -224,6 +237,8 @@ async function load(root) {
 
 let bundled = [],
   faces = null,
+  /** The typefaces of SCRIPTS that have come, by file: null for one that did not come (it is not asked for again). */
+  scripts = new Map(),
   /** Whether a typeface of the paper has the character (its code point). */
   has = () => false;
 const unread = new Set();
@@ -243,21 +258,25 @@ export function hasIn(covers) {
 }
 
 /**
- * The paper's typefaces: Typst's own (FONTS) and the document's font files among the files that the source names
- * (`named`: their paths, as prefetch answers them). Typst takes them all anew when they change: a file named, come,
+ * The paper's typefaces: Typst's own (FONTS), the document's font files among the files that the source names
+ * (`named`: their paths, as prefetch answers them), and after them one for each script of SCRIPTS that the paper's
+ * texts have (`src` and the .typ files named). Typst takes them all anew when they change: a file named, come,
  * changed, or named no longer. Answers the problems of the files that gave no typeface (a warning each, at the line
  * of `src`, the paper's own file, that names the file: the paper is typeset without them).
  */
 async function typefaces(named = [], src = "") {
   const paths = [...named].filter((p) => FACE.test(p)).sort(),
-    own = paths.map(files.bytes).filter(Boolean);
-  if (!faces || own.length != faces.length || own.some((b, i) => b != faces[i])) {
+    own = paths.map(files.bytes).filter(Boolean),
+    typ = [...named].filter((p) => /\.typ$/i.test(p)).map((p) => new TextDecoder().decode(files.bytes(p) ?? new Uint8Array())),
+    more = SCRIPTS.filter(([f, chars]) => !scripts.has(f) && [src, ...typ].some((t) => chars.test(t)));
+  for (const [f] of more) scripts.set(f, await bytesOf(`fonts/${f}`).catch(() => null));
+  if (!faces || more.length || own.length != faces.length || own.some((b, i) => b != faces[i])) {
     const resolver = await T.getFontResolver();
     // Trap: a build uses up typst.ts's builder (its pointer is 0 after). Each build needs a new one.
     if (!resolver.fontBuilder.__wbg_ptr) resolver.fontBuilder = new resolver.fontBuilderJs.TypstFontResolverBuilder();
     const covers = [];
     unread.clear();
-    for (const bytes of [...bundled, ...own])
+    for (const bytes of [...bundled, ...own, ...[...scripts.values()].filter(Boolean)])
       try {
         const { info } = await resolver.getFontInfo(bytes);
         if (!info.length) throw 0;
@@ -628,7 +647,7 @@ const own = (l) => l + 1;
  * the pages' picture, one page under the other (g.typst-page), when `picture` asks for it.
  */
 async function pages(src, picture) {
-  await typefaces(await files.prefetch(src));
+  await typefaces(await files.prefetch(src), src);
   const shown = withoutMissing(src, await tokensOf(src), files.gone);
   const res = await compile({ text: `${STAND_IN}\n${shown.src}`, lineOf: (l) => l });
   if (!res.vector) return { problems: res.problems };
@@ -645,7 +664,7 @@ async function pages(src, picture) {
 
 /** The file as a true PDF with pages (bytes), as `typst compile` makes it: nothing of the screen's shape is in it. */
 async function pdf(src) {
-  await typefaces(await files.prefetch(src));
+  await typefaces(await files.prefetch(src), src);
   compiler.addSource(MAIN, src);
   const out = await files.compile(() => compiler.compile({ mainFilePath: MAIN, format: 1, diagnostics: "full" }));
   if (!out.result) throw failure(problemsOf(out.diagnostics, src, own));
