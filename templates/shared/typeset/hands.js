@@ -8,6 +8,9 @@ import { filesIn } from "./files.js";
 import { wordsAt } from "./layout.js";
 import { PAIRS, blockAt, indentAt, wordAt } from "./text.js";
 
+/** Three lines of a phone's source, px. */
+const LINES = 78;
+
 export function handsOf(c) {
   const {
     root,
@@ -167,15 +170,36 @@ export function handsOf(c) {
   // A phone: a row of the engine's characters over the keyboard, with undo, and a key that puts the keyboard down.
   const kbon = () => {
     const on = coarse.matches && !!activeTa();
-    if (on == root.classList.contains("kbon")) return;
-    root.classList.toggle("kbon", on);
-    // (In Erga the agent's round button is where the row is: it steps aside for that time.)
-    window.ergaEditor?.keys(on);
-    news();
-    if (on) keepInView();
+    if (on != root.classList.contains("kbon")) {
+      root.classList.toggle("kbon", on);
+      // (In Erga the agent's round button is where the row is: it steps aside for that time.)
+      window.ergaEditor?.keys(on);
+      news();
+      if (on) keepInView();
+    }
+    one();
+  };
+  // Side by side in a narrow window, one pane over the other, with no room for three lines of each (a small phone
+  // with its keyboard up): one pane, the source, and a key of the row shows the page in its place, and the source
+  // again (.one, .peek: typeset.css). The source keeps the keys all the while.
+  const [panes, row] = [".panes", ".keys"].map((s) => root.querySelector(s));
+  const one = () => {
+    const over = Math.max(parseFloat(getComputedStyle(root).getPropertyValue("--top")) || 0, row.offsetHeight),
+      short = st.editing && mode() == "side" && root.classList.contains("tall") && panes.clientHeight / 2 - over < LINES;
+    if (short == root.classList.contains("one")) return;
+    root.classList.toggle("one", short);
+    root.classList.remove("peek");
+    keepInView();
+  };
+  const peek = () => {
+    root.classList.toggle("peek");
+    keepInView();
   };
   root.addEventListener("focusin", kbon);
   root.addEventListener("focusout", () => setTimeout(kbon, 0));
-  // (And typeset.js, as it draws: a box that it gave the keys, or took away.)
-  return Object.assign(keys, { kbon });
+  window.visualViewport?.addEventListener("resize", one);
+  // (The caret's line is in sight in the pane as it is when it has its height.)
+  panes.addEventListener("transitionend", (e) => e.propertyName == "flex-grow" && keepInView());
+  // (And typeset.js, as it draws: a box that it gave the keys, or took away, and another mode.)
+  return Object.assign(keys, { kbon, peek });
 }

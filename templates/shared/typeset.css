@@ -51,6 +51,12 @@
 .tall.split .panes[data-mode="side"] .srcp .scroll { padding-top: 14px; }
 .tall.split .panes[data-mode="side"] .pagep .scroll { padding-bottom: 24px; }
 .kbon .scroll { padding-bottom: 96px; }
+/* With no room for three lines of each (a small phone with its keyboard up): one pane, the source, under Erga's bar;
+   a key of the row shows the page in its place (typeset/hands.js). The source keeps the keys: it is not inert. */
+.one .pagep, .one.peek .srcp { flex-grow: 0; opacity: 0; pointer-events: none; }
+.one.peek .pagep { flex-grow: 1; opacity: 1; pointer-events: auto; }
+.tall.split.one .panes[data-mode="side"] .srcp .scroll { padding-top: calc(var(--top) + 26px); }
+.ts:not(.one) .keys [data-extra="1"] { display: none; }
 
 /* The typeset page: one picture from the engine. A reader has it whole, with its text to select and its links. In
    the editor it shows block by block (each block a part of the same picture), so that a block's source can open

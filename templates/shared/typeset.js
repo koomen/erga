@@ -1024,7 +1024,10 @@ async function mount(host) {
     keysEl.append(
       keyRow({
         keys: engine.keys || [],
-        extra: [{ icon: icons.undo, name: "Undo", on: undo }],
+        extra: [
+          { icon: icons.undo, name: "Undo", on: undo },
+          { icon: icons.side, name: "The page, or its source", on: () => keys.peek() },
+        ],
         on: (ch) => activeTa() && keys.put1(activeTa(), ch),
         done: () => close(),
       }).el

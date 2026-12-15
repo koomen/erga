@@ -25,6 +25,7 @@
 // or pasted into it is no figure in its source, lands after another block than the one under the pointer, shows only
 // when its upload ends, or stays after Undo or its upload's cancel. A click in Erga's file tree on a chapter of the paper or its bibliography opens a tab of the raw file and not the paper's
 // editor, a key there is no edit of the chapter's file, or the paper beside it does not show it.
+// In a window too short for three lines of each pane, both panes stay, or the key for the page takes the keyboard.
 // (13.5 s until the journey on a plain server, 1.5 s, went to a file of its own, T10, as this file passed 48 KB, and
 // the steps for a paper's files came, about 1 s, with the step for a click on the bar on its way over Erga's card,
 // 0.3 s: 11 s alone, 2026-12-14. With the chapter's step, where the paper comes anew twice, 13 s, and over 14 s at
@@ -32,7 +33,7 @@
 // close of the panel went: 11.7 s. The paper's helpers went to typst-paper.ts, as this file passed 48 KB again.
 // What Typst says is wrong went to typst-problems.e2e.ts, T12, as this file ran over 14 s at the gates: 12 s here.
 // With the step for the panes that scroll together, 0.7 s (0.5 s of it the wait for the doors of Side by side), 12.5 s;
-// typst-problems.e2e.ts gave its spare 0.5 s.)
+// typst-problems.e2e.ts gave its spare 0.5 s. With the step for the short window, two changes of pane, 13 s alone.)
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { act, openCard } from "../documents/tree-rows";
@@ -582,7 +583,22 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
       const size = page.viewportSize()!;
       await page.setViewportSize({ width: 390, height: 844 });
       await expect.poll(() => paper<boolean>(`r.querySelector(".ts").classList.contains("tall")`)).toBe(true);
-      expect([await paper<boolean>(`r.querySelector(".ts").classList.contains("kbon")`), await circle()]).toEqual([true, "hidden"]);
+      const flip = () => paper<boolean>(`r.querySelector('.keys [data-extra="1"]').getBoundingClientRect().height > 0`);
+      expect([await paper<boolean>(`r.querySelector(".ts").classList.contains("kbon")`), await circle(), await flip()]).toEqual([
+        true,
+        "hidden",
+        false,
+      ]);
+      // A window with no room for three lines of each pane (a small phone's keyboard is up): the source alone, and
+      // the row has a key that shows the page in its place. The source keeps the keys.
+      const parts = () =>
+        paper<string>(
+          `[".srcp", ".pagep"].map((s) => r.querySelector(s).getBoundingClientRect().height > 1) + " " + r.activeElement?.className`
+        );
+      await page.setViewportSize({ width: 390, height: 260 });
+      await expect.poll(parts).toBe("true,false ta");
+      await clickDrawn('.keys [data-extra="1"]');
+      await expect.poll(parts).toBe("false,true ta");
       await page.setViewportSize(size);
     }
     expect([page.context().pages().length, (await has("main.typ", short)).ok]).toEqual([1, true]);
