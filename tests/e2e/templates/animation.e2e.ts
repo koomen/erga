@@ -44,11 +44,18 @@ journey("the Animation template: it plays on open, a reader pauses it and goes t
   });
 
   test("a click on the stage pauses it, and Space plays and pauses; a click on the playhead's line goes to that moment, with the dot on its way", async () => {
+    // While it plays, the controls go away; the pointer's move brings them back, and the click pauses.
+    const away = () => inPage<boolean>(page, `document.querySelector(".anim-ctl").classList.contains("away")`);
+    await expect.poll(away).toBe(true);
     await clickAway(page, 600, 150);
     await expect.poll(label).toBe("Play");
+    expect(await away()).toBe(false);
+    // The address keeps the moment that it stopped at, until it plays again.
+    expect(await inPage<string>(page, "location.hash")).toMatch(/^#t=\d\.\d\d$/);
     // Space plays it again, and pauses it.
     await page.keyboard.press(" ");
     await expect.poll(label).toBe("Pause");
+    expect(await inPage<string>(page, "location.hash")).toBe("");
     await page.keyboard.press(" ");
     await expect.poll(label).toBe("Play");
     const range = await inPage<{ x: number; y: number }>(
@@ -65,6 +72,8 @@ journey("the Animation template: it plays on open, a reader pauses it and goes t
     expect(x).toBeGreaterThan(160);
     expect(x).toBeLessThan(960);
     expect(await inPage<string>(page, `document.querySelector(".anim-ctl output").textContent`)).toBe(`${t.toFixed(2)} s / 3.00 s`);
+    // The address has the new moment.
+    expect(await inPage<string>(page, "location.hash")).toBe(`#t=${t.toFixed(2)}`);
   });
 
   test("an agent retimes the key: the open page stays at its moment, and the dot is less far on a slower move", async () => {

@@ -5,9 +5,11 @@
 // Every Erga server gives this file out at that address. The page's stage (the element with the class "stage") holds
 // the things, and each thing its keys (index.html of the template says how they are written). This script makes one
 // Web Animation for each property of a thing that has a key (motion.js), fits the stage in the window, and shows the
-// controls: play and pause (Space too, and a reader's click on the stage), the playhead to drag, the time, and loop. It plays when the page opens; it
-// opens paused for a reader who asked for less motion, and at a moment that the address names (#t=1.2), then or later. When the
-// page changes (an agent's edit), it makes the animations again and stays at its moment.
+// controls: play and pause (Space too, and a reader's click on the stage), the playhead to drag, the time, and loop.
+// While it plays for a reader the controls go away, until the pointer moves. A pause is in the address
+// (#t=1.20). It plays when the page opens; it opens paused for a reader who asked for less motion, and at a moment
+// that the address names (#t=1.2), then or later. When the page changes (an agent's edit), it makes the animations
+// again and stays at its moment.
 // window.ergaAnimation.time is its moment, in seconds.
 // With Erga's pencil it loads a person's hands (editor.js): select, move, the timeline. The page uses no text editor:
 // its things change through its own edits (api.js).
@@ -22,7 +24,9 @@ const style = document.createElement("style");
 style.textContent = `
   .anim-ctl { position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 5;
     display: flex; align-items: center; gap: 10px; width: min(520px, calc(100vw - 24px)); box-sizing: border-box; padding: 6px 10px;
-    border-radius: 16px; font: 500 14px/1 var(--erga-ui, system-ui, sans-serif); color: var(--ink); cursor: default; touch-action: manipulation; }
+    border-radius: 16px; font: 500 14px/1 var(--erga-ui, system-ui, sans-serif); color: var(--ink); cursor: default; touch-action: manipulation;
+    transition: opacity 0.3s; }
+  .anim-ctl.away:not(:has(:focus-visible)) { opacity: 0; }
   .anim-ctl input { flex: 1; min-width: 0; height: 28px; margin: 0; accent-color: var(--ink); cursor: pointer; }
   .anim-ctl output { min-width: 5.2em; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 `;
@@ -42,6 +46,7 @@ let all = []; // The clock first, then one animation for each property of a thin
 let length = 3;
 let loops = false;
 let looped = null; // A reader's own choice of loop, which the page does not keep.
+let stirred = -Infinity; // When the pointer last moved, on the page's clock: not yet.
 const clock = () => all[0];
 const now = () => (clock()?.effect.getComputedTiming().progress ?? 0) * length;
 const playing = () => clock()?.playState == "running";
@@ -81,6 +86,8 @@ function show() {
     playBtn.setAttribute("aria-label", label);
   }
   loopBtn.setAttribute("aria-pressed", String(loops));
+  // (While it plays for a reader, the controls go away two seconds after the pointer's last move.)
+  ctl.classList.toggle("away", playing() && !editor && performance.now() - stirred > 2000);
   range.value = String(t);
   out.textContent = `${t.toFixed(2)} s / ${length.toFixed(2)} s`;
 }
@@ -102,7 +109,16 @@ const play = () => {
   for (const a of all) a.play();
   show();
 };
-const toggle = () => (playing() ? pause() : play());
+/** The address keeps a moment that a reader stopped at (#t=1.20), and has none while it plays. */
+function keep() {
+  const hash = playing() ? "" : `#t=${now().toFixed(2)}`;
+  if (location.hash != hash) history.replaceState(history.state, "", hash || location.pathname + location.search);
+}
+const toggle = () => {
+  if (playing()) pause();
+  else play();
+  keep();
+};
 
 /** The stage as large as the window has room for, between Erga's bar and the controls. */
 function fit() {
@@ -141,6 +157,7 @@ range.oninput = () => {
   pause();
   seek(t);
 };
+range.onchange = keep;
 loopBtn.onclick = () => {
   if (window.ergaEditor?.editing) return void window.ergaEditor.call("set_stage", { loop: !loops });
   looped = !loops;
@@ -158,6 +175,7 @@ addEventListener("keydown", (e) => {
 addEventListener("click", (e) => {
   if (!window.ergaEditor?.editing && e.target.closest?.(".stage")) toggle();
 });
+addEventListener("pointermove", () => (stirred = performance.now()), { passive: true });
 addEventListener("resize", fit);
 
 function start() {
