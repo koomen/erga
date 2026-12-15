@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>3D scene</title>
+<link rel="stylesheet" href="/erga/erga.css">
+<meta name="erga-api" content="api.js">
+<script type="module" src="/erga/scene/scene.js"></script>
+<style>
+  /* A 3D scene. The scene is the list below (ul.scene), and each object is one li in it, named by its id; the li's
+     text is its name. /erga/scene/scene.js draws the list with three.js and lets a hand look around; api.js has the
+     scene's edits, for agents.
+       kind     the li's first class. A shape: box, ball, cylinder, cone, ring, pill, plane. model: a .glb file of the
+                document (data-src="files/robot.glb"; data-clip names a clip of it that plays). light, with sun or
+                lamp (data-power). view: a saved camera (data-at its place, data-look the point it looks at); the
+                first view is where the scene opens, and the page's address with #v1 opens the view "v1".
+       place    in metres, y up. data-at="x y z" is where the object's bottom centre rests: y = 0 stands on the
+                ground. data-size="w h d" is the box it fills. data-turn="x y z" turns it about its middle, in degrees.
+       look     a shape's colour is --color in its style, and its finish its second class: the rules below (matte,
+                glossy, metal, glass, glow). A new finish is a new rule.
+       motion   data-move="spin 8s": spin, float, swing or pulse, with the seconds of one round.
+       scene    on the ul: data-light (studio, outdoor, night: the light when the list has no light of its own),
+                data-ground (shadow, grid, none) and data-background (a colour; else the rule of html below).
+                data-last is api.js's: the last number it gave to an object.
+     The model's file is one .glb with all it needs, 8 MB at most; it keeps its proportions inside its size.
+     Without WebGL the list itself shows, with each object's name. */
+  html { height: 100%; background: #f6f2eb; }
+  body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; background: none; }
+  .scene-view { position: fixed; inset: 0; }
+  .scene-view canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; outline: none;
+    -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+  .scene-view canvas:active { cursor: grabbing; }
+  @media (prefers-color-scheme: dark) { html:not([data-theme="light"]) { background: #1d1e22; } }
+  html[data-theme="dark"] { background: #1d1e22; }
+
+  /* The list is the scene's source: out of sight while the scene is drawn, and read aloud by a screen reader. */
+  .scene { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip-path: inset(50%); list-style: none; }
+  .scene-off .scene { position: static; width: auto; height: auto; max-width: 34rem; margin: 3rem auto; padding: 0 1.25rem;
+    overflow: visible; clip-path: none; font: 400 1rem/1.6 var(--erga-ui, system-ui, sans-serif); color: var(--ink); }
+  .scene-off .scene::before { content: "This browser can't draw 3D. The scene holds:"; display: block; margin-bottom: .5rem; color: var(--muted); }
+  .scene-off .scene li { padding: .25rem 0; border-top: 1px solid var(--line); }
+  .scene-off .scene .model::after { content: ", a model: " attr(data-src); color: var(--muted); }
+  .scene-off .scene .light::after { content: ", a light"; color: var(--muted); }
+  .scene-off .scene .view::after { content: ", a view"; color: var(--muted); }
+
+  /* A shape's colour and finish: how rough it is (0 a mirror, 1 chalk), how much a metal, how clear, how much it glows. */
+  .scene li { --color: #d9d4cc; --rough: .9; --metal: 0; --clear: 0; --glow: 0; }
+  .scene .matte { --rough: .9; }
+  .scene .glossy { --rough: .18; }
+  .scene .metal { --rough: .28; --metal: 1; }
+  .scene .glass { --rough: .05; --clear: 1; }
+  .scene .glow { --rough: .6; --glow: 1.4; }
+</style>
+</head>
+<body>
+<ul class="scene" data-light="studio" data-ground="shadow">
+  <li id="base" class="cylinder matte" data-size="2.6 0.2 2.6" style="--color: #fffaf0">Base</li>
+  <li id="piece" class="box glossy" data-at="0 0.2 0" data-size="1 1.4 0.6" data-move="spin 8s" style="--color: #2552cc">Piece</li>
+  <li id="sun" class="light sun" data-at="-3 5 2" data-power="2">Sun</li>
+  <li id="v1" class="view" data-at="3 2 4" data-look="0 0.8 0">Front</li>
+</ul>
+</body>
+</html>

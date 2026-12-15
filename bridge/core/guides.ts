@@ -10,6 +10,7 @@ import projectGuide from "../../templates/project/AGENTS.md" with { type: "text"
 import slidesGuide from "../../templates/slides/AGENTS.md" with { type: "text" };
 import canvasSlidesGuide from "../../templates/canvas-slides/AGENTS.md" with { type: "text" };
 import designBoardGuide from "../../templates/design-board/AGENTS.md" with { type: "text" };
+import sceneGuide from "../../templates/scene/AGENTS.md" with { type: "text" };
 import canvasGuide from "../../templates/canvas/AGENTS.md" with { type: "text" };
 import animationGuide from "../../templates/animation/AGENTS.md" with { type: "text" };
 import spreadsheetGuide from "../../templates/spreadsheet/AGENTS.md" with { type: "text" };
@@ -23,6 +24,7 @@ const TEMPLATE_GUIDE_MAP: Readonly<Record<TemplateId, string>> = {
   slides: slidesGuide.trim(),
   "canvas-slides": canvasSlidesGuide.trim(),
   "design-board": designBoardGuide.trim(),
+  scene: sceneGuide.trim(),
   canvas: canvasGuide.trim(),
   animation: animationGuide.trim(),
   spreadsheet: spreadsheetGuide.trim(),

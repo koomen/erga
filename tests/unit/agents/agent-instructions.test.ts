@@ -69,13 +69,14 @@ function sseResponse(block: { text: string } | { tool: string; id: string; input
   return new Response(events.join(""), { headers: { "content-type": "text/event-stream" } });
 }
 
-test("pure page-editor and template resolver handles all 9 templates, opt-out scripts, non-JS scripts, fingerprints, and rewritten docs", () => {
+test("pure page-editor and template resolver handles all 10 templates, opt-out scripts, non-JS scripts, fingerprints, and rewritten docs", () => {
   const expected: [string, string, boolean][] = [
     ["doc", "page", true],
     ["project", "project", true],
     ["slides", "slides", true],
     ["canvas-slides", "canvas-slides", true],
     ["design-board", "design-board", true],
+    ["scene", "scene", false],
     ["canvas", "canvas", false],
     ["animation", "animation", false],
     ["spreadsheet", "spreadsheet", false],

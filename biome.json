@@ -6,7 +6,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**/*.ts", "**/*.js", "!templates/shared/typst/typst.js"]
+    "includes": ["**/*.ts", "**/*.js", "!templates/shared/typst/typst.js", "!templates/shared/scene/three.js"]
   },
   "assist": {
     "enabled": false

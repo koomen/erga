@@ -1,0 +1,482 @@
+// A 3D scene's viewer: it draws the page's <ul class="scene"> with three.js (./three.js), and a hand looks around.
+// The list is the scene (templates/scene/api.js says what an <li> holds): this script only reads it, and draws it
+// again when it changes (an agent's edit, another person's). It stores nothing.
+//   look around   drag orbits, right-drag, Shift-drag or two fingers pan, the wheel or a pinch zooms, a double-click
+//                 on an object makes it the orbit's centre
+//   the view      the address holds it: #v1 is a view of the scene (an <li class="view" id="v1">), and
+//                 #@x,y,z,tx,ty,tz is a camera's place and the point it looks at, written after a hand moves
+//   for agents    ergaScene.info() (eval_in_page): each object's real box, a model's clips, triangles and own size, a
+//                 model that did not load, the views and the camera
+// It draws a frame only while something moves. Without WebGL the list shows, with each object's name.
+import * as T from "./three.js";
+
+// The scene has an editor of its own: Erga's text editor stays off the page.
+window.ergaEditor?.register();
+
+const root = document.documentElement;
+const list = () => document.querySelector("ul.scene");
+const SHAPES = ["box", "ball", "cylinder", "cone", "ring", "pill", "plane"];
+const LIGHTS = {
+  studio: { at: [4, 8, 5], power: 1.6, color: "#ffffff", room: 0.55 },
+  outdoor: { at: [6, 10, 2], power: 2.2, color: "#fff4e0", room: 0.7 },
+  night: { at: [-5, 6, 3], power: 0.9, color: "#b9c8ff", room: 0.12 },
+};
+/** The most bytes of a model's file. */
+const MOST = 8_000_000;
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+const nums = (s, d) => {
+  const v = (s ?? "").trim().split(/\s+/).map(Number);
+  return v.length == 3 && v.every(Number.isFinite) ? v : d;
+};
+const round = (v) => +v.toFixed(3);
+
+let renderer;
+try {
+  renderer = new T.WebGLRenderer({ antialias: true, alpha: true });
+} catch {
+  root.classList.add("scene-off");
+}
+
+/** The objects drawn, by their <li>'s id: what the <li> said (key), their group, and what ergaScene.info() tells. */
+const drawn = new Map();
+let info = { objects: [], views: [] };
+/** What an <li> says of its object: its id, kind, name and place, and the size, power or point looked at that it gives. */
+function said(li) {
+  const cls = [...li.classList],
+    kind = cls[0] == "light" ? (cls.includes("lamp") ? "lamp" : "sun") : cls[0],
+    told = { id: li.id, kind, name: li.textContent.trim(), at: nums(li.dataset.at, [0, 0, 0]) };
+  if (kind == "view") told.look = nums(li.dataset.look, [0, 0.5, 0]);
+  else if (kind == "sun" || kind == "lamp") told.power = Number(li.dataset.power ?? 3);
+  else told.size = nums(li.dataset.size, kind == "model" ? null : [1, 1, 1]);
+  return told;
+}
+
+if (renderer) {
+  const view = document.createElement("div");
+  view.className = "scene-view";
+  view.setAttribute("data-erga-noedit", "");
+  view.append(renderer.domElement);
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = T.PCFSoftShadowMap;
+  renderer.toneMapping = T.ACESFilmicToneMapping;
+  renderer.outputColorSpace = T.SRGBColorSpace;
+
+  const scene = new T.Scene();
+  scene.environment = new T.PMREMGenerator(renderer).fromScene(new T.RoomEnvironment(), 0.04).texture;
+  const camera = new T.PerspectiveCamera(40, 1, 0.05, 4000);
+  const things = new T.Group(),
+    sun = new T.DirectionalLight(),
+    ground = new T.Mesh(new T.PlaneGeometry(400, 400).rotateX(-Math.PI / 2), new T.ShadowMaterial({ opacity: 0.22 })),
+    grid = new T.GridHelper(40, 40, 0x888888, 0xbbbbbb);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.bias = -0.0005;
+  ground.receiveShadow = true;
+  grid.material.transparent = true;
+  grid.material.opacity = 0.35;
+  scene.add(things, sun, sun.target, ground, grid);
+
+  /** The camera: the point it looks at, and its place. `glide`: where it goes, and when it began. */
+  const look = new T.Vector3(0, 0.5, 0);
+  let glide = null,
+    pending = 0,
+    mixers = [],
+    moving = [],
+    clock = new T.Clock();
+  const draw = () => {
+    if (!pending && !document.hidden) pending = requestAnimationFrame(frame);
+  };
+
+  function frame(now) {
+    pending = 0;
+    const dt = clock.getDelta(),
+      t = clock.elapsedTime;
+    if (glide) {
+      const k = Math.min(1, (now - (glide.began ??= now)) / 500),
+        e = k * k * (3 - 2 * k);
+      camera.position.lerpVectors(glide.from, glide.at, e);
+      look.lerpVectors(glide.look0, glide.look, e);
+      if (k == 1) {
+        // (A glide that a hand began ends in the address; one to a view of the address leaves it as it is.)
+        if (glide.keeps) keep();
+        glide = null;
+      }
+    }
+    camera.lookAt(look);
+    // (Motion rests under reduced motion, and while a person edits.)
+    const play = !still.matches && !window.ergaEditor?.editing;
+    if (play) {
+      for (const m of mixers) m.update(dt);
+      for (const { inner, kind, secs, h } of moving) {
+        const a = (t / secs) * Math.PI * 2;
+        if (kind == "spin") inner.rotation.y = a;
+        else if (kind == "float") inner.position.y = (Math.sin(a) + 1) * 0.12 * Math.max(h, 0.2);
+        else if (kind == "swing") inner.rotation.y = Math.sin(a) * 0.35;
+        else inner.scale.setScalar(1 + Math.sin(a) * 0.06);
+      }
+    }
+    renderer.render(scene, camera);
+    if (glide || (play && (mixers.length || moving.length))) draw();
+  }
+
+  /** A shape's geometry, filling the box w, h, d about its middle. */
+  function shape(kind, [w, h, d]) {
+    if (kind == "ball") return new T.SphereGeometry(0.5, 48, 32).scale(w, h, d);
+    if (kind == "cylinder") return new T.CylinderGeometry(0.5, 0.5, 1, 48).scale(w, h, d);
+    if (kind == "cone") return new T.ConeGeometry(0.5, 1, 48).scale(w, h, d);
+    if (kind == "plane") return new T.PlaneGeometry(w, d).rotateX(-Math.PI / 2);
+    if (kind == "ring") {
+      const tube = Math.min(h, w / 2) / 2;
+      return new T.TorusGeometry(Math.max(w / 2 - tube, 0.001), tube, 24, 72).rotateX(Math.PI / 2).scale(1, h / (tube * 2), d / w);
+    }
+    if (kind == "pill") {
+      const r = Math.min(w, h) / 2;
+      return new T.CapsuleGeometry(r, Math.max(h - r * 2, 0), 8, 32).scale(w / (r * 2), 1, d / (r * 2));
+    }
+    return new T.RoundedBoxGeometry(w, h, d, 4, Math.min(w, h, d) * 0.04);
+  }
+
+  /** A shape's material, from its <li>'s CSS: --color, and its finish's --rough, --metal, --clear and --glow. */
+  function material(li) {
+    const css = getComputedStyle(li),
+      n = (name, d) => {
+        const v = parseFloat(css.getPropertyValue(name));
+        return Number.isFinite(v) ? v : d;
+      };
+    let color;
+    try {
+      color = new T.Color(css.getPropertyValue("--color").trim() || "#d9d4cc");
+    } catch {
+      color = new T.Color("#d9d4cc");
+    }
+    const clear = n("--clear", 0),
+      glow = n("--glow", 0);
+    return new T.MeshPhysicalMaterial({
+      color,
+      roughness: n("--rough", 0.9),
+      metalness: n("--metal", 0),
+      transmission: clear,
+      thickness: clear ? 0.4 : 0,
+      emissive: glow ? color : 0x000000,
+      emissiveIntensity: glow,
+      side: T.DoubleSide,
+    });
+  }
+
+  /** A model, put into `inner` when its file is here: fitted inside the box given, else to 1 m at its longest side. */
+  function model(li, inner, told, size) {
+    const src = li.dataset.src ?? "",
+      name = src.split("/").pop();
+    // (Its <li> changed or went while the file came: this group is drawn no more.)
+    const here = () => drawn.get(li.id)?.group == inner.parent;
+    told.loading = true;
+    fetch(new URL(src, location.href))
+      .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`${name} is not in the document.`))))
+      .then((bytes) => {
+        if (bytes.byteLength > MOST) throw new Error(`${name} is ${Math.round(bytes.byteLength / 1e6)} MB. A model can be up to 8 MB.`);
+        const unread = () => new Error(`${name} is not a .glb file that the page can read.`);
+        return new Promise((done, fail) => new T.GLTFLoader().parse(bytes, "", done, () => fail(unread())));
+      })
+      .then((gltf) => {
+        if (!here()) return;
+        const box = new T.Box3().setFromObject(gltf.scene),
+          own = box.getSize(new T.Vector3()).toArray(),
+          mid = box.getCenter(new T.Vector3());
+        // It keeps its proportions: as large as the box takes, standing on the box's bottom.
+        const fits = size ? Math.min(...size.map((s, a) => (own[a] > 1e-6 ? s / own[a] : Infinity))) : 1 / Math.max(...own, 1e-6),
+          k = Number.isFinite(fits) ? fits : 1,
+          h = own[1] * k;
+        gltf.scene.scale.setScalar(k);
+        gltf.scene.position.set(-mid.x * k, -mid.y * k - (size ? (size[1] - h) / 2 : 0), -mid.z * k);
+        // (With no size given, its middle goes up by half its height: its bottom rests at data-at.)
+        if (!size) inner.parent.position.y += h / 2;
+        let triangles = 0;
+        gltf.scene.traverse((o) => {
+          if (!o.isMesh) return;
+          o.castShadow = o.receiveShadow = true;
+          triangles += (o.geometry.index ?? o.geometry.attributes.position).count / 3;
+        });
+        inner.add(gltf.scene);
+        Object.assign(told, {
+          loading: false,
+          size: own.map((v) => round(v * k)),
+          own: own.map(round),
+          triangles: Math.round(triangles),
+          clips: gltf.animations.map((c) => c.name),
+        });
+        const clip = gltf.animations.find((c) => c.name == li.dataset.clip);
+        if (clip) {
+          const mixer = new T.AnimationMixer(gltf.scene);
+          mixer.clipAction(clip).play();
+          mixers.push((inner.userData.mixer = mixer));
+        }
+        fitShadow();
+        draw();
+      })
+      .catch((e) => {
+        if (!here()) return;
+        // A model that can't load: a pale box in its place. ergaScene.info() and the page's log say why.
+        const [w, h, d] = size ?? [1, 1, 1];
+        inner.add(
+          new T.Mesh(new T.BoxGeometry(w, h, d), new T.MeshPhysicalMaterial({ color: "#b9b4ad", transparent: true, opacity: 0.45 }))
+        );
+        if (!size) inner.parent.position.y += h / 2;
+        Object.assign(told, { loading: false, error: e.message });
+        console.warn(e.message);
+        draw();
+      });
+  }
+
+  /** One <li> as a group at its place; and what ergaScene.info() tells of it. */
+  function build(li) {
+    const told = said(li),
+      { kind, at } = told;
+    const group = new T.Group();
+    if (kind == "view") return { group, told };
+    if (kind == "sun" || kind == "lamp") {
+      const light = kind == "sun" ? new T.DirectionalLight(0xffffff, told.power) : new T.PointLight(0xffffff, told.power * 12);
+      light.position.set(...at);
+      light.castShadow = true;
+      light.shadow.mapSize.set(1024, 1024);
+      light.shadow.bias = -0.0005;
+      group.add(light);
+      if (kind == "sun") group.add(light.target);
+      group.userData.light = light;
+      return { group, told };
+    }
+    const size = told.size,
+      turn = nums(li.dataset.turn, [0, 0, 0]);
+    const inner = new T.Group();
+    group.add(inner);
+    group.position.set(at[0], at[1] + (size ? size[1] / 2 : 0), at[2]);
+    group.rotation.set(...turn.map(T.MathUtils.degToRad));
+    if (kind == "model") model(li, inner, told, size);
+    else {
+      const mesh = new T.Mesh(shape(SHAPES.includes(kind) ? kind : "box", size), material(li));
+      mesh.castShadow = mesh.receiveShadow = true;
+      inner.add(mesh);
+    }
+    const move = /^(spin|float|swing|pulse)(?: ([\d.]+)s)?$/.exec(li.dataset.move ?? "");
+    if (move) group.userData.move = { inner, kind: move[1], secs: Number(move[2]) || (move[1] == "spin" ? 8 : 3), h: size ? size[1] : 1 };
+    return { group, told };
+  }
+
+  /** A group's meshes give their memory back. */
+  function drop(group) {
+    group.traverse((o) => {
+      o.geometry?.dispose();
+      for (const m of [o.material].flat()) m?.dispose?.();
+    });
+    things.remove(group);
+  }
+
+  /** The box around everything drawn (at least 1 m about the ground's middle). */
+  function bounds() {
+    const box = new T.Box3().setFromObject(things);
+    if (box.isEmpty()) box.set(new T.Vector3(-0.5, 0, -0.5), new T.Vector3(0.5, 1, 0.5));
+    return box;
+  }
+  /** Each sun's shadow covers the scene. */
+  function fitShadow() {
+    const box = bounds(),
+      r = box.getSize(new T.Vector3()).length() / 2 + 1,
+      mid = box.getCenter(new T.Vector3());
+    for (const light of [sun, ...[...drawn.values()].map((d) => d.group.userData.light).filter((l) => l?.isDirectionalLight)]) {
+      const from = light.position
+        .clone()
+        .normalize()
+        .multiplyScalar(r * 3);
+      light.target.position.copy(mid);
+      if (light == sun) light.position.copy(mid).add(from);
+      const c = light.shadow.camera;
+      Object.assign(c, { left: -r, right: r, top: r, bottom: -r, near: 0.1, far: Math.max(r * 8, light.position.distanceTo(mid) + r * 2) });
+      c.updateProjectionMatrix();
+    }
+  }
+
+  /** Reads the list, and draws what changed. */
+  function sync() {
+    const ul = list();
+    if (!ul) return;
+    if (!view.isConnected) document.body.append(view);
+    const lis = [...ul.querySelectorAll(":scope > li")].filter((li) => li.id);
+    const seen = new Set();
+    for (const li of lis) {
+      const key = `${li.outerHTML}|${getComputedStyle(li).getPropertyValue("--color")}`;
+      seen.add(li.id);
+      if (drawn.get(li.id)?.key == key) continue;
+      if (drawn.has(li.id)) drop(drawn.get(li.id).group);
+      const made = build(li);
+      things.add(made.group);
+      drawn.set(li.id, { key, ...made });
+    }
+    for (const [id, d] of drawn) if (!seen.has(id)) drop(d.group), drawn.delete(id);
+    const all = lis.map((li) => drawn.get(li.id));
+    mixers = all.map((d) => d.group.children[0]?.userData.mixer).filter(Boolean);
+    moving = all.map((d) => d.group.userData.move).filter(Boolean);
+    info = {
+      objects: all.filter((d) => d.told.kind != "view").map((d) => d.told),
+      views: all.filter((d) => d.told.kind == "view").map((d) => d.told),
+    };
+    // The scene's own light, unless the list has one; its ground; its sky.
+    const preset = LIGHTS[ul.dataset.light] ?? LIGHTS.studio;
+    sun.visible = !all.some((d) => d.group.userData.light);
+    sun.intensity = preset.power;
+    sun.color.set(preset.color);
+    sun.position.set(...preset.at);
+    scene.environmentIntensity = preset.room;
+    ground.visible = ul.dataset.ground != "none";
+    grid.visible = ul.dataset.ground == "grid";
+    root.style.background = ul.dataset.background ?? "";
+    fitShadow();
+    draw();
+  }
+
+  /** The camera goes to a place, looking at a point: at once, or in half a second. */
+  function go(at, to, glides, keeps) {
+    if (glides && !still.matches)
+      glide = { from: camera.position.clone(), look0: look.clone(), at: new T.Vector3(...at), look: new T.Vector3(...to), keeps };
+    else camera.position.set(...at), look.set(...to), (glide = null), keeps && keep();
+    draw();
+  }
+  /** The view that the address names: a view of the scene by its id, or a camera's own six numbers. */
+  function named() {
+    const hash = decodeURIComponent(location.hash.slice(1));
+    const own = /^@(-?[\d.]+(?:,-?[\d.]+){5})$/.exec(hash)?.[1].split(",").map(Number);
+    if (own) return { at: own.slice(0, 3), look: own.slice(3) };
+    return info.views.find((v) => v.id == hash) ?? null;
+  }
+  /** Where the scene opens: the address's view, else its first view, else all of it from the front, a little above. */
+  function open(glides) {
+    const v = named() ?? info.views[0];
+    if (v) return go(v.at, v.look, glides);
+    const box = bounds(),
+      mid = box.getCenter(new T.Vector3()),
+      r = box.getSize(new T.Vector3()).length() / 2;
+    const far = (r / Math.sin(T.MathUtils.degToRad(camera.fov / 2))) * 1.1;
+    go([mid.x + far * 0.5, mid.y + far * 0.4, mid.z + far * 0.77], [mid.x, mid.y, mid.z], glides);
+  }
+  /** After a hand moves the camera, the address holds the view. */
+  let wrote = 0;
+  function keep() {
+    clearTimeout(wrote);
+    wrote = setTimeout(() => {
+      const v = [...camera.position.toArray(), ...look.toArray()].map((n) => +n.toFixed(2));
+      history.replaceState(history.state, "", `#@${v.join(",")}`);
+    }, 250);
+  }
+
+  // A hand looks around.
+  const el = renderer.domElement,
+    fingers = new Map();
+  let span = 0;
+  const orbit = (dx, dy) => {
+    const off = camera.position.clone().sub(look),
+      r = off.length();
+    const theta = Math.atan2(off.x, off.z) - dx * 0.006,
+      phi = Math.min(Math.PI - 0.05, Math.max(0.05, Math.acos(off.y / r) - dy * 0.006));
+    camera.position.set(
+      look.x + r * Math.sin(phi) * Math.sin(theta),
+      look.y + r * Math.cos(phi),
+      look.z + r * Math.sin(phi) * Math.cos(theta)
+    );
+  };
+  const pan = (dx, dy) => {
+    const k = (camera.position.distanceTo(look) * Math.tan(T.MathUtils.degToRad(camera.fov / 2)) * 2) / el.clientHeight;
+    const right = new T.Vector3().setFromMatrixColumn(camera.matrix, 0),
+      up = new T.Vector3().setFromMatrixColumn(camera.matrix, 1);
+    const by = right.multiplyScalar(-dx * k).add(up.multiplyScalar(dy * k));
+    camera.position.add(by);
+    look.add(by);
+  };
+  const zoom = (by) => {
+    const off = camera.position.clone().sub(look);
+    camera.position.copy(look).add(off.setLength(Math.min(2000, Math.max(0.2, off.length() * by))));
+  };
+  const moved = () => {
+    glide = null;
+    draw();
+    keep();
+  };
+  el.addEventListener("contextmenu", (e) => e.preventDefault());
+  el.addEventListener("pointerdown", (e) => {
+    el.setPointerCapture(e.pointerId);
+    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY, pans: e.button == 2 || e.shiftKey });
+    span = 0;
+  });
+  el.addEventListener("pointermove", (e) => {
+    const f = fingers.get(e.pointerId);
+    if (!f) return;
+    const dx = e.clientX - f.x,
+      dy = e.clientY - f.y;
+    Object.assign(f, { x: e.clientX, y: e.clientY });
+    if (fingers.size == 1) f.pans ? pan(dx, dy) : orbit(dx, dy);
+    else {
+      const [a, b] = [...fingers.values()],
+        now = Math.hypot(a.x - b.x, a.y - b.y);
+      if (span) zoom(span / now);
+      span = now;
+      pan(dx / 2, dy / 2);
+    }
+    moved();
+  });
+  for (const type of ["pointerup", "pointercancel"]) el.addEventListener(type, (e) => (fingers.delete(e.pointerId), (span = 0)));
+  el.addEventListener(
+    "wheel",
+    (e) => {
+      e.preventDefault();
+      zoom(Math.exp(e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)));
+      moved();
+    },
+    { passive: false }
+  );
+  el.addEventListener("dblclick", (e) => {
+    const box = el.getBoundingClientRect(),
+      ray = new T.Raycaster();
+    ray.setFromCamera(new T.Vector2(((e.clientX - box.left) / box.width) * 2 - 1, 1 - ((e.clientY - box.top) / box.height) * 2), camera);
+    const hit = ray.intersectObject(things, true)[0];
+    if (!hit) return;
+    go(camera.position.clone().add(hit.point).sub(look).toArray(), hit.point.toArray(), true, true);
+  });
+
+  new ResizeObserver(() => {
+    const w = view.clientWidth || 1,
+      h = view.clientHeight || 1;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    // (A window narrower than 6 to 5 sees as much to the sides as that one: a phone held upright cuts no view.)
+    camera.fov = T.MathUtils.radToDeg(2 * Math.atan(Math.tan(T.MathUtils.degToRad(20)) * Math.max(1, 1.2 / camera.aspect)));
+    camera.updateProjectionMatrix();
+    draw();
+  }).observe(view);
+  // The list changes (an edit of an agent or of another person; Erga may put a new list in its place): draw it again.
+  let due = 0;
+  new MutationObserver((records) => {
+    if (records.every((r) => view.contains(r.target))) return;
+    if (!due) due = requestAnimationFrame(() => ((due = 0), sync()));
+  }).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+  addEventListener("hashchange", () => named() && open(true));
+  document.addEventListener("visibilitychange", draw);
+  still.addEventListener("change", draw);
+  addEventListener("erga-editing", draw);
+
+  sync();
+  open(false);
+  window.ergaScene = {
+    /** What the scene holds, as it is drawn: for an agent that can't see it. */
+    info: () => ({ ...info, camera: { at: camera.position.toArray().map(round), look: look.toArray().map(round) } }),
+  };
+} else {
+  // With no WebGL the list shows, and an agent reads what the list says: nothing is drawn, so no model's own size.
+  window.ergaScene = {
+    info: () => {
+      const all = [...(list()?.querySelectorAll(":scope > li[id]") ?? [])].map(said);
+      return {
+        objects: all.filter((o) => o.kind != "view"),
+        views: all.filter((o) => o.kind == "view"),
+        error: "This browser can't draw 3D (no WebGL): the list shows in the scene's place.",
+      };
+    },
+  };
+}

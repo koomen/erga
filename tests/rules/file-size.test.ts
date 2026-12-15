@@ -14,8 +14,8 @@ const CAP = 48 * 1024;
 /** The files over the cap, and their size in bytes when listed. Split one when you next touch it. */
 const OVER: Record<string, number> = {};
 
-/** Another project's built script, copied as it is (templates/shared/typst/NOTICE.md): nobody reads or changes it here. */
-const COPIED = ["templates/shared/typst/typst.js"];
+/** Another project's built script, copied as it is (templates/shared/typst/NOTICE.md, templates/shared/scene/NOTICE.md): nobody reads or changes it here. */
+const COPIED = ["templates/shared/typst/typst.js", "templates/shared/scene/three.js"];
 
 /** The repo's tracked source files. */
 function files(): string[] {
