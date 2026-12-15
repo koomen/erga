@@ -159,6 +159,18 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
     await expect.poll(async () => (await turn())[1]).toBeLessThan(-25);
     const [x, y, z] = await turn();
     expect([x, y > -45, z]).toEqual([0, true, 0]);
+    // A drag on a square at a top corner sizes it: pulled up, the block is taller, and its foot stays where it stands.
+    const corner = await page.frameLocator("#frame").locator(".scene-hands .corner").first().boundingBox();
+    await page.mouse.move(corner!.x + 5, corner!.y + 5);
+    await page.mouse.down();
+    await page.mouse.move(corner!.x + 5, corner!.y - 55, { steps: 4 });
+    await page.mouse.up();
+    const block = async () => (await told())?.objects.find((o) => o.id == "piece");
+    await expect.poll(async () => (await block())?.size?.[1]).toBeGreaterThan(1.6);
+    expect((await block())?.at).toEqual([0, 0.2, 0]);
+    // (Its width and depth go together: 1 to 0.6, as they were.)
+    const [wide, , deep] = (await block())!.size!;
+    expect(wide / deep).toBeCloseTo(1 / 0.6, 1);
     // A drag on the selected block slides it: a little way, and it rests on its base still; then off the base, and it
     // rests on the ground. The camera stays.
     const piece = async () => (await told())?.objects.find((o) => o.id == "piece")?.at;

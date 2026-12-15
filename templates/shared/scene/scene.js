@@ -5,8 +5,9 @@
 //                 on an object makes it the orbit's centre
 //   in the editor a click or a tap selects an object (its outline and name show); a drag on the selected object slides
 //                 it over the ground, and it rests on what is under it; its name is typed on it (a click on the
-//                 name, or Enter); a drag on the knob of the ring round it turns it, upright; ⌘D copies it, Delete
-//                 removes it, Escape or a click on the ground lets go; a finger has the two as buttons under it
+//                 name, or Enter); a drag on the knob of the ring round it turns it, upright; a drag on a square
+//                 at a top corner sizes it, and its foot stays where it stands; ⌘D copies it, Delete removes it,
+//                 Escape or a click on the ground lets go; a finger has the two as buttons under it
 //                 Save this view keeps the camera's place as a view, with the name that is typed
 //   buttons       Pause holds the motion for a reader; Copy view copies the address of where the camera is now
 //   steps         the scene's views are steps: Erga's bar and the arrow keys go from view to view, and Present shows them
@@ -438,9 +439,10 @@ if (renderer) {
   const hands = document.createElement("div");
   hands.className = "scene-hands";
   hands.hidden = true;
-  hands.innerHTML = `<svg aria-hidden="true"><path/><path class="ring"/><circle class="knob"/></svg><input class="name" aria-label="Name" spellcheck="false"><div class="bar"><button type="button" data-do="duplicate">Duplicate</button><button type="button" data-do="delete">Delete</button></div>`;
+  hands.innerHTML = `<svg aria-hidden="true"><path/><path class="ring"/><circle class="knob"/>${[2, 3, 6, 7].map((i) => `<rect class="corner" data-i="${i}"/>`).join("")}</svg><input class="name" aria-label="Name" spellcheck="false"><div class="bar"><button type="button" data-do="duplicate">Duplicate</button><button type="button" data-do="delete">Delete</button></div>`;
   view.append(hands);
   const [edges, ring, knob, label, bar] = ["path", ".ring", ".knob", ".name", ".bar"].map((q) => hands.querySelector(q));
+  const corners = [...hands.querySelectorAll(".corner")];
   /** The line from the camera through a pointer. */
   function aim(e) {
     const box = renderer.domElement.getBoundingClientRect(),
@@ -460,11 +462,13 @@ if (renderer) {
     chosen = id;
     draw();
   }
-  /** The level of the selection's foot, where its ring lies. */
-  const foot = (d) => d.group.position.y - (d.told.size?.[1] ?? 0) / 2;
+  /** The level of the selection's foot, where its ring lies. (While a hand sizes it, the group has the new size as a scale.) */
+  const foot = (d) => d.group.position.y - ((d.told.size?.[1] ?? 0) * d.group.scale.y) / 2;
+  const cm = (n) => Math.round(n * 100) / 100;
   /**
    * The selection's outline: the twelve edges of the box it fills, where the camera sees them, with its name over it;
-   * and round its foot the ring to turn it by, whose knob is at the side that it faces.
+   * and round its foot the ring to turn it by, whose knob is at the side that it faces; and a square at each top corner,
+   * to size it by.
    */
   function outline() {
     const d = editing() && chosen ? drawn.get(chosen) : null,
@@ -483,11 +487,12 @@ if (renderer) {
     const pairs = [0, 1, 2, 3, 4, 5, 6, 7].flatMap((a) => [1, 2, 4].filter((b) => !(a & b)).map((b) => [a, a | b]));
     edges.setAttribute("d", pairs.map(([a, b]) => `M${at[a]}L${at[b]}`).join(""));
     const { x, z } = d.group.position,
-      r = Math.hypot(size[0], size[2]) / 2 + 0.2,
+      r = (Math.hypot(size[0], size[2]) * d.group.scale.x) / 2 + 0.2,
       rim = (a) => seen(new T.Vector3(x + Math.sin(a) * r, foot(d), z + Math.cos(a) * r)),
       [kx, ky] = rim(d.group.rotation.y);
     ring.setAttribute("d", `M${Array.from({ length: 48 }, (_, i) => rim((i / 24) * Math.PI)).join("L")}Z`);
     knob.setAttribute("cx", kx), knob.setAttribute("cy", ky);
+    for (const c of corners) c.setAttribute("x", at[c.dataset.i][0]), c.setAttribute("y", at[c.dataset.i][1]);
     const xs = at.map((p) => +p[0]),
       ys = at.map((p) => +p[1]),
       mid = (Math.min(...xs) + Math.max(...xs)) / 2;
@@ -524,24 +529,68 @@ if (renderer) {
     if (!done?.ok && drawn.get(chosen) == d) (d.key = ""), sync();
   }
   /** The slide's end: the object's new place. */
-  const settle = () => put((d) => ({ at: [d.group.position.x, foot(d), d.group.position.z].map((n) => Math.round(n * 100) / 100) }));
+  const settle = () => put((d) => ({ at: [d.group.position.x, foot(d), d.group.position.z].map(cm) }));
+  /**
+   * A drag on one of the selection's own parts (the knob, a square): `move`, at each move of the pointer, and `end`
+   * have the object that was selected at the press. Its selection went meanwhile: it is drawn again from its <li>.
+   */
+  function hand(el, move, end) {
+    let d = null;
+    el.addEventListener("pointerdown", (e) => ((d = drawn.get(chosen)), el.setPointerCapture(e.pointerId)));
+    el.addEventListener("pointermove", (e) => d && move(d, aim(e).ray));
+    el.addEventListener("lostpointercapture", () => {
+      const was = d;
+      d = null;
+      if (was && drawn.get(chosen) != was) (was.key = ""), sync();
+      else if (was) end(was);
+    });
+  }
   // A drag on the ring's knob turns the object about the line that goes up through its middle: the knob follows the
   // pointer round the ring. A tilt that it has stays (the turn's x and z).
-  knob.addEventListener("pointerdown", (e) => knob.setPointerCapture(e.pointerId));
-  knob.addEventListener("pointermove", (e) => {
-    const d = drawn.get(chosen);
-    if (!knob.hasPointerCapture(e.pointerId) || !d) return;
-    const { origin, direction } = aim(e).ray,
-      t = (foot(d) - origin.y) / direction.y;
-    if (!(t > 0)) return;
-    d.group.rotation.y = Math.atan2(origin.x + direction.x * t - d.group.position.x, origin.z + direction.z * t - d.group.position.z);
-    draw();
-  });
-  knob.addEventListener("lostpointercapture", () => {
-    const to = Math.round(T.MathUtils.radToDeg(drawn.get(chosen)?.group.rotation.y ?? 0));
-    // (A press on the knob with no drag changes nothing.)
-    if (to != drawn.get(chosen)?.told.turn[1]) void put((d) => ({ turn: [d.told.turn[0], to, d.told.turn[2]] }));
-  });
+  hand(
+    knob,
+    (d, { origin, direction }) => {
+      const t = (foot(d) - origin.y) / direction.y;
+      if (!(t > 0)) return;
+      d.group.rotation.y = Math.atan2(origin.x + direction.x * t - d.group.position.x, origin.z + direction.z * t - d.group.position.z);
+      draw();
+    },
+    (d) => {
+      const to = Math.round(T.MathUtils.radToDeg(d.group.rotation.y));
+      // (A press on the knob with no drag changes nothing.)
+      if (to != d.told.turn[1]) void put(() => ({ turn: [d.told.turn[0], to, d.told.turn[2]] }));
+    }
+  );
+  // A drag on a corner's square sizes the object. The corner follows the pointer on the upright wall through the
+  // object's middle line and that corner: up and down is its height, out and in its width and depth together. Its
+  // foot stays where it stands. (An object that is tilted: an agent's.)
+  for (const c of corners)
+    hand(
+      c,
+      (d, { origin, direction }) => {
+        const [w, h, deep] = d.told.size,
+          mid = new T.Vector3(d.group.position.x, foot(d), d.group.position.z),
+          out = d.group.localToWorld(
+            new T.Vector3(c.dataset.i & 4 ? 1 : -1, 0, c.dataset.i & 1 ? 1 : -1).multiply({ x: w, y: 0, z: deep })
+          );
+        out.sub(mid).setY(0).normalize();
+        // (Where the pointer's line meets the wall, from the foot's middle: the wall's normal is level, across `out`.)
+        const t = ((mid.x - origin.x) * -out.z + (mid.z - origin.z) * out.x) / (direction.x * -out.z + direction.z * out.x);
+        if (!(t > 0)) return;
+        const p = origin.clone().addScaledVector(direction, t).sub(mid),
+          far = Math.max(0.05 / Math.min(w, deep), p.dot(out) / (Math.hypot(w, deep) / 2)),
+          tall = h ? Math.max(0.05 / h, p.y / h) : 1;
+        d.group.scale.set(far, tall, far);
+        d.group.position.y = mid.y + (h * tall) / 2;
+        draw();
+      },
+      (d) => {
+        const size = d.told.size.map((n, i) => cm(n * d.group.scale.getComponent(i)));
+        // (A press with no drag changes nothing: the object is drawn again, at its own size.)
+        if (`${size}` == `${d.told.size}`) (d.key = ""), sync();
+        else void put(() => ({ size }));
+      }
+    );
   /** One of the scene's own edits on the selection, as Erga makes it. (A copy that is refused selects nothing later.) */
   async function act(what) {
     if (!editing() || !chosen) return;
