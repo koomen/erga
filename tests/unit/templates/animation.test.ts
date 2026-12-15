@@ -55,6 +55,11 @@ describe("the animation template's edits", () => {
     expect(a.run("add", { things: [{ kind: "rect", x: 1, y: 1, keys: [{ t: 0, x: 5 }] }] })).toContain(
       "the thing's own style is the thing at 0 s"
     );
+    // A dropped image: its own size, half the stage wide at most, around the point; the second of two a little further.
+    expect(a.run("add", { file: { src: "images/moon.png", width: 2000, height: 1000 }, x: 100, y: 200, index: 1 })).toContain(
+      `  <div class="thing image" id="i2" style="left: 124px; top: 224px; width: 640px">\n    <img src="images/moon.png" alt="">\n  </div>`
+    );
+    expect(a.run("add", {})).toBe("REFUSED: add takes things, or a file.");
     // A value of null in a new thing's key is no value.
     expect(a.run("add", { things: [{ kind: "rect", x: 1, y: 1, keys: [{ t: 1, x: null, y: 2 }] }] })).toContain(
       '<span class="key" data-t="1" data-y="2"></span>'

@@ -10,20 +10,10 @@
 const PROPS = ["x", "y", "scale", "rotate", "opacity"];
 const EASES = ["linear", "in", "out", "in-out", "spring", "hold"];
 const PREFIX = { rect: "r", ellipse: "e", text: "t", image: "i" };
-const PRESETS = [
-  "fade-in",
-  "fade-out",
-  "slide-in-up",
-  "slide-out-up",
-  "slide-in-down",
-  "slide-out-down",
-  "slide-in-left",
-  "slide-out-left",
-  "slide-in-right",
-  "slide-out-right",
-  "pop-in",
-  "pop-out",
-];
+const PRESETS = ["fade", "slide-up", "slide-down", "slide-left", "slide-right", "pop"].flatMap((p) => {
+  const [name, way] = p.split("-");
+  return ["in", "out"].map((io) => [name, io, way].filter(Boolean).join("-"));
+});
 const SLIDE = { up: [0, 80], down: [0, -80], left: [80, 0], right: [-80, 0] };
 const VOID = /^(area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/i;
 const NAME = /^[A-Za-z][\w-]*$/;
@@ -141,7 +131,7 @@ const STYLE_OF = {
   opacity: (v) => ["opacity", v == 1 ? null : fmt(v)],
 };
 const keyHtml = (k) =>
-  `<span class="key" data-t="${fmt(k.t)}"${PROPS.filter((p) => p in k)
+  `<span class="key" data-t="${fmt(k.t)}"${PROPS.filter((p) => k[p] != null)
     .map((p) => ` data-${p}="${fmt(k[p])}"`)
     .join("")}${k.ease ? ` data-ease="${esc(k.ease)}"` : ""}></span>`;
 
@@ -207,8 +197,20 @@ export default {
             { ...THING, keys: list("Its keys: each a time, and only what is different there.", KEY, ["t"]) },
             ["kind", "x", "y"]
           ),
+          file: {
+            type: "object",
+            description:
+              "In place of things, an image that a person dropped or pasted: its address from the page (images/…), and its size in px if known.",
+            properties: { src: { type: "string" }, name: { type: "string" }, width: { type: "number" }, height: { type: "number" } },
+            required: ["src"],
+          },
+          x: { type: "number", description: "The image's centre on the stage, in px (default: the middle)." },
+          y: { type: "number", description: "The same, down." },
+          index: {
+            type: "number",
+            description: "One of several images at once: which (from 0). Each sits a little further down and right.",
+          },
         },
-        required: ["things"],
       },
     },
     {
@@ -295,7 +297,7 @@ export default {
       no(`The stage has no thing "${id}": it has ${page.things.map((t) => t.id).join(", ") || "none"}.`);
     try {
       if (edit == "set_stage") return setStage(page, input, no);
-      if (edit == "add") return add(page, input, no);
+      if (edit == "add") return add(page, input.file ? { things: [dropped(page, input)] } : input, no);
       if (edit == "change") return (input.things ?? []).flatMap((c) => change(thing(c.id), c, no));
       if (edit == "keys") return keys(input, thing, no);
       if (edit == "animate") return animate(input, thing, no);
@@ -348,10 +350,20 @@ const checkKey = (k, no) => {
   return k;
 };
 
+/** A dropped or pasted image as a thing: its own size, half the stage wide at most, around the point. */
+function dropped(page, { file, x, y, index = 0 }) {
+  const size = Object.fromEntries(styleRows(attrOf(page.stage, "style")));
+  const w = Number.parseFloat(size["--w"]) || 1280,
+    h = Number.parseFloat(size["--h"]) || 720;
+  const width = Math.round(Math.min(file.width > 0 ? file.width : 320, w / 2));
+  return { kind: "image", src: file.src, x: (num(x) ? x : w / 2) + 24 * index, y: (num(y) ? y : h / 2) + 24 * index, width };
+}
+
 function add(page, input, no) {
   const used = new Set(page.things.map((t) => t.id));
   const out = [];
-  for (const t of input.things ?? []) {
+  if (!input.things?.length) no("add takes things, or a file.");
+  for (const t of input.things) {
     if (!(t.kind in PREFIX)) no(`A thing's kind is one of ${Object.keys(PREFIX).join(", ")}.`);
     if (!num(t.x) || !num(t.y)) no("x and y are numbers of px: the thing's centre at 0 s.");
     let id = t.id;
@@ -372,9 +384,7 @@ function add(page, input, no) {
       : t.kind == "image"
         ? [`<img src="${esc(t.src)}" alt="${esc(t.alt ?? "")}">`]
         : [];
-    // (A value of null is no value: the key says nothing of it.)
-    const said = (k) => Object.fromEntries(Object.entries(k).filter(([, v]) => v != null));
-    const ks = [...(t.keys ?? [])].sort((a, b) => a.t - b.t).map((k) => keyHtml(said(checkKey(k, no))));
+    const ks = [...(t.keys ?? [])].sort((a, b) => a.t - b.t).map((k) => keyHtml(checkKey(k, no)));
     const lines = [...inner, ...ks];
     out.push(
       `<div class="${cls}" id="${id}" style="${style}">${lines.length ? `\n${lines.map((l) => `    ${l}`).join("\n")}\n  ` : ""}</div>`
@@ -410,7 +420,6 @@ function writeKeys(thing, wanted) {
   // (New keys that go to one place are one insert: each on a line of its own.)
   const places = new Map();
   for (const k of now.filter((k) => k.fresh).sort((a, b) => a.t - b.t)) {
-    for (const p of PROPS) if (k[p] == null) delete k[p];
     const next = thing.keys.filter((o) => o.t > k.t).sort((a, b) => a.t - b.t)[0];
     const place = next ? keySel(thing.id, next) : "";
     places.set(place, [...(places.get(place) ?? []), keyHtml(k)]);

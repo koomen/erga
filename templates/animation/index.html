@@ -32,8 +32,9 @@
     font: 600 48px/1.2 var(--display); box-shadow: 0 0 0 1px rgb(0 0 0 / .06), 0 14px 34px -14px rgb(0 0 0 / .28); }
   .thing { position: absolute; box-sizing: border-box; margin: 0; translate: -50% -50%; }
   .thing.round { border-radius: 50%; }
-  .thing.text { white-space: pre; text-align: center; }
-  .thing.text p { margin: 0; }
+  .thing.text { text-align: center; }
+  .thing.text p { margin: 0; white-space: pre; }
+  .thing.text p[contenteditable] { -webkit-user-select: text; user-select: text; outline: none; cursor: text; }
   .thing.image img { display: block; width: 100%; height: auto; -webkit-user-drag: none; }
   .key { display: none; }
 </style>

@@ -6,10 +6,14 @@
 // diamond goes to its moment; a drag retimes it. A press on a bar opens the six eases (the hands' one menu); a drag on
 // it moves the move, both its keys; a drag on its left end says when the move starts: the thing rests until then (a
 // key that repeats what it held). A press on a row's line moves the playhead. Delete removes the selected key, or
-// else the selected thing. Every change is one of the page's own edits (api.js), which Erga makes: one step of undo each.
+// else the selected thing. Under the rows, "+ Text" puts a text in the stage's middle, ready to type in; two clicks on
+// a text change its words (a press elsewhere, or Escape, keeps them; a text with no words goes). A picture that is
+// dropped or pasted is an image on the stage, where it was dropped: Erga keeps the file and asks where it goes
+// (window.ergaDrop). Every change is one of the page's own edits (api.js), which Erga makes: one step of undo each.
 // Its controls are in a shadow root: no part of the page's text.
 
-import { openMenu } from "../controls.js";
+import { button, icons, openMenu } from "../controls.js";
+import { dropFiles } from "../local.js";
 import { baseOf, PROPS } from "./motion.js";
 
 const round = (n, to = 1) => Math.round(n / to) * to;
@@ -37,6 +41,8 @@ const STYLE = `
   .grip { position: absolute; top: 0; bottom: 0; width: 11px; cursor: ew-resize; }
   .grip::after { content: ""; position: absolute; left: 4.5px; top: 4px; bottom: 4px; width: 2px; border-radius: 1px; background: rgb(59 124 240 / 0.55); }
   .erga-menu { position: fixed; pointer-events: auto; }
+  .foot { position: sticky; bottom: 0; display: flex; padding: 3px 6px; background: inherit; }
+  .foot .erga-btn { height: 28px; font-size: 13px; }
   .k { width: 11px; height: 11px; margin: -5.5px 0 0 -5.5px; box-sizing: border-box; transform: rotate(45deg); border-radius: 2px;
     background: var(--ink, #3f3f46); cursor: ew-resize; }
   .k::after { content: ""; position: absolute; inset: -8px; }
@@ -59,6 +65,8 @@ export default function mount(P) {
   ui.innerHTML = `<link rel="stylesheet" href="/erga/erga.css"><style>${STYLE}</style><div class="box" hidden></div><p class="badge" hidden></p><div class="tl"></div><div class="erga-menu erga-pop" role="menu" aria-label="Ease" hidden></div>`;
   const [, , box, badge, tl, menu] = ui.children;
   let easeOf = null; // The key whose eases the menu shows: { id, t }.
+  let typing = null; // The text that is typed in: { id, p, was }.
+  const TEXT = `<div class="foot">${button({ icon: icons.plus, label: "Text", act: "text" }).html}</div>`;
 
   const call = async (edit, input) => {
     const r = await window.ergaEditor.call(edit, input);
@@ -113,7 +121,8 @@ export default function mount(P) {
         );
         return `<div class="row${el.id == sel ? " on" : ""}" data-id="${el.id}"><span class="nm">${el.id}</span><div class="lane">${bars.join("")}${marks.join("")}<b class="ph"></b></div></div>`;
       })
-      .join("");
+      .join("")
+      .concat(TEXT);
     if (sel && !thing(sel)) select(null);
     if (easeOf && !(thing(easeOf.id) && keysOf(thing(easeOf.id)).some((k) => k.t == easeOf.t))) closeMenu();
   }
@@ -167,6 +176,8 @@ export default function mount(P) {
 
   // --- The stage: select, and move ----------------------------------------------------------------------------------
   function press(e) {
+    if (typing?.p.contains(e.target)) return;
+    typing?.p.blur();
     if (!e.composedPath().includes(menu)) closeMenu();
     if (e.button || e.composedPath().includes(host) || e.target.closest?.(".anim-ctl")) return;
     const el = e.target.closest?.(".stage > .thing");
@@ -299,7 +310,68 @@ export default function mount(P) {
     closeMenu();
   });
 
+  // --- Words and pictures -------------------------------------------------------------------------------------------
+  /** The text `id` is typed in, its words selected. */
+  function write(id) {
+    const p = thing(id)?.querySelector(":scope > p");
+    if (!p || typing) return;
+    P.pause();
+    select(id);
+    typing = { id, p, was: p.textContent };
+    p.contentEditable = "plaintext-only";
+    p.focus();
+    getSelection().selectAllChildren(p);
+    p.addEventListener("blur", written, { once: true });
+  }
+  async function written() {
+    const { id, p, was } = typing;
+    typing = null;
+    p.removeAttribute("contenteditable");
+    const text = p.textContent.replace(/\n$/, "");
+    if (!text.trim()) await call("delete", { ids: [id] });
+    else if (text != was) await call("change", { things: [{ id, text }] });
+  }
+  /** "+ Text": a new text in the stage's middle, at once typed in. */
+  async function addText() {
+    let n = 1;
+    while (thing(`t${n}`)) n++;
+    const id = `t${n}`;
+    if (!(await call("add", { things: [{ kind: "text", id, x: stage().offsetWidth / 2, y: stage().offsetHeight / 2, text: "Text" }] })))
+      return;
+    // (The page has it a moment after the edit.)
+    for (let tries = 0; !thing(id) && tries < 60; tries++) await new Promise(requestAnimationFrame);
+    write(id);
+  }
+  tl.addEventListener("click", (e) => e.target.closest('[data-act="text"]') && addText());
+  const twice = (e) => write(e.target.closest?.(".stage > .thing.text")?.id);
+  /** Where dropped images land (Erga asks, and makes the edit): on the stage, around the pointer. */
+  function drop({ x, y, files }) {
+    const st = stage();
+    if (!st || !files.length || files.some((f) => f.kind != "image")) return null;
+    const r = st.getBoundingClientRect(),
+      k = r.width / st.offsetWidth;
+    const at = { x: Math.round(clamp((x - r.left) / k, 0, st.offsetWidth)), y: Math.round(clamp((y - r.top) / k, 0, st.offsetHeight)) };
+    // (The size that the edit gives the first of them: api.js, add.)
+    const f = files[0],
+      w = Math.min(f.width > 0 ? f.width : 320, st.offsetWidth / 2) * k,
+      h = f.width > 0 && f.height > 0 ? (w * f.height) / f.width : (w * 2) / 3;
+    return {
+      box: { x: r.left + at.x * k - w / 2, y: r.top + at.y * k - h / 2, width: w, height: h },
+      label: "on the stage",
+      edit: "add",
+      input: at,
+    };
+  }
+  function paste(e) {
+    const images = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith("image/"));
+    if (!images.length || typing || !stage()) return;
+    e.preventDefault();
+    const r = stage().getBoundingClientRect();
+    dropFiles(images, r.left + r.width / 2, r.top + r.height / 2);
+  }
+
   function keys(e) {
+    if (typing && e.key == "Escape") return typing.p.blur();
     const path = e.composedPath();
     if (path[0]?.closest?.("input, textarea, [contenteditable]") || path.some((n) => n != host && n.localName?.startsWith("erga-"))) return;
     if (e.key == "Escape" && easeOf) return closeMenu();
@@ -312,6 +384,9 @@ export default function mount(P) {
 
   addEventListener("pointerdown", press, true);
   addEventListener("keydown", keys);
+  addEventListener("dblclick", twice);
+  document.addEventListener("paste", paste);
+  window.ergaDrop = drop;
   P.hook = rows;
   rows();
   frame = requestAnimationFrame(tick);
@@ -320,6 +395,10 @@ export default function mount(P) {
       cancelAnimationFrame(frame);
       removeEventListener("pointerdown", press, true);
       removeEventListener("keydown", keys);
+      removeEventListener("dblclick", twice);
+      document.removeEventListener("paste", paste);
+      delete window.ergaDrop;
+      typing?.p.blur();
       P.hook = null;
       host.remove();
     },

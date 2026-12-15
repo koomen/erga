@@ -7,10 +7,11 @@
 // T11, budget 4.5 s (tests/e2e/budget.ts). The risk it covers: A new animation does not play, or loads Erga's text
 // editor; a reader cannot pause it or go to a moment; an agent's key does not reach the open page; a person's drag
 // writes no key, or the wrong one; a key cannot be retimed or removed by hand; a move's ease cannot be chosen, or its
-// start cannot be put later.
+// start cannot be put later; a person cannot add a text and type in it, or a dropped picture is not on the stage.
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
+import { dragTo as dragFiles, onDisk } from "../helpers/drops";
 import { idOf, runTool } from "../helpers/tools";
-import { clickAway, dragTo, editorReady, ergaScripts, frameAt, inPage, newDoc, openTab } from "./templates";
+import { clickAway, dragTo, editorReady, ergaScripts, expected, frameAt, inPage, newDoc, openTab } from "./templates";
 
 const s = await servers.main();
 
@@ -161,6 +162,10 @@ journey("the Animation template by hand: a drag at 0 s places the thing, a drag 
       .toBe("Linear,In,Out,In-out,Spring,Hold");
     await press('.erga-mi[data-ease="spring"]', true);
     await expect.poll(async () => (await dot())[1]).toBe('<span class="key" data-t="0.8" data-x="960" data-ease="spring"></span>');
+    // Out is a move's own ease: the key says nothing of it.
+    await press('.bar[data-t="0.8"]', true);
+    await press('.erga-mi[data-ease="out"]', true);
+    await expect.poll(async () => (await dot())[1]).toBe('<span class="key" data-t="0.8" data-x="960"></span>');
     // The move, 0.3 s later: until then the dot rests where it was (a key that repeats its place), and its key is later.
     const per = (await laneOf()).w / 3;
     await dragTo(page, bar, { x: bar.x + per * 0.3, y: bar.y });
@@ -185,7 +190,7 @@ journey("the Animation template by hand: a drag at 0 s places the thing, a drag 
     const key = await middle('.k[data-t="0.9"]', true);
     // 0.4 s earlier: that part of the line's 3 s.
     await dragTo(page, key, { x: key.x - ((await laneOf()).w * 0.4) / 3, y: key.y });
-    await expect.poll(async () => (await dot())[2]).toBe('<span class="key" data-t="0.5" data-x="960" data-ease="spring"></span>');
+    await expect.poll(async () => (await dot())[2]).toBe('<span class="key" data-t="0.5" data-x="960"></span>');
     await page.keyboard.press("Delete");
     await expect.poll(dot).toHaveLength(5);
     expect((await dot())[2]).toMatch(/data-t="1.2"/);
@@ -196,5 +201,40 @@ journey("the Animation template by hand: a drag at 0 s places the thing, a drag 
     await expect
       .poll(async () => (await (await fetch(`${s.root}/d/${id}/doc/index.html`)).text()).includes('data-duration="3">'))
       .toBe(true);
+  });
+
+  test("+ Text puts a text in the stage's middle, to type in at once; a dropped picture is an image where it was dropped; two clicks on a text change its words", async ({
+    tab,
+  }) => {
+    const stage = async () => {
+      const html = await (await fetch(`${s.root}/d/${id}/doc/index.html`)).text();
+      return html.slice(html.indexOf("<main"), html.indexOf("</main>"));
+    };
+    await press('[data-act="text"]', true);
+    await expect.poll(() => inPage<string>(page, `document.activeElement?.closest(".thing")?.id ?? ""`)).toBe("t1");
+    await page.keyboard.type("Hello");
+    await page.keyboard.press("Escape");
+    await expect.poll(stage).toContain('<div class="thing text" id="t1" style="left: 640px; top: 360px">\n    <p>Hello</p>\n  </div>');
+    // A picture of 200 by 150 px from the computer, dropped left of the stage's middle.
+    const mid = await middle(".stage"),
+      f = await frameAt(page);
+    const over = await dragFiles(page, { x: mid.x - f.x - 150, y: mid.y - f.y }, [onDisk("moon.png")]);
+    await over.drop();
+    await expect
+      .poll(stage)
+      .toMatch(
+        /<div class="thing image" id="i1" style="left: [34]\d\dpx; top: 3[56]\dpx; width: 200px">\n    <img src="images\/moon.png" alt="">/
+      );
+    // (It shows once its bytes are there. The browser says that it asked for them before.)
+    await expect.poll(() => inPage<boolean>(page, `document.querySelector("#i1 img")?.naturalWidth > 0`)).toBe(true);
+    expected(tab);
+    // Two clicks on the text change its words; a text with no words left goes.
+    const text = await middle("#t1"),
+      f2 = await frameAt(page);
+    await clickAway(page, text.x - f2.x, text.y - f2.y, 2);
+    await expect.poll(() => inPage<string>(page, `document.activeElement?.closest(".thing")?.id ?? ""`)).toBe("t1");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.press("Escape");
+    await expect.poll(stage).not.toContain('id="t1"');
   });
 });
