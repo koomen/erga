@@ -14,8 +14,9 @@
 // lines. The screen changes prose that looks like a page rule, shows a rule's text after a bracket in a comment, leaves
 // a block without its part of the picture under columns or a floating figure, or sends a link to another page's place;
 // Find's match is not in its block while someone edits, or print has no picture. A click on a typeset word puts the caret
-// at the block's end and not in that word. Side by side, the wheel over one pane leaves the other where it was. The screen drops a paper's own fill or puts the
-// theme's ink on it; an equation or a table wider than the page is cut or squeezed instead of scrolling in its place.
+// at the block's end and not in that word. Side by side, the wheel over one pane leaves the other where it was. The
+// screen drops a paper's own fill or puts the theme's ink on it; an equation or a table wider than the page is cut or
+// squeezed instead of scrolling in its place.
 // Pages does not show the paper's pages as its PDF has them (the header, white in a dark theme), holds the picture of
 // sheets far out of sight, misses an agent's edit or a changed file that the paper includes, or stays beside the paper;
 // a link in a sheet goes nowhere, or print from Pages has the sheets; the

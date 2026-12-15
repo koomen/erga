@@ -859,7 +859,7 @@ test("a click on a typeset word lands on that word in its block's source: the se
 });
 
 test("side by side, the other pane follows the block at the top of the scrolled one, as far through", async () => {
-  const { follow } = await import("../../../templates/shared/typeset/follow.js");
+  const { follow } = await import("../../../templates/shared/typeset/follow.js" as string);
   // A third of the block is past in the one: a third of it is past in the other, whatever their heights.
   expect(follow({ top: -20, height: 60 }, { top: 50, height: 300 })).toBe(150);
   expect(follow({ top: -20, height: 60 }, { top: -400, height: 300 })).toBe(-300);
