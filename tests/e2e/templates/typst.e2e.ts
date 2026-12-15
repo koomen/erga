@@ -549,6 +549,12 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
       paper<string>(
         `[r.querySelector(".fname").textContent, r.querySelector(".panes").dataset.mode, [...r.querySelectorAll(".piece .words")].map((e) => e.textContent).filter((t) => /Chapter/.test(t)) + ""].join("|")`
       );
+    // (The chapter's page is on a phone, for the paper: a coarse pointer, and a narrow window while it is typed in.)
+    await page.addInitScript(() => {
+      const real = window.matchMedia.bind(window);
+      window.matchMedia = (q) => real(q == "(pointer: coarse)" && location.hash.includes("file=ch.typ") ? "all" : q);
+    });
+    const circle = () => page.evaluate(`getComputedStyle(document.querySelector(".agent")).visibility`);
     for (const [path, shows] of [
       ["refs.bib", "refs.bib|side|Chapter one."],
       ["ch.typ", "ch.typ|side|Chapter one."],
@@ -572,6 +578,12 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
       await page.keyboard.press("ControlOrMeta+a");
       await page.keyboard.type("Chapter two.");
       await expect.poll(async () => [await chapter(), await editor()]).toEqual(["Chapter two.", "ch.typ|side|Chapter two."]);
+      // On a phone, Side by side too: the paper's row of keys shows, and Erga's round agent button is not over it.
+      const size = page.viewportSize()!;
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect.poll(() => paper<boolean>(`r.querySelector(".ts").classList.contains("tall")`)).toBe(true);
+      expect([await paper<boolean>(`r.querySelector(".ts").classList.contains("kbon")`), await circle()]).toEqual([true, "hidden"]);
+      await page.setViewportSize(size);
     }
     expect([page.context().pages().length, (await has("main.typ", short)).ok]).toEqual([1, true]);
   });

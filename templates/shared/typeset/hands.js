@@ -176,5 +176,6 @@ export function handsOf(c) {
   };
   root.addEventListener("focusin", kbon);
   root.addEventListener("focusout", () => setTimeout(kbon, 0));
-  return keys;
+  // (And typeset.js, as it draws: a box that it gave the keys, or took away.)
+  return Object.assign(keys, { kbon });
 }

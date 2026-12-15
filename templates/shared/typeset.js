@@ -488,7 +488,7 @@ async function mount(host) {
 
     if (st.editing && (grab || (typing && rebuilt))) focusCaret(true);
     grab = false;
-    root.classList.toggle("kbon", coarse.matches && !!activeTa());
+    keys.kbon();
     news();
     void pump();
   }
