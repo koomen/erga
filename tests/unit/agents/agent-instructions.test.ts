@@ -564,7 +564,12 @@ test("bridge ACP delivers first-turn-only notes (and re-delivers on reset for no
     expect(readFileSync(join(agy.dir!, "AGENTS.md"), "utf8")).toBe(theirs);
     // They take it out again: the guide is the folder's AGENTS.md once more, and nothing stays beside it.
     sheetYDoc.transact(() => void dropFile(sheetYDoc, "AGENTS.md"));
-    await until(() => readFileSync(join(agy.dir!, "AGENTS.md"), "utf8").includes("# Template: Spreadsheet"));
+    // (The sync removes their file before the bridge writes its own: a read in between finds no file.)
+    const folderGuide = () =>
+      Bun.file(join(agy.dir!, "AGENTS.md"))
+        .text()
+        .catch(() => "");
+    await until(async () => (await folderGuide()).includes("# Template: Spreadsheet"));
     expect([existsSync(rules), existsSync(override)]).toEqual([false, false]);
   } finally {
     await daemon.stop();
