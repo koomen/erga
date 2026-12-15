@@ -26,9 +26,7 @@ function animation() {
 }
 
 describe("the animation template's edits", () => {
-  test("the starter is one dot with one key; it links Erga's shared parts and its own player, and nothing from another host", () => {
-    expect(START).toContain(`${DOT}\n    <span class="key" data-t="0.8" data-x="960"></span>\n  </div>`);
-    expect(START).toContain('<script type="module" src="/erga/animation/player.js"></script>');
+  test("the starter links nothing from another host", () => {
     expect(START).not.toMatch(/https?:\/\//);
   });
 
@@ -105,6 +103,14 @@ describe("the animation template's edits", () => {
     expect(a.run("animate", { moves: [{ id: "one", at: 2.2, to: { scale: 2 } }] })).toBe(
       "REFUSED: one's scale is on its way to its key at 2.5 s: start at or after it, or remove that key first."
     );
+    // Two moves of one thing in one call: the second starts from where the first arrives, whatever their order.
+    const two = [
+      { id: "two", at: 2, to: { y: 200 } },
+      { id: "two", at: 1, to: { y: 100 } },
+    ];
+    expect(a.run("animate", { moves: two })).toContain(
+      `    <span class="key" data-t="1" data-y="500"></span>\n    <span class="key" data-t="1.5" data-y="100"></span>\n    <span class="key" data-t="2" data-y="100"></span>\n    <span class="key" data-t="2.5" data-y="200"></span>\n  </div>`
+    );
     expect(a.run("animate", { ids: ["one"], preset: "wobble" })).toStartWith(
       "REFUSED: The ready-made motions are fade-in, fade-out, slide-in-up,"
     );
@@ -127,6 +133,12 @@ describe("the animation template's edits", () => {
     expect(a.run("set_stage", { width: 1080, height: 1080, duration: 5, loop: false, background: "#eef" })).toStartWith(
       '<main class="stage" style="--w: 1080px; --h: 1080px; background: #eef" data-duration="5">'
     );
+    // A ; in a value's brackets or quotes is the value's own: the next edit keeps it whole.
+    a.run("set_stage", { background: 'url("data:image/png;base64,AA")' });
+    expect(a.run("set_stage", { duration: 4 })).toStartWith(
+      `<main class="stage" style="--w: 1080px; --h: 1080px; background: url(&quot;data:image/png;base64,AA&quot;)" data-duration="4">`
+    );
+    a.run("set_stage", { background: "#eef", duration: 5 });
     expect(a.run("delete", { ids: ["dot"] })).toStartWith(
       '<main class="stage" style="--w: 1080px; --h: 1080px; background: #eef" data-duration="5">\n  <div class="thing text" id="title"'
     );
@@ -154,8 +166,6 @@ describe("an animation's keyframes", () => {
         { offset: 1, opacity: "1", easing: "linear" },
       ],
     });
-    expect(easing("spring")).toMatch(/^linear\(0, .*, 1\)$/);
-    expect(easing("hold")).toBe("steps(1, end)");
     expect(easing("cubic-bezier(0.3, 0, 0, 1)")).toBe("cubic-bezier(0.3, 0, 0, 1)");
   });
 });

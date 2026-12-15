@@ -22,11 +22,12 @@
      between its own keys, from the thing's style at 0 s. data-ease on a key is the feel of the move that arrives at
      it: linear, in, out (when it has none), in-out, spring, hold, or a CSS easing. A key that repeats a value is a
      pin: the thing waits there. Later in the page is in front.
-     /erga/animation/player.js plays it and shows the controls. api.js has the page's own edits (set_stage, add,
-     change, keys, animate, delete), which agents use. */
+     /erga/animation/player.js plays it and shows the controls; with the pencil it loads a person's hands (select,
+     move, the timeline). api.js has the page's own edits (set_stage, add, change, keys, animate, delete), which the
+     hands and agents use. */
   html { height: 100%; overflow: hidden; background: color-mix(in srgb, var(--ink) 6%, var(--bg)); }
   body { position: fixed; inset: 0; margin: 0; overflow: hidden; overflow: clip; user-select: none; -webkit-user-select: none; }
-  .stage { position: absolute; left: 50%; top: calc(50% - 20px); width: var(--w); height: var(--h); overflow: hidden; overflow: clip;
+  .stage { position: absolute; left: 50%; top: calc(50% - 20px - var(--under, 0px) / 2); width: var(--w); height: var(--h); overflow: hidden; overflow: clip;
     transform: translate(-50%, -50%) scale(var(--fit, 1)); background: #fff; color: #16181d;
     font: 600 48px/1.2 var(--display); box-shadow: 0 0 0 1px rgb(0 0 0 / .06), 0 14px 34px -14px rgb(0 0 0 / .28); }
   .thing { position: absolute; box-sizing: border-box; margin: 0; translate: -50% -50%; }

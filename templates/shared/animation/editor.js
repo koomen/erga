@@ -1,0 +1,232 @@
+// editor.js: a person's hands on an animation page. The player (player.js) loads it with the pencil.
+// On the stage: a press selects a thing, and a drag moves it. With the playhead at 0 s that is where the thing starts
+// (the edit "change"); later it is a key at that moment (the edit "keys"), and a badge says so before the drag: "Add
+// key at 1.20 s", or "Edit key at 1.20 s" on a key that is there. Under the stage is the timeline: a row for each
+// thing, a diamond for each key, a bar for each move with its ease to read. A press on a diamond goes to its moment;
+// a drag retimes it. A press on a row's line moves the playhead. Delete removes the selected key, or else the
+// selected thing. Every change is one of the page's own edits (api.js), which Erga makes: one step of undo each.
+// Its controls are in a shadow root: no part of the page's text.
+
+const round = (n, to = 1) => Math.round(n / to) * to;
+const STYLE = `
+  :host { position: fixed; inset: 0; z-index: 4; pointer-events: none; font: 500 13px/1.3 var(--erga-ui, system-ui, sans-serif); color: var(--ink, #1b2330); }
+  .box { position: fixed; box-sizing: border-box; border: 1.5px solid #3b7cf0; border-radius: 2px; }
+  .badge { position: fixed; margin: 0; padding: 4px 10px; border-radius: 99px; background: #3b7cf0; color: #fff; font-size: 12px; font-weight: 600;
+    white-space: nowrap; transform: translate(-50%, -100%); }
+  .tl { position: fixed; left: 50%; bottom: calc(74px + env(safe-area-inset-bottom)); transform: translateX(-50%); box-sizing: border-box;
+    width: min(900px, calc(100vw - 24px)); max-height: 132px; overflow-y: auto; border-radius: 14px; pointer-events: auto; user-select: none;
+    -webkit-user-select: none; background: color-mix(in srgb, var(--bg, #fff) 94%, transparent);
+    box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.14), 0 8px 30px rgb(0 0 0 / 0.08); touch-action: none; }
+  .row { display: flex; align-items: center; height: 30px; border-bottom: 1px solid color-mix(in srgb, var(--ink, #000) 7%, transparent); }
+  .row:last-child { border-bottom: 0; }
+  .row.on { background: rgb(59 124 240 / 0.08); }
+  .nm { flex: none; box-sizing: border-box; width: 120px; padding: 0 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: default; }
+  .lane { position: relative; flex: 1; height: 100%; margin: 0 16px; cursor: pointer; }
+  .lane > * { position: absolute; top: 50%; }
+  .bar { height: 16px; margin-top: -8px; box-sizing: border-box; border-radius: 5px; background: rgb(59 124 240 / 0.14);
+    box-shadow: inset 0 0 0 1px rgb(59 124 240 / 0.35); color: #3559b0; font-size: 10px; font-weight: 600; line-height: 16px; text-align: center;
+    overflow: hidden; white-space: nowrap; }
+  .k { width: 11px; height: 11px; margin: -5.5px 0 0 -5.5px; box-sizing: border-box; transform: rotate(45deg); border-radius: 2px;
+    background: var(--ink, #3f3f46); cursor: ew-resize; }
+  .k::after { content: ""; position: absolute; inset: -8px; }
+  .k.on { background: #3b7cf0; box-shadow: 0 0 0 2px var(--bg, #fff), 0 0 0 3.5px #3b7cf0; }
+  .ph { top: 0; bottom: 0; width: 1.5px; margin-left: -0.75px; background: #3b7cf0; pointer-events: none; }
+`;
+
+/** Starts the hands. `P` is the player's: now(), seek(t), pause(), length(), ctl, and hook, which it calls after each build. */
+export default function mount(P) {
+  const stage = () => document.querySelector(".stage");
+  const thing = (id) => (id ? document.getElementById(id) : null);
+  let sel = null; // The selected thing's id.
+  let selKey = null; // The selected key's time, of that thing.
+  let frame = 0;
+
+  const host = document.createElement("div");
+  host.className = "anim-ed";
+  host.setAttribute("data-erga-noedit", "");
+  const ui = host.attachShadow({ mode: "open" });
+  ui.innerHTML = `<style>${STYLE}</style><div class="box" hidden></div><p class="badge" hidden></p><div class="tl"></div>`;
+  const [, box, badge, tl] = ui.children;
+
+  const call = async (edit, input) => {
+    const r = await window.ergaEditor.call(edit, input);
+    // (Erga puts the focus in the page's text after an edit. This page has none: the keys stay the page's.)
+    if (document.activeElement == document.body) document.body.blur();
+    return !!r?.ok;
+  };
+  const keysOf = (el) =>
+    [...el.querySelectorAll(":scope > .key")]
+      .map((k) => ({ t: Number(k.dataset.t), ease: k.dataset.ease || "out" }))
+      .sort((a, b) => a.t - b.t);
+  /** The playhead's moment as a key's time: 0 at the start, a key of the thing that is near, or two decimals. */
+  function moment(el) {
+    const t = round(P.now(), 0.01);
+    if (t < 0.005) return 0;
+    return (el ? keysOf(el).find((k) => Math.abs(k.t - t) < 0.03)?.t : null) ?? Number(t.toFixed(2));
+  }
+
+  /** The timeline's rows, from the page: the thing in front first. */
+  function rows() {
+    if (!host.isConnected) document.body.append(host);
+    const len = P.length();
+    const pct = (t) => `${(t / len) * 100}%`;
+    tl.innerHTML = [...(stage()?.querySelectorAll(":scope > .thing") ?? [])]
+      .reverse()
+      .map((el) => {
+        const keys = keysOf(el);
+        const bars = keys.map((k, i) => {
+          const from = keys[i - 1]?.t ?? 0;
+          return `<div class="bar" style="left: ${pct(from)}; width: ${pct(k.t - from)}">${k.ease.includes("(") ? "custom" : k.ease}</div>`;
+        });
+        const marks = keys.map(
+          (k) => `<i class="k${el.id == sel && k.t == selKey ? " on" : ""}" data-t="${k.t}" style="left: ${pct(k.t)}"></i>`
+        );
+        return `<div class="row${el.id == sel ? " on" : ""}" data-id="${el.id}"><span class="nm">${el.id}</span><div class="lane">${bars.join("")}${marks.join("")}<b class="ph"></b></div></div>`;
+      })
+      .join("");
+    if (sel && !thing(sel)) select(null);
+  }
+  function select(id, key = null) {
+    sel = id;
+    selKey = id ? key : null;
+    rows();
+  }
+  /** Each frame: the selection's box and the badge follow the thing, and the playhead's line the moment. */
+  function tick() {
+    const el = thing(sel);
+    box.hidden = !el;
+    const t = el ? moment(el) : 0;
+    badge.hidden = !el || t == 0;
+    if (el) {
+      const r = el.getBoundingClientRect();
+      Object.assign(box.style, { left: `${r.left - 3}px`, top: `${r.top - 3}px`, width: `${r.width + 6}px`, height: `${r.height + 6}px` });
+      Object.assign(badge.style, { left: `${r.left + r.width / 2}px`, top: `${r.top - 12}px` });
+      const text = `${keysOf(el).some((k) => k.t == t) ? "Edit" : "Add"} key at ${t.toFixed(2)} s`;
+      if (badge.textContent != text) badge.textContent = text;
+    }
+    const left = `${(P.now() / P.length()) * 100}%`;
+    for (const ph of tl.querySelectorAll(".ph")) if (ph.style.left != left) ph.style.left = left;
+    frame = requestAnimationFrame(tick);
+  }
+
+  /** A press that may become a drag: `move(dx, dy)` while it goes, `end(moved)` at its end. */
+  function drag(e, move, end) {
+    const x0 = e.clientX,
+      y0 = e.clientY;
+    let moved = false;
+    const on = (ev) => {
+      if (!moved && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 3) return;
+      moved = true;
+      move(ev.clientX - x0, ev.clientY - y0);
+    };
+    const up = () => {
+      removeEventListener("pointermove", on, true);
+      removeEventListener("pointerup", up, true);
+      removeEventListener("pointercancel", up, true);
+      end(moved);
+    };
+    addEventListener("pointermove", on, true);
+    addEventListener("pointerup", up, true);
+    addEventListener("pointercancel", up, true);
+  }
+
+  // --- The stage: select, and move ----------------------------------------------------------------------------------
+  function press(e) {
+    if (e.button || e.composedPath().includes(host) || e.target.closest?.(".anim-ctl")) return;
+    const el = e.target.closest?.(".stage > .thing");
+    if (!el)
+      return void (e.target.closest?.(".stage") || e.target == document.body || e.target == document.documentElement ? select(null) : 0);
+    e.preventDefault();
+    P.pause();
+    if (el.id != sel) select(el.id);
+    const k = stage().getBoundingClientRect().width / stage().offsetWidth; // The stage's scale in the window.
+    let shown = null,
+      by = [0, 0];
+    drag(
+      e,
+      (dx, dy) => {
+        by = [dx / k, dy / k];
+        // (The move shows as an animation of its own: the page's style is the edit's to change.)
+        const at = `calc(-50% + ${by[0]}px) calc(-50% + ${by[1]}px)`;
+        if (shown) shown.effect.setKeyframes({ translate: [at, at] });
+        else shown = el.animate({ translate: [at, at] }, { duration: 1, fill: "forwards" });
+      },
+      async (moved) => {
+        if (!moved) return;
+        const cs = getComputedStyle(el);
+        const to = {};
+        if (Math.abs(by[0]) >= 0.5) to.x = Math.round(Number.parseFloat(cs.left) + by[0]);
+        if (Math.abs(by[1]) >= 0.5) to.y = Math.round(Number.parseFloat(cs.top) + by[1]);
+        const t = moment(el);
+        if (Object.keys(to).length)
+          await (t == 0 ? call("change", { things: [{ id: el.id, ...to }] }) : call("keys", { set: [{ id: el.id, t, ...to }] }));
+        shown?.cancel();
+        if (t > 0) select(el.id, t);
+      }
+    );
+  }
+
+  // --- The timeline: go to a moment, select a key, retime it --------------------------------------------------------
+  tl.addEventListener("pointerdown", (e) => {
+    const row = e.target.closest(".row");
+    if (!row || e.button) return;
+    e.preventDefault();
+    const lane = row.querySelector(".lane").getBoundingClientRect();
+    const at = (x) => Math.max(0, Math.min(P.length(), ((x - lane.left) / lane.width) * P.length()));
+    const key = e.target.closest(".k");
+    P.pause();
+    if (!key) {
+      if (e.target.closest(".nm")) return select(row.dataset.id);
+      P.seek(at(e.clientX));
+      return drag(
+        e,
+        (dx) => P.seek(at(e.clientX + dx)),
+        () => {}
+      );
+    }
+    const from = Number(key.dataset.t);
+    select(row.dataset.id, from);
+    P.seek(from);
+    const mark = [...tl.querySelectorAll(".row")].find((r) => r.dataset.id == row.dataset.id)?.querySelector(".k.on");
+    let to = from;
+    drag(
+      e,
+      (dx) => {
+        to = Math.max(0.05, round(at(lane.left + (from / P.length()) * lane.width + dx), 0.05));
+        to = Number(to.toFixed(2));
+        if (mark) mark.style.left = `${(to / P.length()) * 100}%`;
+        P.seek(to);
+      },
+      async (moved) => {
+        if (!moved || to == from) return;
+        if (await call("keys", { move: [{ id: row.dataset.id, from, to }] })) select(row.dataset.id, to);
+        else rows();
+      }
+    );
+  });
+
+  function keys(e) {
+    const path = e.composedPath();
+    if (path[0]?.closest?.("input, textarea, [contenteditable]") || path.some((n) => n != host && n.localName?.startsWith("erga-"))) return;
+    if (e.key == "Escape" && sel) return select(null);
+    if ((e.key != "Delete" && e.key != "Backspace") || !sel) return;
+    e.preventDefault();
+    if (selKey != null) call("keys", { remove: [{ id: sel, t: selKey }] }).then(() => select(sel));
+    else call("delete", { ids: [sel] }).then(() => select(null));
+  }
+
+  addEventListener("pointerdown", press, true);
+  addEventListener("keydown", keys);
+  P.hook = rows;
+  rows();
+  frame = requestAnimationFrame(tick);
+  return {
+    stop() {
+      cancelAnimationFrame(frame);
+      removeEventListener("pointerdown", press, true);
+      removeEventListener("keydown", keys);
+      P.hook = null;
+      host.remove();
+    },
+  };
+}

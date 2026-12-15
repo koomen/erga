@@ -38,13 +38,25 @@ function attrAt(open, name) {
 }
 const attrOf = (open, name) => attrAt(open, name)?.value ?? null;
 const hasClass = (open, name) => ` ${attrOf(open, "class") ?? ""} `.includes(` ${name} `);
-/** A style's properties, in order. */
-const styleRows = (style) =>
-  (style ?? "")
-    .split(";")
+/** A style's properties, in order. (A ; in brackets or quotes is a part of a value: url("data:image/svg+xml;utf8,…").) */
+function styleRows(style) {
+  const parts = [];
+  let depth = 0,
+    quote = "",
+    part = "";
+  for (const ch of style ?? "") {
+    if (quote) quote = ch == quote ? "" : quote;
+    else if (ch == '"' || ch == "'") quote = ch;
+    else if (ch == "(") depth++;
+    else if (ch == ")") depth = Math.max(0, depth - 1);
+    if (ch == ";" && !quote && !depth) parts.push(part), (part = "");
+    else part += ch;
+  }
+  return [...parts, part]
     .map((d) => d.trim())
     .filter((d) => d.includes(":"))
     .map((d) => [d.slice(0, d.indexOf(":")).trim().toLowerCase(), d.slice(d.indexOf(":") + 1).trim()]);
+}
 /** A style with some of its properties set, or taken off (null). */
 function styled(style, set) {
   const rows = styleRows(style);
@@ -104,10 +116,11 @@ function base(thing, p) {
  * What a property holds at a time where it rests: its last key at or before it, or the thing at 0 s. A time before a
  * later key of it is refused: the thing is on its way there, and a pin would change that move.
  */
-function valueAt(thing, p, t, no) {
-  const later = thing.keys.filter((k) => p in k && k.t > t + 0.005).sort((a, b) => a.t - b.t)[0];
+function valueAt(thing, p, t, no, more = []) {
+  const keys = [...thing.keys, ...more];
+  const later = keys.filter((k) => p in k && k.t > t + 0.005).sort((a, b) => a.t - b.t)[0];
   if (later) no(`${thing.id}'s ${p} is on its way to its key at ${fmt(later.t)} s: start at or after it, or remove that key first.`);
-  const before = thing.keys.filter((k) => p in k).sort((a, b) => a.t - b.t);
+  const before = keys.filter((k) => p in k).sort((a, b) => a.t - b.t);
   return before.length ? before[before.length - 1][p] : base(thing, p);
 }
 const STYLE_OF = {
@@ -208,7 +221,11 @@ export default {
             { id: THING.id, ...KEY },
             ["id", "t"]
           ),
-          move: list("Keys to retime.", { id: THING.id, from: KEY.t, to: KEY.t }, ["id", "from", "to"]),
+          move: list(
+            "Keys to retime. (A key stays at its place in the file: the player goes by the times.)",
+            { id: THING.id, from: KEY.t, to: KEY.t },
+            ["id", "from", "to"]
+          ),
           remove: list("Keys to take away.", { id: THING.id, t: KEY.t }, ["id", "t"]),
         },
       },
@@ -304,7 +321,11 @@ function setStage(page, input, no) {
 /** A thing's look as style properties, from an add's or a change's input. */
 function look(t, isText) {
   const set = {};
-  for (const p of PROPS) if (num(t[p])) Object.assign(set, Object.fromEntries([STYLE_OF[p](t[p])]));
+  for (const p of PROPS)
+    if (num(t[p])) {
+      const [name, value] = STYLE_OF[p](t[p]);
+      set[name] = value;
+    }
   if (num(t.width)) set.width = `${fmt(t.width)}px`;
   if (num(t.height)) set.height = `${fmt(t.height)}px`;
   if (num(t.size)) set["font-size"] = `${fmt(t.size)}px`;
@@ -412,12 +433,12 @@ function keys(input, thing, no) {
   return ops;
 }
 
-/** One move's keys: a pin of what the thing holds at its start (after 0 s), and where it arrives. */
-function moveKeys(thing, { at = 0, duration = 0.5, to, ease }, no) {
+/** One move's keys: a pin of what the thing holds at its start (after 0 s), and where it arrives. `more`: this call's keys before it. */
+function moveKeys(thing, { at = 0, duration = 0.5, to, ease }, no, more) {
   if (!num(at) || at < 0 || !(duration > 0)) no("A move's at is a time from 0, and its duration is over 0.");
   const props = PROPS.filter((p) => num(to?.[p]));
   if (!props.length) no(`A move's to holds ${PROPS.join(", ")}: one at least.`);
-  const pin = Object.fromEntries(props.map((p) => [p, valueAt(thing, p, at, no)]));
+  const pin = Object.fromEntries(props.map((p) => [p, valueAt(thing, p, at, no, more)]));
   const end = { t: at + duration, ...Object.fromEntries(props.map((p) => [p, to[p]])), ...(ease && ease != "out" && { ease }) };
   return [...(at > 0 ? [{ t: at, ...pin }] : []), end];
 }
@@ -426,7 +447,9 @@ function animate(input, thing, no) {
   const ops = [];
   const wanted = new Map();
   const want = (t, ks) => wanted.set(t, [...(wanted.get(t) ?? []), ...ks]);
-  for (const m of input.moves ?? []) want(thing(m.id), moveKeys(thing(m.id), m, no));
+  // (In time's order: a thing's second move starts from where its first one arrives.)
+  for (const m of [...(input.moves ?? [])].sort((a, b) => (a.at ?? 0) - (b.at ?? 0)))
+    want(thing(m.id), moveKeys(thing(m.id), m, no, wanted.get(thing(m.id)) ?? []));
   if (input.preset != null) {
     if (!PRESETS.includes(input.preset)) no(`The ready-made motions are ${PRESETS.join(", ")}.`);
     const [name, io, way] = input.preset.split("-");

@@ -9,21 +9,15 @@
 // opens paused for a reader who asked for less motion, and at a moment that the address names (#t=1.2). When the
 // page changes (an agent's edit), it makes the animations again and stays at its moment.
 // window.ergaAnimation.time is its moment, in seconds.
-// The page uses no text editor: its things change through its own edits (api.js).
+// With Erga's pencil it loads a person's hands (editor.js): select, move, the timeline. The page uses no text editor:
+// its things change through its own edits (api.js).
 
+import { button, icons } from "../controls.js";
 import { PROPS, tracks } from "./motion.js";
 
 window.ergaEditor?.register();
 
 const html = document.documentElement;
-const ICON = {
-  play: '<path d="M8 5l12 7-12 7z" fill="currentColor" stroke="none"/>',
-  pause: '<path d="M7 5h4v14H7zM13 5h4v14h-4z" fill="currentColor" stroke="none"/>',
-  loop: '<path d="M17 3l3 3-3 3M4 11V9a3 3 0 013-3h13M7 21l-3-3 3-3M20 13v2a3 3 0 01-3 3H4"/>',
-};
-const svg = (name) =>
-  `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[name]}</svg>`;
-
 const style = document.createElement("style");
 style.textContent = `
   .anim-ctl { position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 5;
@@ -37,8 +31,12 @@ document.head.append(style);
 const ctl = document.createElement("div");
 ctl.className = "anim-ctl erga-glass";
 ctl.setAttribute("data-erga-noedit", "");
-ctl.innerHTML = `<button type="button" class="erga-btn"></button><input type="range" min="0" step="0.01" value="0" aria-label="Time"><output></output><button type="button" class="erga-btn" aria-label="Loop">${svg("loop")}</button>`;
-const [playBtn, range, out, loopBtn] = ctl.children;
+ctl.innerHTML = '<input type="range" min="0" step="0.01" value="0" aria-label="Time"><output></output>';
+const [range, out] = ctl.children;
+const playBtn = button({ icon: icons.present }).el,
+  loopBtn = button({ icon: icons.loop, name: "Loop", pressed: false }).el;
+ctl.prepend(playBtn);
+ctl.append(loopBtn);
 
 let all = []; // The clock first, then one animation for each property of a thing that has a key.
 let length = 3;
@@ -81,12 +79,13 @@ function build(time, play) {
   clock().onfinish = show;
   range.max = String(length);
   show();
+  P.hook?.();
 }
 function show() {
   const t = now();
   const label = playing() ? "Pause" : "Play";
   if (playBtn.getAttribute("aria-label") != label) {
-    playBtn.innerHTML = svg(label.toLowerCase());
+    playBtn.firstElementChild.outerHTML = label == "Pause" ? icons.pause : icons.present;
     playBtn.setAttribute("aria-label", label);
   }
   loopBtn.setAttribute("aria-pressed", String(loops));
@@ -120,8 +119,29 @@ function fit() {
   const cs = getComputedStyle(stage);
   const w = Number.parseFloat(cs.getPropertyValue("--w")) || 1280,
     h = Number.parseFloat(cs.getPropertyValue("--h")) || 720;
-  html.style.setProperty("--fit", String(Math.min((innerWidth - 32) / w, (innerHeight - 176) / h)));
+  // (With the pencil, the timeline is under the stage.)
+  const under = editor ? 132 : 0;
+  html.style.setProperty("--under", `${under}px`);
+  html.style.setProperty("--fit", String(Math.min((innerWidth - 32) / w, (innerHeight - 176 - under) / h)));
 }
+
+// --- Who edits: with Erga's pencil, a person's hands (editor.js) -----------------------------------------------------
+const P = { now, seek, pause, length: () => length, hook: null };
+let editor = null,
+  loading = null;
+async function hands() {
+  const on = !!window.ergaEditor?.editing;
+  if (on && !editor) {
+    const made = await (loading ??= import("./editor.js"));
+    if (window.ergaEditor?.editing && !editor) editor = made.default(P);
+  } else if (!on && editor) {
+    editor.stop();
+    editor = null;
+  }
+  fit();
+}
+addEventListener("erga-editing", hands);
+new MutationObserver(hands).observe(html, { attributes: true, attributeFilter: ["data-erga-editing"] });
 
 playBtn.onclick = toggle;
 range.oninput = () => {
@@ -176,6 +196,7 @@ function start() {
     if (stage) changed.observe(stage, { subtree: true, childList: true, attributes: true });
   };
   watch();
+  hands();
   requestAnimationFrame(tick);
 }
 window.ergaAnimation = {

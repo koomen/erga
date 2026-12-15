@@ -65,6 +65,9 @@ export const icons = {
     '<path d="M9.25 4.75v3.5a1 1 0 0 1-1 1h-3.5M19.25 9.25h-3.5a1 1 0 0 1-1-1v-3.5"/>' +
       '<path d="M14.75 19.25v-3.5a1 1 0 0 1 1-1h3.5M4.75 14.75h3.5a1 1 0 0 1 1 1v3.5"/>'
   ),
+  // An animation: stop it for a moment, and play it again at its end.
+  pause: svg('<path d="M7.5 6h3v12h-3zM13.5 6h3v12h-3z" fill="currentColor" stroke="none"/>'),
+  loop: svg('<path d="m16.5 4.5 3 3-3 3M4.5 11v-.5a3 3 0 0 1 3-3h12M7.5 19.5l-3-3 3-3M19.5 13v.5a3 3 0 0 1-3 3h-12"/>'),
   // A part of a thing, to look at closer (a frame in a frame's corner).
   zoom: svg('<rect x="4.25" y="5.25" width="15.5" height="13.5" rx="2.5"/><rect x="11.25" y="11.25" width="5.5" height="4.5" rx="1"/>'),
   // A page with a source: edit it line by line, as source, or side by side; and its own pages.

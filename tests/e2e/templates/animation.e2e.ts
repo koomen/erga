@@ -1,11 +1,15 @@
 // The Animation template: things on a stage that move between keys. A reader's page plays when it opens; a click on
 // the stage pauses it; the playhead goes to a moment; and an agent's edit of a key changes the motion on the open page.
 //
-// T11, budget 2.5 s (tests/e2e/budget.ts). The risk it covers: A new animation does not play, or loads Erga's text
-// editor; a reader cannot pause it or go to a moment; an agent's key does not reach the open page.
+// With the pencil a person's hands are on it: a drag on the stage is the thing's start at 0 s and a key later, and a
+// diamond in the timeline is dragged to another time.
+//
+// T11, budget 4.5 s (tests/e2e/budget.ts). The risk it covers: A new animation does not play, or loads Erga's text
+// editor; a reader cannot pause it or go to a moment; an agent's key does not reach the open page; a person's drag
+// writes no key, or the wrong one; a key cannot be retimed or removed by hand.
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { idOf, runTool } from "../helpers/tools";
-import { clickAway, ergaScripts, inPage, newDoc, openTab } from "./templates";
+import { clickAway, dragTo, editorReady, ergaScripts, frameAt, inPage, newDoc, openTab } from "./templates";
 
 const s = await servers.main();
 
@@ -73,5 +77,91 @@ journey("the Animation template: it plays on open, a reader pauses it and goes t
     expect(await dotX()).toBeGreaterThan(160);
     expect(await time()).toBeCloseTo(t, 2);
     expect(await label()).toBe("Play");
+  });
+});
+
+journey("the Animation template by hand: a drag at 0 s places the thing, a drag later adds a key, a diamond is retimed and deleted", () => {
+  let page: Page, id: string;
+  const UI = `document.querySelector(".anim-ed")?.shadowRoot`;
+  /** The dot as the server has the page: its lines. */
+  const dot = async () => {
+    const html = await (await fetch(`${s.root}/d/${id}/doc/index.html`)).text();
+    return html
+      .slice(html.indexOf('<div class="thing round"'), html.indexOf("</main>"))
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+  };
+  /** The middle of an element in the tab: of the page (a selector), or of the hands' own controls (in their shadow root). */
+  const middle = async (selector: string, own = false) => {
+    const r = await inPage<{ x: number; y: number }>(
+      page,
+      `(() => { const r = (${own ? UI : "document"}).querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`
+    );
+    const f = await frameAt(page);
+    return { x: f.x + r.x, y: f.y + r.y };
+  };
+  /** The dot's line in the timeline, in the page: its left end, its middle line, its width. */
+  const laneOf = () =>
+    inPage<{ x: number; y: number; w: number }>(
+      page,
+      `(() => { const r = ${UI}.querySelector(".lane").getBoundingClientRect(); return { x: r.left, y: r.top + r.height / 2, w: r.width }; })()`
+    );
+  /** A click on such an element. */
+  const press = async (selector: string, own = false) => {
+    const at = await middle(selector, own),
+      f = await frameAt(page);
+    await clickAway(page, at.x - f.x, at.y - f.y);
+  };
+  const badge = () => inPage<string>(page, `(() => { const b = ${UI}.querySelector(".badge"); return b.hidden ? "" : b.textContent; })()`);
+
+  test("with the pencil the timeline has the dot's row and its key; at 0 s a drag moves where the dot starts, with no key", async ({
+    tab,
+  }) => {
+    page = tab.page;
+    const made = await newDoc(s, "animation");
+    id = await idOf(made.address);
+    await openTab(tab, `${made.address}?edit`, { width: 1200, height: 800 }); // the journey's one page load
+    await editorReady(page);
+    await expect
+      .poll(() =>
+        inPage<string>(page, `[...${UI}.querySelectorAll(".row")].map((r) => r.textContent + ":" + r.querySelectorAll(".k").length).join()`)
+      )
+      .toBe("dotout:1");
+    // The playhead to 0 s: a press at the start of the row's line.
+    const lane = await laneOf();
+    await clickAway(page, lane.x - 2, lane.y);
+    const from = await middle("#dot");
+    await dragTo(page, from, { x: from.x, y: from.y + 80 });
+    await expect.poll(async () => (await dot())[0]).toMatch(/style="left: 160px; top: 4\d\dpx; width: 72px/);
+    expect(await dot()).toHaveLength(3);
+    expect(await badge()).toBe("");
+  });
+
+  test("at 1.5 s the badge says Add key, and a drag adds a key there with only what moved; on that key it says Edit", async () => {
+    const lane = await laneOf();
+    await clickAway(page, lane.x + lane.w / 2, lane.y);
+    await expect.poll(badge).toBe("Add key at 1.50 s");
+    const from = await middle("#dot");
+    await dragTo(page, from, { x: from.x, y: from.y - 60 });
+    await expect.poll(async () => (await dot())[2]).toMatch(/^<span class="key" data-t="1.5" data-y="\d+"><\/span>$/);
+    await expect.poll(badge).toBe("Edit key at 1.50 s");
+  });
+
+  test("a diamond dragged left is a key at an earlier time; Delete takes the selected key away, then the thing; the loop's button writes the stage", async () => {
+    const key = await middle('.k[data-t="0.8"]', true);
+    // 0.4 s earlier: that part of the line's 3 s.
+    await dragTo(page, key, { x: key.x - ((await laneOf()).w * 0.4) / 3, y: key.y });
+    await expect.poll(async () => (await dot())[1]).toBe('<span class="key" data-t="0.4" data-x="960"></span>');
+    await page.keyboard.press("Delete");
+    await expect.poll(dot).toHaveLength(3);
+    expect((await dot())[1]).toMatch(/data-t="1.5"/);
+    // With no key selected, Delete takes the thing; and the loop's button writes the stage's own loop.
+    await page.keyboard.press("Delete");
+    await expect.poll(dot).toHaveLength(0);
+    await press(".anim-ctl button[aria-pressed]");
+    await expect
+      .poll(async () => (await (await fetch(`${s.root}/d/${id}/doc/index.html`)).text()).includes('data-duration="3">'))
+      .toBe(true);
   });
 });
