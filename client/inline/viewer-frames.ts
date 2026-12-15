@@ -7,7 +7,7 @@
 // same view (client/common/frame-swap.ts). A failed load (`retry`) also replaces #frame with a fresh clone. Code asks
 // `ergaFrames.frame` each time, and keeps no copy of the element.
 
-import { initial, RETRY_MS, step, WAIT_MS, type SwapEvent } from "../common/frame-swap";
+import { initial, READY_MS, RETRY_MS, step, WAIT_MS, type SwapEvent } from "../common/frame-swap";
 import { ms } from "../../shared/browser/timescale";
 import {
   badRel,
@@ -430,6 +430,8 @@ export default function viewerFrames(pages: string): void {
   const spoke = new WeakSet<HTMLIFrameElement>();
   /** Frames currently running the public parent-fetch loader (alive, so watchLoad doesn't fire `silent`, but not yet `spoke`). */
   const pfBooted = new WeakSet<HTMLIFrameElement>();
+  /** Frames whose loader has its worker, or said it can't have one (`erga-pf-ready`, `erga-pf-error`). */
+  const pfAnswered = new WeakSet<HTMLIFrameElement>();
   const sameOrigin = (el: HTMLIFrameElement) => {
     const w = el.contentWindow;
     if (!w) return false;
@@ -680,6 +682,14 @@ export default function viewerFrames(pages: string): void {
       const el = fromCur ? cur! : old!;
       pfBooted.add(el);
       clearRetry();
+      // A loader that waits for its worker past READY_MS (a fetch of /erga-sw.js that never got an answer): the frame
+      // loads again, as after a load that never spoke.
+      if (e.data.type == "erga-pf-boot" && fromCur) {
+        const n = swap.n;
+        setTimeout(() => {
+          if (!pfAnswered.has(el) && !spoke.has(el) && frame() == el) act({ type: "silent", n });
+        }, ms(READY_MS));
+      } else pfAnswered.add(el);
       if (e.data.type == "erga-pf-error") {
         clearPrefetch();
         if (fromCur && !old) act({ type: "settled", n: swap.n });

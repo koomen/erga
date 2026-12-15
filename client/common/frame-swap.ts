@@ -63,6 +63,14 @@ export type SwapEffect = "mount" | "replace" | "wait" | "show" | "backoff" | "re
 /** The new page shows this long after it is up, placed or not. */
 export const WAIT_MS = 4000;
 
+/**
+ * A frame's loader (client/inline/parent-fetch-loader.ts) that booted has its worker this long after, or the load
+ * counts as `silent`: a fetch of /erga-sw.js that never got an answer left a frame blank for good (release-check,
+ * 2026-12-15). Its register and install, with the install's own 4 s wait. A first visit on a network slower than
+ * that loads again (the browser's register goes on meanwhile), and after MAX_RETRIES shows the recovery UI.
+ */
+export const READY_MS = 8000;
+
 /** Automatic retries after a silent failed load before aborting a swap or showing Erga's recovery UI. */
 export const MAX_RETRIES = 2;
 
