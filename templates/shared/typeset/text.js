@@ -113,6 +113,17 @@ export function paint(src, cls, from, to) {
   return out;
 }
 
+/**
+ * The address's word for the mode (#mode=side), or null for none, after a change of the mode or of the pencil. `asked`:
+ * the word that it has; `ids`: the modes of the file in the editor; `first`: the file's first mode; `own`: the file is
+ * the paper's own. A mode that the address gives already leaves its word: a chapter, which has no line mode, keeps the
+ * paper's own there for the way back. Only the paper's own first mode has no word.
+ */
+export function modeWord(asked, ids, first, mode, own) {
+  if (mode == (ids.includes(asked) ? asked : first)) return asked;
+  return own && mode == first ? null : mode;
+}
+
 /** Painted source with a mark at each line's start that holds the line's number (Source shows it in its margin). */
 export function numbered(html) {
   let n = 1;

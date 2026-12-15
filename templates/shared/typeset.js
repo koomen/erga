@@ -53,6 +53,7 @@ import { sightOf } from "./typeset/sight.js";
 import { download, fileAsked, openFile, pdfExporter, pdfName } from "./typeset/store.js";
 import { underZoom } from "./typeset/zoom.js";
 import { blockAt, classesOf, diff, esc, lineStart, numbered, paint, paragraphs, versions } from "./typeset/text.js";
+import { modeWord } from "./typeset/text.js";
 
 // (In Erga, for someone who may edit. Before the pencil: Erga then loads no text editor for this page.)
 window.ergaEditor?.register();
@@ -171,9 +172,16 @@ async function mount(host) {
   const zoom = underZoom(root, () => (mode() == "side" ? null : q({ line: ".paper", pages: ".sheets" }[mode()] || ".col")));
   /** The mode, and the page's own pencil, go in the address: a reload opens the same view. */
   function address() {
-    const h = new URLSearchParams(location.hash.slice(1));
-    if (st.mode == first) h.delete("mode");
-    else h.set("mode", st.mode);
+    const h = new URLSearchParams(location.hash.slice(1)),
+      word = modeWord(
+        h.get("mode"),
+        kinds.map((m) => m.id),
+        first,
+        st.mode,
+        !other
+      );
+    if (word == null) h.delete("mode");
+    else h.set("mode", word);
     if (ownPencil() && st.editing) h.set("edit", "");
     else h.delete("edit");
     const text = h.toString().replace(/=(?=&|$)/g, "");

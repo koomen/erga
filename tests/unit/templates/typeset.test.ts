@@ -858,6 +858,24 @@ test("a click on a typeset word lands on that word in its block's source: the se
   expect(text.wordAt("Use emph here.", 5, "Use #emph[emph] here.")).toBe(11);
 });
 
+test("the address keeps the paper's mode while a chapter is in the editor: back at the paper, it is as it was", () => {
+  const paper = ["line", "source", "side", "pages"],
+    chapter = paper.slice(1);
+  // The paper: its first mode has no word, another has its own.
+  expect([text.modeWord("side", paper, "line", "line", true), text.modeWord(null, paper, "line", "side", true)]).toEqual([null, "side"]);
+  // A chapter opens side by side: the paper's word stays, "side" or none (line by line), when the pencil comes late.
+  // (Was a flaky failure of the journey, 'expected "main.typ|line|…" to be "main.typ|side|…"': the word went.)
+  expect([text.modeWord("side", chapter, "side", "side", false), text.modeWord(null, chapter, "side", "side", false)]).toEqual([
+    "side",
+    null,
+  ]);
+  // Someone's own choice in the chapter is the word, also back at the chapter's first mode.
+  expect([text.modeWord(null, chapter, "side", "source", false), text.modeWord("source", chapter, "side", "side", false)]).toEqual([
+    "source",
+    "side",
+  ]);
+});
+
 test("side by side, the other pane follows the block at the top of the scrolled one, as far through", async () => {
   const { follow } = await import("../../../templates/shared/typeset/follow.js" as string);
   // A third of the block is past in the one: a third of it is past in the other, whatever their heights.
