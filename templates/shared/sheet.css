@@ -702,7 +702,7 @@ table.sheet th {
   margin: 4px 6px;
   background: var(--erga-line);
 }
-/* The panel: a column's filter, or find and replace (sheet/table.js, sheet/find.js). */
+/* The panel: a column's filter, or find (sheet/table.js, sheet/find.js). */
 .sg-panel {
   position: absolute;
   z-index: 45;
@@ -761,8 +761,7 @@ table.sheet th {
   border-radius: 6px;
   padding: 4px 0;
 }
-.sg-p-list label,
-.sg-p-check {
+.sg-p-list label {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -803,8 +802,7 @@ table.sheet th {
 .sg[data-view="phone"] .sg-panel input:not([type="checkbox"]) {
   height: 40px;
 }
-.sg[data-view="phone"] .sg-p-list label,
-.sg[data-view="phone"] .sg-p-check {
+.sg[data-view="phone"] .sg-p-list label {
   min-height: 40px;
 }
 /* (Erga's own button is at the window's lower left corner: the panel's last row starts beside it.) */

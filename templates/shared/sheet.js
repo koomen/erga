@@ -759,7 +759,7 @@ export function sheets(options = {}) {
   // Erga's zoom keys and pinch zoom the grid, not the page's picture: the bars stay in the window.
   window.ergaZoom = (k) => app.zoomBy(k);
   // Erga's find key opens the sheet's own find: it looks in every cell, where Erga's looks in the cells in view.
-  window.ergaFind = () => app.openFind(false);
+  window.ergaFind = () => app.openFind();
   addEventListener("erga-edited", reloadSoon);
   addEventListener("hashchange", () => readHash() && (app.reveal(app.sel.r, app.sel.c), app.draw()));
   let frame = 0;

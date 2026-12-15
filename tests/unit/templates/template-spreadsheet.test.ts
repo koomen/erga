@@ -893,6 +893,23 @@ test("a sort is a step that goes back while its rows are as it left them, and is
   );
 });
 
+test("replace_text changes a text wherever cells hold it, in any case: on every sheet or on one, in formulas only when asked; it says when no cell holds the text", () => {
+  const html = edited(
+    PAGE,
+    ["set_cells", { values: [["Q3 plan", "q3", '=LEN("Q3")']] }],
+    ["add_sheet", { name: "Next" }],
+    ["set_cells", { sheet: "Next", values: [["Q3"]] }]
+  );
+  const texts = (...edit: [string, unknown]) =>
+    [...edited(html, edit).matchAll(/<td[^>]*>(?:<!--[\d.]+-->)?([^<]+)<\/td>/g)].map((m) => m[1]);
+  expect(texts("replace_text", { find: "q3", text: "Q4" })).toEqual(["Q4 plan", "Q4", '=LEN("Q3")', "Q4"]);
+  expect(texts("replace_text", { sheet: "Next", find: "Q3", text: "" })).toEqual(["Q3 plan", "q3", '=LEN("Q3")']);
+  expect(texts("replace_text", { find: "Q3", text: "Q4", formulas: true })[2]).toBe('=LEN("Q4")');
+  expect((api.apply(html, "replace_text", { find: "Q9", text: "x" }) as { refused?: string }).refused).toBe(
+    'No cell holds "Q9" (formulas were not looked in: formulas: true looks in them too).'
+  );
+});
+
 test("the page API refuses what it cannot do, and says why", () => {
   const refused = (edit: string, input: unknown) => (api.apply(PAGE, edit, input) as { refused?: string }).refused;
   expect(refused("set_cells", { at: "nope", values: [[1]] })).toBe('at is a cell\'s address, as "B2".');

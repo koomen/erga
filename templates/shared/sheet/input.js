@@ -477,8 +477,7 @@ export function installInput(app) {
       if (key == "b" && !e.shiftKey) return (app.bold(), true);
       if (key == "i" && !e.shiftKey) return (app.italic(), true);
       if (key == "d" && !e.shiftKey) return (app.canEdit() && fillDown(), true);
-      // (⌘H is the Mac's own: there ⌘⇧H opens the replace.)
-      if (key == "f" || key == "h") return (app.openFind(key == "h"), true);
+      if (key == "f") return (app.openFind(), true);
       // (The sort and the filter of the active cell's column, without a pointer: the panel of the header's arrow.)
       if (key == "l" && e.shiftKey) return (app.openFilter(s.c), true);
       // (With Shift, the paste that comes with this key takes the values alone: no formula, no look.)

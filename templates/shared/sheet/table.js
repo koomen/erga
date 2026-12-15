@@ -8,7 +8,7 @@
 // it; a change of a block that holds hidden rows is refused (blocked), so that no cell changes out of sight. (A
 // column that goes is in sight, whole: its delete is not refused.)
 //
-// The panel is one box for the filter of a column and for find and replace (find.js): beside its place on a desktop,
+// The panel is one box for the filter of a column and for find (find.js): beside its place on a desktop,
 // a sheet at the window's foot on a phone.
 //
 // A sort moves whole rows, never one column's cells: the rows under the table's header, as far as an empty row. The
@@ -72,7 +72,7 @@ export function installTable(app) {
     }
     panel._on?.(e);
   });
-  // (A press outside closes a column's filter; find and replace stays while a person works in the cells.)
+  // (A press outside closes a column's filter; find stays while a person works in the cells.)
   addEventListener("pointerdown", (e) => panel.dataset.kind == "filter" && !panel.contains(e.target) && app.closePanel(false), true);
 
   // ---------------------------------------------------------------- the header, and the filter

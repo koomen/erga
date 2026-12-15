@@ -485,23 +485,18 @@ journey("the Spreadsheet template served as it is, on a plain server", () => {
     expect(await page.evaluate(() => document.querySelector(".sg-fz-r .sg-c")!.getBoundingClientRect().top)).toBeLessThan(120);
     await freeze(0);
     await expect.poll(frozen).toEqual(["", ""]);
-    // Find counts the cells with a text in every sheet; "Replace all" says how many it changes, and is one step.
+    // Find counts the cells with a text in every sheet, and only looks: its panel is one line.
     await page.keyboard.press("ControlOrMeta+f");
     await page.keyboard.type("tra");
     await page.keyboard.press("Enter");
-    await pressOn(page, ".sg-q-with");
-    await page.keyboard.type("Trips");
     expect(
       await page.evaluate(() => [
         document.querySelector<HTMLInputElement>(".sg-name")!.value,
-        ...[".sg-q-count", ".sg-q-all"].map((c) => document.querySelector(c)!.textContent),
+        document.querySelector(".sg-q-count")!.textContent,
+        document.querySelectorAll(".sg-panel input, .sg-panel button").length,
       ])
-    ).toEqual(["A4", "1 of 1", "Replace all 1"]);
-    await pressOn(page, ".sg-q-all");
-    await expect.poll(() => typed("Sheet2!A4")).toEqual(["Tripsvel"]);
+    ).toEqual(["A4", "1 of 1", 4]);
     await page.keyboard.press("Escape");
-    await page.keyboard.press("ControlOrMeta+z");
-    await expect.poll(() => typed("Sheet2!A4")).toEqual(["Travel"]);
     // Money and a plain number have no sum together: the foot counts them.
     await enter("F2", "5");
     await goTo("D2");

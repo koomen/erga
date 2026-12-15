@@ -60,7 +60,7 @@ export const SKELETON = `<div class="sg">
     <div class="sg-status"></div>
   </div>
   <div class="sg-menu erga-menu erga-pop" role="menu" hidden></div>
-  <div class="sg-panel erga-pop" role="dialog" aria-label="Filter, or find and replace" hidden></div>
+  <div class="sg-panel erga-pop" role="dialog" aria-label="Filter, or find" hidden></div>
   <div class="sg-toast" role="status" aria-live="polite" hidden></div>
   <div class="sg-live" aria-live="polite"></div>
 </div>

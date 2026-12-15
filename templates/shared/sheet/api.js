@@ -114,12 +114,13 @@ function formatOf(v) {
 }
 const NAME = /^[\p{L}\p{N}_][\p{L}\p{N}_ .\-]{0,30}$/u;
 
+const NO_NAME = "Two sheets have the same data-name, or one has none. Give each sheet table its own data-name.";
 function pick(book, which) {
   if (!book.length) refuse('The page has no sheet. A sheet is a <table class="sheet" data-name="Sheet1"></table>.');
   const s =
     which == null || which === "" ? book[0] : typeof which == "number" ? book[which - 1] : book.find((x) => same(x.name, String(which)));
   if (!s) refuse(`There is no sheet "${which}". The sheets are: ${book.map((x) => x.name).join(", ")}.`);
-  if (!s.sel) refuse("Two sheets have the same data-name, or one has none. Give each sheet table its own data-name.");
+  if (!s.sel) refuse(NO_NAME);
   return s;
 }
 const count = (v, max) =>
@@ -296,6 +297,24 @@ const EDITS = {
       const max = i ? 26 : 100;
       s.freeze[i] = Number.isInteger(v) && v >= 0 && v <= max ? v : refuse(`${i ? "columns" : "rows"} is a whole number from 0 to ${max}.`);
     });
+  },
+  replace_text(book, input) {
+    const find = typeof input.find == "string" ? input.find : "";
+    if (!find) refuse('find is the text to look for, as "Q3".');
+    if (typeof input.text != "string") refuse('text is the text that takes its place, as "Q4" ("" takes the text out).');
+    const sheets = input.sheet == null || input.sheet === "" ? book : [pick(book, input.sheet)];
+    if (sheets.some((s) => !s.sel)) refuse(NO_NAME);
+    const re = new RegExp(find.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+    let n = 0;
+    for (const s of sheets)
+      for (const row of s.rows)
+        for (const cell of row.cells) {
+          if (cell.text[0] == "=" && !input.formulas) continue;
+          if (!write(cell, cell.text.replace(re, () => input.text).trim())) continue;
+          row.touched = true;
+          n++;
+        }
+    if (!n) refuse(`No cell holds "${find}"${input.formulas ? "" : " (formulas were not looked in: formulas: true looks in them too)"}.`);
   },
   sort_rows(book, input) {
     const s = pick(book, input.sheet),
@@ -555,6 +574,20 @@ export default {
           rows: { type: "integer", minimum: 0, description: "How many rows from the top, 0 for none. Default: as it is." },
           columns: { type: "integer", minimum: 0, description: "How many columns from the left, 0 for none. Default: as it is." },
         },
+      },
+    },
+    {
+      name: "replace_text",
+      description: "Changes a text wherever cells hold it (a person's Find only looks).",
+      input: {
+        type: "object",
+        properties: {
+          sheet: { type: "string", description: "The sheet's name. Default: every sheet." },
+          find: { type: "string", description: "The text to look for, in any case." },
+          text: { type: "string", description: 'The text that takes its place ("" takes it out).' },
+          formulas: { type: "boolean", description: "true: also in the text of formulas. Default: a cell with a formula stays as it is." },
+        },
+        required: ["find", "text"],
       },
     },
     {
