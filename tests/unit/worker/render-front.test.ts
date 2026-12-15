@@ -5,9 +5,11 @@
 // and as nobody everywhere else.
 import * as Effect from "effect/Effect";
 import { afterAll, expect, test } from "bun:test";
-import { rendering, viewersPrefetch } from "../../../worker/render";
+import { MAX_ANSWER, rendering, viewersPrefetch } from "../../../worker/render";
+import { pdfRenderer } from "../../../worker/render-pdf";
 import { ASK, type Caller } from "../../../gate/core.ts";
 import { sessionOf } from "../../../server/identity/index.ts";
+import { FETCHED } from "../../../shared/fetched";
 import { calling, MANIFEST, server as app, textOf } from "../../helpers/app";
 import { chromium, stopBrowser } from "../../helpers/browser";
 import { quietConsole } from "../../helpers/quiet";
@@ -60,6 +62,7 @@ async function front(allow: string[] | null = [], content = "localhost") {
               { who, bytes: [...new Uint8Array(await request.arrayBuffer())] },
               { headers: { [ASK]: "out", "Set-Cookie": "kept=1; Path=/" } }
             );
+          if (url.pathname.endsWith("/test/big")) return new Response(new Uint8Array(MAX_ANSWER + 1));
           if (!url.pathname.endsWith("/test/socket") || request.headers.get("upgrade") != "websocket") return server.erga(request);
           // An echo: text comes back as it is, bytes come back in reverse.
           const got: unknown[] = [];
@@ -195,6 +198,33 @@ test("view_page and eval_in_page work directly through /d/<id>/files/* with zero
       `({ h1: document.querySelector("h1").textContent, color: getComputedStyle(document.querySelector("h1")).color, at: location.origin })`
     )
   ).toEqual({ h1: "Notes behind the gate", color: "rgb(1, 2, 3)", at: pages });
+}, 30_000);
+
+test("a pinned typeface over 8 MiB is the browser's own to fetch, in the render and in the server's PDF: the app is not asked for it here; another answer over 8 MiB fails", async () => {
+  const { s, evaluate, id, asked } = await front();
+  const [sc, tc] = ["SC", "TC"].map((name) => FETCHED[`typst/fonts/NotoSerif${name}-Regular.otf`].at);
+  const got = (path: string, method = "GET") =>
+    `fetch("${ORIGIN}${path}", { method: "${method}", mode: "no-cors" }).then((r) => r.type, (e) => e.name)`;
+  asked.length = 0;
+  // (Nothing listens at the app's address here: the one that goes to the network fails. The smaller typeface is answered.)
+  expect(await evaluate(`Promise.all([${got(sc)}, ${got(tc)}, ${got("/test/big")}])`)).toEqual(["TypeError", "opaque", "TypeError"]);
+  await evaluate(got(sc, "POST"));
+  const ats = asked.map((a) => a.at);
+  expect(ats).not.toContain(`GET erga.example${sc}`);
+  // (Only a GET goes out: any other request to that address stays here.)
+  expect(ats).toContain(`POST erga.example${sc}`);
+  expect(ats).toContain(`GET erga.example${tc}`);
+  expect(ats).toContain("GET erga.example/test/big");
+  // The PDF's browser (worker/render-pdf.ts): the page's own hook says what it got, as the PDF's bytes.
+  const hook = `<!doctype html><html><body><script>window.ergaPdf = async () => new TextEncoder().encode(await ${got(sc)})</script></body></html>`;
+  const paths: string[] = [];
+  const erga = (request: Request) => (paths.push(new URL(request.url).pathname), s.erga(request));
+  const pdf = await pdfRenderer(chromium, { platform: s.platform, erga, allow: [] })({
+    ...{ id, owner: "ada", address: "/ada/notes", path: "index.html", index: "index.html", origin: ORIGIN },
+    files: { "index.html": hook },
+  });
+  expect(new TextDecoder().decode(pdf.bytes)).toBe("TypeError");
+  expect(paths).not.toContain(sc);
 }, 30_000);
 
 for (const content of SITES)

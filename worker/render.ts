@@ -27,6 +27,7 @@
 // never what the request says. A document's page is its authors' code, and it writes its requests' headers.
 // Trap: no cookie goes with a request that is answered here, and none comes back (viewRequest; ergaAnswer). The
 // browser keeps no cookie of Erga's.
+// One address of Erga's does go to the network: a pinned typeface over 8 MiB (fromNetwork).
 // Trap: what does not pause still goes to the network, as nobody: a window that a page opens, a worker's socket. Local
 // development signs in a browser with no sign-in (the dev login): this one comes as a browser that signed out
 // (`signedOut`).
@@ -56,6 +57,7 @@ import type { RenderJob } from "../document/life/document";
 import { addressOf } from "../document/model/names";
 import { encodePath, pageAddress } from "../document/model/pages";
 import { base64, fromBase64 } from "../shared/bytes";
+import { FETCHED } from "../shared/fetched";
 import {
   FRAMES,
   VIEW_DEFAULT,
@@ -101,7 +103,16 @@ type Job = RenderJob & { owner: string; id: string };
  * The largest answer of Erga's that the browser gets, in bytes: it goes in one message of the browser's connection, as
  * base64 (a Worker's WebSocket takes 32 MiB in a message). A larger file fails to load there.
  */
-const MAX_ANSWER = 8 * 1024 * 1024;
+export const MAX_ANSWER = 8 * 1024 * 1024;
+/**
+ * Whether a request is a GET of a pinned typeface that is too large to answer here (shared/fetched.ts: Noto Serif SC,
+ * 11.6 MB). The browser gets that one from the network itself, as nobody: it is public, and the same for everyone, by
+ * the sha-256 in its address. Answered here, it would be in this object's memory about three times over (43 MB of a
+ * document's 128 MB). Without it the browser typeset a paper's Chinese text in the Traditional typeface. Behind a gate
+ * that lets no such browser in, it still fails, as before.
+ */
+export const fromNetwork = (method: string, path: string) =>
+  method == "GET" && Object.values(FETCHED).some((f) => f.at == path && f.size > MAX_ANSWER);
 
 /**
  * How many of Erga's answers one render has at a time, from the app's answer until the browser has it: each one's
@@ -336,6 +347,7 @@ async function renderIn(page: Page, place: Place, job: Job): Promise<ViewResult>
   const answer = async (target: Page, e: Paused, top: boolean): Promise<unknown> => {
     const url = new URL(e.request.url);
     if (isOwn(place.own, url)) {
+      if (fromNetwork(e.request.method, url.pathname)) return target.send("Fetch.continueRequest", { requestId: e.requestId });
       const window = top && e.frameId == viewer;
       const goes = e.resourceType == "Document";
       // The person's: a page of the app's, in the window's main frame, asks the app; or the window itself goes to it.

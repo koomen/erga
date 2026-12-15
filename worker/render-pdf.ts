@@ -1,7 +1,8 @@
 // Server-side PDF export (`GET /d/<id>/export.pdf`, `server/documents/export-pdf.ts`): opens one page of a document
 // directly as the top-level frame in the server's headless Chrome (no viewer chrome, no iframe clipping, no cookies, no
 // user credentials). Serves the document's own snapshot files and blobs in process, serves `/erga/*` and `/_erga/*`
-// anonymously, refuses every other Erga URL and private external IP, runs `window.ergaPdf()` if declared (e.g. Typst),
+// anonymously (a pinned typeface over 8 MiB: the browser gets it from the network, render.ts fromNetwork), refuses
+// every other Erga URL and private external IP, runs `window.ergaPdf()` if declared (e.g. Typst),
 // and otherwise falls back to CDP `Page.printToPDF` with print media and `@page` sizing.
 
 import * as Effect from "effect/Effect";
@@ -21,12 +22,11 @@ import { isOwn, type OwnAddresses } from "../shared/view-page.ts";
 import { closed, openBrowser } from "./browser.ts";
 import type { Browser, BrowserBinding, Page } from "./cdp.ts";
 import { reachable } from "./private-address.ts";
-import type { RenderServer } from "./render.ts";
+import { fromNetwork, MAX_ANSWER, type RenderServer } from "./render.ts";
 import { renderTools } from "./render-tools.ts";
 
 const LOAD_MS = 12_000;
 const PDF_MS = 45_000;
-const MAX_ANSWER = 8 * 1024 * 1024;
 const ENC = new TextEncoder();
 
 interface Paused {
@@ -103,6 +103,7 @@ export function pdfRenderer(binding: BrowserBinding, server: RenderServer): (job
         const u = new URL(e.request.url);
         const method = e.request.method;
         if (isOwn(own, u)) {
+          if (fromNetwork(method, u.pathname)) return target.send("Fetch.continueRequest", { requestId: e.requestId });
           if (method != "GET" && method != "HEAD")
             return target.send("Fetch.failRequest", { requestId: e.requestId, errorReason: "AccessDenied" });
 
