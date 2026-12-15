@@ -1,6 +1,6 @@
 // editor.js: a person's hands on an animation page. The player (player.js) loads it with the pencil.
 // On the stage: a press selects a thing, and a drag moves it; the corner of its box sizes it, and the knob under the box
-// turns it. With the playhead at 0 s that is where the thing starts
+// turns it; two fingers on the stage do both, as they spread and turn. With the playhead at 0 s that is where the thing starts
 // (the edit "change"); later it is a key at that moment (the edit "keys"), and a badge says so before the drag: "Add
 // key at 1.20 s", or "Edit key at 1.20 s" on a key that is there. Under the stage is the timeline: a row for each
 // thing, a diamond for each key, a bar for each move with its ease, a thin line where the thing rests. A press on a
@@ -22,6 +22,12 @@ import { baseOf, over, PROPS, tracks } from "./motion.js";
 
 const round = (n, to = 1) => Math.round(n / to) * to;
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
+/** From one pair of points to another: how many times as far apart they are, and their turn in degrees, the short way. */
+function spread(p0, q0, p, q) {
+  const far = (a, b) => Math.hypot(b.x - a.x, b.y - a.y),
+    angle = (a, b) => (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI;
+  return { times: far(p, q) / far(p0, q0), turn: ((((angle(p, q) - angle(p0, q0) + 540) % 360) + 360) % 360) - 180 };
+}
 const EASES = { linear: "Linear", in: "In", out: "Out", "in-out": "In-out", spring: "Spring", hold: "Hold" };
 const STYLE = `
   :host { position: fixed; inset: 0; z-index: 4; pointer-events: none; font: 500 13px/1.3 var(--erga-ui, system-ui, sans-serif); color: var(--ink, #1b2330); }
@@ -29,6 +35,7 @@ const STYLE = `
   .box::after { content: ""; position: absolute; left: 50%; top: 100%; width: 1.5px; height: 16px; margin-left: -0.75px; background: #3b7cf0; }
   .turn { left: 50%; top: calc(100% + 20px); border-radius: 50%; cursor: grab; }
   .path { position: fixed; overflow: visible; pointer-events: none; }
+  .path[hidden] { display: none; }
   .path polyline { fill: none; stroke: #3b7cf0; stroke-width: 1.5; stroke-dasharray: 5 4; vector-effect: non-scaling-stroke; opacity: 0.75; }
   .path circle { fill: #fff; stroke: #3b7cf0; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
   .probe { position: absolute; visibility: hidden; }
@@ -84,6 +91,10 @@ export default function mount(P) {
   const small = () => innerWidth < 640; // A phone: the timeline is one row.
   let easeOf = null; // The key whose eases the menu shows: { id, t }.
   let typing = null; // The text that is typed in: { id, p, was }.
+  let finger = null; // A finger that is down on a thing: its pointerdown.
+  let two = false; // A second finger came down: the two scale and turn, and the first moves nothing.
+  // (A finger that is down on a thing is the hands': the browser neither scrolls nor zooms with it.)
+  const mine = (e) => finger && e.preventDefault();
   const TEXT = button({ icon: icons.plus, label: "Text", act: "text" }).html;
   /** Under the rows: "+ Text", and what of the page is over a limit. */
   function foot() {
@@ -127,6 +138,22 @@ export default function mount(P) {
     const t = round(P.now(), 0.01);
     if (t < 0.005) return 0;
     return (el ? keysOf(el).find((k) => Math.abs(k.t - t) < 0.03)?.t : null) ?? Number(t.toFixed(2));
+  }
+
+  /** What a hand changed of a thing, written: at 0 s the thing itself, later a key at that moment (which it gives). */
+  async function put(el, what) {
+    const t = moment(el);
+    if (Object.keys(what).length)
+      await (t == 0 ? call("change", { things: [{ id: el.id, ...what }] }) : call("keys", { set: [{ id: el.id, t, ...what }] }));
+    return t;
+  }
+  /** A thing's scale and turn now, as the page writes them. */
+  function held(el) {
+    const cs = getComputedStyle(el);
+    return {
+      scale: cs.scale == "none" ? 1 : Number(Number.parseFloat(cs.scale).toFixed(2)),
+      rotate: cs.rotate == "none" ? 0 : Math.round(Number.parseFloat(cs.rotate)),
+    };
   }
 
   /** The timeline's rows, from the page: the thing in front first. */
@@ -178,7 +205,7 @@ export default function mount(P) {
         ...(d.y != null && { y: Number(d.y) }),
       }))
       .filter((k) => "x" in k || "y" in k);
-    path.hidden = !keys.length;
+    path.toggleAttribute("hidden", !keys.length); // (An svg has no "hidden" of its own.)
     if (!keys.length) return;
     const base = baseOf(el.style),
       len = P.length();
@@ -217,7 +244,7 @@ export default function mount(P) {
       const text = `${keysOf(el).some((k) => k.t == t) ? "Edit" : "Add"} key at ${t.toFixed(2)} s`;
       if (badge.textContent != text) badge.textContent = text;
     }
-    if (!path.hidden) {
+    if (!path.hasAttribute("hidden")) {
       const r = stage().getBoundingClientRect();
       Object.assign(path.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
     }
@@ -262,18 +289,21 @@ export default function mount(P) {
     typing?.p.blur();
     if (!e.composedPath().includes(menu)) closeMenu();
     if (e.button || e.composedPath().includes(host) || e.target.closest?.(".anim-ctl")) return;
+    if (finger && !two && e.pointerType == "touch" && thing(sel)) return (e.preventDefault(), pinch(thing(sel), finger, e));
     const el = e.target.closest?.(".stage > .thing");
     if (!el)
       return void (e.target.closest?.(".stage") || e.target == document.body || e.target == document.documentElement ? select(null) : 0);
     e.preventDefault();
     P.pause();
     if (el.id != sel) select(el.id);
+    finger = e.pointerType == "touch" ? e : null;
     const k = stage().getBoundingClientRect().width / stage().offsetWidth; // The stage's scale in the window.
     let shown = null,
       by = [0, 0];
     drag(
       e,
       (dx, dy) => {
+        if (two) return;
         by = [dx / k, dy / k];
         // (The move shows as an animation of its own: the page's style is the edit's to change.)
         const at = `calc(-50% + ${by[0]}px) calc(-50% + ${by[1]}px)`;
@@ -281,18 +311,50 @@ export default function mount(P) {
         else shown = el.animate({ translate: [at, at] }, { duration: 1, fill: "forwards" });
       },
       async (moved) => {
-        if (!moved) return;
+        const pinched = two;
+        finger = null;
+        two = false;
+        if (!moved || pinched) return void shown?.cancel();
         const cs = getComputedStyle(el);
         const to = {};
         if (Math.abs(by[0]) >= 0.5) to.x = Math.round(Number.parseFloat(cs.left) + by[0]);
         if (Math.abs(by[1]) >= 0.5) to.y = Math.round(Number.parseFloat(cs.top) + by[1]);
-        const t = moment(el);
-        if (Object.keys(to).length)
-          await (t == 0 ? call("change", { things: [{ id: el.id, ...to }] }) : call("keys", { set: [{ id: el.id, t, ...to }] }));
+        const t = await put(el, to);
         shown?.cancel();
         if (t > 0) select(el.id, t);
       }
     );
+  }
+
+  /** Two fingers on the stage: as they spread and turn, the selected thing scales and turns, around its centre. */
+  function pinch(el, a, b) {
+    two = true;
+    const at = new Map([a, b].map((e) => [e.pointerId, { x: e.clientX, y: e.clientY }]));
+    const [p0, q0] = at.values(),
+      was = held(el);
+    let to = was,
+      shown = null;
+    const on = (e) => {
+      if (!at.has(e.pointerId)) return;
+      at.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const by = spread(p0, q0, ...at.values());
+      to = { scale: Math.max(0.05, Number((was.scale * by.times).toFixed(2))), rotate: Math.round(was.rotate + by.turn) };
+      const frame = { scale: [String(to.scale), String(to.scale)], rotate: [`${to.rotate}deg`, `${to.rotate}deg`] };
+      if (shown) shown.effect.setKeyframes(frame);
+      else shown = el.animate(frame, { duration: 1, fill: "forwards" });
+    };
+    const up = async (e) => {
+      if (!at.has(e.pointerId)) return;
+      removeEventListener("pointermove", on, true);
+      removeEventListener("pointerup", up, true);
+      removeEventListener("pointercancel", up, true);
+      const t = await put(el, Object.fromEntries(Object.entries(to).filter(([p, v]) => v != was[p])));
+      shown?.cancel();
+      if (t > 0) select(el.id, t);
+    };
+    addEventListener("pointermove", on, true);
+    addEventListener("pointerup", up, true);
+    addEventListener("pointercancel", up, true);
   }
 
   // (The box's corner sizes the selected thing, and its knob turns it, around its centre: at 0 s the thing itself, later a key.)
@@ -304,29 +366,21 @@ export default function mount(P) {
     P.pause();
     const r = el.getBoundingClientRect(),
       c = { x: r.left + r.width / 2, y: r.top + r.height / 2 },
-      cs = getComputedStyle(el);
-    const was = size ? (cs.scale == "none" ? 1 : Number.parseFloat(cs.scale)) : cs.rotate == "none" ? 0 : Number.parseFloat(cs.rotate);
-    const far = (x, y) => Math.hypot(x - c.x, y - c.y),
-      angle = (x, y) => (Math.atan2(y - c.y, x - c.x) * 180) / Math.PI;
+      was = size ? held(el).scale : held(el).rotate;
     let to = was,
       shown = null;
     drag(
       e,
       (dx, dy) => {
-        const x = e.clientX + dx,
-          y = e.clientY + dy;
-        // (A turn the short way round: under half a turn from where the drag began.)
-        if (size) to = Math.max(0.05, Number(((was * far(x, y)) / far(e.clientX, e.clientY)).toFixed(2)));
-        else to = Math.round(was + ((((angle(x, y) - angle(e.clientX, e.clientY) + 540) % 360) + 360) % 360) - 180);
+        // (From the centre to the pointer: as far as the drag took it, and a turn of under half a turn.)
+        const by = spread(c, { x: e.clientX, y: e.clientY }, c, { x: e.clientX + dx, y: e.clientY + dy });
+        to = size ? Math.max(0.05, Number((was * by.times).toFixed(2))) : Math.round(was + by.turn);
         const frame = size ? { scale: [String(to), String(to)] } : { rotate: [`${to}deg`, `${to}deg`] };
         if (shown) shown.effect.setKeyframes(frame);
         else shown = el.animate(frame, { duration: 1, fill: "forwards" });
       },
       async (moved) => {
-        const t = moment(el),
-          what = size ? { scale: to } : { rotate: to };
-        if (moved && to != was)
-          await (t == 0 ? call("change", { things: [{ id: el.id, ...what }] }) : call("keys", { set: [{ id: el.id, t, ...what }] }));
+        const t = await put(el, !moved || to == was ? {} : size ? { scale: to } : { rotate: to });
         shown?.cancel();
         if (moved && t > 0) select(el.id, t);
       }
@@ -507,6 +561,7 @@ export default function mount(P) {
   }
 
   addEventListener("pointerdown", press, true);
+  addEventListener("touchmove", mine, { passive: false, capture: true });
   addEventListener("keydown", keys);
   addEventListener("dblclick", twice);
   addEventListener("resize", rows);
@@ -524,6 +579,7 @@ export default function mount(P) {
       removeEventListener("resize", rows);
       document.removeEventListener("paste", paste);
       delete window.ergaDrop;
+      removeEventListener("touchmove", mine, true);
       typing?.p.blur();
       P.hook = null;
       host.remove();

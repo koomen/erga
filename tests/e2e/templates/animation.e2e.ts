@@ -8,12 +8,12 @@
 // editor; a reader cannot pause it or go to a moment; an agent's key does not reach the open page; a person's drag
 // writes no key, or the wrong one; a key cannot be retimed or removed by hand; a move's ease cannot be chosen, or its
 // start cannot be put later; a person cannot add a text and type in it, or a dropped picture is not on the stage;
-// a thing cannot be sized or turned by hand, or its path does not show; an unseen thing cannot be found, or a phone's
-// timeline has no room.
+// a thing cannot be sized or turned by hand, or by two fingers, or its path does not show; an unseen thing cannot be
+// found, or a phone's timeline has no room.
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { dragTo as dragFiles, onDisk } from "../helpers/drops";
 import { idOf, runTool } from "../helpers/tools";
-import { clickAway, dragTo, editorReady, ergaScripts, expected, frameAt, inPage, newDoc, openTab } from "./templates";
+import { clickAway, dragTo, editorReady, ergaScripts, expected, frameAt, inPage, newDoc, openTab, touch } from "./templates";
 
 const s = await servers.main();
 
@@ -228,7 +228,7 @@ journey("the Animation template by hand: a drag at 0 s places the thing, a drag 
       .toBe(true);
   });
 
-  test("+ Text puts a text in the stage's middle, to type in at once; a dropped picture is an image where it was dropped; an unseen thing has an outline; a phone has one row; two clicks on a text change its words; a page past a limit says so", async ({
+  test("+ Text puts a text in the stage's middle, to type in at once; a dropped picture is an image where it was dropped; an unseen thing has an outline; a phone has one row, and two fingers scale a thing; two clicks on a text change its words; a page past a limit says so", async ({
     tab,
   }) => {
     const stage = async () => {
@@ -240,6 +240,8 @@ journey("the Animation template by hand: a drag at 0 s places the thing, a drag 
     await page.keyboard.type("Hello");
     await page.keyboard.press("Escape");
     await expect.poll(stage).toContain('<div class="thing text" id="t1" style="left: 640px; top: 360px">\n    <p>Hello</p>\n  </div>');
+    // (The text does not move: the path of the dot, which is gone, is gone too.)
+    expect(await inPage<string>(page, `getComputedStyle(${UI}.querySelector(".path")).display`)).toBe("none");
     // A picture of 200 by 150 px from the computer, dropped left of the stage's middle.
     const mid = await middle(".stage"),
       f = await frameAt(page);
@@ -248,7 +250,7 @@ journey("the Animation template by hand: a drag at 0 s places the thing, a drag 
     await expect
       .poll(stage)
       .toMatch(
-        /<div class="thing image" id="i1" style="left: [34]\d\dpx; top: 3[56]\dpx; width: 200px">\n    <img src="images\/moon.png" alt="">/
+        /<div class="thing image" id="i1" style="left: [34]\d\dpx; top: 3[56]\dpx; width: 200px">\n {4}<img src="images\/moon.png" alt="">/
       );
     // (It shows once its bytes are there. The browser says that it asked for them before.)
     await expect.poll(() => inPage<boolean>(page, `document.querySelector("#i1 img")?.naturalWidth > 0`)).toBe(true);
@@ -262,6 +264,10 @@ journey("the Animation template by hand: a drag at 0 s places the thing, a drag 
     const size = page.viewportSize()!;
     await page.setViewportSize({ width: 390, height: size.height });
     await expect.poll(rows).toBe("t1");
+    // Two fingers there, one on the text, spread to twice as far apart: the text is twice as large.
+    const hello = await middle("#t1");
+    await touch(page, [hello, { x: hello.x - 40, y: hello.y }], 20);
+    await expect.poll(stage).toMatch(/<p>Hello<\/p>\n {4}<span class="key" data-t="0\.5" data-scale="(1\.9\d|2|2\.0\d)"><\/span>/);
     await page.setViewportSize(size);
     // Two clicks on the text change its words; a text with no words left goes.
     const text = await middle("#t1"),
