@@ -43,7 +43,12 @@ export interface RoomSocketQueueDeps {
   onUnsure: (login: string, grantId?: string) => void;
   refusals: Refusals;
   now?: () => number;
+  /** A check that took CHECK_SLOW_MS or more is logged, with each part's time (the socket's messages wait for it). */
+  log?: (line: string) => void;
 }
+
+/** A room check this long is logged (RoomSocketQueueDeps.log). */
+const CHECK_SLOW_MS = 250;
 
 export class RoomSocketQueue<S extends object> {
   private checkedAt = new Map<string, number>();
@@ -138,11 +143,22 @@ export class RoomSocketQueue<S extends object> {
 
   /** The directory's answer for the person (and the grant): false, refused (stillAllowed marks the socket). */
   private async ask(ws: S, who: string, grant: string | undefined, key: string, now: number): Promise<boolean> {
+    const times: [part: string, ms: number][] = [];
+    const timed = async <T>(part: string, ask: () => Promise<T>): Promise<T> => {
+      const from = this.now();
+      try {
+        return await ask();
+      } finally {
+        times.push([part, this.now() - from]);
+      }
+    };
     const answer = async () => {
-      if (grant && !(await this.deps.grantLive(who, grant, now))) return "token";
-      return (await this.deps.userAllowed(who)) ? "yes" : "person";
+      if (grant && !(await timed("token", () => this.deps.grantLive(who, grant, now)))) return "token";
+      return (await timed("person", () => this.deps.userAllowed(who))) ? "yes" : "person";
     };
     const said = await answer().catch(() => "unsure" as const);
+    const ms = times.reduce((n, [, t]) => n + t, 0);
+    if (ms >= CHECK_SLOW_MS) this.deps.log?.(`  room check ${ms} ms (${times.map(([p, t]) => `${p} ${t} ms`).join(", ")}): ${said}`);
     if (said != "yes") {
       this.checkedAt.delete(key);
       if (said == "unsure") this.deps.onUnsure(who, grant);

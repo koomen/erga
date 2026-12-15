@@ -197,3 +197,49 @@ test("the refusals kept in the object's SQLite: one row a key, the later time ke
   kept.drop("g:bo:g1");
   expect(db.query("SELECT name FROM sqlite_master WHERE name = 'room_refused'").all()).toEqual([]);
 });
+
+test("a room check that takes 250 ms or more is logged with each part's time, so a socket's wait for D1 shows", async () => {
+  const lines: string[] = [];
+  let clock = 1_000_000;
+  // Each D1 answer comes after the time the test gives it.
+  const takes: number[] = [];
+  const later = async () => {
+    clock += takes.shift()!;
+    return true;
+  };
+  const queue = new RoomSocketQueue<object>({
+    refusals: memoryRefusals(),
+    grantLive: later,
+    userAllowed: later,
+    onUnsure: () => {},
+    onRevoked: () => {},
+    log: (l) => lines.push(l),
+    now: () => clock,
+  });
+  const tab: RoomTab = { who: { login: "ada" }, grant: "g1" };
+  takes.push(100, 149);
+  await queue.message(
+    {},
+    () => tab,
+    async () => {}
+  );
+  expect(lines).toEqual([]);
+  clock += ROOM_CHECK_MS;
+  takes.push(100, 150);
+  await queue.message(
+    {},
+    () => tab,
+    async () => {}
+  );
+  clock += ROOM_CHECK_MS;
+  takes.push(1400, 1500);
+  await queue.message(
+    {},
+    () => tab,
+    async () => {}
+  );
+  expect(lines).toEqual([
+    "  room check 250 ms (token 100 ms, person 150 ms): yes",
+    "  room check 2900 ms (token 1400 ms, person 1500 ms): yes",
+  ]);
+});

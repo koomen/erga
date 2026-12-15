@@ -71,6 +71,7 @@ export class DocumentObject extends DurableObject<Env> {
     onUnsure: (who, grant) => {
       this.tabs.recheck(who, grant);
     },
+    log: (line) => console.log(line),
     refusals: sqlRefusals(
       <T>(query: string, ...params: (string | number)[]) => this.ctx.storage.sql.exec(query, ...params).toArray() as T[]
     ),

@@ -13,6 +13,9 @@
 //   - Five names in AGAIN ("snapshot", "diskPath", "versionsState", "currentFiles", "fileList") as "" (5): with one
 //     of these names gone, that call fails at a reset where it should go again. The reset law's random histories
 //     reset on every call; none of its fixed histories resets on one of these five.
+// In worker/objects/room-socket-queue.ts, 79 of the 99 covered faults are caught. Eight survivors are the slow
+// check's log line (`ask`: the parts' labels and times, their sum, and the CHECK_SLOW_MS test; 8): a log changes
+// nothing a law here covers. tests/unit/worker/room-socket-queue.test.ts pins it.
 
 import { Arbitrary, Schema } from "effect";
 import { PING, PONG } from "../../../contracts/room/socket.ts";
