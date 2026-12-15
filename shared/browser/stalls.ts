@@ -6,9 +6,9 @@
 // A line has the frame's length and its blocking part, the scripts the browser blames (Long Animation Frames: the
 // function, its file and offset, and what called it), what happened just before (`noteMessage`, `noteBytes`,
 // `noteFiles`: a socket's message over 1 KB with its type, what the room sent, the files it changed; the tab hidden or
-// shown), the heap, and the window right after it (its elements, how long one layout of it takes, and what its owner
-// adds: the shell, the agent's log). Pure text building (`stallLine`, `messageNote`) stays apart from the observer, so it
-// tests without a browser.
+// shown), the heap, and the window right after it (its elements, and what its owner adds: the shell, the agent's log).
+// Pure text building (`stallLine`, `messageNote`) stays apart from the observer, so it tests without a browser.
+// It only reads: it runs in the page's frame too.
 
 /** A frame longer than this is a stall. */
 export const STALL_MS = 300;
@@ -91,33 +91,6 @@ const heap = () => {
 
 type FrameEntry = PerformanceEntry & { blockingDuration: number; styleAndLayoutStart?: number; scripts?: StallScript[] };
 
-/**
- * How long one style and layout of the whole window takes now (the body 1 px narrower, and back): a stall's forced
- * layout over this is how many layouts it did. At most once a minute, and never again once it took long: it runs in the
- * observer's frame, and a slow one would make a stall of its own, and so on.
- */
-let probedAt = -Infinity,
-  probeSlow = false;
-function layoutMs(): number | null {
-  if (probeSlow || performance.now() - probedAt < 60_000) return null;
-  probedAt = performance.now();
-  const b = document.body,
-    was = b.style.width,
-    t = performance.now();
-  b.style.width = `${b.clientWidth - 1}px`;
-  void b.offsetHeight;
-  b.style.width = was;
-  void b.offsetHeight;
-  const took = (performance.now() - t) / 2;
-  probeSlow = took > STALL_MS / 4;
-  return took;
-}
-
-const layoutText = () => {
-  const took = layoutMs();
-  return took == null ? "" : `a layout ${s(took)}`;
-};
-
 /** Starts the recorder in this window, as `where` ("shell", "editor"); `state`: what else to say of it after a stall. */
 export function watchStalls(where: string, state?: () => string): void {
   if (!globalThis.PerformanceObserver?.supportedEntryTypes?.includes("long-animation-frame")) return;
@@ -149,7 +122,7 @@ export function watchStalls(where: string, state?: () => string): void {
         })),
         notes: notes.filter((n) => n.t >= e.startTime - NOTE_WINDOW_MS && n.t <= e.startTime + e.duration).map((n) => n.text),
         heapMB: heap(),
-        after: [`${document.getElementsByTagName("*").length} elements`, layoutText(), state?.()].filter(Boolean).join(", "),
+        after: [`${document.getElementsByTagName("*").length} elements`, state?.()].filter(Boolean).join(", "),
       };
       kept.push(st);
       if (kept.length > KEEP) kept.shift();
