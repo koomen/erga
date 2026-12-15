@@ -161,6 +161,10 @@ journey("the Slides template: a new deck", () => {
     // 110%: wider than its window, not taller. Down, it stays in the middle; across, the wheel moves it to its edge.
     await page.keyboard.press("ControlOrMeta+Equal");
     await zoomed(1.1);
+    // (Down, in the middle once the viewer has where the slide is in the page's window: the page tells it, after a
+    // change of the window's size, by a message, which can come after the key. Until then the viewer centres the
+    // slide's place before, as in full screen just before: 31 px too high at 110%.)
+    await expect.poll(async () => ((w) => mid(w.slide, 1) - mid(w.place, 1))(await where())).toBe(0);
     const wide = await where();
     expect(wide.vw).toBe(start.vw);
     expect([size(wide.slide, 0) > size(wide.place, 0), size(wide.slide, 1) < size(wide.place, 1)]).toEqual([true, true]);
