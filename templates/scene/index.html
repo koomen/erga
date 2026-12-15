@@ -34,6 +34,10 @@
   .scene-view canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; outline: none;
     -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
   .scene-view canvas:active { cursor: grabbing; }
+  /* Why a model can't load, on its pale box. */
+  .scene-notes { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+  .scene-notes p { position: absolute; left: 0; top: 0; width: max-content; max-width: 200px; margin: 0; padding: 4px 8px; border: 1px solid var(--line);
+    border-radius: 8px; background: var(--bg); color: var(--ink); font: 13px/1.3 var(--erga-ui, system-ui, sans-serif); text-align: center; }
   /* A selection, in the editor: its outline, its name over it, the ring to turn it by, the squares to size it by, and for a finger its two
      buttons under it. */
   .scene-hands { position: absolute; inset: 0; pointer-events: none; font: 500 13px/1.3 var(--erga-ui, system-ui, sans-serif); }

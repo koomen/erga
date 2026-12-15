@@ -183,6 +183,7 @@ if (renderer) {
     } else if (rests) for (const { inner } of moving) inner.position.set(0, 0, 0), inner.rotation.set(0, 0, 0), inner.scale.setScalar(1);
     renderer.render(scene, camera);
     outline();
+    noted();
     if (glide || (play && (mixers.length || moving.length))) draw();
   }
 
@@ -246,8 +247,10 @@ if (renderer) {
     )
       .then((bytes) => {
         if (bytes.byteLength > MOST) throw new Error(`${name} is ${Math.round(bytes.byteLength / 1e6)} MB. A model can be up to 8 MB.`);
-        const unread = () => new Error(`${name} is not a .glb file that the page can read.`);
-        return new Promise((done, fail) => new T.GLTFLoader().parse(bytes, "", done, () => fail(unread())));
+        // (The loader says so, or throws: a file of words is no JSON.)
+        return new Promise((done, fail) => new T.GLTFLoader().parse(bytes, "", done, fail)).catch(() => {
+          throw new Error(`${name} is not a .glb file that the page can read.`);
+        });
       })
       .then((gltf) => {
         if (!here()) return;
@@ -287,7 +290,7 @@ if (renderer) {
       })
       .catch((e) => {
         if (!here()) return;
-        // A model that can't load: a pale box in its place. ergaScene.info() and the page's log say why.
+        // A model that can't load: a pale box in its place, with why on it. ergaScene.info() and the page's log say it too.
         const [w, h, d] = size ?? [1, 1, 1];
         inner.add(
           new T.Mesh(new T.BoxGeometry(w, h, d), new T.MeshPhysicalMaterial({ color: "#b9b4ad", transparent: true, opacity: 0.45 }))
@@ -297,6 +300,23 @@ if (renderer) {
         console.warn(e.message);
         draw();
       });
+  }
+
+  /** Where the camera sees a point, in the view's px (and whether it is before the camera: under 1). */
+  const onView = (p) => (p.project(camera), [((p.x + 1) / 2) * view.clientWidth, ((1 - p.y) / 2) * view.clientHeight, p.z]);
+  // A model that can't load says why on its pale box, where the camera sees it: to a reader too.
+  const notes = view.appendChild(document.createElement("div"));
+  notes.className = "scene-notes";
+  function noted() {
+    const bad = [...drawn.values()].filter((d) => d.told.error);
+    while (notes.children.length > bad.length) notes.lastChild.remove();
+    bad.forEach((d, i) => {
+      const p = notes.children[i] ?? notes.appendChild(document.createElement("p")),
+        [x, y, z] = onView(d.group.position.clone());
+      p.textContent = d.told.error;
+      p.hidden = z > 1;
+      p.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%)`;
+    });
   }
 
   /** One <li> as a group at its place; and what ergaScene.info() tells of it. */
@@ -482,9 +502,11 @@ if (renderer) {
       size = d?.told.size;
     hands.hidden = !size;
     if (!size) return;
-    const w = view.clientWidth,
-      h = view.clientHeight;
-    const seen = (p) => (p.project(camera), [((p.x + 1) / 2) * w, ((1 - p.y) / 2) * h].map((n) => n.toFixed(1)));
+    const h = view.clientHeight,
+      seen = (p) =>
+        onView(p)
+          .slice(0, 2)
+          .map((n) => n.toFixed(1));
     const at = [-1, 1].flatMap((x) =>
       [-1, 1].flatMap((y) =>
         [-1, 1].map((z) => seen(d.group.localToWorld(new T.Vector3((x * size[0]) / 2, (y * size[1]) / 2, (z * size[2]) / 2))))

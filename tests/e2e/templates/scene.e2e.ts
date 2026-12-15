@@ -218,9 +218,9 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
     await page.mouse.click(f.x + 150, f.y + 300);
     await expect.poll(async () => (await told())?.selected).toBe(null);
     // A .glb file dragged from the computer onto the scene is a model, standing on the ground where it is let go.
-    const drop = async (name: string, y: number) => {
+    const drop = async (name: string, y: number, bytes: Buffer | string = glb(name)) => {
       const file = onDisk(name);
-      writeFileSync(file, glb(name));
+      writeFileSync(file, bytes);
       const over = await dragFiles(page, { x: 250, y }, [file]);
       expect((await sign(page)).at(-1)?.part).toBe("chip FileA model, standing here");
       await over.drop();
@@ -241,6 +241,11 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
     await pressOn(page, '#alerts [data-action="cancel"]');
     await expect.poll(() => model("stool")).toBe(null);
     await late.end();
+    // A file that is no model: a pale box stands there, and says why.
+    await drop("notes.glb", 640, "some notes");
+    await expect
+      .poll(() => inPage<string>(page, `document.querySelector(".scene-notes p")?.textContent ?? ""`))
+      .toBe("notes.glb is not a .glb file that the page can read.");
   });
 
   test("a reader pauses the motion, and copies the address of where the camera is", async ({ tab }) => {
@@ -278,7 +283,7 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
     await openTab(tab, `${address}#o2`, { width: 1200, height: 800 });
     await page.reload(); // (Only the part after the # is new, so the tab kept its page.)
     await expect.poll(async () => (await told())?.error).toMatch(/^This browser can't draw 3D \(no WebGL\)/);
-    expect((await told())?.objects.map((o) => o.id)).toEqual(["base", "piece", "sun", "o1", "o5"]);
+    expect((await told())?.objects.map((o) => o.id)).toEqual(["base", "piece", "sun", "o1", "o5", "o7"]);
     expect(await inPage<unknown[]>(page, `[ergaSteps.count(), ergaSteps.current(), ergaSteps.label(ergaSteps.current())]`)).toEqual([
       3,
       1,
