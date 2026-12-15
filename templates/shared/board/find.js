@@ -1,5 +1,6 @@
 // board/find.js: finding the way on a board of any size (board.js loads it), for readers too.
 //
+// - With no part of the board in the window, a button at the window's end says "Back to board" and shows it whole.
 // - A double click or a double tap on a frame fits the camera to that frame (in the editor on its ground, not its
 //   words: there a double click selects a word; but under 50% on the words too, which are too small to read).
 // - The names keep a size that can be read while the camera is far: a frame's name is 13 px on the screen at least,
@@ -9,6 +10,8 @@
 // It writes nothing into the page: the names' sizes are in a style sheet of this script's, not in an attribute (the
 // page's elements are the document's source).
 
+import { overlap } from "../place.js";
+
 const NAME = 13,
   TITLE = 15;
 /** Under this zoom the frames' names don't show. */
@@ -17,17 +20,27 @@ export const FAR = 0.2;
 const SMALL = 0.5;
 
 /**
- * `st`: the board's stage; `tools`: the tools' host (it gets the class "far" under 20%, and the titles' scale as
- * --titles); `board()`: the board's element; `box(el)`: an element's box on the board; `frameOf(node)`; `words(el)`:
- * in the editor, the element is text that a press types in; `dragged(click)`: the pointer moved since its press.
+ * `st`: the board's stage; `root`, `tools`: the tools' shadow root and its host (it gets the class "far" under 20%,
+ * and the titles' scale as --titles); `board()`: the board's element; `box(el)`: an element's box on the board;
+ * `frameOf(node)`; `all()`: the camera that shows the whole board; `words(el)`: in the editor, the element is text
+ * that a press types in; `dragged(click)`: the pointer moved since its press.
  */
-export function find({ st, tools, board, box, frameOf, words, dragged }) {
-  const sheet = new CSSStyleSheet();
+export function find({ st, root, tools, board, box, frameOf, all, words, dragged }) {
+  const sheet = new CSSStyleSheet(),
+    back = Object.assign(document.createElement("button"), { className: "back pop", textContent: "Back to board", hidden: true });
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  root.append(back);
+  back.onclick = () => st.glide(all());
 
   let zoom = 0;
-  /** The names' sizes, for the camera as it is. */
+  /** The way back and the names' sizes, for the camera as it is. */
   function draw(c = st.cam) {
+    // (Lost: no part of the board is in the window.)
+    const b = board(),
+      v = st.view(),
+      a = st.toScreen({ x: 0, y: 0 });
+    back.hidden = !b || overlap({ x: a.x, y: a.y, w: b.offsetWidth * c.s, h: b.offsetHeight * c.s }, v);
+    if (!back.hidden) back.style.right = `${Math.round(innerWidth - v.x - v.w) + 12}px`;
     if (c.s == zoom) return;
     zoom = c.s;
     // (From the sizes that the page's own CSS gives them.)

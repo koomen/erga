@@ -11,7 +11,7 @@
 // The page's CSS lays the board out (rows under each other, frames side by side): this script places nothing. The
 // camera is Erga's stage (../stage.js): a drag or the wheel moves it (with the middle button also over text), a pinch
 // zooms, the view rests in the address (a frame's id there, #f3, opens the board on that frame), and Erga's zoom keys
-// zoom it. ./find.js helps to find the way: a double click that fits a frame, names that stay readable from far; Shift+1 shows the whole board, Shift+2 the selected frame. The words of the mocks are Erga's text editor's, as on any page (register({ text: true })).
+// zoom it. ./find.js helps to find the way: "Back to board" when the board is out of sight, a double click that fits a frame, names that stay readable from far; Shift+1 shows the whole board, Shift+2 the selected frame. The words of the mocks are Erga's text editor's, as on any page (register({ text: true })).
 // The tools are this script's. A frame is an object: a click in it selects it (an outline, three handles and its bar),
 // and a click on its ground, not its words, takes the caret out of the text, so that the keys are the board's: the
 // arrows move the frame, ⌘D copies it, ⌘C and ⌘V copy it after the one selected, Backspace deletes it, Escape lets
@@ -98,7 +98,7 @@ const root = tools.attachShadow({ mode: "open" });
 root.innerHTML = `<link rel="stylesheet" href="${new URL("../erga.css", import.meta.url).href}"><style>
   :host { position: fixed; inset: 0; overflow: hidden; overflow: clip; pointer-events: none; font: 500 13px/1 var(--erga-ui);
     color: var(--erga-ink); z-index: 1; outline: 0; }
-  :host(:not(.on)) > :not(.links, link, style) { display: none; }
+  :host(:not(.on)) > :not(.links, .back, link, style) { display: none; }
   .links { overflow: visible; fill: none; stroke: var(--erga-caret); stroke-width: max(3px, calc(2px * var(--inv)));
     stroke-linecap: round; stroke-linejoin: round; }
   .links .dot { stroke-width: max(12px, calc(7px * var(--inv))); }
@@ -133,6 +133,11 @@ root.innerHTML = `<link rel="stylesheet" href="${new URL("../erga.css", import.m
     white-space: nowrap; font-variant-numeric: tabular-nums; pointer-events: none; }
   .erga-menu { pointer-events: auto; }
   :host(.far) .grips { display: none; }
+  .back { position: absolute; bottom: calc(var(--end, 0px) + 10px); height: 32px; padding: 0 12px; border-radius: 16px;
+    font: inherit; color: inherit; white-space: nowrap; cursor: pointer; pointer-events: auto; }
+  .back[hidden] { display: none; }
+  .back:hover { background: color-mix(in srgb, var(--erga-chrome) 12%, var(--erga-pop-bg)); }
+  :host(.phone) .back { height: 44px; border-radius: 22px; }
   .toast { position: absolute; left: 50%; bottom: calc(var(--end, 0px) + 10px); translate: -50% 0; display: flex; align-items: center;
     gap: 4px; padding: 3px 3px 3px 12px; border-radius: 12px; white-space: nowrap; pointer-events: auto; }
   :host(.phone) .bar { z-index: 1; }
@@ -722,9 +727,9 @@ addEventListener(
   },
   true
 );
-// Finding the way (find.js): a double click on a frame, the names' sizes. (After the click that selects: the fit
+// Finding the way (find.js): the way back to the board, a double click on a frame, the names' sizes. (After the click that selects: the fit
 // moves the frames from under the pointer.)
-find({ st, tools, board, box, frameOf, words, dragged });
+find({ st, root, tools, board, box, frameOf, all, words, dragged });
 
 // A press on a button of the tools leaves the caret where it is. (Before Erga's text editor, which puts the caret in
 // the text nearest a press beside it: after Fit height the keys went into another block.)

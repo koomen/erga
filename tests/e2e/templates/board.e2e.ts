@@ -26,7 +26,7 @@
 // it are lost; an agent reads another number than the bar's for what a frame cuts; a link to a frame does not go to it,
 // or the board does not open on it; Shift+1 or Shift+2 moves no camera, also not a reader's; a double click fits no
 // frame; from far a row's title or a frame's name is too small to read, or a frame's name or handles cover the frames;
-// the middle button over words moves no board, or places a caret; a frame added from far stays too small to name; a
+// the middle button over words moves no board, or places a caret; with the board out of sight nothing leads back to it; a frame added from far stays too small to name; a
 // row's menu does not move it; a row with no frame is gone or takes no frame; with a
 // finger for a pointer the bar is no dock of 44 px targets, the caret goes under Erga's strip of keys or under the dock, or a
 // caret in a cut part moves the board away; on a phone it does not open on a frame, or a drag does not move it.
@@ -350,7 +350,7 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
     await expect.poll(async () => [Math.round((await at()).x - was.x), Math.round((await at()).y - was.y)]).toEqual([-40, 0]);
   });
 
-  test("at the whole board a row's title is 15 px on the screen, a frame's name 13 px; farther, under 20%, the names and the handles go, and two clicks on a mock's words fit its frame; Shift+1 shows the whole board; Shift+2 fits the selected frame; a double click on a frame's ground fits it, on its words not, and a drag's click is no first click; the middle button's drag over words moves the board and places no caret", async () => {
+  test("at the whole board a row's title is 15 px on the screen, a frame's name 13 px; farther, under 20%, the names and the handles go, and two clicks on a mock's words fit its frame; Shift+1 shows the whole board; Shift+2 fits the selected frame; a double click on a frame's ground fits it, on its words not, and a drag's click is no first click; the middle button's drag over words moves the board and places no caret; with the board out of sight, Back to board shows it whole", async () => {
     // (No move takes time: each is there at once.)
     await page.emulateMedia({ reducedMotion: "reduce" });
     /**
@@ -434,9 +434,14 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
     await expect.poll(chosen).toBe("f2");
     await rest();
     expect(Math.round((await at()).x - from.x)).toBe(-50);
-    // (The whole board, as it was, for the steps after this.)
-    await page.keyboard.press("Shift+Digit1");
+    // Far from the board (a link to a place with nothing on it), a button shows the way back: the whole board, as it was.
+    const back = tools().locator(".back");
+    expect(await back.isHidden()).toBe(true);
+    await inPage(page, `location.hash = "#@99999,99999,1"`);
+    await expect.poll(() => back.isVisible()).toBe(true);
+    await clickInPage(page, back);
     await expect.poll(async () => (await view()).zoom).toBe(far.zoom);
+    expect([(await view()).all, await back.isHidden()]).toEqual([true, true]);
     await page.emulateMedia({ reducedMotion: "no-preference" });
   });
 
