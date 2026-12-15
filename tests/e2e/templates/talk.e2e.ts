@@ -34,6 +34,7 @@ import {
   bar,
   clickAway,
   clickOn,
+  controlShown,
   dragTo,
   editorReady,
   ergaScripts,
@@ -498,12 +499,29 @@ journey("the Canvas Slides template: a talk of five stops", () => {
     expect(pdf.box!.map(Math.round)).toEqual([960, 540]);
   });
 
-  test("on a phone the text has no caret until a tap on it: while a finger types the steps' bar is out of the text tools' way, and on the phone's side the strip gives the stop its room; a reader's finger steps, and moves across a stop that two fingers brought closer; a person who may comment selects a stop's text; a talk that loads as a plain page is not left over Erga's bars", async () => {
+  test("on a phone the text has no caret until a tap on it: while a finger types the steps' bar is out of the text tools' way, and on the phone's side the strip gives the stop its room; a reader's finger steps, and moves across a stop that two fingers brought closer; a person who may comment selects a stop's text, and opens the speaker's window; a talk that loads as a plain page is not left over Erga's bars", async () => {
     const desk = page;
     // A person who may comment and not edit: a drag of the mouse over a word of a stop selects it, and Erga offers
     // Comment there (the talk let no reader select its text). (A page of its own: the talk's image has no file here.)
     const ada = `ada${Date.now().toString(36)}`;
     expect((await runTool(s.root, "share_document", { document: id, login: ada, role: "commenter" })).ok).toBe(true);
+    // (And an agent writes the speaker's notes into stop 1: its last child.)
+    const source = await (await fetch(`${s.root}/d/${id}/doc/index.html`)).text(),
+      end = source.slice(source.indexOf("</section>") - 40, source.indexOf("</section>") + 10);
+    expect(
+      (
+        await runTool(s.root, "edit", {
+          document: id,
+          path: "index.html",
+          edits: [
+            {
+              oldText: end,
+              newText: end.replace("</section>", '  <aside class="notes"><p>Open with the fare.</p></aside>\n    </section>'),
+            },
+          ],
+        })
+      ).ok
+    ).toBe(true);
     page = await desk.context().newPage();
     try {
       await agentClosed(page);
@@ -521,6 +539,31 @@ journey("the Canvas Slides template: a talk of five stops", () => {
         .toEqual(["Where", false]);
       // (The drag was the selection's alone: the camera stayed on the stop.)
       expect(await rests(0)).toBe(true);
+      // The steps' bar opens the speaker's window: Erga's viewer again, where the talk has a column with the stop's
+      // notes, which the talk itself never shows, and the next step's picture. A step there is a step here too.
+      expect(await inPage<number>(page, `document.querySelector("#s1 aside.notes").getClientRects().length`)).toBe(0);
+      expect(await controlShown(page, ".speak")).toBe(true);
+      const of = Number((await bar(page)).at.split(" / ")[1]),
+        [speaker] = await Promise.all([page.waitForEvent("popup"), clickOn(page, ".speak")]);
+      try {
+        const side = () =>
+          inPage<string>(
+            speaker,
+            `((r) => r.querySelector(".notes").textContent + " | " + r.querySelector(".next > canvas, .next > img").tagName + " | " + document.querySelector("erga-steps").shadowRoot.querySelector(".speak").hidden)(document.querySelector("talk-speaker").shadowRoot)`
+          );
+        await expect.poll(side).toBe("Open with the fare. | CANVAS | true");
+        await clickOn(speaker, ".next");
+        await atStep(page, 1, of);
+        await expect.poll(side).toBe("This stop has no notes. | CANVAS | true");
+        // And a step here is one there; that window, loaded again (an edit does that), is still the speaker's.
+        await clickOn(page, ".next");
+        await atStep(speaker, 2, of);
+        await speaker.reload();
+        await expect.poll(side).toBe("This stop has no notes. | CANVAS | true");
+        await atStep(speaker, 2, of);
+      } finally {
+        await speaker.close();
+      }
     } finally {
       await page.close();
       page = desk;
@@ -586,6 +629,8 @@ journey("the Canvas Slides template: a talk of five stops", () => {
           async () => !(await inPage<boolean>(page, `document.querySelector(".stage").classList.contains("editing")`)) && (await rests(2))
         )
         .toBe(true);
+      // (A phone has no second window for the speaker: its bar has no button for one.)
+      expect(await controlShown(page, ".speak")).toBe(false);
       const g = await frameAt(page),
         mid = ((b) => ({ x: g.x + b[0] + b[2] / 2, y: g.y + b[1] + b[3] / 2 }))((await talk())!.boxes[2]);
       // A finger's tap at the page's left edge steps back, and at its right edge steps; one on the stop does not.

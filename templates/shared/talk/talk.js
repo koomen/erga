@@ -44,7 +44,8 @@ const TEXT = "h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, td, th, figcaption
 const erga = window.ergaEditor ?? null;
 // The talk has an editor of its own (the stops, the strip), and Erga's text editor types in the stops.
 erga?.register({ text: true });
-let own = false;
+let own = false,
+  speaking = false;
 const editing = () => (erga ? !!erga.editing : own);
 /** A stop's builds: its blocks that say data-step. Each comes at a step of its own in a reader's talk, in their order. */
 const builds = (el) => [...(el?.querySelectorAll("[data-step]") ?? [])];
@@ -874,6 +875,18 @@ const steps = () =>
     .filter(given)
     .flatMap((el) => Array.from({ length: built(el) + 1 }, (_, p) => [el, p]));
 const stepAt = (i) => steps()[i] ?? [];
+function openSpeaker() {
+  const shell = window.__ergaReader?.config.shell,
+    made = window.open(shell ? shell + location.pathname : location.href, "erga-speaker", "popup,width=1180,height=720");
+  // (No mark for a window that the browser did not open: a later load of this talk would take it.)
+  if (!made) return;
+  try {
+    localStorage.ergaSpeaker = Date.now();
+  } catch {
+    // (With no storage the window is one more viewer.)
+  }
+  void import("./speaker.js").then((m) => m.join());
+}
 window.ergaSteps = {
   count: () => steps().length,
   current: () =>
@@ -906,6 +919,12 @@ window.ergaSteps = {
     return over;
   },
   away,
+  // The speaker's window (speaker.js): a reader's talk has the button for it, but in that window. It opens in the
+  // press itself (a browser lets no later one through): in Erga the document in Erga's viewer, the page's own
+  // address being its frame's. The mark is for the talk that loads there, and this talk then keeps step with it.
+  get speaker() {
+    return editing() || speaking ? undefined : openSpeaker;
+  },
   shape: () => 16 / 9,
   // (The strip in the editor: the list opens under it.)
   top: () => (editing() && tools?.height() ? tools.height() + 4 : 0),
@@ -1123,3 +1142,10 @@ fromAddress(false);
 refresh();
 own = !erga && new URLSearchParams(location.search).has("edit");
 if (editing()) void onMode();
+// The speaker's window (speaker.js marks the window that it opens: a talk that loads in it is the speaker's).
+try {
+  speaking = !!sessionStorage.ergaSpeaker || localStorage.ergaSpeaker > Date.now() - 15000;
+} catch {
+  // (A page with no storage of its own, as an agent's picture of it: no speaker.)
+}
+if (speaking) void import("./speaker.js").then((m) => m.speak());

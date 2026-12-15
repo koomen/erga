@@ -35,6 +35,8 @@ export type Steps = {
    * goes to the current step, and so does forward at the last one.
    */
   away?(): unknown;
+  /** Opens a window for the speaker alone (a talk's notes). The bar has a button for it. */
+  speaker?(): void;
   /** The shape of the steps' pictures, width / height. Without it, the window's shape. */
   shape?(): unknown;
   /** How many px of the window's top the page's own controls cover, under Erga's bars: the list opens under them. */

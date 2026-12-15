@@ -67,7 +67,17 @@ describe("export-zip template discovery, edge rewriters, and offline stub", () =
       ["spreadsheet", ["erga.css", "sheet.css", "sheet.js", "sheet/core.js", "sheet/formula.js", "sheet/api.js", "controls.js"]],
       [
         "canvas-slides",
-        ["erga.css", "talk/talk.css", "steps.js", "talk/talk.js", "talk/flight.js", "talk/picture.js", "talk/edit.js", "stage.js"],
+        [
+          "erga.css",
+          "talk/talk.css",
+          "steps.js",
+          "talk/talk.js",
+          "talk/flight.js",
+          "talk/picture.js",
+          "talk/edit.js",
+          "talk/speaker.js",
+          "stage.js",
+        ],
       ],
     ] as const) {
       const html = readFileSync(join(TEMPLATES, tpl, "index.html"), "utf8");

@@ -8,7 +8,8 @@
    On a stop: data-tone="soft", "accent" or "ink" colours its paper. A class picks its layout, with the same HTML in each:
    "title" (centred), "split" (text left, its picture right), "stat" (its heading is a large number), "quote" (its
    heading is a quote, its line says who), "blank" (from the top, no prompts), "open" (no paper).
-   In a stop: <p class="kicker"> is a small label over the heading; a quote, code and a table have sizes of their own.
+   In a stop: <p class="kicker"> is a small label over the heading; a quote, code and a table have sizes of their own;
+   <aside class="notes"> holds the speaker's notes, which only the speaker's window shows (speaker.js).
 
    The scripts add these: the class "current" on the stop the talk is at, and "host" on the stop that holds it, when it
    is a zoom-in; each stop's number (data-n); on a stop with more text than it holds data-fit (1, then 2: its type a
@@ -65,6 +66,7 @@ html:is(.stage-pan, .dragging), html:is(.stage-pan, .dragging) * { cursor: grabb
 .stop[data-fit="2"] { --fit: .74; }
 .stop > * { margin: 0 8cqw; overflow-wrap: anywhere; transition: opacity .5s ease; }
 .stop > * + * { margin-top: calc(2.2cqw * var(--fit, 1)); }
+.stop aside.notes { display: none; }
 .stop :is(h1, h2, h3) { max-width: 80cqw; font: 700 calc(8.4cqw * var(--fit, 1))/1.06 var(--display); letter-spacing: -.022em; text-wrap: balance; color: var(--text); }
 .stop h3 { font-size: calc(5.2cqw * var(--fit, 1)); }
 .stop :is(p, ul, ol, table) { max-width: 68cqw; font: 400 calc(3.4cqw * var(--fit, 1))/1.42 var(--body); color: var(--quiet); }
