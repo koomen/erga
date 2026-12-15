@@ -505,6 +505,15 @@ journey("a new document from the picker", () => {
     ).toEqual([200, "public, max-age=31536000, immutable"]);
     // (The source file as live text: the Typst template's journey, typst.e2e.ts.)
     expect(await inPage<unknown>(page, `ergaEditor.file("none.typ")`)).toBeNull();
+    // A page that shows a row of keys of its own over a phone's keyboard says so: Erga's round agent button, which
+    // is in that corner, steps aside for that time, and is back with the pencil off (the page is not heard then).
+    const circle = () => page.evaluate(`getComputedStyle(document.querySelector(".agent")).visibility`);
+    for (const on of [true, false, true]) {
+      await inPage(page, `ergaEditor.keys(${on})`);
+      await expect.poll(circle).toBe(on ? "hidden" : "visible");
+    }
+    await pressOn(page, "#btn-edit");
+    await expect.poll(circle).toBe("visible");
   });
 
   test("signed out, the homepage's bar has Clone and no +, and Clone goes to sign-in first", async ({ tab }) => {

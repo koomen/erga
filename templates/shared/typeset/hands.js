@@ -169,6 +169,8 @@ export function handsOf(c) {
     const on = coarse.matches && !!activeTa();
     if (on == root.classList.contains("kbon")) return;
     root.classList.toggle("kbon", on);
+    // (In Erga the agent's round button is where the row is: it steps aside for that time.)
+    window.ergaEditor?.keys(on);
     news();
     if (on) keepInView();
   };

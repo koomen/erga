@@ -418,8 +418,9 @@ html.kb-open body.layout-narrow {
 }
 html.kb-open body.layout-narrow .agent-head { padding: 6px 8px 4px 14px; }
 /* While a comment's box in a sheet has the keys (comment-box.ts), no circle: the box and its note are at the sheet's
-   end, where the circle would be over them (page-runtime/room/comments-look.ts). */
-html.erga-commenting-sheet body:not(.agent-open) .agent { visibility: hidden; }
+   end, where the circle would be over them (page-runtime/room/comments-look.ts). Nor while the page shows a row of
+   keys of its own over a phone's keyboard (ergaEditor.keys, client/shell/page-frame.ts): the row is where the circle is. */
+html:is(.erga-commenting-sheet, .erga-page-keys) body:not(.agent-open) .agent { visibility: hidden; }
 body.layout-narrow.agent-open #frame { pointer-events: none; }
 /* On phones the agent floats over the page: a frosted backdrop hides peeking text around its 16px inset. */
 body.layout-narrow::before {

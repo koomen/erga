@@ -70,6 +70,9 @@ declare global {
     /** The endings of the files that the page's own editor opens, and a change of them (the same file). */
     __ergaOpens?: () => string[];
     __ergaOpensSaid?: () => void;
+    /** Whether a row of keys of the page's own shows over a phone's keyboard, and a change of it (the same file). */
+    __ergaKeys?: () => boolean;
+    __ergaKeysSaid?: () => void;
   }
 }
 
@@ -758,6 +761,9 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
   // The files that the page's own editor opens, as it says them now and when it says others.
   window.__ergaOpensSaid = () => tell({ type: "erga-opens", ends: window.__ergaOpens?.() ?? [] });
   window.__ergaOpensSaid();
+  // Its own row of keys over a phone's keyboard, when it shows: the agent's button steps aside (client/styles/agent.css).
+  window.__ergaKeysSaid = () => tell({ type: "erga-keys", on: window.__ergaKeys?.() ?? false });
+  if (window.__ergaKeys?.()) window.__ergaKeysSaid();
 }
 
 /** The "/" menu's choice: the editor makes the block; for an image, the person picks files, which go in as dropped ones do. */

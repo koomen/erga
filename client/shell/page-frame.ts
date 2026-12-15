@@ -58,6 +58,11 @@ export interface PageFrameConfig {
   onPressed: (key: Pressed) => void;
   /** A link on the page to another of the document's pages was followed (its path in the document). */
   onOpen: (path: string) => void;
+  /**
+   * The page's own row of keys is over a phone's keyboard, as its editor said, or is not: off with a new page, with
+   * the pencil, and with the frame.
+   */
+  onKeys: (on: boolean) => void;
   /** The frame itself navigated to another of the document's pages (erga-nav): true if the editor's current page changed. */
   onNav: (path: string) => boolean;
   /** The frame kept asking to reload in a loop and was stopped (reload-state.ts). */
@@ -132,6 +137,7 @@ export function mountPageFrame(c: PageFrameConfig) {
   /** Tells the page what it was told last: edit or standby (with what it needs), or view. */
   function say(): void {
     const told = c.told();
+    if (told.mode != "edit") c.onKeys(false);
     if (told.mode == "view") {
       roomPortSent = false;
       roomPortByNav = false;
@@ -192,6 +198,7 @@ export function mountPageFrame(c: PageFrameConfig) {
       if (!roomPortByNav) roomPortSent = false;
       roomPortByNav = false;
       opens = [];
+      c.onKeys(false);
       c.onLoad();
       // (A frame with the focus: the page that came in it has it, for its editor: client/inline/viewer-frames.ts.)
       if (active()) say();
@@ -289,6 +296,9 @@ export function mountPageFrame(c: PageFrameConfig) {
       case "erga-opens":
         opens = m.ends;
         return;
+      case "erga-keys":
+        c.onKeys(m.on);
+        return;
     }
   };
   window.addEventListener("message", onMessage, { signal });
@@ -360,6 +370,7 @@ export function mountPageFrame(c: PageFrameConfig) {
     /** Removes the frame's global window and document listeners. */
     dispose() {
       ac.abort();
+      c.onKeys(false);
     },
   };
 }

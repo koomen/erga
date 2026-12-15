@@ -25,6 +25,10 @@
 // endings, `register({ opens: [".typ"] })`, at any time: a click on such a file in the editor's file tree is then the
 // window's event erga-open (`detail.path`: the file in the document) in place of a new tab (contracts/page/opens.ts).
 // window.__ergaOpens answers the endings, and the editor in the page hears a change of them (__ergaOpensSaid).
+//
+// `keys(on)`: a page that shows a row of keys of its own over a phone's keyboard says when the row shows and when it
+// goes. For that time Erga's round agent button, which is in a bottom corner over the keyboard too, steps aside
+// (client/styles/agent.css). window.__ergaKeys answers it, and the editor in the page hears a change (__ergaKeysSaid).
 
 import { endsOf } from "../../contracts/page/opens";
 
@@ -39,6 +43,7 @@ type CallWindow = Window & {
     comment(el: Element): void;
     file(path: string): Promise<unknown>;
     register(options?: { text?: boolean; scope?: string; opens?: string[] }): void;
+    keys(on: boolean): void;
   };
   __ergaHistory?: () => { undo: boolean; redo: boolean };
   __ergaComment?: (el: unknown) => void;
@@ -47,6 +52,8 @@ type CallWindow = Window & {
   __ergaScope?: () => string | null;
   __ergaOpens?: () => string[];
   __ergaOpensSaid?: () => void;
+  __ergaKeys?: () => boolean;
+  __ergaKeysSaid?: () => void;
 };
 
 export default function pageEditingApi(): void {
@@ -57,10 +64,12 @@ export default function pageEditingApi(): void {
   let own = false,
     text = false,
     scope: string | null = null,
-    opens: string[] = [];
+    opens: string[] = [],
+    keys = false;
   w.__ergaText = () => !own || text;
   w.__ergaScope = () => scope;
   w.__ergaOpens = () => opens;
+  w.__ergaKeys = () => keys;
   w.ergaEditor = Object.freeze({
     get editing() {
       // ("comment": the editor is on the page for a person who may comment and not edit. No control of the page's edits.)
@@ -84,6 +93,10 @@ export default function pageEditingApi(): void {
         opens = endsOf(options.opens);
         w.__ergaOpensSaid?.();
       }
+    },
+    keys: (on: boolean) => {
+      keys = on === true;
+      w.__ergaKeysSaid?.();
     },
     cleanClone: <T extends Element>(el: T): T => {
       const copy = el.cloneNode(true) as T;

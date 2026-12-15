@@ -55,6 +55,7 @@ Inserted HTML must close all tags and contain no \`<script>\`, \`on*\` handlers,
 - Sidecar text files: \`await ergaEditor.file(path)\` returns \`{ text, replace(from, to, insert), subscribe(fn) }\` in edit mode (or \`null\` outside; re-ask on \`erga-editing\`). Readers fetch the file normally.
 - Custom drops: define \`window.ergaDrop = ({ x, y, files, final }) => ({ box, into, label, edit, input } | null)\`. A page whose content is another file answers \`take(file, bytes)\` in place of \`edit\` and \`input\`, and puts each file (\`file.src\`) in itself, and takes it out again when its upload is cancelled (the window's \`erga-files-changed\` event, \`detail.cancelled\`: paths).
 - Other files in the page's editor: \`ergaEditor.register({ opens: [".typ"] })\` says that the page edits the files of its own folder with these endings. A person's click on such a file in the file tree then gives the window an \`erga-open-file\` event (\`detail.path\`, the file's path in the document) in place of a new tab. Erga gives the page no file outside its folder.
+- A row of keys of the page's own over a phone's keyboard: \`ergaEditor.keys(true)\` when the row shows and \`ergaEditor.keys(false)\` when it goes. Erga's round agent button, which is in a bottom corner over the keyboard too, steps aside for that time.
 - Full-bleed viewport: define \`window.ergaInset = ({ top, right, bottom, left }) => ...\` (also \`--erga-inset-*\` CSS vars) only for pages that pan/position their own viewport.`,
 
   steps: `# Presentations (erga/steps)

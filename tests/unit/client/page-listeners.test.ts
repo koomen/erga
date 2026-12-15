@@ -130,6 +130,7 @@ function baseConfig(frame: HTMLIFrameElement, overrides: Partial<PageFrameConfig
     onContext: () => {},
     onPressed: () => {},
     onOpen: () => {},
+    onKeys: () => {},
     onNav: () => false,
     onReloadLoop: () => {},
     onProblem: () => {},
@@ -201,6 +202,31 @@ describe("global listener teardown (page-frame & page-tools)", () => {
       expect(presses).toBe(2);
       page2.dispose();
       expect(win.activeCount() + doc.activeCount()).toBe(0);
+    });
+  });
+
+  test("a row of keys of the page's own: the page in the editor says it; a new page, the pencil off and the frame's end are its end", async () => {
+    await withDom(({ win }) => {
+      const { frame, contentWindow } = makeFrame();
+      let mode: "edit" | "view" = "edit";
+      const said: boolean[] = [];
+      const page = mountPageFrame(baseConfig(frame, { told: () => ({ mode }), onKeys: (on) => said.push(on) }));
+      const says = (data: unknown) => win.dispatchEvent(messageEvent(contentWindow, ORIGIN, data));
+      const heard = () => said.splice(0).join();
+      says({ type: "erga-keys", on: true });
+      says({ type: "erga-keys", on: "yes" });
+      expect(heard()).toBe("true,false");
+      says({ type: "erga-keys", on: true });
+      says({ type: "erga-hello" });
+      expect(heard()).toBe("true,false");
+      // (The pencil off: the page that is no longer in the editor is not heard, so the shell ends it itself.)
+      says({ type: "erga-keys", on: true });
+      mode = "view";
+      page.say();
+      says({ type: "erga-keys", on: true });
+      expect(heard()).toBe("true,false");
+      page.dispose();
+      expect(heard()).toBe("false");
     });
   });
 

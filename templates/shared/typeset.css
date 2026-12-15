@@ -169,15 +169,9 @@
 .kbon .keys { display: block; }
 .keys { padding-bottom: max(0px, calc(env(safe-area-inset-bottom, 0px) - var(--kb))); }
 .kbon .draft { display: none; }
-/* In Erga on a phone, the agent's round button is in a bottom corner, over the keyboard too: the row is a bar of
-   its own over that button, with every key in reach. */
-.framed.tall .keys { --gap: 8px; --up: 64px; padding-bottom: 0; }
-.framed.tall .keys .erga-keys { border: 0.5px solid var(--erga-glass-border); border-radius: 12px; box-shadow: var(--erga-glass-shadow); }
-.framed.tall.kbon .dock { --up: 122px; }
-/* (And the news is between the bottom corners, clear of that button.) */
+/* In Erga on a phone the agent's round button is in a bottom corner: the news is between the corners, clear of it.
+   (While the row of keys shows, the button steps aside: ergaEditor.keys, typeset/hands.js.) */
 .framed.tall .news { max-width: calc(100vw - 120px); }
-/* (Room under the last block, so that its lines can come up over that row.) */
-.framed.tall.kbon .tail { height: 190px; }
 
 @media (prefers-reduced-motion: reduce) { .pane, .blk::before, .pagep::before, .sb, .bar, .dock { transition: none !important; } }
 /* On paper: the paper alone, as a reader has it, also from the editor. Its ink is dark, also for a dark theme. */

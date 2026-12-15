@@ -415,6 +415,8 @@ const TITLE_NOT_SAVED = {
     },
     onActivity: (chrome) => (chrome == "key" ? shell.chrome.keyPressed() : shell.chrome.hideChrome()),
     onOpen: (path) => openPage(path),
+    // (client/styles/agent.css: no round agent button for that time.)
+    onKeys: (on) => document.documentElement.classList.toggle("erga-page-keys", on),
     onNav: (path) => {
       const next = pageForNav(editing(), pagePath, path, shell.info.path);
       return next.changed && syncPage(next.path);

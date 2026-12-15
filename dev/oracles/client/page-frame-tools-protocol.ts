@@ -199,6 +199,7 @@ function runPageFrameScenario(scenario: FrameScenario): string[] {
       onContext: (path, ctx) => log.context.push([path, ctx]),
       onPressed: (p) => log.pressed.push(p),
       onOpen: (path) => log.open.push(path),
+      onKeys: () => {},
       onNav: (path) => {
         log.nav.push(path);
         return navChanged;

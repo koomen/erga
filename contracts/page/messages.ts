@@ -95,6 +95,8 @@ export type FromPage =
   | { type: "erga-open"; path: string }
   /** The endings of the files of its folder that the page opens in its own editor (contracts/page/opens.ts). */
   | { type: "erga-opens"; ends: string[] }
+  /** A row of keys of the page's own shows over a phone's keyboard (ergaEditor.keys): the agent's button steps aside. */
+  | { type: "erga-keys"; on: boolean }
   | { type: "erga-pan"; dx: number; dy: number }
   /**
    * Where the page's content is, px of the page from its top left (shared/browser/zoom.ts, Band): its text, when it is
@@ -420,6 +422,8 @@ export function decodeFromPage(raw: unknown): FromPage | null {
       return null;
     case "erga-opens":
       return { type: "erga-opens", ends: endsOf(raw.ends) };
+    case "erga-keys":
+      return { type: "erga-keys", on: raw.on === true };
     case "erga-pan":
       if (num(raw.dx) && num(raw.dy) && Math.abs(raw.dx) < 5000 && Math.abs(raw.dy) < 5000)
         return { type: "erga-pan", dx: raw.dx, dy: raw.dy };
