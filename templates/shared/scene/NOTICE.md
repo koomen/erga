@@ -11,4 +11,5 @@ the names that the last line of `three.js` exports (each `from "three"`, the thr
 
     bun build entry.js --minify --format esm --target browser --outfile three.js
 
-Then put the comment line that `three.js` starts with before the built code.
+Then put the comment line that `three.js` starts with before the built code. Build it with bun 1.4.2: with that bun,
+three 0.187.0 and the names above, the file is the one here, byte for byte (another bun minifies differently).

@@ -7,7 +7,9 @@
 //                 #@x,y,z,tx,ty,tz is a camera's place and the point it looks at, written after a hand moves
 //   for agents    ergaScene.info() (eval_in_page): each object's real box, a model's clips, triangles and own size, a
 //                 model that did not load, the views and the camera
-// It draws a frame only while something moves. Without WebGL the list shows, with each object's name.
+// It draws a frame only while something moves. Without WebGL it paints a plain picture of the objects' boxes
+// (./flat.js); with no canvas at all the list shows, with each object's name.
+import { faces } from "./flat.js";
 import * as T from "./three.js";
 
 // The scene has an editor of its own: Erga's text editor stays off the page.
@@ -30,17 +32,36 @@ const nums = (s, d) => {
 };
 const round = (v) => +v.toFixed(3);
 
+// The browser's own answer first: with no WebGL, three.js writes an error to the console, and a browser without it
+// (Erga's own) is no error here. Then the plain picture, at this file's end.
 let renderer;
 try {
-  renderer = new T.WebGLRenderer({ antialias: true, alpha: true });
+  const canvas = document.createElement("canvas"),
+    context = canvas.getContext("webgl2", { antialias: true, alpha: true });
+  if (context) renderer = new T.WebGLRenderer({ canvas, context, antialias: true, alpha: true });
 } catch {
-  root.classList.add("scene-off");
+  // (A context that three.js can't use.)
 }
 
 /** The objects drawn, by their <li>'s id: what the <li> said (key), their group, and what ergaScene.info() tells. */
 const drawn = new Map();
 let info = { objects: [], views: [] };
+/** The view that the address names: one of `views` by its id, or a camera's own six numbers. */
+function named(views) {
+  const hash = decodeURIComponent(location.hash.slice(1));
+  const own = /^@(-?[\d.]+(?:,-?[\d.]+){5})$/.exec(hash)?.[1].split(",").map(Number);
+  if (own) return { at: own.slice(0, 3), look: own.slice(3) };
+  return views.find((v) => v.id == hash) ?? null;
+}
+/** The camera's angle up and down, in degrees, for a window's shape: one narrower than 6 to 5 sees as much to the sides as that one (a phone held upright cuts no view). */
+const lens = (aspect) => (Math.atan(Math.tan((20 * Math.PI) / 180) * Math.max(1, 1.2 / aspect)) * 360) / Math.PI;
 /** What an <li> says of its object: its id, kind, name and place, and the size, power or point looked at that it gives. */
+/** Where a scene with no view opens: all of the box from `min` to `max`, from the front, a little above. */
+function front(min, max, fov) {
+  const mid = min.map((n, i) => (n + max[i]) / 2),
+    far = (Math.hypot(...max.map((n, i) => n - min[i])) / 2 / Math.sin((fov * Math.PI) / 360)) * 1.1;
+  return { at: [mid[0] + far * 0.5, mid[1] + far * 0.4, mid[2] + far * 0.77], look: mid };
+}
 function said(li) {
   const cls = [...li.classList],
     kind = cls[0] == "light" ? (cls.includes("lamp") ? "lamp" : "sun") : cls[0],
@@ -340,22 +361,13 @@ if (renderer) {
     else camera.position.set(...at), look.set(...to), (glide = null), keeps && keep();
     draw();
   }
-  /** The view that the address names: a view of the scene by its id, or a camera's own six numbers. */
-  function named() {
-    const hash = decodeURIComponent(location.hash.slice(1));
-    const own = /^@(-?[\d.]+(?:,-?[\d.]+){5})$/.exec(hash)?.[1].split(",").map(Number);
-    if (own) return { at: own.slice(0, 3), look: own.slice(3) };
-    return info.views.find((v) => v.id == hash) ?? null;
-  }
   /** Where the scene opens: the address's view, else its first view, else all of it from the front, a little above. */
   function open(glides) {
-    const v = named() ?? info.views[0];
+    const v = named(info.views) ?? info.views[0];
     if (v) return go(v.at, v.look, glides);
     const box = bounds(),
-      mid = box.getCenter(new T.Vector3()),
-      r = box.getSize(new T.Vector3()).length() / 2;
-    const far = (r / Math.sin(T.MathUtils.degToRad(camera.fov / 2))) * 1.1;
-    go([mid.x + far * 0.5, mid.y + far * 0.4, mid.z + far * 0.77], [mid.x, mid.y, mid.z], glides);
+      all = front(box.min.toArray(), box.max.toArray(), camera.fov);
+    go(all.at, all.look, glides);
   }
   /** After a hand moves the camera, the address holds the view. */
   let wrote = 0;
@@ -445,8 +457,7 @@ if (renderer) {
       h = view.clientHeight || 1;
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
-    // (A window narrower than 6 to 5 sees as much to the sides as that one: a phone held upright cuts no view.)
-    camera.fov = T.MathUtils.radToDeg(2 * Math.atan(Math.tan(T.MathUtils.degToRad(20)) * Math.max(1, 1.2 / camera.aspect)));
+    camera.fov = lens(camera.aspect);
     camera.updateProjectionMatrix();
     draw();
   }).observe(view);
@@ -456,7 +467,7 @@ if (renderer) {
     if (records.every((r) => view.contains(r.target))) return;
     if (!due) due = requestAnimationFrame(() => ((due = 0), sync()));
   }).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
-  addEventListener("hashchange", () => named() && open(true));
+  addEventListener("hashchange", () => named(info.views) && open(true));
   document.addEventListener("visibilitychange", draw);
   still.addEventListener("change", draw);
   addEventListener("erga-editing", draw);
@@ -468,15 +479,88 @@ if (renderer) {
     info: () => ({ ...info, camera: { at: camera.position.toArray().map(round), look: look.toArray().map(round) } }),
   };
 } else {
-  // With no WebGL the list shows, and an agent reads what the list says: nothing is drawn, so no model's own size.
-  window.ergaScene = {
-    info: () => {
-      const all = [...(list()?.querySelectorAll(":scope > li[id]") ?? [])].map(said);
-      return {
-        objects: all.filter((o) => o.kind != "view"),
-        views: all.filter((o) => o.kind == "view"),
-        error: "This browser can't draw 3D (no WebGL): the list shows in the scene's place.",
-      };
-    },
+  // With no WebGL (Erga's own browser, which takes an agent's pictures, has none): a plain picture of the objects'
+  // boxes (./flat.js), from the view that the address names or the scene's first, and what the list says for an agent.
+  // Nothing is drawn in 3D, so a model has no size of its own here. With no canvas at all, the list shows.
+  const WHY = "This browser can't draw 3D (no WebGL): it shows a plain picture of the scene's boxes.";
+  const items = () => [...(list()?.querySelectorAll(":scope > li[id]") ?? [])];
+  const read = () => {
+    const all = items().map(said);
+    return { objects: all.filter((o) => o.kind != "view"), views: all.filter((o) => o.kind == "view") };
   };
+  window.ergaScene = { info: () => ({ ...read(), error: WHY }) };
+  const canvas = document.createElement("canvas"),
+    pen = canvas.getContext("2d");
+  if (!pen) root.classList.add("scene-off");
+  else {
+    const view = document.createElement("div"),
+      note = document.createElement("p");
+    view.className = "scene-view flat";
+    view.setAttribute("data-erga-noedit", "");
+    note.textContent = "This browser can't draw 3D. A plain picture of where things are:";
+    view.append(canvas, note);
+    const paint = () => {
+      if (!list()) return;
+      if (!view.isConnected) document.body.append(view);
+      const w = view.clientWidth || 1,
+        h = view.clientHeight || 1,
+        dpr = Math.min(devicePixelRatio, 2),
+        { views } = read();
+      canvas.width = w * dpr;
+      canvas.height = h * dpr;
+      pen.setTransform(dpr, 0, 0, dpr, 0, 0);
+      root.style.background = list().dataset.background ?? "";
+      const solids = items()
+        .map((li) => ({
+          ...said(li),
+          turn: nums(li.dataset.turn, [0, 0, 0]),
+          color: getComputedStyle(li).getPropertyValue("--color").trim() || "#d9d4cc",
+        }))
+        .filter((o) => !["view", "sun", "lamp"].includes(o.kind));
+      // (With no view: all of the objects' boxes, as the 3D scene opens.)
+      const corners = solids.flatMap(({ at: [x, y, z], size }) => {
+        const [sw, sh, sd] = size ?? [1, 1, 1];
+        return [
+          [x - sw / 2, y, z - sd / 2],
+          [x + sw / 2, y + sh, z + sd / 2],
+        ];
+      });
+      if (!corners.length) corners.push([-0.5, 0, -0.5], [0.5, 1, 0.5]);
+      const span = (pick) => [0, 1, 2].map((i) => pick(...corners.map((p) => p[i]))),
+        fov = lens(w / h);
+      const camera = { ...(named(views) ?? views[0] ?? front(span(Math.min), span(Math.max), fov)), fov };
+      const { shapes, names } = faces(solids, camera, w, h);
+      pen.lineJoin = "round";
+      for (const shape of shapes) {
+        pen.beginPath();
+        if (shape.circle) pen.arc(...shape.circle, 0, Math.PI * 2);
+        else shape.points.forEach(([x, y], i) => (i ? pen.lineTo(x, y) : pen.moveTo(x, y)));
+        pen.closePath();
+        // Its colour, then as much shade as the face turns from the light, and a thin edge.
+        for (const fill of [shape.color, `rgb(0 0 0 / ${(1 - shape.shade) * 0.6})`]) {
+          pen.fillStyle = fill;
+          pen.fill();
+        }
+        pen.strokeStyle = "rgb(0 0 0 / .28)";
+        pen.stroke();
+      }
+      pen.font = "500 12px system-ui, sans-serif";
+      pen.textAlign = "center";
+      pen.fillStyle = getComputedStyle(view).color;
+      for (const { name, at } of names) pen.fillText(name, at[0], at[1] - 8);
+    };
+    let due = 0;
+    const soon = () => {
+      if (!due) due = requestAnimationFrame(() => ((due = 0), paint()));
+    };
+    new ResizeObserver(soon).observe(view);
+    new MutationObserver((records) => records.every((r) => view.contains(r.target)) || soon()).observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: true,
+    });
+    addEventListener("hashchange", soon);
+    paint();
+  }
 }

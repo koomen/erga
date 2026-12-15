@@ -3,11 +3,12 @@
 // it. A drag on the scene looks around, and the address then holds the view; a view's id in the address brings the
 // camera back to it.
 //
-// T11, budget 4 s (tests/e2e/budget.ts; new with the template, 2026-12-15: the suite's whole budget grew by
-// its 4 s). The risk it covers: a new 3D scene draws nothing (three.js does not load, or the browser gives it no
-// WebGL), or does not open on its first view; Erga's text editor is in the page beside the scene's own; an agent's
-// edit does not show until a reload, a scene's setting does not show, or ergaScene.info() tells an agent another place than the edit's; a drag moves no
-// camera, or the address does not hold the view after it; a view's id in the address moves no camera.
+// T11, budget 5 s (tests/e2e/budget.ts). The risk it covers: a new 3D scene draws nothing (three.js does not load, or
+// the browser gives it no WebGL), or does not open on its first view; Erga's text editor is in the page beside the
+// scene's own; an agent's edit does not show until a reload, a scene's setting does not show, or ergaScene.info() tells
+// an agent another place than the edit's; a drag moves no camera, or the address does not hold the view after it; a
+// view's id in the address moves no camera; a browser with no WebGL (Erga's own, which takes an agent's pictures) shows
+// nothing, or tells an agent nothing.
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { pointerOnPage } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
@@ -17,6 +18,7 @@ const s = await servers.main();
 
 journey("the 3D Scene template: a list of objects, drawn, to look around", () => {
   let page: Page;
+  let address = "";
   type Told = {
     objects: { id: string; kind: string; at: number[]; size?: number[] }[];
     camera: { at: number[]; look: number[] };
@@ -32,6 +34,7 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
     const made = await newDoc(s, "scene");
     expect(made.status).toBe(302);
     const id = await idOf(made.address);
+    address = made.address;
     await openTab(tab, `${made.address}?edit`, { width: 1200, height: 800 });
     await editorReady(page);
     // The scene has an editor of its own, and says so (ergaEditor.register): Erga loads room sync, never its text editor.
@@ -79,5 +82,28 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
     // A view's id in the address: the camera goes back to it.
     await inPage(page, `(location.hash = "#v1")`);
     await expect.poll(async () => (await told())?.camera).toEqual(FRONT);
+  });
+
+  test("a browser with no WebGL paints a plain picture of the objects' boxes, and says so to an agent", async ({ tab }) => {
+    page = tab.page;
+    await page.addInitScript(() => {
+      const get = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, kind: string, ...more: unknown[]) {
+        return /webgl/.test(kind) ? null : (get as (...all: unknown[]) => unknown).call(this, kind, ...more);
+      } as typeof get;
+    });
+    await openTab(tab, address, { width: 1200, height: 800 });
+    await expect.poll(async () => (await told())?.error).toMatch(/^This browser can't draw 3D \(no WebGL\)/);
+    expect((await told())?.objects.map((o) => o.id)).toEqual(["base", "piece", "sun", "o1"]);
+    // The picture is painted: the middle of the canvas, where the first view looks, is the block's blue.
+    await expect
+      .poll(() =>
+        inPage<number>(
+          page,
+          `(() => { const c = document.querySelector(".scene-view.flat canvas"); if (!c) return 0;
+            const [r, , b] = c.getContext("2d").getImageData(c.width / 2, c.height / 2, 1, 1).data; return b - r; })()`
+        )
+      )
+      .toBeGreaterThan(60);
   });
 });

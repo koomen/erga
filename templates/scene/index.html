@@ -24,13 +24,18 @@
                 data-ground (shadow, grid, none) and data-background (a colour; else the rule of html below).
                 data-last is api.js's: the last number it gave to an object.
      The model's file is one .glb with all it needs, 8 MB at most; it keeps its proportions inside its size.
-     Without WebGL the list itself shows, with each object's name. */
+     Without WebGL the page paints a plain picture of the objects' boxes, each in its colour with its name (and with
+     no canvas at all, the list itself shows). */
   html { height: 100%; background: #f6f2eb; }
   body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; background: none; }
   .scene-view { position: fixed; inset: 0; }
   .scene-view canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; outline: none;
     -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
   .scene-view canvas:active { cursor: grabbing; }
+  .scene-view.flat { color: var(--ink); }
+  .scene-view.flat canvas { cursor: default; }
+  .scene-view.flat p { position: absolute; left: 0; right: 0; top: 14px; margin: 0; text-align: center; color: var(--muted);
+    font: 400 13px/1.4 var(--erga-ui, system-ui, sans-serif); }
   @media (prefers-color-scheme: dark) { html:not([data-theme="light"]) { background: #1d1e22; } }
   html[data-theme="dark"] { background: #1d1e22; }
 
