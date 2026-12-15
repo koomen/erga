@@ -3,7 +3,7 @@
 // it. A drag on the scene looks around, and the address then holds the view; a view's id in the address brings the
 // camera back to it.
 //
-// T11, budget 7 s (tests/e2e/budget.ts). The risk it covers: a new 3D scene draws nothing (three.js does not load, or
+// T11, budget 8 s (tests/e2e/budget.ts). The risk it covers: a new 3D scene draws nothing (three.js does not load, or
 // the browser gives it no WebGL), or does not open on its first view; Erga's text editor is in the page beside the
 // scene's own; an agent's edit does not show until a reload, a scene's setting does not show, or ergaScene.info() tells
 // an agent another place than the edit's; a drag moves no camera, or the address does not hold the view after it; a
@@ -11,7 +11,8 @@
 // nothing, or tells an agent nothing; the views are no steps (an agent's step looks from no view, or the step it is
 // told is not the view it sees); in the editor a click selects nothing, or ⌘D and Delete do not copy and remove the
 // selected object, or a drag on it turns the camera and does not slide it, or a name typed on it is not kept; Save this
-// view keeps no view of the camera's place.
+// view keeps no view of the camera's place; a reader can't hold the motion, or Copy view copies no address of the
+// camera's place.
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { clickInPage, pointerOnPage } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
@@ -103,7 +104,7 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
     expect(await inPage<string>(page, "location.hash")).toBe("#o2");
 
     // Save this view keeps where the camera is, with the name typed: the scene's third step.
-    const save = page.frameLocator("#frame").locator(".scene-tools button");
+    const save = page.frameLocator("#frame").locator(".scene-tools [data-do=save]");
     await clickInPage(page, save);
     await page.keyboard.type("Back");
     await page.keyboard.press("Enter");
@@ -113,7 +114,7 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
     await clickInPage(page, save);
     await page.keyboard.type("None");
     await page.keyboard.press("Escape");
-    await expect.poll(() => inPage<boolean>(page, `document.querySelector(".scene-tools button").hidden`)).toBe(false);
+    await expect.poll(() => inPage<boolean>(page, `document.querySelector(".scene-tools [data-do=save]").hidden`)).toBe(false);
     expect(await inPage<number>(page, `ergaSteps.count()`)).toBe(3);
 
     // In the editor a click on the block selects it (the page says which, with its name), and the keys are the
@@ -167,6 +168,25 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
     await expect.poll(async () => (await told())?.selected).toBe(null);
   });
 
+  test("a reader pauses the motion, and copies the address of where the camera is", async ({ tab }) => {
+    page = tab.page;
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: s.root });
+    await openTab(tab, address, { width: 1200, height: 800 });
+    const tool = (name: string) => page.frameLocator("#frame").locator(`.scene-tools [data-do=${name}]`);
+    // (The block turns: two pictures of it, one after the other, differ. After Pause they are the same picture.)
+    const same = async () => {
+      const shot = () => page.screenshot({ clip: { x: 1000, y: 400, width: 150, height: 250 } });
+      return (await shot()).equals(await shot());
+    };
+    await expect.poll(same).toBe(false);
+    await clickInPage(page, tool("pause"));
+    await expect.poll(same).toBe(true);
+    expect(await tool("pause").textContent()).toBe("Play");
+    await clickInPage(page, tool("copy"));
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toMatch(/\/3d-scene#@(-?[\d.]+,){5}-?[\d.]+$/);
+  });
+
+  // (The last test: its tab has no WebGL from here on.)
   test("a browser with no WebGL paints a plain picture of the objects' boxes, and says so to an agent", async ({ tab }) => {
     page = tab.page;
     await page.addInitScript(() => {
@@ -177,6 +197,7 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
     });
     // (It opens on the second view, by its id in the address: the plain picture's step is that view too.)
     await openTab(tab, `${address}#o2`, { width: 1200, height: 800 });
+    await page.reload(); // (Only the part after the # is new, so the tab kept its page.)
     await expect.poll(async () => (await told())?.error).toMatch(/^This browser can't draw 3D \(no WebGL\)/);
     expect((await told())?.objects.map((o) => o.id)).toEqual(["base", "piece", "sun", "o1"]);
     expect(await inPage<unknown[]>(page, `[ergaSteps.count(), ergaSteps.current(), ergaSteps.label(ergaSteps.current())]`)).toEqual([

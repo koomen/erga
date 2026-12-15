@@ -8,6 +8,7 @@
 //                 name, or Enter); ⌘D copies it, Delete removes it, Escape or a click on the ground lets go; a
 //                 finger has the two as buttons under the selection
 //                 Save this view keeps the camera's place as a view, with the name that is typed
+//   buttons       Pause holds the motion for a reader; Copy view copies the address of where the camera is now
 //   steps         the scene's views are steps: Erga's bar and the arrow keys go from view to view, and Present shows them
 //   the view      the address holds it: #v1 is a view of the scene (an <li class="view" id="v1">), and
 //                 #@x,y,z,tx,ty,tz is a camera's place and the point it looks at, written after a hand moves
@@ -140,6 +141,9 @@ if (renderer) {
     pending = 0,
     mixers = [],
     moving = [],
+    // (A reader's Pause; and the seconds that the motion has played, which stand still with it.)
+    paused = false,
+    played = 0,
     clock = new T.Clock();
   const draw = () => {
     if (!pending && !document.hidden) pending = requestAnimationFrame(frame);
@@ -147,8 +151,7 @@ if (renderer) {
 
   function frame(now) {
     pending = 0;
-    const dt = clock.getDelta(),
-      t = clock.elapsedTime;
+    const dt = Math.min(clock.getDelta(), 0.1);
     if (glide) {
       const k = Math.min(1, (now - (glide.began ??= now)) / 500),
         e = k * k * (3 - 2 * k);
@@ -161,18 +164,20 @@ if (renderer) {
       }
     }
     camera.lookAt(look);
-    // (Motion rests under reduced motion, and while a person edits.)
-    const play = !still.matches && !window.ergaEditor?.editing;
+    // (Motion rests under reduced motion, and while a person edits; a reader's Pause holds it where it is.)
+    const rests = still.matches || !!window.ergaEditor?.editing,
+      play = !rests && !paused;
     if (play) {
+      played += dt;
       for (const m of mixers) m.update(dt);
       for (const { inner, kind, secs, h } of moving) {
-        const a = (t / secs) * Math.PI * 2;
+        const a = (played / secs) * Math.PI * 2;
         if (kind == "spin") inner.rotation.y = a;
         else if (kind == "float") inner.position.y = (Math.sin(a) + 1) * 0.12 * Math.max(h, 0.2);
         else if (kind == "swing") inner.rotation.y = Math.sin(a) * 0.35;
         else inner.scale.setScalar(1 + Math.sin(a) * 0.06);
       }
-    } else for (const { inner } of moving) inner.position.set(0, 0, 0), inner.rotation.set(0, 0, 0), inner.scale.setScalar(1);
+    } else if (rests) for (const { inner } of moving) inner.position.set(0, 0, 0), inner.rotation.set(0, 0, 0), inner.scale.setScalar(1);
     renderer.render(scene, camera);
     outline();
     if (glide || (play && (mixers.length || moving.length))) draw();
@@ -377,6 +382,7 @@ if (renderer) {
     const all = lis.map((li) => drawn.get(li.id));
     mixers = all.map((d) => d.group.children[0]?.userData.mixer).filter(Boolean);
     moving = all.map((d) => d.group.userData.move).filter(Boolean);
+    tooled();
     info = {
       objects: all.filter((d) => d.told.kind != "view").map((d) => d.told),
       views: all.filter((d) => d.told.kind == "view").map((d) => d.told),
@@ -412,12 +418,11 @@ if (renderer) {
   }
   /** After a hand moves the camera, the address holds the view. */
   let wrote = 0;
+  /** The camera's place as the address holds it: #@x,y,z,tx,ty,tz. */
+  const spot = () => `#@${[...camera.position.toArray(), ...look.toArray()].map((n) => +n.toFixed(2)).join(",")}`;
   function keep() {
     clearTimeout(wrote);
-    wrote = setTimeout(() => {
-      const v = [...camera.position.toArray(), ...look.toArray()].map((n) => +n.toFixed(2));
-      history.replaceState(history.state, "", `#@${v.join(",")}`);
-    }, 250);
+    wrote = setTimeout(() => history.replaceState(history.state, "", spot()), 250);
   }
 
   /** Where the camera is, and the point it looks at. */
@@ -562,16 +567,40 @@ if (renderer) {
     else if (what == "none") select(null);
     else act(what);
   });
-  addEventListener("erga-editing", () => ((tools.hidden = !editing()), editing() || select(null)));
+  addEventListener("erga-editing", () => (tooled(), editing() || select(null)));
 
-  // --- In the editor, Save this view keeps where the camera is, as a view with the name that is typed: the scene's
-  // next step. (The scene's own edit, add.) Enter keeps it; Escape, or a click away, does not.
+  // --- The scene's buttons, at its lower right. Pause holds the motion where it is, for a reader (in the editor it
+  // rests). Copy view copies the address of where the camera is now, and saves nothing. In the editor, Save this view
+  // keeps the camera's place as a view with the name that is typed: the scene's next step (the scene's own edit, add);
+  // Enter keeps it; Escape, or a click away, does not.
   const tools = document.createElement("div");
   tools.className = "scene-tools";
-  tools.innerHTML = `<button type="button">Save this view</button><input aria-label="The view's name" spellcheck="false" hidden>`;
+  tools.innerHTML = `<button type="button" data-do="pause"></button><button type="button" data-do="copy">Copy view</button><button type="button" data-do="save">Save this view</button><input aria-label="The view's name" spellcheck="false" hidden>`;
   view.append(tools);
-  const [save, naming] = tools.children;
-  const asks = (on) => ((naming.hidden = !on), (save.hidden = on));
+  const [pause, copy, save, naming] = tools.children;
+  /** Which buttons show: Pause where something moves and a reader sees it move; Save this view in the editor. */
+  function tooled() {
+    pause.hidden = editing() || still.matches || !(moving.length || mixers.length);
+    pause.textContent = paused ? "Play" : "Pause";
+    save.hidden = !editing() || !naming.hidden;
+  }
+  pause.addEventListener("click", () => {
+    paused = !paused;
+    tooled();
+    draw();
+  });
+  copy.addEventListener("click", () => {
+    // (From a field, the old way: the page's frame is given no clipboard of its own.)
+    const field = document.createElement("textarea");
+    field.value = window.erga?.url(spot()) ?? location.href.replace(/#.*$/, "") + spot();
+    tools.append(field);
+    field.select();
+    document.execCommand("copy");
+    field.remove();
+    copy.textContent = "Copied";
+    setTimeout(() => (copy.textContent = "Copy view"), 1500);
+  });
+  const asks = (on) => ((naming.hidden = !on), tooled());
   save.addEventListener("click", () => {
     asks(true);
     naming.value = `View ${info.views.length + 1}`;
@@ -589,7 +618,6 @@ if (renderer) {
         objects: [{ kind: "view", name, ...place() }],
       });
   });
-  tools.hidden = !editing();
 
   // A hand looks around.
   const el = renderer.domElement,
@@ -691,7 +719,7 @@ if (renderer) {
   }).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
   addEventListener("hashchange", () => named(info.views) && open(true));
   document.addEventListener("visibilitychange", draw);
-  still.addEventListener("change", draw);
+  still.addEventListener("change", () => (tooled(), draw()));
   addEventListener("erga-editing", draw);
 
   // A step that a person takes (a key, the bar) glides; an agent's goes there at once, for its picture.

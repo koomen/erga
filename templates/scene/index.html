@@ -45,8 +45,9 @@
   @media (pointer: coarse) { .scene-hands .bar { display: flex; } }
   .scene-hands button { min-width: 44px; height: 44px; padding: 0 14px; border: 1px solid var(--line); border-radius: 12px;
     background: var(--bg); color: var(--ink); font: inherit; }
-  /* In the editor: Save this view, at the scene's lower right; a press shows the field for the view's name. */
-  .scene-tools { position: absolute; right: 16px; bottom: 16px; font: 500 13px/1.3 var(--erga-ui, system-ui, sans-serif); }
+  /* The scene's buttons, at its lower right: Pause for a reader, Copy view, and in the editor Save this view, whose
+     press shows the field for the view's name. */
+  .scene-tools { position: absolute; right: 16px; bottom: 16px; display: flex; gap: 6px; font: 500 13px/1.3 var(--erga-ui, system-ui, sans-serif); }
   .scene-tools button, .scene-tools input { height: 36px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px;
     background: var(--bg); color: var(--ink); font: inherit; }
   .scene-tools input { width: 160px; outline: 2px solid var(--erga-caret, #2f6fed); }
