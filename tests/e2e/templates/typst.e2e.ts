@@ -13,10 +13,11 @@
 // the panel as it opens and closes. Undo or redo does not reach the file, or Backspace does not join a paragraph of two
 // lines. The screen changes prose that looks like a page rule, shows a rule's text after a bracket in a comment, leaves
 // a block without its part of the picture under columns or a floating figure, or sends a link to another page's place;
-// Find's match is not in its block while someone edits, or print has no picture. A click on a typeset word puts the caret
-// at the block's end and not in that word. Side by side, the wheel over one pane leaves the other where it was. The
-// screen drops a paper's own fill or puts the theme's ink on it; an equation or a table wider than the page is cut or
-// squeezed instead of scrolling in its place.
+// Find's match is not in its block while someone edits, or print has no picture. A click on a typeset word puts the
+// caret at the block's end and not in that word. No spelling is checked in a block of words alone, or it is in one with
+// math. Side by side, the wheel over one pane leaves the other where it was. The screen drops a paper's own fill or
+// puts the theme's ink on it; an equation or a table wider than the page is cut or squeezed instead of scrolling in its
+// place.
 // Pages does not show the paper's pages as its PDF has them (the header, white in a dark theme), holds the picture of
 // sheets far out of sight, misses an agent's edit or a changed file that the paper includes, or stays beside the paper;
 // a link in a sheet goes nowhere, or print from Pages has the sheets; the
@@ -110,11 +111,15 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
         `(() => { const t = r.querySelector(".strip .ta"); return t.value.slice(0, t.selectionStart).split(" ").length; })()`
       )
     ).toBe(word);
+    // (The browser checks the spelling in a block that is words alone: no longer with math in it.)
+    const spelled = () => paper<boolean>(`r.querySelector(".strip .ta").spellcheck`);
+    expect(await spelled()).toBe(true);
     await page.keyboard.press("ControlOrMeta+ArrowDown");
     const titlePiece = await pageFrame(page)!.locator(".piece svg").first().elementHandle();
     const titleText = await pageFrame(page)!.locator(".master .typst-text").first().elementHandle();
     await page.keyboard.type(" Now $x^2");
     await expect.poll(file).toContain("a new section. Now $x^2$\n");
+    await expect.poll(spelled).toBe(false);
     // Undo takes the person's own characters out of the file again, and redo puts them back.
     await page.keyboard.press("ControlOrMeta+z");
     await expect.poll(file).toContain("a new section.\n");

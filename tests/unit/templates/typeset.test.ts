@@ -897,3 +897,10 @@ test("a reference's name as it is typed, and what the list shows for it: the nam
   expect(matches([..."abcdefgh"], "")).toHaveLength(6);
   expect(matches(names, "zz")).toEqual([]);
 });
+
+test("the browser checks the spelling of a block that is words alone: not with code, math, raw text, a name or a comment in it", () => {
+  for (const words of ["= A title", "Two *bold* and _slanted_ words.", "- an item: with 3 marks (and more)!"])
+    expect(engine.prose(words)).toBe(true);
+  for (const more of ["#set page()", "Now $x^2$", "a `raw` word", "see @fig", "= Method <m>", "a // note", "a /* note */", "a \\$ sign"])
+    expect(engine.prose(more)).toBe(false);
+});

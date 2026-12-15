@@ -358,6 +358,8 @@ export const engine = {
   ref,
   /** literal(text, at): whether that place is in raw text, where the engine's pairs are not kept. */
   literal,
+  /** prose(text): whether a block is words alone (no code, math, raw text, name or comment): the browser checks its spelling. */
+  prose: (text) => !/[#$`@<>\\]|\/[/*]/.test(text),
   /** What an empty block says. */
   hint: "Typst, for example  $ a^2 + b^2 = c^2 $",
   /** load(root, progress): loads the engine one time. */

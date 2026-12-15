@@ -473,6 +473,9 @@ async function mount(host) {
       put(el.querySelector(".hl"), `${paint(src, cls, b.from, mk)}<i class="mk"></i>${paint(src, cls, mk, b.to)}\u200b`);
       const ta = el.querySelector(".ta");
       if (ta && ta.value != text && !composing) ta.value = text;
+      // (The browser checks the spelling of a block that is words alone.)
+      const plain = !!engine?.prose?.(text);
+      if (ta && ta.spellcheck != plain) ta.spellcheck = plain;
       const err = el.querySelector(".err");
       const say = (mine || []).map((p) => words(p, fileName, text.includes("\n"))).join("\n");
       if (err.hidden != !mine) err.hidden = !mine;
