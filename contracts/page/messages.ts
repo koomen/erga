@@ -150,7 +150,6 @@ export type ToPage =
   | { type: "erga-open-file"; path: string }
   | { type: "erga-leave" }
   | { type: "erga-focus" }
-  | { type: "erga-header"; minimized: boolean }
   | { type: "erga-room"; px: number; inset: unknown }
   | { type: "erga-address"; address: string }
   | { type: "erga-hash"; hash: string }

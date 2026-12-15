@@ -947,9 +947,6 @@ export default function reader(C: ReaderConfig): void {
       back.moved();
       if (!view.isConnected) root.append(view);
       aimAt(e.data as ZoomAim);
-    } else if (type == "erga-header" && typeof e.data.minimized == "boolean") {
-      window.__ergaReader!.minimized = e.data.minimized;
-      dispatchEvent(new Event("erga-header"));
     }
     // The viewer's word on comments (page-runtime/room/frame.ts hears it too, once it's loaded): kept for the editor.
     else if (type == "erga-comments") window.__ergaReader!.comments = e.data;

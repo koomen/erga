@@ -57,25 +57,24 @@ journey("the format bar, the link bar, Markdown and the slash menu", () => {
   let ed: Editor;
 
   // The bar opened above the first line, under the bars that float over the page: the click on Bold went to them.
-  test("a word dragged across on the page's first line is bold after a mouse click on the bar's Bold", async ({ tab }) => {
+  test("a word dragged across on the page's first line is bold after a mouse click on the bar's Bold, header folded", async ({ tab }) => {
     ed = await openEmpty(tab); // the journey's one page load in the editor
     await ed.type("Hello brave world");
     const a = await ed.charAt("p", 6),
       b = await ed.charAt("p", 10);
     await ed.drag(a.x, a.y, b.x + 6, b.y);
     await expect.poll(() => styleBar(ed)).toBe(true);
-    // The same selection and its controls survive a trip into the avatar.
-    const opacity = () => bar<string>(ed, 'getComputedStyle(C.getElementById("fmt")).opacity');
+    // The header folds into the avatar; the style bar is the editor's own and stays up and usable.
+    const header = () => ed.page.getAttribute("body", "data-header");
     await clickOn(ed.page, ".erga-bar-r .erga-grip");
-    await expect.poll(opacity).toBe("0");
-    await ed.page.locator("#me .avatar.me").hover();
-    expect(await ed.page.getAttribute("body", "data-header")).toBe("minimized");
-    expect(await opacity()).toBe("0");
-    await clickOn(ed.page, ".erga-bar-r .erga-grip");
-    await expect.poll(opacity).toBe("1");
+    await expect.poll(header).toBe("minimized");
+    expect(await styleBar(ed)).toBe(true);
+    await expect.poll(() => bar<string>(ed, 'getComputedStyle(C.getElementById("fmt")).opacity')).toBe("1");
     await ed.clickIn("erga-controls", "#fmt [data-style=strong]");
     await expect.poll(() => ed.source()).toContain("<p>Hello <strong>brave</strong> world</p>");
     await ed.shows("Hello [brave] world");
+    await clickOn(ed.page, ".erga-bar-r .erga-grip");
+    await expect.poll(header).toBe("expanded");
   });
 
   test("⌘B across the end of a bold word bolds the rest as valid HTML; the bar shows bold, and its italic works", async () => {

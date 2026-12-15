@@ -18,7 +18,6 @@ export function mountHeader() {
   const key = bar.dataset.headerKey;
   let state = start(body.dataset.header == "minimized"),
     timer = 0;
-  const tell = () => ergaFrames.send({ type: "erga-header", minimized: view(state).folded });
   // Size the real hit area once. Move the glass and the grip from the previous edge with
   // transforms so the avatar stays put and the breadcrumbs don't reflow on each frame.
   let glass: Animation | undefined;
@@ -65,7 +64,6 @@ export function mountHeader() {
         if (closed && phone.matches) el.setAttribute("aria-description", "Show quick actions");
         else el.removeAttribute("aria-description");
       }
-      tell();
     }
     body.toggleAttribute("data-translucent", v.tone == "translucent");
     if (arrow.hidden == v.arrow) arrow.hidden = !v.arrow;
@@ -204,7 +202,6 @@ export function mountHeader() {
   window.addEventListener("message", (e) => {
     if (!ergaFrames.from(e)) return;
     const m = decodeFromPage(e.data);
-    if (m?.type == "erga-hello") tell();
     if (m?.type == "erga-scroll") {
       const down = m.y > 0;
       if (state.down != down) send(down ? "down" : "top");
