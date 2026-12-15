@@ -2,6 +2,7 @@
 // its parts and what it can do (`c`; `other`: the editor has a file that is not the paper's own); the mutable ones are calls: engine(), layout(), shown(), store(), and
 // composing(on), which says that a keyboard composes a word. Answers the source boxes' keys (typeset/keys.js).
 
+import { completion } from "./complete.js";
 import { blockKeys, boxKeys } from "./keys.js";
 import { filesIn } from "./files.js";
 import { wordsAt } from "./layout.js";
@@ -24,6 +25,7 @@ export function handsOf(c) {
     store,
     parse,
     other,
+    refs,
     composing,
     draw,
     news,
@@ -42,6 +44,12 @@ export function handsOf(c) {
   const pairs = (ta) => (engine()?.literal?.(ta.value, ta.selectionStart) ? PAIRS : { ...PAIRS, ...engine()?.pairs });
   /** The keys of the source boxes: pairs, Tab, ⌘B and ⌘I, undo and redo (typeset/keys.js). */
   const keys = boxKeys(root, { pairs, marks: (ta) => engine()?.marks(ta.value, ta.selectionStart), undo, redo });
+  // The list of what a reference can name (typeset/complete.js). (First: its keys are heard before Escape's, below.)
+  completion(root, {
+    ref: (ta) => engine()?.ref?.(ta.value, ta.selectionStart),
+    names: refs,
+    put: (ta, text, caret) => keys.retext(ta, text, caret),
+  });
   root.addEventListener("compositionstart", () => composing(true));
   root.addEventListener("compositionend", () => {
     composing(false);

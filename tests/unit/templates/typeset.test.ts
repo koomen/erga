@@ -866,3 +866,15 @@ test("side by side, the other pane follows the block at the top of the scrolled 
   // A block that starts 10 px under the top starts 10 px under it in the other.
   expect(follow({ top: 10, height: 60 }, { top: 50, height: 300 })).toBe(40);
 });
+
+test("a reference's name as it is typed, and what the list shows for it: the names that start so first", async () => {
+  const { matches } = await import("../../../templates/shared/typeset/complete.js" as string);
+  expect(engine.ref("See @smi", 8)).toEqual({ from: 5, word: "smi" });
+  expect(engine.ref("See @", 5)).toEqual({ from: 5, word: "" });
+  // (A mail address, an escaped sign and raw text are no reference.)
+  expect([engine.ref("me@example.com", 14), engine.ref("\\@smi", 5), engine.ref("`@smi", 5)]).toEqual([null, null, null]);
+  const names = ["plot", "smith2024", "blacksmith", "Smythe", "smi"];
+  expect(matches(names, "smi")).toEqual(["smith2024", "blacksmith"]);
+  expect(matches(names, "", 3)).toEqual(["plot", "smith2024", "blacksmith"]);
+  expect(matches(names, "zz")).toEqual([]);
+});

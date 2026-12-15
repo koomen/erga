@@ -44,7 +44,7 @@
 // says what its bars cover (--erga-inset-top…, shared/browser/top-room.ts): typeset.css keeps clear of that itself.
 
 import { button, chooser, icons, keyRow, quiet } from "./controls.js";
-import { first, together } from "./typeset/follow.js";
+import { together, topOf } from "./typeset/follow.js";
 import { handsOf } from "./typeset/hands.js";
 import { partsOf, place } from "./typeset/layout.js";
 import { pagesFor } from "./typeset/pages.js";
@@ -232,6 +232,8 @@ async function mount(host) {
     lastW = 0,
     lastMs = 0,
     lastKeyAt = 0,
+    // What a reference can name in the paper: its labels and its citations' keys, as the engine said them last.
+    refs = [],
     pumpTimer = 0,
     moving = false;
 
@@ -283,6 +285,7 @@ async function mount(host) {
     if (picture.svg) layout = (engine.place ?? place)(measure, master, picture, job, titleOf(), layout) || layout;
     lastMs = performance.now() - t0;
     if (res.svg) pages.words(res.words);
+    if (res.keys) refs = res.keys;
     problems.heard(res, () => pages.proof(j.src), j.text);
     draw();
     if (res.svg) keepInView();
@@ -526,7 +529,7 @@ async function mount(host) {
   /** The first block in sight in a pane (its index), or -1. */
   function topBlock(m) {
     const scroller = scrollerOf(m);
-    return Number(first(scroller, m == "source" ? ".sb" : ".blk", sight(scroller).top)?.dataset.i ?? -1);
+    return Number(topOf(scroller, m == "source" ? ".sb" : ".blk", sight(scroller).top)?.dataset.i ?? -1);
   }
   /** A pane shows the block `i` at the top of what is in sight. */
   function showBlock(m, i) {
@@ -873,6 +876,7 @@ async function mount(host) {
     ...{ root, shadow, master, blocksEl, fullTa, coarse, docPath, st, mode, parse, other },
     ...{ draw, news, keepInView, focusCaret, activeTa, close, go, commit, undo, redo, glide },
     engine: () => engine,
+    refs: () => refs,
     layout: () => layout,
     shown: () => shown,
     store: () => store,

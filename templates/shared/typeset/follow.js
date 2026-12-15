@@ -10,7 +10,7 @@
 export const follow = (lead, mate) => mate.top + (lead.top < 0 ? Math.min(1, -lead.top / (lead.height || 1)) * mate.height : -lead.top);
 
 /** The first block (`sel`) of a pane that is not past `top`, the top of what is in sight there. */
-export const first = (pane, sel, top) => [...pane.querySelectorAll(sel)].find((el) => el.getBoundingClientRect().bottom > top + 4);
+export const topOf = (pane, sel, top) => [...pane.querySelectorAll(sel)].find((el) => el.getBoundingClientRect().bottom > top + 4);
 
 /**
  * Hears the scroll of the two panes, [source, page]. `on()`: whether they are side by side now, with the same blocks.
@@ -44,7 +44,7 @@ export function together(panes, on, sight) {
       if (pane.scrollTop <= 0 || pane.scrollTop >= pane.scrollHeight - pane.clientHeight - 1)
         return void (mate.scrollTop = pane.scrollTop <= 0 ? 0 : mate.scrollHeight);
       // (The same block in the other pane, where both are laid out.)
-      const lead = first(pane, blocks[i], top),
+      const lead = topOf(pane, blocks[i], top),
         same = lead && mate.querySelector(`${blocks[1 - i]}[data-i="${lead.dataset.i}"]`);
       if (!same?.getClientRects().length) return;
       const [a, b] = [lead.getBoundingClientRect(), same.getBoundingClientRect()];
