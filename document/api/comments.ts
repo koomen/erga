@@ -14,11 +14,11 @@
 // A thread is open, resolved (it disappears; reopen brings it back) or hidden (its text was deleted). Its rows stay.
 //
 // A suggestion is a thread with a replacement for its quote (`replace`, in a table of its own): words, which change
-// nothing here.
+// nothing here. Someone who edits takes it in their own tab, as an edit of theirs (page-runtime/room/comments.ts).
 //
 // A comment's pictures are blobs (document/store/blobs.ts: the server stored their bytes before it asked): here, each
 // one's sha-256, type and size, in their comment's order (`comment_images`). Only a picture of a comment that is here
-// is this document's to show (op image: server/operations/comments.ts, commentImage); a deleted comment's go with it. Someone who edits takes it in their own tab, as an edit of theirs (page-runtime/room/comments.ts).
+// is this document's to show (op image: server/operations/comments.ts, commentImage); a deleted comment's go with it.
 // A Durable Object's deleteAll drops these tables too, so each call makes them again if they're gone.
 
 import type * as Y from "yjs";

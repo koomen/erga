@@ -5,10 +5,8 @@
 import { esc } from "../../shared/html";
 
 export function commentPictures(win: Window, root: ShadowRoot, picture: ((id: string) => Promise<Blob>) | undefined, drawn: () => void) {
-  /** Each picture's address in this page (its Blob's), by id: "" while its bytes come, null when they didn't. */
-  const urls = new Map<string, string | null>();
-  /** How many have come. */
-  let loaded = 0;
+  /** Each picture's address in this page (its Blob's), by id: "" while its bytes come. */
+  const urls = new Map<string, string>();
   function at(id: string) {
     if (!urls.has(id) && picture) {
       urls.set(id, "");
@@ -16,10 +14,10 @@ export function commentPictures(win: Window, root: ShadowRoot, picture: ((id: st
         (b) => {
           if (gone) return;
           urls.set(id, URL.createObjectURL(b));
-          loaded++;
           drawn();
         },
-        () => urls.set(id, null)
+        // (Not now: the next drawing asks again.)
+        () => urls.delete(id)
       );
     }
     return urls.get(id) || "";
@@ -50,8 +48,9 @@ export function commentPictures(win: Window, root: ShadowRoot, picture: ((id: st
   };
   win.addEventListener("keydown", onEsc, true);
   return {
-    /** How many pictures have come: what a card's drawing depends on. */
-    loaded: () => loaded,
+    /** The addresses of the pictures of `comments` that have come: what their card's drawing depends on. */
+    of: (comments: readonly { images?: readonly { id: string }[] }[]) =>
+      comments.flatMap((c) => (c.images ?? []).map((p) => urls.get(p.id) ?? "")).join(),
     /** A comment's pictures, small, each a button that opens it. */
     html: (images: readonly { id: string }[] | undefined) =>
       images?.length && picture

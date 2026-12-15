@@ -565,7 +565,7 @@ export const ROUTES: readonly RouteRow<(a: Asked, params: Record<string, string>
     run: commentImageRoute,
     action: "A comment's picture, shown in its card",
     domain: "document",
-    tool: "comments",
+    tool: "comment_image",
   },
   {
     method: "POST",

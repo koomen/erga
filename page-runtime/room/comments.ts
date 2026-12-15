@@ -533,7 +533,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       if (had && !on && !had.classList.contains("dim")) up.delete(had);
       const editing = state.editing?.thread == t.id ? state.editing : null;
       const drawn = [t.comments, on, state.sending, state.errors, editing, state.asked[t.id], on && !!state.asking, accepts(t)];
-      const el = card(t.id, JSON.stringify(drawn) + pics.loaded(), () => threadHTML(t, on));
+      const el = card(t.id, JSON.stringify(drawn) + pics.of(t.comments), () => threadHTML(t, on));
       el.classList.toggle("dim", !on);
       el.classList.toggle("sheet", narrow);
       el.classList.toggle("under", !rail && !narrow);

@@ -21,7 +21,8 @@
 //
 // A comment's pictures (add, reply: `images`) are blobs, as a document's images are, stored before the comment; their
 // type is their bytes', never the caller's word. Whoever may comment gets one by its id, only if a comment of the
-// document has it (commentImage: GET /api/comment-images/<document>/<id>, server/api.ts).
+// document has it (commentImage: GET /api/comment-images/<document>/<id>, server/api.ts), and an agent sees it with the
+// read op comment_image. A comment that asks the person's agent gives it its pictures too, attached to the task.
 
 import * as Effect from "effect/Effect";
 import { LOGIN, type DocRow } from "../directory/index.ts";
@@ -33,7 +34,9 @@ import { addressOf } from "../../document/model/names.ts";
 import { asksAgent, namesEmptyLine } from "../../shared/agent-tag.ts";
 import { aboutOf } from "../../contracts/page/anchors.ts";
 import type { AgentNote } from "../../shared/attribution.ts";
-import { fromBase64 } from "../../shared/bytes.ts";
+import { base64, fromBase64 } from "../../shared/bytes.ts";
+import { type Attachment, MAX_IMAGE_DATA } from "../../shared/attach.ts";
+import { pictureSize, tooLarge } from "../../shared/picture.ts";
 import { COMMENT_ACTIONS, COMMENT_TOOL_SPECS, type ToolResult } from "../../contracts/tools/index.ts";
 import { type Args, byContract, type Caller, findDocument, ofDocument, OperationError, platformOf } from "./operation.ts";
 import type { DocumentBehind } from "../platform.ts";
@@ -88,6 +91,11 @@ export function agentTask(doc: Pick<DocRow, "id" | "owner" | "slug" | "title">, 
       `In a comment on "${doc.title}": ${asked.text}`,
       "",
       `Answer in its thread with the comment tool (edit op comment, action reply, thread ${thread.id}), in document ${addressOf(doc)}, page ${thread.page}.`,
+      ...(asked.images?.length
+        ? [
+            `It has ${asked.images.length == 1 ? "a picture" : `${asked.images.length} pictures`} (each one a model takes, attached); read op comment_image shows each: id ${asked.images.map((p) => p.id).join(", ")}.`,
+          ]
+        : []),
     ].join("\n"),
     context: [
       `This message is a comment ${asked.by} wrote ${how}: their request to you, as if they said it here.`,
@@ -111,8 +119,17 @@ const askAgent = Effect.fnUntraced(function* (
   if (!origin) return { ok: false, reason: "your agent can't be asked from here" };
   const task = agentTask(doc, thread, asked);
   const platform = yield* platformOf(caller);
+  // Its pictures go with it, each one the model takes as an attachment (shared/attach.ts); else the agent asks for it.
+  const attached: Attachment[] = [];
+  for (const [i, p] of (asked.images ?? []).entries()) {
+    const got = yield* modelPicture(caller, p);
+    if ("data" in got && got.data.length <= MAX_IMAGE_DATA)
+      attached.push({ name: `picture ${i + 1}`, kind: "image", mimeType: p.type, data: got.data, size: p.size, blob: p.id });
+  }
   return yield* Effect.promise(() =>
-    platform.personAgent(login).agentPrompt(login, origin, task.text, task.context, undefined, doc.id, caller.name)
+    platform
+      .personAgent(login)
+      .agentPrompt(login, origin, task.text, task.context, attached.length ? attached : undefined, doc.id, caller.name)
   );
 });
 
@@ -187,10 +204,23 @@ const wordsAndPictures = Effect.fnUntraced(function* (
   return { text, images };
 });
 
+/** A picture's bytes as a model takes them (base64); or why it can't. */
+const modelPicture = Effect.fnUntraced(function* (
+  caller: Caller,
+  p: Picture
+): Effect.fn.Return<{ data: string } | { why: string; status: number }, OperationError> {
+  const blobs = (yield* platformOf(caller)).blobs?.() ?? null;
+  const bytes = blobs ? yield* Effect.promise(() => blobs.bytes(p.id)) : null;
+  if (!bytes) return { why: "its bytes are gone", status: 404 };
+  const data = base64(bytes),
+    large = tooLarge(pictureSize(bytes), data.length);
+  return large ? { why: large, status: 413 } : { data };
+});
+
 /** A picture of a comment of the document `document`, for one who may comment there: its type and size. */
 export const commentImage = Effect.fnUntraced(function* (
   caller: Caller,
-  document: string,
+  document: unknown,
   id: string
 ): Effect.fn.Return<Picture, OperationError | DocumentBehind> {
   const doc = yield* findDocument(caller, document, "comment");
@@ -216,6 +246,18 @@ function anchorOf(a: unknown): Effect.Effect<Anchor | null, OperationError> {
 }
 
 export const COMMENT_OPERATIONS = byContract([
+  {
+    ...COMMENT_TOOL_SPECS.comment_image,
+    run: Effect.fnUntraced(function* (
+      args: Args,
+      caller: Caller
+    ): Effect.fn.Return<ToolResult<"comment_image">, OperationError | DocumentBehind> {
+      const p = yield* commentImage(caller, args.document, typeof args.id == "string" ? args.id.trim() : "");
+      const got = yield* modelPicture(caller, p);
+      if ("why" in got) return yield* refuse(`The picture can't be shown: ${got.why}.`, got.status);
+      return [{ type: "image" as const, data: got.data, mimeType: p.type }];
+    }),
+  },
   {
     ...COMMENT_TOOL_SPECS.mention_people,
     run: Effect.fnUntraced(function* (args: Args, caller: Caller): Effect.fn.Return<ToolResult<"mention_people">, OperationError> {

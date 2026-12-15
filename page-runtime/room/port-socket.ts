@@ -7,9 +7,8 @@ import type { People } from "../../contracts/page/editor";
 const COMMENT_TIMEOUT_MS = 15_000;
 
 /**
- * Narrow comments shell bridge: sends only `list`, `resolve`, `reopen`, `people` and a picture's `image` requests to the viewer
- * shell over
- * postMessage (handled by client/common/comment-box.ts with the person's first-party session), so the document frame
+ * Narrow comments shell bridge: sends only `list`, `resolve`, `reopen`, `people` and a picture's `image` requests to the
+ * viewer shell over postMessage (handled by client/common/comment-box.ts with the person's first-party session), so the document frame
  * needs no edit key for comments. Comment writes (add, reply, edit) stay strictly inside the shell's comment box.
  */
 export function makeCommentBridge(shell: string) {

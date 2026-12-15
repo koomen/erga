@@ -149,6 +149,9 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
   });
 
   let state = initial;
+  /** The pictures the box shows, and those on their way with a comment: each has an address of this window's. */
+  let shown: Pic[] = [];
+  const sending = new Set<Pic>();
   let place: Place | null = null;
   /** The box's card is a sheet (a phone): the box and its note are the sheet's end. */
   let sheet = false;
@@ -237,6 +240,9 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
       if (root.activeElement == area) ergaFrames.frame.focus();
     } else if (f.do == "tell") tell(f.message);
     else if (f.do == "pics") {
+      // A picture that leaves the box, and goes with no comment, gives its address back (one on its way: at its answer).
+      for (const p of shown) if (!f.pics.includes(p) && !sending.has(p)) URL.revokeObjectURL(p.url);
+      shown = f.pics;
       strip.replaceChildren(
         ...f.pics.map((p, i) => {
           const el = document.createElement("div"),
@@ -258,6 +264,14 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
       grow();
     } else {
       const { ask, text, pics = [] } = f;
+      for (const p of pics) sending.add(p);
+      /** Answered: the pictures are the server's, and their addresses go; refused: they are the box's again. */
+      const sent = (ok: boolean) => {
+        for (const p of pics) {
+          sending.delete(p);
+          if (ok) URL.revokeObjectURL(p.url);
+        }
+      };
       const args =
         ask.act == "add"
           ? { action: "add" as const, page: ask.page ?? page(), ...(ask.anchor ? { anchor: ask.anchor } : { about: ask.about }), text }
@@ -268,6 +282,7 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
         .then((images) => runTool("comment", { document: doc, ...args, ...(images.length ? { images } : {}) }))
         .then(
           (r) => {
+            sent(true);
             if (r.thread) keep([r.thread]);
             send({
               type: "answered",
@@ -278,7 +293,12 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
               busy: !!window.ergaAgentPanel?.busy,
             });
           },
-          (err: Error) => send({ type: "failed", card: ask.card, action: ask.act, message: err.message, text, pics })
+          (err: Error) => {
+            sent(false);
+            send({ type: "failed", card: ask.card, action: ask.act, message: err.message, text, pics });
+            // (Its box is gone, or another's: the pictures it doesn't show again are let go.)
+            for (const p of pics) if (!shown.includes(p)) URL.revokeObjectURL(p.url);
+          }
         );
     }
   }
@@ -490,7 +510,8 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
   const attach = (files: File[]) => {
     const ok = files.filter((f) => TYPES.includes(f.type) && f.size <= IMAGE_MAX),
       no = files.filter((f) => !ok.includes(f));
-    if (!files.length) return;
+    // (A box whose comment is on its way takes none: no address is made for them.)
+    if (!files.length || !state.ask || state.busy.includes(state.ask.card)) return;
     send({
       type: "attach",
       pics: ok.map((file) => ({ file, url: URL.createObjectURL(file) }) satisfies Pic),

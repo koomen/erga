@@ -127,13 +127,34 @@ journey("comments in the viewer", () => {
     await boxFocused(ed, "Comment");
     // A real drag, from a file on this machine's disk, onto the box.
     const b = (await page.locator("erga-comment-box #box").boundingBox())!;
-    await (await dragAt(page, { x: b.x + b.width / 2, y: b.y + b.height / 2 }, [onDisk("dot.png")])).drop();
-    await expect.poll(() => page.locator("erga-comment-box .pic img").count()).toBe(1);
+    const thumb = page.locator("erga-comment-box .pic img");
+    // The addresses the window gives back (a picture that leaves the box): each one's bytes go from its memory.
+    await page.evaluate(() => {
+      const w = window as unknown as { revoked: string[] },
+        give = URL.revokeObjectURL.bind(URL);
+      w.revoked = [];
+      URL.revokeObjectURL = (u) => (w.revoked.push(u), give(u));
+    });
+    const kept = (src: string) => page.evaluate((u) => !(window as unknown as { revoked: string[] }).revoked.includes(u), src);
+    const drop = async () => {
+      await (await dragAt(page, { x: b.x + b.width / 2, y: b.y + b.height / 2 }, [onDisk("dot.png")])).drop();
+      await expect.poll(() => thumb.count()).toBe(1);
+      return (await thumb.getAttribute("src"))!;
+    };
+    // Dropped, then taken out with ×: no picture, and its address is given back.
+    const removed = await drop();
+    expect(await kept(removed)).toBe(true);
+    await page.locator("erga-comment-box .pic button").click();
+    await expect.poll(() => thumb.count()).toBe(0);
+    expect(await kept(removed)).toBe(false);
+    const src = await drop();
     await page.keyboard.type("Like this?");
     await page.keyboard.press("Enter");
     await expect
       .poll(async () => (await threadsOf(s.root, id)).find((t) => t.quote == "the crowds")?.comments[0].images?.map((p) => p.type))
       .toEqual(["image/png"]);
+    // Sent: the server has it, and the box's address for it goes.
+    await expect.poll(() => kept(src)).toBe(false);
     await page.reload();
     await until(() => ed.frame<boolean>("!!window.ergaFrame?.page"), 10_000, "the comments are up");
     const at = await ed.charAt("p", TEXT.indexOf("the crowds") + 2);

@@ -39,6 +39,7 @@ async function world() {
     blobs: () => ({
       head: async (h: string) => (blobs.has(h) ? { size: blobs.get(h)!.length } : null),
       put: async (h: string, b: Uint8Array) => void blobs.set(h, b),
+      bytes: async (h: string) => blobs.get(h) ?? null,
     }),
     personAgent: () => ({
       agentPrompt: async (...a: unknown[]) => (asked.push(a), { ok: true }),
@@ -270,4 +271,29 @@ test("a comment's pictures: stored as blobs by their bytes' type, shown to whoev
   // A deleted comment's pictures go with it.
   await di("comment", { action: "delete", comment: thread.comments[0].id });
   await expect(image("ada")).rejects.toThrow(/No comment/);
+});
+
+test("an agent sees a comment's picture (read op comment_image), and one that asks it gets the comment's pictures attached", async () => {
+  const { as, asked, person } = await world();
+  const di = await as("di", true);
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 8, 7]);
+  const data = btoa(String.fromCharCode(...png));
+  const { thread } = await di("comment", {
+    action: "add",
+    page: "index.html",
+    text: "@agent make it look like this",
+    images: [{ base64: data }],
+  });
+  const [p] = thread.comments[0].images;
+  // Its agent's task: the picture attached, and its id in the message, for the op that shows it again.
+  const [[, , text, , files]] = asked as [string, string, string, string, { kind: string; mimeType: string; data: string }[]][];
+  expect(files).toMatchObject([{ kind: "image", mimeType: "image/png", data }]);
+  expect(text).toContain(`read op comment_image shows each: id ${p.id}`);
+  // The read tool's op: the picture, as image content; for whoever may comment, not a viewer.
+  const read = async (login: string) => {
+    const caller: Caller = { ...person(login), who: { login, via: VIA.agent } };
+    const tool = agentTools(await toolsFor(caller, true), caller).find((t) => t.name == toolOf("comment_image"))!;
+    return (await tool.execute("call", { op: "comment_image", document: "doc12345", id: p.id })).content;
+  };
+  expect(await read("ada")).toEqual([{ type: "image", data, mimeType: "image/png" }]);
 });

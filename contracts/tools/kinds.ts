@@ -63,7 +63,7 @@ export const KINDS: readonly ToolKind[] = [
   {
     name: "read",
     description: "Reads a document: a file, its files, a search, its versions, its comments.",
-    ops: ["read", "ls", "grep", "versions", "document_api", "comments", "mention_people"],
+    ops: ["read", "ls", "grep", "versions", "document_api", "comments", "comment_image", "mention_people"],
     fields: {
       path: 'A file, folder or page; read takes a glob too ("*.html"), to read many files at once.',
       limit: "How many lines or versions.",

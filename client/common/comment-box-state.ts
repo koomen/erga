@@ -153,8 +153,9 @@ export function step(s: State, e: BoxEvent): { state: State; effects: Effect[] }
         [
           { do: "tell", message: { type: "erga-comment-sent", card: ask.card, text } },
           ...(ask.act == "edit" ? [] : [{ do: "fill", text: "" } as const]),
-          ...unpic(s),
+          // (The call first: it holds the pictures as the box lets them go, so their thumbnails' addresses stay.)
           { do: "call", ask, text, ...(pics.length ? { pics } : {}) },
+          ...unpic(s),
           ...(ask.act == "add" ? [{ do: "page" } as const] : []),
         ]
       );

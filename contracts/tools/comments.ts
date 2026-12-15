@@ -1,7 +1,7 @@
 // Specs and answer Schemas for comment operations (server/operations/comments.ts).
 
 import * as Schema from "effect/Schema";
-import { DOCUMENT, str, type ToolSpec } from "./types.ts";
+import { DOCUMENT, str, ToolContentList, type ToolSpec } from "./types.ts";
 import { COMMENT_IMAGE_MAX as IMAGE_MAX, COMMENT_IMAGES_MAX as IMAGES_MAX } from "../../shared/attach.ts";
 
 const PAGE = str('The page, e.g. "index.html"; or a text file that a page draws, e.g. "main.typ".');
@@ -14,7 +14,7 @@ export const AnchorSchema = Schema.Struct({
 });
 
 export const PictureSchema = Schema.Struct({
-  id: Schema.String.annotate({ description: "Its bytes' sha-256: GET /api/comment-images/<document id>/<id> gives them." }),
+  id: Schema.String.annotate({ description: "Its bytes' sha-256: read op comment_image shows it." }),
   type: Schema.String,
   size: Schema.Number,
 });
@@ -117,5 +117,14 @@ export const COMMENT_TOOL_SPECS = {
       thread: Schema.NullOr(ThreadSchema),
       agent: Schema.optionalKey(AgentNoteSchema),
     }),
+  },
+  comment_image: {
+    name: "comment_image",
+    label: "See a comment's picture",
+    activity: "looking at a comment's picture",
+    ui: "A comment's card: its pictures, and one opened whole",
+    description: "Shows a picture of a comment.",
+    parameters: Schema.Struct({ document: DOCUMENT, id: str("The picture's id: a comment's images[].id, as comments gives it.") }),
+    result: ToolContentList,
   },
 } as const satisfies Record<string, ToolSpec>;
