@@ -20,6 +20,12 @@ import { lockPath, takeLock } from "./workflow/jobs";
 import { alive, ownStart } from "./workflow/pid";
 
 export const GAPS_MAX_JOBS = 4;
+/**
+ * Test runs (`bun run test`, a gate's, or `bun run test:e2e`) at once on the machine, from every worktree: the others
+ * wait (`gate` slots under scratchRoot(), tests/e2e/run.ts). 2026-12-15: load 30 to 48 on 16 cores, at times 116, and
+ * Pete could not work on the Mac. Each run has at most E2E_MAX_JOBS browser workers (tests/e2e/helpers/cores.ts).
+ */
+export const GATE_RUNS = 2;
 export const LOAD_SPIKE_FACTOR = 2;
 
 /** Default `--jobs` cap for `dev/oracles/gaps.ts`: gentle on multi-agent machines (4 on 16-core). */
@@ -326,7 +332,7 @@ export async function takeSlot(o: {
       if (o.giveUpMs != null && Date.now() - t0 >= o.giveUpMs) throw new SlotWaitTooLong(o.kind, o.giveUpMs);
       const place = rank - limit + 1;
       if (place != said) {
-        o.log(`waiting for ${o.kind} slot: place ${place} in queue (limit ${limit} at once on this machine)`);
+        o.log(`waiting for a ${o.kind} slot (${place} ahead; ${limit} at once on this machine)`);
         said = place;
       }
       await Bun.sleep(o.pollMs ?? 500);

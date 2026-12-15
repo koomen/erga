@@ -13,6 +13,7 @@ import { recordLoadSpike, telemetryPath } from "../../../dev/workflow/telemetry"
 import {
   activeSlots,
   checkUnitJobs,
+  GATE_RUNS,
   gapsDefaultJobs,
   heavyProcessesToPause,
   isHeavyJobCommand,
@@ -94,6 +95,32 @@ test("sizing and spike helpers cap gaps workers, throttle quick checks under loa
   expect(isLoadSpike(24, 8)).toBe(true);
 });
 
+test("two test runs at once on the machine: a third waits, says how many are ahead, and goes when one ends", async () => {
+  const d = dir();
+  const gate = (what: string, log: (l: string) => void = () => {}) =>
+    takeSlot({ dir: d, kind: "gate", limit: GATE_RUNS, what, log, pollMs: 5, parents: [] });
+  // (A run whose process is gone holds nothing.)
+  mkdirSync(join(d, "jobs", "gate.slots"), { recursive: true });
+  writeFileSync(
+    join(d, "jobs", "gate.slots", "000000000000001-dead.json"),
+    JSON.stringify({ pid: 999_999_999, pidStart: "gone", command: "dead", started: "2026-01-01T00:00:00Z", held: true })
+  );
+  const first = await gate("run 1");
+  await gate("run 2");
+  const said: string[] = [];
+  let third = false;
+  const p3 = gate("run 3", (l) => said.push(l)).then((t) => {
+    third = true;
+    return t;
+  });
+  while (!said.length) await Bun.sleep(1);
+  expect(said[0]).toBe("waiting for a gate slot (1 ahead; 2 at once on this machine)");
+  expect(third).toBe(false);
+  first.free();
+  (await p3).free();
+  expect(third).toBe(true);
+});
+
 test("takeSlot caps concurrent heavy jobs in FIFO order and reaps dead processes", async () => {
   const d = dir();
   const folder = join(d, "jobs", "gaps.slots");
@@ -113,7 +140,7 @@ test("takeSlot caps concurrent heavy jobs in FIFO order and reaps dead processes
     return t;
   });
   while (!said.length) await Bun.sleep(1);
-  expect(said[0]).toContain("waiting for gaps slot: place 1 in queue (limit 1");
+  expect(said[0]).toContain("waiting for a gaps slot (1 ahead; 1 at once");
   expect(got2).toBe(false);
   // Queued waiter stays invisible to machineActive() until it actually acquires the slot.
   expect(machineActive(d).gaps).toBe(1);
@@ -137,7 +164,7 @@ test("takeSlot with a lane waits only for its own lane: a branch's gaps run neve
   const said: string[] = [];
   const a2 = take("/wt/a", said);
   while (!said.length) await Bun.sleep(1);
-  expect(said[0]).toContain("place 1 in queue");
+  expect(said[0]).toContain("(1 ahead;");
   // Branch b's run starts at once, beside a's run and before a's waiter.
   const b = await take("/wt/b");
   expect(b.waitedMs).toBeLessThan(500);
@@ -205,7 +232,7 @@ test("a short gaps run waits only for a short holder and the short runs before i
   });
   while (!said.length) await Bun.sleep(1);
   // (The holder keeps its slot while it yields to a gate.)
-  expect(said[0]).toContain("place 1 in queue");
+  expect(said[0]).toContain("(1 ahead;");
   expect(got).toBe(false);
   running.delete(holder);
   const t = await short;
@@ -280,7 +307,7 @@ test("a short run goes beside a long one that holds the slot, and a long run wai
   const said: string[] = [];
   const next = takeSlot({ dir: d, kind: "gaps", limit: 1, what: "next long", log: (l) => said.push(l), pollMs: 5, parents: [], isAlive });
   while (!said.length) await Bun.sleep(1);
-  expect(said[0]).toContain("place 2 in queue");
+  expect(said[0]).toContain("(2 ahead;");
   running = false;
   t.free();
   (await next).free();
@@ -324,7 +351,7 @@ test("a slot file with no held mark, an older run's, holds the slot; a run's fil
   const said: string[] = [];
   const mine = takeSlot({ dir: d, kind: "gaps", limit: 1, what: "mine", log: (l) => said.push(l), pollMs: 5, parents: [], isAlive });
   while (!said.length) await Bun.sleep(1);
-  expect(said[0]).toContain("place 1 in queue");
+  expect(said[0]).toContain("(1 ahead;");
   const file = () => JSON.parse(readFileSync(join(folder, readdirSync(folder).find((n) => !/old|waits/.test(n))!), "utf8"));
   expect(file()).toMatchObject({ held: false, cwd: process.cwd() });
   running = false;

@@ -56,6 +56,9 @@ export interface Plan {
 }
 
 /** How many at once, and why. Everything it reads can be given, for tests. */
+/** A run's browser workers at most: two runs at once on the machine (dev/turn.ts, GATE_RUNS) share its cores. */
+export const E2E_MAX_JOBS = 4;
+
 export function testJobs(opts: { env?: Record<string, string | undefined>; root?: string; reported?: number; memory?: number } = {}): Plan {
   const env = opts.env ?? process.env;
   const reported = opts.reported ?? availableParallelism();
@@ -68,7 +71,7 @@ export function testJobs(opts: { env?: Record<string, string | undefined>; root?
   const memory = Math.min(opts.memory ?? totalmem(), cgroupMemory(opts.root) ?? Infinity);
   const memPerJob = (Number(env.TEST_MEM_PER_JOB_MB) > 0 ? Number(env.TEST_MEM_PER_JOB_MB) : 2048) * 2 ** 20;
   const byMemory = Math.max(1, Math.floor(memory / memPerJob));
-  const jobs = Math.min(byCores, byMemory);
+  const jobs = Math.min(E2E_MAX_JOBS, byCores, byMemory);
   const why =
     `${coresWhy}, ${perJob} a job${env.TEST_CORES_PER_JOB ? " (TEST_CORES_PER_JOB)" : ""}` +
     (byMemory < byCores ? `; capped by ${Math.round(memory / 2 ** 30)} GB of memory, ${memPerJob / 2 ** 20} MB a job` : "");
@@ -90,13 +93,14 @@ export function timeFactor(load: number, cores: number, busy = 0): number {
 }
 
 /**
- * The suite's whole-run time limit in seconds on a 16+ core machine: 60 s quiet, scaled by the larger of the load
+ * The suite's whole-run time limit in seconds on a 16+ core machine: 60 s quiet with 8 browser workers, so 120 s with
+ * E2E_MAX_JOBS (4: the browser tests took 122 s with 4 at load 30, 2026-12-15), scaled by the larger of the load
  * factors at the run's start and at its end (the load rises while it runs: 1.3 at the start and 3 at the end failed a
  * passing gate at 78 s, 2026-12-15); 0 on smaller machines.
  */
 export function suiteLimit(cores: number, start: number, end: number, explicit = 0): number {
   if (explicit > 0) return explicit;
-  return cores >= 16 ? Math.round(60 * Math.max(1, start, end)) : 0;
+  return cores >= 16 ? Math.round(((60 * 8) / E2E_MAX_JOBS) * Math.max(1, start, end)) : 0;
 }
 
 /** Scales a millisecond timeout by `factor`, always returning a positive safe integer (e.g. `25_000 * 1.1` is a float). */

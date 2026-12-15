@@ -27,7 +27,7 @@ import { typecheck } from "../../dev/typecheck";
 import { Glob } from "bun";
 import { ergaDir } from "../../deploy/cli/config";
 import { ownTemp } from "../../dev/own-temp";
-import { noteRun, pauseHeavyJobs, type PauseGuard, takeTurn, type Turn } from "../../dev/turn";
+import { GATE_RUNS, noteRun, pauseHeavyJobs, type PauseGuard, takeSlot, takeTurn, type Turn } from "../../dev/turn";
 import { fastGitEnv, markErgaNoIndex, scratchRoot } from "../../deploy/root";
 import { MODEL, oracles, runUnit, UNIT_TIMES } from "../../dev/unit";
 import { failuresOf, flakeRows, rerunFiles } from "../../dev/workflow/flakes";
@@ -156,11 +156,13 @@ function sweep() {
 }
 
 let turn: Turn = { waitedMs: 0, free() {} };
+let slot: Turn = { waitedMs: 0, free() {} };
 let heavyGuard: PauseGuard = { pausedCount: () => 0, pausedCommands: () => [], resume() {} };
 let workerBuild: string | null = null;
 const end = (code: number): never => {
   heavyGuard.resume();
   turn.free();
+  slot.free();
   sweep();
   // After this process: the folder holds each server's files and each browser's profile.
   spawn("rm", ["-rf", tmp], { stdio: "ignore", detached: true }).unref();
@@ -183,12 +185,12 @@ const erga = (() => {
     return null;
   }
 })();
-if (erga) {
-  turn = await takeTurn({ dir: erga, what: `bun run test in ${ROOT}`, log: console.log });
-  if (!turn.inherited) heavyGuard = pauseHeavyJobs({ dir: erga, log: console.log, what: "bun run test:e2e" });
-}
+if (erga) turn = await takeTurn({ dir: erga, what: `bun run test in ${ROOT}`, log: console.log });
+// At most GATE_RUNS test runs at once on the machine, from every worktree, the browser tests alone too (dev/turn.ts).
+slot = await takeSlot({ dir: scratchRoot(), kind: "gate", limit: GATE_RUNS, what: `bun run test in ${ROOT}`, log: console.log });
+if (erga && !turn.inherited) heavyGuard = pauseHeavyJobs({ dir: erga, log: console.log, what: "bun run test:e2e" });
 // Measure load once the run actually starts (after any wait for the turn), and scale the per-test limits by it (1 on a
-// quiet 16-core machine); the 60 s whole-suite limit takes the larger of it and the factor at the end.
+// quiet 16-core machine); the whole-suite limit (120 s quiet: tests/e2e/helpers/cores.ts) takes the larger of it and the factor at the end.
 const given = Number(process.env.ERGA_TIME_FACTOR) || 0;
 const factor = given || timeFactor(loadavg()[0], availableParallelism(), busyCores());
 env.ERGA_TIME_FACTOR = String(factor);

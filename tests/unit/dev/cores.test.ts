@@ -26,7 +26,7 @@ test("cgroup v2: a quota of 4 cores on a 64-core host gives 4 cores, 2 jobs", ()
 
 test("cgroup v2 with no limit, and no cgroup at all: the reported cores", () => {
   expect(cgroupCores(cgroup({ "cpu.max": "max 100000" }))).toBeNull();
-  expect(testJobs({ env: {}, root: "/nonexistent", reported: 10, memory: 64 * GB })).toMatchObject({ jobs: 5, cores: 10 });
+  expect(testJobs({ env: {}, root: "/nonexistent", reported: 8, memory: 64 * GB })).toMatchObject({ jobs: 4, cores: 8 });
 });
 
 test("cgroup v1: a fractional quota rounds up; -1 is no limit", () => {
@@ -42,6 +42,11 @@ test("a quota above the reported cores doesn't raise them", () => {
     jobs: 2,
     cores: 4,
   });
+});
+
+test("at most E2E_MAX_JOBS (4) browser workers, however many cores: two runs share the machine (dev/turn.ts)", () => {
+  expect(testJobs({ env: {}, root: "/nonexistent", reported: 16, memory: 64 * GB }).jobs).toBe(4);
+  expect(testJobs({ env: {}, root: "/nonexistent", reported: 64, memory: 256 * GB }).jobs).toBe(4);
 });
 
 test("TEST_JOBS is exact; TEST_CORES_PER_JOB tunes; never under one", () => {
@@ -68,14 +73,14 @@ test("the time limits' factor: 1 on a quiet machine, the load or the busy cores 
   expect([timeFactor(0, 4), timeFactor(0, 15), timeFactor(0, 16)]).toEqual([3, 3, 1]);
 });
 
-test("the suite's time limit scales with the larger load factor, at the start or the end (60 s quiet, explicit override wins, none under 16 cores)", () => {
-  expect([5, 20, 50, 100].map((load) => suiteLimit(16, timeFactor(load, 16), 1))).toEqual([60, 78, 180, 180]);
+test("the suite's time limit scales with the larger load factor, at the start or the end (120 s quiet with 4 browser workers, explicit override wins, none under 16 cores)", () => {
+  expect([5, 20, 50, 100].map((load) => suiteLimit(16, timeFactor(load, 16), 1))).toEqual([120, 156, 360, 360]);
   expect(suiteLimit(16, 2.5, 1, 45)).toBe(45);
   expect(suiteLimit(8, 3, 3)).toBe(0);
   // The load rises while the suite runs: typst-cancel-wait's gate started at load 20.65 and ended at 56.3, and took
   // 104 s with every test passing. The larger of the two factors is its limit.
-  expect(suiteLimit(16, timeFactor(20.65, 16), timeFactor(56.3, 16))).toBe(180);
-  expect(suiteLimit(16, timeFactor(40, 16), timeFactor(10, 16))).toBe(150);
+  expect(suiteLimit(16, timeFactor(20.65, 16), timeFactor(56.3, 16))).toBe(360);
+  expect(suiteLimit(16, timeFactor(40, 16), timeFactor(10, 16))).toBe(300);
 });
 
 test("scaleMs always yields a positive safe integer across all load factors (25_000 * 1.1 is not an integer in IEEE-754)", () => {
