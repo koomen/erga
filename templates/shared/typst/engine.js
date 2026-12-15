@@ -295,9 +295,55 @@ function unnames(src, path) {
   return { src: src.slice(0, i) + src.slice(i + name.length + 2), from: i, cut: name.length + 2 };
 }
 
+/** A paper to start from: a title, sections, math, a table, and references to each. */
+const sample = `#set document(title: "A sample paper")
+#set page(numbering: "1")
+#set heading(numbering: "1.")
+#set math.equation(numbering: "(1)")
+#set par(justify: true)
+
+#align(center)[
+  #text(17pt, weight: "bold")[A sample paper]
+
+  Ada Example · Bo Sample \\
+  Example University
+]
+
+*Abstract.* One paragraph that says what the paper found, in plain words.
+
+= Introduction <intro>
+
+Write a paragraph here. A reference to a section: see @method. Math sits in a line, $a^2 + b^2 = c^2$, or on its own:
+
+$ sum_(k=1)^n k = (n(n+1)) / 2 $ <sum>
+
+= Method <method>
+
+@sum is the sum that @results uses. A list:
+
+- a first point,
+- a second point.
+
+= Results <results>
+
+#figure(
+  table(
+    columns: 3,
+    [Run], [Time (s)], [Error],
+    [1], [12.4], [0.03],
+    [2], [11.9], [0.02],
+  ),
+  caption: [Two runs of the method.],
+) <runs>
+
+@runs has the numbers.
+`;
+
 /** The plug: what typeset.js knows of this engine. */
 export const engine = {
   name: "Typst",
+  /** What "Use sample paper" puts in a new paper. */
+  sample,
   /** The files that it typesets. */
   files: /\.typ$/i,
   /** The endings of the folder's other files that its editor takes: a chapter (`#include "chapter.typ"`). */

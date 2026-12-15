@@ -52,7 +52,7 @@ import { problemsFor, sentence, words } from "./typeset/problems.js";
 import { sightOf } from "./typeset/sight.js";
 import { download, fileAsked, openFile, pdfExporter, pdfName } from "./typeset/store.js";
 import { underZoom } from "./typeset/zoom.js";
-import { blockAt, classesOf, diff, esc, lineStart, numbered, paint, paragraphs, versions } from "./typeset/text.js";
+import { blockAt, classesOf, diff, esc, lineStart, numbered, paint, paragraphs, sum, versions } from "./typeset/text.js";
 
 // (In Erga, for someone who may edit. Before the pencil: Erga then loads no text editor for this page.)
 window.ergaEditor?.register();
@@ -809,7 +809,16 @@ async function mount(host) {
             : said ||
               (status == "loading" && st.editing && !paper.classList.contains("wait")
                 ? { text: `Loading ${engine?.name || "the engine"}… ${Math.round(progress * 100)}%` }
-                : null);
+                : // (A new paper, as its template made it, <main data-new="…">: its two starts.)
+                  st.editing && !other && engine?.sample && sum(st.src) == host.dataset.new
+                  ? {
+                      text: "A new paper.",
+                      acts: [
+                        ["Start blank", () => (commit("", 0, false), focusCaret())],
+                        ["Use sample paper", () => commit(engine.sample, -1, false)],
+                      ],
+                    }
+                  : null);
     if (item && item != toast && stuck && !layout && !st.editing && st.src && !root.classList.contains("raw"))
       item = { ...item, acts: [...(item.acts || []), ["Show source", () => root.classList.add("raw")]] };
     const key = item ? `${item.text}|${(item.acts || []).map((a) => a[0])}` : "";
@@ -820,6 +829,8 @@ async function mount(host) {
       newsEl.textContent = item?.text || "";
       for (const [label, on] of item?.acts || []) {
         const b = Object.assign(document.createElement("button"), { type: "button", className: "act", textContent: label });
+        // (The press leaves a caret in its box: on a phone the line would move from under the finger.)
+        b.addEventListener("mousedown", (e) => activeTa() && e.preventDefault());
         b.addEventListener("click", (e) => {
           // (The click ends here: the button goes with its line, and is no click beside the open block.)
           e.stopPropagation();

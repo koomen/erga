@@ -16,7 +16,7 @@ export function matches(names, word) {
  * the box's new text. Call it before any other hears the window's keys: the list's keys are its own.
  */
 export function completion(root, { ref, names, put }) {
-  const list = Object.assign(document.createElement("ul"), { className: "refs", hidden: true });
+  const list = Object.assign(document.createElement("ul"), { className: "refs erga-pop", hidden: true });
   list.setAttribute("role", "listbox");
   let box = null,
     open = null,
@@ -26,11 +26,12 @@ export function completion(root, { ref, names, put }) {
     list.remove();
     open = null;
   };
+  /** A name takes the place of what is typed of it. (The box's new text is typing too: the list closes after it.) */
   const take = (name) => {
     const { from } = open,
       ta = box;
-    close();
     put(ta, ta.value.slice(0, from) + name + ta.value.slice(ta.selectionStart), from + name.length);
+    close();
     ta.focus();
   };
   const draw = () => {
