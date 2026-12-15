@@ -848,4 +848,6 @@ test("a click on a typeset word lands on that word in its block's source: the se
   expect(text.wordAt(seen, 12, src)).toBe(src.indexOf("cat") + 3);
   expect(text.wordAt("a, b", 2, "a, b")).toBe(-1);
   expect(text.wordAt("1 Method", 0, "= Method")).toBe(-1);
+  // (A function's name is not one of the page's words.)
+  expect(text.wordAt("Use emph here.", 5, "Use #emph[emph] here.")).toBe(11);
 });

@@ -144,7 +144,8 @@ export function diff(a, b, caret = -1) {
  * Where a click on a typeset word lands in its block's source: the place in `src` of the character at `at` of `seen`,
  * the block's words as the page has them, down to the clicked line. The word (its letters and digits) is the same
  * one of its like in both: the second "the" on the page is the second "the" of the source. -1 when the source has no
- * such word (a number that Typst counted, a word that a rule made).
+ * such word (a number that Typst counted, a word that a rule made). A word after "#" is a function's name, and is
+ * not counted; a word in an argument's name, a comment or a link's address is, and can put the caret a like word off.
  */
 export function wordAt(seen, at, src) {
   const L = /[\p{L}\p{N}]/u;
@@ -153,7 +154,7 @@ export function wordAt(seen, at, src) {
   while (a > 0 && L.test(seen[a - 1])) a--;
   while (z < seen.length && L.test(seen[z])) z++;
   if (a == z) return -1;
-  const like = (text) => [...text.matchAll(new RegExp(`(?<![\\p{L}\\p{N}])${seen.slice(a, z)}(?![\\p{L}\\p{N}])`, "gu"))];
+  const like = (text) => [...text.matchAll(new RegExp(`(?<![\\p{L}\\p{N}#])${seen.slice(a, z)}(?![\\p{L}\\p{N}])`, "gu"))];
   const found = like(src)[like(seen.slice(0, z)).length - 1];
   return found ? found.index + at - a : -1;
 }
