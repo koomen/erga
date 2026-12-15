@@ -229,6 +229,9 @@ journey("files dropped and pasted on a page in a folder", () => {
     await expect
       .poll(async () => view().then((v) => ({ y: v.y, image: Math.round(v.image ?? 0) })), UPLOAD)
       .toEqual({ y: was.y, image: was.lede });
+    // Its first load's 404 (its bytes were not there yet) comes after its place: the gate's run of 2026-12-15 23:33Z logged it
+    // after this step had let its errors go.
+    await expect.poll(async () => (await images(ed)).find((i) => i.alt == "top.png")?.loaded, UPLOAD).toBe(true);
     await tab.page.setViewportSize({ width: 1100, height: 800 });
     expected(tab);
   });
