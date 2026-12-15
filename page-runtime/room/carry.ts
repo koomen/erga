@@ -17,6 +17,15 @@ export interface Carry {
 
 const key = () => `erga:carry:${location.pathname}`;
 
+/** Whether the page before this one kept itself for the page at `path` (it's not taken). */
+export function carrying(path: string): boolean {
+  try {
+    return (JSON.parse(sessionStorage.getItem(key()) ?? "null") as Carry | null)?.path == path;
+  } catch {
+    return false;
+  }
+}
+
 /** What the page before this one kept, taken one time; null if it was not the page at `path`, or kept nothing. */
 export function carried(path: string | undefined): Carry | null {
   try {

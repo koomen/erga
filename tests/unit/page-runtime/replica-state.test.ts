@@ -20,7 +20,13 @@ function run(r: Replica, ...events: ReplicaEvent[]) {
   }
   return { state: r, effects };
 }
-const started = (got: boolean, kept: boolean, connecting = false): ReplicaEvent => ({ type: "started", got, kept, connecting });
+const started = (got: boolean, kept: boolean, connecting = false, fresh = false): ReplicaEvent => ({
+  type: "started",
+  got,
+  kept,
+  connecting,
+  fresh,
+});
 
 test("the start brings the state: what this browser kept goes in first, then the hello, then the editor starts", () => {
   expect(run(STARTING, started(true, true))).toEqual({ state: { at: "room" }, effects: ["merge", "greet", "ready", "ask"] });

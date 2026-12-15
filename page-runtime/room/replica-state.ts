@@ -5,6 +5,7 @@
 //   starting --started, with the state--> room
 //   starting --started, with nothing--> empty --synced--> room
 //   starting | empty --the socket failed, and this browser kept the replica--> kept --synced--> room
+//   empty (kept, fresh) --the room is open but hasn't answered for SLOW_MS--> kept --synced--> room
 //   starting --synced--> starting, synced --started--> room
 
 export type Replica =
@@ -18,10 +19,16 @@ export type Replica =
   | { at: "kept" };
 
 export type ReplicaEvent =
-  /** The start answered (`got`: with the hello and the state), and what this browser kept is read (`kept`: there is one). `connecting`: the socket isn't open now. */
-  | { type: "started"; got: boolean; kept: boolean; connecting: boolean }
+  /**
+   * The start answered (`got`: with the hello and the state), and what this browser kept is read (`kept`: there is
+   * one). `connecting`: the socket isn't open now. `fresh`: the page this one loads in place of kept it a moment ago,
+   * as it left, on the room's current history: it may open before the room answers, and its edits go at the sync.
+   */
+  | { type: "started"; got: boolean; kept: boolean; connecting: boolean; fresh: boolean }
   /** The socket failed, and opens again later. */
   | { type: "failed" }
+  /** SLOW_MS went by in `empty` with no answer from the room (it can be busy for many seconds, its socket open). */
+  | { type: "slow" }
   /** The room answered this tab's first sync on a socket. */
   | { type: "synced" };
 
@@ -35,7 +42,16 @@ export type ReplicaDo =
   /** The first state is in: the editor can start. */
   | "ready"
   /** Ask the room what changed (once it has a state, on each socket). */
-  | "ask";
+  | "ask"
+  /** Wait SLOW_MS for the room, then say "slow". */
+  | "wait";
+
+/**
+ * How long a replica that this browser kept waits for a room that doesn't answer before it opens from what was kept: a
+ * page that loads again (for a change it can't show in place) takes no key until its editor is up, and a busy room (a
+ * long version cut: 18 s live, 2026-12-15) froze the tab for as long.
+ */
+export const SLOW_MS = 1500;
 
 export const STARTING: Replica = { at: "starting", synced: false, failed: false };
 
@@ -52,12 +68,14 @@ export function replicaStep(r: Replica, e: ReplicaEvent): { state: Replica; effe
       if (r.synced) return { state: { at: "room" }, effects: [...merge, "ask"] };
       // Nothing from the room, and the socket failed: the replica opens from what this browser kept.
       if (r.failed && e.kept && e.connecting) return { state: { at: "kept" }, effects: ["openKept", "ready"] };
-      return { state: { at: "empty", kept: e.kept, failed: r.failed }, effects: ["ask"] };
+      return { state: { at: "empty", kept: e.kept, failed: r.failed }, effects: e.kept && e.fresh ? ["ask", "wait"] : ["ask"] };
     }
     case "failed":
       if (r.at == "starting") return r.synced ? same : { state: { ...r, failed: true }, effects: [] };
       if (r.at != "empty") return same;
       return r.kept ? { state: { at: "kept" }, effects: ["openKept", "ready"] } : { state: { ...r, failed: true }, effects: [] };
+    case "slow":
+      return r.at == "empty" && r.kept ? { state: { at: "kept" }, effects: ["openKept", "ready"] } : same;
     case "synced":
       if (r.at == "starting") return r.synced ? same : { state: { ...r, synced: true }, effects: ["ready"] };
       if (r.at == "empty") return { state: { at: "room" }, effects: [...(r.kept ? (["merge"] as const) : []), "ready"] };

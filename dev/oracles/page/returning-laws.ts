@@ -2,6 +2,9 @@
 // replica's start (page-runtime/room/replica-state.ts, real beside toy, below), the replica kept in the browser
 // (room-kept.ts) and the tab's side of the room, where what it typed while away merges into the text (room-collab.ts).
 // They were among the Editor oracle's runtime laws (runtime-laws.ts); what they hold is a merge of edits.
+//
+// Survivors: replica-state.ts `r.at == "empty" && r.kept` (case "slow") → `r.kept`, and `r.at == "kept" ? … : same`
+// (case "synced") → its then: equal, as only `empty` has `kept`, and `room` gives the same state and no effects.
 
 import { Arbitrary, Schema } from "effect";
 import {
@@ -23,8 +26,15 @@ const obsOf = (trace: readonly Observation[], checkpoint: string) => trace.find(
 // ===========================================================================
 
 const ReplicaEventSchema = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("started"), got: Schema.Boolean, kept: Schema.Boolean, connecting: Schema.Boolean }),
+  Schema.Struct({
+    type: Schema.Literal("started"),
+    got: Schema.Boolean,
+    kept: Schema.Boolean,
+    connecting: Schema.Boolean,
+    fresh: Schema.Boolean,
+  }),
   Schema.Struct({ type: Schema.Literal("failed") }),
+  Schema.Struct({ type: Schema.Literal("slow") }),
   Schema.Struct({ type: Schema.Literal("synced") }),
 ]);
 
@@ -78,21 +88,28 @@ defineOracle({
         name: "synced-twice-then-started-got",
         enters: ["room", "synced-then-second-ready-event"],
         build: (): ReplicaHistory => ({
-          events: [{ type: "synced" }, { type: "synced" }, { type: "started", got: true, kept: true, connecting: false }],
+          events: [{ type: "synced" }, { type: "synced" }, { type: "started", got: true, kept: true, connecting: false, fresh: false }],
         }),
       },
       {
         name: "empty-failed-to-kept-then-synced",
         enters: ["empty", "kept", "room"],
         build: (): ReplicaHistory => ({
-          events: [{ type: "started", got: false, kept: true, connecting: false }, { type: "failed" }, { type: "synced" }],
+          events: [{ type: "started", got: false, kept: true, connecting: false, fresh: false }, { type: "failed" }, { type: "synced" }],
         }),
       },
       {
         name: "failed-first-then-started-kept",
         enters: ["kept", "room"],
         build: (): ReplicaHistory => ({
-          events: [{ type: "failed" }, { type: "started", got: false, kept: true, connecting: true }, { type: "synced" }],
+          events: [{ type: "failed" }, { type: "started", got: false, kept: true, connecting: true, fresh: false }, { type: "synced" }],
+        }),
+      },
+      {
+        name: "fresh-kept-slow-room-then-synced",
+        enters: ["empty", "kept", "room"],
+        build: (): ReplicaHistory => ({
+          events: [{ type: "started", got: false, kept: true, connecting: false, fresh: true }, { type: "slow" }, { type: "synced" }],
         }),
       },
     ],

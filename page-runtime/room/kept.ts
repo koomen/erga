@@ -171,6 +171,8 @@ export async function claimKept(name: string, epoch: string): Promise<Record<str
 /** What keeps a replica: `base` writes changed files' texts (`null`: deleted) as the room's files hold them; `stop` ends it (`save`: with what waits). */
 export interface Keeper {
   base(texts: Record<string, string | null>): void;
+  /** Writes what waits now. */
+  flush(): Promise<void>;
   stop(save?: boolean): Promise<void>;
 }
 
@@ -280,6 +282,7 @@ export function keepReplica(name: string, doc: Y.Doc, epoch: string, extra?: unk
       pendingBase = pendingBase ? { ...pendingBase, ...texts } : { ...texts };
       coalescer.dirty(true);
     },
+    flush: () => coalescer.flush(),
     async stop(save = true) {
       detach();
       if (save) {

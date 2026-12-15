@@ -20,6 +20,7 @@ import {
   lockNote,
   oldPageShows,
   pageStill,
+  quietRoom,
 } from "./steady-helpers";
 import { asksFirst, newConversation } from "../agent/panel";
 
@@ -342,10 +343,12 @@ journey("a deck that changes on disk and by an agent while the person types", ()
   const TITLE = ".current h1";
   /** Whether the agent is at work: its round button says so. */
   const working = (ed: Editor) => ed.eval<boolean>(`document.getElementById("agent-fab").classList.contains("busy")`);
+  let room: Awaited<ReturnType<typeof quietRoom>>;
 
   // Pete saw "Applying change set to a document with the wrong length" while he edited his deck: an edit from outside
   // that came while the page loaded again went to the new page twice.
   test("an edit on disk and keys while the page loads again: no error, and the file ends with the edit and every key", async ({ tab }) => {
+    room = await quietRoom(tab.page);
     ed = await openEditor(tab, s, "deck"); // the journey's one page load
     await ed.press("Escape");
     await ed.press("ArrowRight");
@@ -410,6 +413,25 @@ journey("a deck that changes on disk and by an agent while the person types", ()
     // (The title as it was, for the steps after this one.)
     await ed.press("Backspace");
     await ed.press("Backspace");
+    await ed.shows(`
+      # Third slide one two three|
+
+      The last one.
+    `);
+  });
+
+  // Pete's tab froze while a bridge saved index.html (2026-12-15, 9:29 PT): the page loaded again while the document's
+  // room was busy for 18 s, and the new page's editor waited for the room before it took a key.
+  test("keys while the page loads again and its room doesn't answer: the new page takes them from this browser's copy, and none is lost", async () => {
+    room.quiet();
+    await ed.frame(`ergaFrame.page.render()`);
+    for (const key of "78") await ed.page.keyboard.press(key);
+    await expect.poll(() => ed.textOf(TITLE), { timeout: 5000 }).toBe("Third slide one two three78");
+    room.speak();
+    await ed.type("9");
+    await ed.idle();
+    await until(() => ed.disk().includes("Third slide one two three789"), DISK_MS, "the file has every key");
+    for (let i = 0; i < 3; i++) await ed.press("Backspace");
     await ed.shows(`
       # Third slide one two three|
 

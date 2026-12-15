@@ -75,7 +75,7 @@ import { separateDrafts, survivingEdits, takeAnswer, type Draft } from "./offlin
 import { afterPause } from "./pause";
 import type { RoomClose } from "./port-socket";
 import { SIGNED_OUT, socketStep, type PhaseEffect, type PhaseEvent, type SocketPhase } from "../../shared/socket-phase";
-import { holdsState, replicaStep, STARTING, type Replica, type ReplicaEvent } from "./replica-state";
+import { holdsState, replicaStep, SLOW_MS, STARTING, type Replica, type ReplicaEvent } from "./replica-state";
 
 /** What the page shows of the socket. */
 export type RoomStatus = "up" | "down" | "gone";
@@ -145,6 +145,8 @@ export interface CollabOptions {
    * and what it held that the room hadn't (a tab closed offline) goes to the room once it can.
    */
   keep?: string;
+  /** This page loads in place of one that kept the replica a moment ago (frame.ts): it opens from there if the room is slow. */
+  fresh?: boolean;
   onDraft?: Draft;
 }
 
@@ -292,7 +294,10 @@ export class Collab {
       this.startEpoch = got.hello.epoch;
     }
     const at = this.phase.at;
-    await this.replicaGo({ type: "started", got: !!got, kept: !!kept, connecting: at == "connecting" || at == "backoff" }, got?.hello);
+    await this.replicaGo(
+      { type: "started", got: !!got, kept: !!kept, connecting: at == "connecting" || at == "backoff", fresh: !!this.opts.fresh },
+      got?.hello
+    );
   }
 
   /** An event of the replica's first state: its new state, and what that asks for, in order (replica-state.ts). */
@@ -304,6 +309,7 @@ export class Collab {
       else if (f == "greet") this.greet(hello!);
       else if (f == "openKept") this.openKept();
       else if (f == "ready") this.gotSynced();
+      else if (f == "wait") setTimeout(() => this.listening.signal.aborted || void this.replicaGo({ type: "slow" }), ms(SLOW_MS));
       else this.askForChanges();
     }
   }
@@ -963,6 +969,11 @@ export class Collab {
     const anchor = abs(c.anchor);
     if (anchor == null) return null;
     return { anchor, head: c.head ? abs(c.head) : null };
+  }
+
+  /** What this browser keeps of the replica is written now: the page that loads in this one's place opens from it if the room is slow. */
+  keepNow(): Promise<void> {
+    return this.keeping?.flush() ?? Promise.resolve();
   }
 
   /**

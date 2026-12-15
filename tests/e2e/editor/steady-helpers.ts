@@ -4,6 +4,8 @@ import { dragTo } from "../helpers/drops";
 import { DISK_MS, editor, F, type Editor } from "../helpers/editor";
 import { agentClosed, expect, settle, until, type Server, type Tab } from "../helpers/fixtures";
 import { idOf, runTool } from "../helpers/tools";
+import { PING, PONG } from "../../../contracts/room/socket";
+import type { Page } from "playwright-core";
 
 /** The agent's box: what it holds, whether the panel is open, and how many messages went. */
 export const agentBox = (ed: Editor) =>
@@ -471,4 +473,25 @@ export async function checkUndoCoherenceAndNoFlash(ed: Editor) {
   for (const s of report.sameFrame) {
     expect(s.inSameFrame, `${s.label} updated DOM in the same frame (${s.ms.toFixed(1)}ms)`).toBe(true);
   }
+}
+
+/**
+ * The room's socket as it is while the document's Durable Object is busy (a long version cut, live on 2026-12-15): the
+ * host still answers PING (Cloudflare's auto-response), and nothing else comes until `speak`; what the tab sends goes on.
+ */
+export async function quietRoom(page: Page) {
+  let quiet = false;
+  const queued: (() => void)[] = [];
+  await page.routeWebSocket(/\/api\/room\b/, (ws) => {
+    const server = ws.connectToServer();
+    ws.onMessage((m) => (quiet && m == PING ? ws.send(PONG) : server.send(m)));
+    server.onMessage((m) => (quiet ? queued.push(() => ws.send(m)) : ws.send(m)));
+  });
+  return {
+    quiet: () => void (quiet = true),
+    speak: () => {
+      quiet = false;
+      for (const send of queued.splice(0)) send();
+    },
+  };
 }

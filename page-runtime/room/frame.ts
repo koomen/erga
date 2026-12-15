@@ -53,7 +53,7 @@ import { keepPageViaShell } from "./offline-page";
 import { servedText } from "./served";
 import { agentLabel } from "../../shared/attribution";
 import { afterPause } from "./pause";
-import { carried, carry, finishCarry, reloadProblem, type Carry } from "./carry";
+import { carried, carry, carrying, finishCarry, reloadProblem, type Carry } from "./carry";
 import { insertPassage, recovery } from "./recovery";
 import { pageTone } from "./tone";
 import { fileHandle, filePathOf, type FileHandle } from "./file-handle";
@@ -419,7 +419,7 @@ function join(run: number) {
     onStatus: () => {},
     // (Standing by, the page stays: it leaves the room, and the viewer's next word joins it afresh.)
     onStale: () => (editing()?.mode == "edit" ? location.reload() : send({ type: "view" })),
-    ...(own ? { keep: m.doc } : {}),
+    ...(own ? { keep: m.doc, fresh: carrying(m.path) } : {}),
     ...(drafts ? { onDraft: drafts.keep } : {}),
   }));
   if (signedOut) c.signedOut();
@@ -897,8 +897,9 @@ function flush(run: number) {
   setTimeout(async () => {
     // It loads again once the room has its edits (else it would come made from the text before them, and load again).
     await Promise.race([collab?.flushed(), sleep(3000)]);
-    // (Offline, the page comes from the browser's copy: made from this text.)
-    await pageCopy?.now();
+    // (Offline, the page comes from the browser's copy: made from this text. And the new page's editor opens from the
+    // replica this browser keeps when the room is slow to answer: collab.ts, replica-state.ts.)
+    await Promise.all([pageCopy?.now(), Promise.race([collab?.keepNow(), sleep(3000)])]);
     // (Out of the editor meanwhile: the page stays as it is.)
     send({ type: "flushed", run });
   });

@@ -427,7 +427,7 @@ defineOracle({
   law: {
     id: "kept-idb-migration-coalesce-claim-and-epoch-safety",
     statement:
-      "textHash computes length + dual FNV-1a hashes; readKept merges multi-part updates into one and exposes only hash indexes; claimKept atomically takes a matching-epoch replica and its full bases once; keepReplica migrates v1 inline bases, skips redundant empty deltas on matching initialSv, coalesces bursts without touching bases on edit-only writes, flushes on hidden/pagehide/stop(true), discards on stop(false), stops on epoch takeover, and obeys sign-out undo.",
+      "textHash computes length + dual FNV-1a hashes; readKept merges multi-part updates into one and exposes only hash indexes; claimKept atomically takes a matching-epoch replica and its full bases once; keepReplica migrates v1 inline bases, skips redundant empty deltas on matching initialSv, coalesces bursts without touching bases on edit-only writes, flushes on hidden/pagehide/flush()/stop(true), discards on stop(false), stops on epoch takeover, and obeys sign-out undo.",
     authority: "page-runtime/room/kept.ts",
   },
   arbitrary: Arbitrary.schema(KeptCaseSchema),
@@ -495,6 +495,7 @@ defineOracle({
       otherBaseHashesKept: true,
       baseOnlyWriteAddsNoUpdateRow: true,
       idleFlushWritesNothing: true,
+      flushWritten: true,
       stoppedKeeperKeepsNothingMore: true,
       stopDefaultSavedText: "c+last",
       claimedAfterBaseDelete: { "a.txt": "1", "c.txt": "3" },
@@ -700,6 +701,12 @@ defineOracle({
             await flushMicrotasks(24);
             const idleFlushWritesNothing = idb.updateCount(h.room) === rowsBeforeIdleFlush && idb.txStoreLog.length === txBeforeIdleFlush;
 
+            // flush() writes what waits now, before the page loads again in this one's place (frame.ts)
+            docDelta.getText("main").insert(docDelta.getText("main").length, "+f");
+            await kDelta.flush();
+            const flushRead = await readKept(h.room);
+            const flushWritten = Boolean(flushRead && applyUpdateToText(flushRead.update).endsWith("+f"));
+
             // visibilitychange: visible does NOT flush, hidden DOES flush
             docDelta.getText("main").insert(docDelta.getText("main").length, "+v");
             fakeDoc.hidden = false;
@@ -835,6 +842,7 @@ defineOracle({
               otherBaseHashesKept,
               baseOnlyWriteAddsNoUpdateRow,
               idleFlushWritesNothing,
+              flushWritten,
               stoppedKeeperKeepsNothingMore,
               stopDefaultSavedText,
               claimedAfterBaseDelete,
