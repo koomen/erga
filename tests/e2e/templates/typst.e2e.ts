@@ -152,6 +152,10 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     await page.keyboard.press("Enter");
     await expect.poll(() => paper<number>(`r.querySelectorAll(".blk").length`)).toBe(4);
     const bytes = await hold(page, { url: /\/api\/blobs\//, method: "PUT" });
+    // (The server's answer that it wants the bytes waits too: the figure is there before the bytes are asked for. A
+    // slow answer was a flaky failure, "expected 0 to be 1": the bytes were looked for at once, in 3 gates' runs of
+    // 2026-12-15.)
+    const asks = await hold(page, { url: /\/api\/tools\/write/, method: "POST", body: '"blob"' });
     const text = await onScreen(".blk", 2);
     const over = await dragAt(page, { x: text.x + text.width / 2, y: text.y + text.height / 2 }, [onDisk("my chart.png")]);
     await expect
@@ -160,7 +164,8 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     await over.drop();
     await expect.poll(file).toContain(`Now $x^2$\n\n#figure(image("images/my chart.png"), caption: [])\n\n$ e^(i pi)`);
     await expect.poll(() => paper<number>(`r.querySelectorAll(".master svg image").length`)).toBe(1);
-    expect(await bytes.waiting()).toBe(1);
+    await asks.end();
+    await expect.poll(() => bytes.waiting()).toBe(1);
     await bytes.end();
     await page.keyboard.type("Sales");
     const paste = (
