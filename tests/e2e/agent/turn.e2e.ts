@@ -19,7 +19,6 @@ import {
   calls,
   edit,
   paneOpen,
-  paneKeepsItsPlace,
   readerLoadsAgain,
   reloadForRelease,
   say,
@@ -576,11 +575,6 @@ journey("a turn of the agent in the editor", () => {
   // of its thread. It should show the latest."
   test("a reader's page loaded again shows the conversation's end, or the place read back to, though its stylesheet comes after the pane is drawn", () =>
     readerLoadsAgain(page, `${ada.address}?user=${ADA}`));
-
-  // Pete's report (erga.dev, 15 December): "When it started working again I was sent to the top of the agent pane, and
-  // there was no 'jump to latest message' button that would have allowed me to jump back down to the bottom easily."
-  test("the editor's pane keeps its place when its conversation is read again; read back, Jump to latest takes it to the end", () =>
-    paneKeepsItsPlace(page));
 });
 
 test("no key: panel off; local bridge opens terminal, switches space, auto-expands on blocked, syncs edits", async ({ tab }) => {

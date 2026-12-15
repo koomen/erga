@@ -400,6 +400,10 @@ export async function readerLoadsAgain(tab: Page, address: string) {
 }
 
 /**
+ * Off (15 December): no journey runs it. It flaked 6 times in other agents' gates ("the page had errors: 426"): it
+ * closed the agent's socket at times before it opened, and the page then asks the server why (client/live/socket.ts).
+ * Its fix, on branch pane-flake, goes back into G1 once it passes 20 runs in a row.
+ *
  * A step of turn.e2e.ts: the editor's pane on a long thread (readerLoadsAgain's) keeps its place when the agent's socket
  * closes and opens again (the conversation is read and drawn again), at its end or read back; read back, "Jump to latest"
  * shows, and takes the log to its end. Pete's, 15 December: after the tab locked up, the pane stood at its top, with no
