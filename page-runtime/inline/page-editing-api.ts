@@ -6,7 +6,7 @@
 // page-runtime/room/render.ts), `history` for whether the editor has a step to undo and one to redo ({ undo, redo }: a
 // page's own Undo button shows it; window.__ergaHistory), `cleanClone(el)` for a copy of an element without the editor's own elements or attributes,
 // and `file(path)` for a text file of the document beside the page (main.typ): its live text, to edit key by key
-// (page-runtime/room/file-handle.ts: { text, replace(from, to, insert), subscribe(listener) }). It answers null while the
+// (page-runtime/room/file-handle.ts: { text, replace(from, to, insert), subscribe(listener), caret(from, to), carets(listener) }). It answers null while the
 // editor is not on the page, or for a file that the document has not as text: ask again at the event erga-editing.
 // `comment(el)` starts a new comment on an element's text (a deck's box, a board's frame, a table's cells), for a
 // control of the page's own (a deck's box bar: templates/shared/deck/editor.js): its card opens as on a selection

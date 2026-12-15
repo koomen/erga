@@ -527,14 +527,17 @@ export function checkNetPathSsrfBoundaries(failures: string[]): void {
   putText(ydoc, "main.typ", yt);
   const adaAuthor = { user: "ada", name: "Ada", color: "#2f6fec", kind: "person" as const };
   let meCalls = 0;
-  const missingHandle = fileHandle(ydoc, () => adaAuthor, "missing.typ");
+  // (No carets here: the room says none.)
+  const noRoom = { setCursor() {}, peers: () => [], awareness: { on() {}, off() {} } };
+  const missingHandle = fileHandle(ydoc, () => adaAuthor, "missing.typ", noRoom);
   const fh = fileHandle(
     ydoc,
     () => {
       meCalls++;
       return adaAuthor;
     },
-    "main.typ"
+    "main.typ",
+    noRoom
   )!;
   const events: { text: string; changes: FileChange[] | undefined }[] = [];
   const unsub = fh.subscribe((text, changes) => events.push({ text, changes }));

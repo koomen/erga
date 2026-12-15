@@ -234,4 +234,6 @@ test("a suggestion is a thread with a replacement for its words: a commenter's t
   // A thread that is no suggestion has none; a replacement needs words to take the place of.
   expect("replace" in (await di("comment", { action: "add", page: "index.html", quote: "warm", text: "Is it?" })).thread).toBe(false);
   await expect(di("comment", { action: "add", page: "index.html", text: "x", replace: "y" })).rejects.toThrow(/"replace" needs a quote/);
+  const long = { action: "add", page: "index.html", quote: "warm", text: "x", replace: "y".repeat(10_001) };
+  await expect(di("comment", long)).rejects.toThrow(/at most 10000 characters/);
 });

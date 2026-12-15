@@ -1,7 +1,7 @@
-// The Typst journey's steps for comments on a paper (typst.e2e.ts, which is at its size's limit, calls them): the
-// comments are on the paper's file, main.typ, and Erga draws them.
-import { expect, type Page } from "../helpers/fixtures";
-import { clickInPage } from "../helpers/press";
+// The Typst journey's steps for comments on a paper and for a second person's caret (typst.e2e.ts, which is at its
+// size's limit, calls them): the comments are on the paper's file, main.typ, and Erga draws them.
+import { agentClosed, errorsOf, expect, type Page, type Tab } from "../helpers/fixtures";
+import { clickInPage, pressOn } from "../helpers/press";
 import { runTool } from "../helpers/tools";
 import { inPage } from "./templates";
 import { paperIn } from "./typst-paper";
@@ -88,5 +88,36 @@ export function reviewIn(at: () => Page, root: () => string, file: () => Promise
     await clickDrawn(".notes .note");
     expect(await paper<string>(bars)).toBe("1,\u00a0,true");
   }
-  return { inBlocks, inSource, asCommenter };
+
+  /**
+   * A second person who edits, in a tab of their own, while the first one's caret is in Source. Each sees where the
+   * other's caret is in the file: beside a block that shows no source, a line; in the open block and in Source, a
+   * caret with the person's name. It goes when the person stops editing.
+   */
+  async function carets(tab: Tab, address: string, id: string) {
+    const bo = `bo${crypto.randomUUID().slice(0, 8)}`;
+    expect((await runTool(root(), "share_document", { document: id, login: bo, role: "editor" })).error).toBeUndefined();
+    const other = await at().context().newPage();
+    errorsOf(other, tab.errors);
+    await agentClosed(other);
+    await other.setViewportSize(at().viewportSize()!);
+    await other.goto(`${address}?user=${bo}&edit`);
+    const theirs = paperIn(() => other);
+    await theirs.typeset();
+    const marks = `[...r.querySelectorAll(".peer:not(.sel)")].map((e) => e.className + (e.textContent ? ", named, in ." : ", in .") + e.parentElement.classList[0]).join("; ")`;
+    await expect.poll(() => theirs.paper<string>(marks)).toBe("peer at, named, in .blk");
+    const block = await theirs.paper<number>(`Number(r.querySelector(".peer").parentElement.dataset.i)`);
+    await theirs.click(".blk", block);
+    await expect.poll(() => theirs.paper<string>(marks)).toBe("peer, named, in .code");
+    await expect.poll(() => paper<string>(marks)).toBe("peer, named, in .code");
+    // (The second's face in Erga's bar does not say that they are not in the text.)
+    await expect
+      .poll(() => at().evaluate(() => [...document.querySelectorAll<HTMLElement>(".avatar:not(.me)")].map((b) => b.dataset.tip).join()))
+      .toBe(bo);
+    // The second puts the pencil down: their caret goes.
+    await pressOn(other, "#btn-edit");
+    await expect.poll(() => paper<string>(marks)).toBe("");
+    await other.close();
+  }
+  return { inBlocks, inSource, asCommenter, carets };
 }

@@ -131,10 +131,12 @@ export function download(name, bytes, type) {
  *   refetch()  browser: reads the file again after it changed on its server, and answers its text
  *   editor()   Erga's editor came on the page, or left it (the event erga-editing): asks for the live copy again,
  *              and answers the text to show
+ *   caret(from, to)  Erga: where this person's caret is in the file, for the others (null: not in it)
  * `remote(text, changes)` hears a change that someone else made to the live copy: the new text, and (when Erga says
- * them) its replacements, each one in the text after the ones before it.
+ * them) its replacements, each one in the text after the ones before it. `carets(list)` hears where the others'
+ * carets are in the live copy: [{ name, color, from, to }].
  */
-export async function openFile(url, path, remote) {
+export async function openFile(url, path, remote, carets) {
   let base = await fetchText(url);
   // (Erga's address of a document's files starts with a pass that changes: /t/<pass>/. The key is the path after it.)
   const key = KEY + url.pathname.replace(/^\/t\/[^/]+\/(?:@[^/]+\/)?/, "/");
@@ -147,6 +149,7 @@ export async function openFile(url, path, remote) {
     kept = true,
     live = null,
     unhear = null,
+    unsee = null,
     asked = 0;
   const keep = () => (kept = storage.set(key, text == base && older == null ? null : { base, text, ...(older == null ? {} : { older }) }));
   if (draft) keep();
@@ -172,7 +175,12 @@ export async function openFile(url, path, remote) {
       if (run != asked) return text;
       unhear?.();
       unhear = null;
+      unsee?.();
+      unsee = null;
+      // (The caret that the copy before had in the file goes with it: the person may edit no longer.)
+      live?.caret?.(null);
       live = found;
+      if (!live) carets?.([]);
       // The live copy is the file: edits that this browser kept of an older version go.
       if (live) {
         text = base = live.text;
@@ -184,6 +192,7 @@ export async function openFile(url, path, remote) {
             // (The changes are places in the text as Erga has it: with other line ends, they are not said.)
             remote(text, text == now ? changes : undefined);
           }) ?? null;
+        if (carets) unsee = live.carets?.(carets) ?? null;
       }
       return text;
     },
@@ -200,6 +209,7 @@ export async function openFile(url, path, remote) {
       base = next;
       live.replace(edit.from, edit.to, edit.insert);
     },
+    caret: (from, to) => live?.caret?.(from, to),
     discard() {
       text = base;
       keep();

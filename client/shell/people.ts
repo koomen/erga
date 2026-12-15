@@ -50,7 +50,7 @@ export function mountPeople(shell: Shell) {
       all
         .map(({ p, here }) => {
           const a = agents.get(p.user.user);
-          return `${p.client}:${p.user.user}:${p.user.name}:${p.user.color}:${p.user.avatar ?? ""}:${here}:${shell.socket.hasCaret(p, shell.pagePath)}:${a ? `${a.user.name}:${a.user.color}:${!!a.busy}:${a.activity ?? ""}:${shell.socket.hasCaret(a, shell.pagePath)}` : ""}`;
+          return `${p.client}:${p.user.user}:${p.user.name}:${p.user.color}:${p.user.avatar ?? ""}:${here}:${p.cursorPath ?? ""}:${a ? `${a.user.name}:${a.user.color}:${!!a.busy}:${a.activity ?? ""}:${a.cursorPath ?? ""}` : ""}`;
         })
         .join(";");
     if (key == lastRender) return;
@@ -185,11 +185,14 @@ export function mountPeople(shell: Shell) {
     set("account-feedback", accountLinks!.feedback);
     set("account-out", accountLinks!.signOut);
   }
-  /** A participant with no caret in this page's text says so (the page's editor shows the others' where they are). */
+  /**
+   * A participant with no caret in this page's text says so (the page's editor shows the others' where they are).
+   * One whose caret is in a text file that a page draws itself (a paper's source: file-handle.ts) says nothing.
+   */
   function sayNoCaret(b: HTMLElement, p: ShellPresence, none: string) {
     if (shell.socket.hasCaret(p, shell.pagePath)) return;
     b.setAttribute("aria-disabled", "true");
-    b.dataset.tip += none;
+    if (/\.html?$/i.test(p.cursorPath ?? ".html")) b.dataset.tip += none;
   }
   return {
     accountLinks,

@@ -27,9 +27,19 @@ test("a Typst or LaTeX source is a text file, served as text", () => {
 test("the handle edits the file's own text as the person, and hears every change but its own", () => {
   const doc = new Y.Doc();
   const me = { user: "ada", name: "Ada" } as Author;
+  // The room, for the carets: what the handle says of this person's, and the others' as the room has them.
+  const said: unknown[][] = [];
+  let others: { name: string; color: string; anchor: number; head: number | null }[] = [];
+  const hears = new Set<() => void>();
+  const room = {
+    setCursor: (anchor: number | null, head: number | null, file: { path: string; text: Y.Text }) =>
+      void said.push([anchor, head, file.path, String(file.text)]),
+    peers: () => others,
+    awareness: { on: (_: "change", f: () => void) => void hears.add(f), off: (_: "change", f: () => void) => void hears.delete(f) },
+  };
   putText(doc, "main.typ", new Y.Text("= Title\nText"));
-  expect(fileHandle(doc, () => me, "none.typ")).toBeNull();
-  const file = fileHandle(doc, () => me, "main.typ")!;
+  expect(fileHandle(doc, () => me, "none.typ", room)).toBeNull();
+  const file = fileHandle(doc, () => me, "main.typ", room)!;
   expect(file.text).toBe("= Title\nText");
   const heard: string[] = [];
   const changes: unknown[] = [];
@@ -73,4 +83,31 @@ test("the handle edits the file's own text as the person, and hears every change
   stop();
   textAt(doc, "paper.typ")!.insert(0, "!");
   expect(heard.length).toBe(2);
+
+  // The person's caret in the file goes to the room as a place in the file's own text (within it), under the path
+  // that the file has now. caret(null): the caret left the file.
+  file.caret(2, 4);
+  file.caret(99);
+  file.caret(null);
+  expect(said).toEqual([
+    [2, 4, "paper.typ", "!+=ab w"],
+    [7, null, "paper.typ", "!+=ab w"],
+    [null, null, "paper.typ", "!+=ab w"],
+  ]);
+  // Everybody else's carets in it: now, when one of them moves theirs, and when the text changes. A selection is
+  // said from its start to its end, whichever way it was made.
+  const seen: unknown[] = [];
+  others = [{ name: "Bo", color: "#0a7", anchor: 5, head: 2 }];
+  const end = file.carets((list) => seen.push(list));
+  others = [{ name: "Bo", color: "#0a7", anchor: 3, head: null }];
+  for (const hear of hears) hear();
+  textAt(doc, "paper.typ")!.insert(0, "?");
+  expect(seen).toEqual([
+    [{ name: "Bo", color: "#0a7", from: 2, to: 5 }],
+    [{ name: "Bo", color: "#0a7", from: 3, to: 3 }],
+    [{ name: "Bo", color: "#0a7", from: 3, to: 3 }],
+  ]);
+  end();
+  textAt(doc, "paper.typ")!.insert(0, "?");
+  expect([seen.length, hears.size]).toEqual([3, 0]);
 });

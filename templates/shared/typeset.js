@@ -46,6 +46,7 @@
 
 import { button, chooser, icons, keyRow, quiet } from "./controls.js";
 import { together, topOf } from "./typeset/follow.js";
+import { caretsOf } from "./typeset/carets.js";
 import { handsOf } from "./typeset/hands.js";
 import { partsOf, place } from "./typeset/layout.js";
 import { notesOf } from "./typeset/notes.js";
@@ -54,7 +55,7 @@ import { problemsFor, sentence, words } from "./typeset/problems.js";
 import { sightOf } from "./typeset/sight.js";
 import { download, fileAsked, openFile, pdfExporter, pdfName } from "./typeset/store.js";
 import { underZoom } from "./typeset/zoom.js";
-import { blockAt, classesOf, diff, esc, lineStart, modeWord, numbered, paint, paragraphs, sum, versions } from "./typeset/text.js";
+import { blockAt, changed, classesOf, diff, esc, lineStart, modeWord, numbered, paint, paragraphs, sum, versions } from "./typeset/text.js";
 
 // (In Erga, for someone who may edit. Before the pencil: Erga then loads no text editor for this page.)
 window.ergaEditor?.register();
@@ -189,13 +190,13 @@ async function mount(host) {
     if (text != location.hash.slice(1)) history.replaceState(history.state, "", text ? `#${text}` : location.pathname + location.search);
   }
 
-  // In Erga, the comments are on the paper's own file (typeset/notes.js). (Before the first wait: Erga asks one time.)
-  if (erga() && !asked) {
-    const put = (from, to, text) =>
-      commit(st.src.slice(0, from) + text + st.src.slice(to), st.sel < 0 ? -1 : from + text.length, false, true);
-    const now = () => ({ ...shown, mode: mode(), ta: activeTa(), length: st.src.length, editing: st.editing, parts, put });
-    erga().register({ comments: { file: main, ...notesOf(root, now) } });
-  }
+  // In Erga, the comments are on the paper's own file (typeset/notes.js: before the first wait, as Erga asks one
+  // time), and the other people's carets show in its source (typeset/carets.js).
+  const swap = (from, to, text) =>
+    commit(st.src.slice(0, from) + text + st.src.slice(to), st.sel < 0 ? -1 : from + text.length, false, true);
+  const now = () => ({ ...shown, mode: mode(), ta: activeTa(), length: st.src.length, editing: st.editing, parts, put: swap });
+  if (erga() && !asked) erga().register({ comments: { file: main, ...notesOf(root, now) } });
+  const peers = caretsOf(root, now, (from, to) => store?.caret(from, to));
 
   let engine = null,
     status = "loading",
@@ -502,6 +503,7 @@ async function mount(host) {
     keys.kbon();
     news();
     void pump();
+    peers.place();
     if (erga()) window.dispatchEvent(new Event("ergaplaced"));
   }
 
@@ -717,14 +719,7 @@ async function mount(host) {
     if (text == st.src) return;
     // (A word that a keyboard still composes ends here: the box takes the file's new text.)
     composing = false;
-    // The change as replacements, each in the text after the ones before it. Erga says them; with none said (or
-    // some that do not give this text), it is the one replacement between the two texts.
-    const made = (changes || []).reduce((t, c) => t.slice(0, c.from) + c.insert + t.slice(c.to), st.src);
-    const list = changes && made == text ? changes : [diff(st.src, text)];
-    /** A place in the file, after one replacement: after it, moved with the text; in it, as near as it can stay. */
-    const moved = (at, d) =>
-      at > d.to ? at + d.insert.length - (d.to - d.from) : Math.min(at, Math.max(d.from, d.from + d.insert.length - (d.to - at)));
-    const after = (at) => list.reduce(moved, at);
+    const { list, after } = changed(st.src, text, changes);
     const start = (ta) => (ta == fullTa ? 0 : (shown.list[shown.open]?.from ?? 0));
     const ta = activeTa();
     let sel = ta
@@ -1004,7 +999,7 @@ async function mount(host) {
     draw();
   };
   try {
-    store = await openFile(url, path, remote);
+    store = await openFile(url, path, remote, peers.show);
     if (other)
       ownStore = await openFile(mainUrl, main, (text) => {
         ownText = text;

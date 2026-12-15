@@ -93,6 +93,12 @@ import type { Peer } from "../../contracts/page/editor";
 import { agentLabel } from "../../shared/attribution";
 import { ms } from "../../shared/browser/timescale";
 
+/** A text file beside the page, for a caret in it: its path in the document, and its text. */
+export interface CaretFile {
+  path: string;
+  text: Y.Text;
+}
+
 /** Someone in the room, from awareness. */
 export interface Presence {
   client: number;
@@ -162,6 +168,8 @@ export class Collab {
   private file: string | null = null;
   /** Its path when it last looked (`bind`): the one a move of its file leaves. */
   private at = "";
+  /** Whether this tab's caret is in a text file beside the page (setCursor). */
+  private inFile = false;
   get path(): string {
     return (this.file != null && pathOf(this.doc, this.file)) || this.joined;
   }
@@ -483,6 +491,7 @@ export class Collab {
    * document with it (now, or once it is in the room): a replica that is never present writes nothing there.
    */
   present(extra: Record<string, unknown> = {}): void {
+    this.inFile = false;
     this.awareness.setLocalState({ user: this.me, cursor: null, active: document.hasFocus() ? Date.now() : 0, ...extra });
     if (this.live) this.tag();
   }
@@ -759,6 +768,7 @@ export class Collab {
    */
   setPath(path: string): string | null {
     if (!textAt(this.doc, path)) return null;
+    this.inFile = false;
     this.setCursor(null, null);
     this.joined = path;
     this.file = null;
@@ -810,7 +820,7 @@ export class Collab {
       this.bind();
       if (this.text && this.text != text) this.opts.onRemote(changesBetween(this.lastText, this.text.toString()), authorOf(this.doc, tr));
       const cursor = this.awareness.getLocalState()?.cursor as { path: string } | null | undefined;
-      if (cursor && cursor.path != this.path) this.awareness.setLocalStateField("cursor", { ...cursor, path: this.path });
+      if (cursor && cursor.path != this.path && !this.inFile) this.awareness.setLocalStateField("cursor", { ...cursor, path: this.path });
     }
     for (const own of [was, this.path]) others.delete(own);
     if (others.size) this.opts.onFiles([...others]);
@@ -838,9 +848,15 @@ export class Collab {
     return this.text?.length ?? 0;
   }
 
-  /** Publishes where this tab's caret is (null when it isn't in the document). */
-  setCursor(anchor: number | null, head: number | null): void {
-    const t = this.text,
+  /**
+   * Publishes where this tab's caret is (null when it isn't in the document): in the page's text, or in `file`, a
+   * text file beside the page that the page's own script edits (file-handle.ts). While the caret is in such a file,
+   * the page's own caret is not said.
+   */
+  setCursor(anchor: number | null, head: number | null, file?: CaretFile): void {
+    if (!file && this.inFile) return;
+    this.inFile = !!file && anchor != null;
+    const t = file?.text ?? this.text,
       aw = this.awareness;
     const prev = aw.getLocalState() ?? {};
     if (!t || anchor == null) {
@@ -848,7 +864,7 @@ export class Collab {
       return;
     }
     const rel = (i: number) => Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(t, i));
-    const cursor = { path: this.path, anchor: rel(anchor), head: head == null || head == anchor ? null : rel(head) };
+    const cursor = { path: file?.path ?? this.path, anchor: rel(anchor), head: head == null || head == anchor ? null : rel(head) };
     // A caret is a place in the text (relative to the character after it), so typing doesn't move it: nothing to
     // send then. (Awareness sends every set, the same or not.)
     if (prev.cursor && JSON.stringify(prev.cursor) == JSON.stringify(cursor)) return;
@@ -904,12 +920,12 @@ export class Collab {
    * Everyone else's caret here (as `shown`), with their name, to draw. An agent's shows while it works, so its edits
    * read like a person's typing; once it's idle, a caret left where it last edited would only linger and distract.
    */
-  peers(): Peer[] {
+  peers(file?: CaretFile): Peer[] {
     const peers: Peer[] = [];
     for (const p of this.shown()) {
       const agent = p.user.kind == "agent";
       if (agent && !p.busy) continue;
-      const at = this.positions(p);
+      const at = this.positions(p, file);
       if (at)
         peers.push({
           key: p.client,
@@ -935,13 +951,14 @@ export class Collab {
     return agentLabel(agent, activity, people.size > 1);
   }
 
-  /** A presence's caret and selection as positions in the document, if it's in it. */
-  positions(p: Presence): { anchor: number; head: number | null } | null {
-    const c = p.cursor;
-    if (!c || c.path != this.path || !this.text) return null;
+  /** A presence's caret and selection as positions in the page's text (or in `file`'s), if it's in it. */
+  positions(p: Presence, file?: CaretFile): { anchor: number; head: number | null } | null {
+    const c = p.cursor,
+      text = file?.text ?? this.text;
+    if (!c || c.path != (file?.path ?? this.path) || !text) return null;
     const abs = (j: unknown) => {
       const pos = Y.createAbsolutePositionFromRelativePosition(Y.createRelativePositionFromJSON(j), this.doc);
-      return pos && pos.type === this.text ? pos.index : null;
+      return pos && pos.type === text ? pos.index : null;
     };
     const anchor = abs(c.anchor);
     if (anchor == null) return null;

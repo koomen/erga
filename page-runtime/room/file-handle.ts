@@ -8,6 +8,10 @@
 //                              person, an agent, another tab), and the change itself as replacements, each one in
 //                              the text after the ones before it: [{ from, to, insert }]. (None when the whole file
 //                              was put there again.) It answers a function that stops it
+//   caret(from, to)            says where the person's caret is in the file (`to`: their selection's other end),
+//                              for everybody else in the document; caret(null): not in the file any longer
+//   carets(listener)           hears where everybody else's caret is in the file, each time that changes:
+//                              [{ name, color, from, to }], `from` <= `to`. It answers a function that stops it
 //
 // The file is one of the room's texts (document/model/content.ts): a page whose source is a file of its own
 // (a Typst or LaTeX paper) edits it key by key through this, with no write of the whole file. A page that is only
@@ -15,7 +19,7 @@
 // `path` when the page asked: it stays that file's when someone renames or moves it.
 
 import type * as Y from "yjs";
-import { idAt, stamp, textsById } from "../../document/model/content";
+import { idAt, pathOf, stamp, textsById } from "../../document/model/content";
 import type { Author } from "../../shared/author";
 
 /** One replacement in a file's text: the characters from `from` to `to` became `insert`. */
@@ -25,10 +29,27 @@ export interface FileChange {
   insert: string;
 }
 
+/** Someone else's caret in a file: who (a name and their colour), and their selection (`from` == `to`: none). */
+export interface FileCaret {
+  name: string;
+  color: string;
+  from: number;
+  to: number;
+}
+
 export interface FileHandle {
   readonly text: string;
   replace(from: number, to: number, insert: string): void;
   subscribe(listener: (text: string, changes?: FileChange[]) => void): () => void;
+  caret(from: number | null, to?: number): void;
+  carets(listener: (carets: FileCaret[]) => void): () => void;
+}
+
+/** The room, for the carets in a file: Collab (collab.ts). */
+export interface CaretRoom {
+  setCursor(anchor: number | null, head: number | null, file: { path: string; text: Y.Text }): void;
+  peers(file: { path: string; text: Y.Text }): { name: string; color: string; anchor: number; head: number | null }[];
+  awareness: { on(type: "change", heard: () => void): void; off(type: "change", heard: () => void): void };
 }
 
 /** A text's change (Yjs's delta) as replacements, each one in the text after the ones before it. */
@@ -75,10 +96,12 @@ const decodePart = (part: string) => {
 };
 
 /** The handle of the text file at `path` in the room's `doc`, whose edits are `me`'s; null: the document has no such text file. */
-export function fileHandle(doc: Y.Doc, me: () => Author | null, path: string): FileHandle | null {
+export function fileHandle(doc: Y.Doc, me: () => Author | null, path: string, room: CaretRoom): FileHandle | null {
   const id = idAt(doc, path);
   const now = () => (id == null ? null : (textsById(doc).get(id) ?? null));
   if (!now()) return null;
+  /** The file's path now, for a caret's place (the room's `cursor.path`, as for an agent's caret in the file). */
+  const where = () => pathOf(doc, id!) ?? path;
   /** The origin of this handle's own transactions, which its listeners skip. */
   const own = { file: path };
   return {
@@ -113,6 +136,34 @@ export function fileHandle(doc: Y.Doc, me: () => Author | null, path: string): F
       };
       textsById(doc).observeDeep(heard);
       return () => textsById(doc).unobserveDeep(heard);
+    },
+    caret(from, to) {
+      const t = now();
+      if (!t) return;
+      const at = (i: unknown) => Math.max(0, Math.min(Math.trunc(Number(i)) || 0, t.length));
+      room.setCursor(from == null ? null : at(from), to == null ? null : at(to), { path: where(), text: t });
+    },
+    carets(listener) {
+      const say = () => {
+        const t = now();
+        const all = t ? room.peers({ path: where(), text: t }) : [];
+        listener(
+          all.map((p) => ({
+            name: p.name,
+            color: p.color,
+            from: Math.min(p.anchor, p.head ?? p.anchor),
+            to: Math.max(p.anchor, p.head ?? p.anchor),
+          }))
+        );
+      };
+      // (A caret moves when its person moves it, and when the text before it changes.)
+      room.awareness.on("change", say);
+      textsById(doc).observeDeep(say);
+      say();
+      return () => {
+        room.awareness.off("change", say);
+        textsById(doc).unobserveDeep(say);
+      };
     },
   };
 }

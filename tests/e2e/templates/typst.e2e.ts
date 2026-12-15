@@ -29,6 +29,7 @@
 // A comment on a paper is not on its file (a person's on a block's source, an agent's on a quote), or Erga marks
 // neither the source's words nor the block that shows none. Who may only comment sees no thread, or can pick nothing.
 // A suggestion's card has no Accept for someone who edits, or Accept does not put its words in the file.
+// Two people in one paper's source do not see where the other's caret is.
 // (13.5 s until the journey on a plain server, 1.5 s, went to a file of its own, T10, as this file passed 48 KB, and
 // the steps for a paper's files came, about 1 s, with the step for a click on the bar on its way over Erga's card,
 // 0.3 s: 11 s alone, 2026-12-14. With the chapter's step, where the paper comes anew twice, 13 s, and over 14 s at
@@ -253,6 +254,7 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     const lines = (await file()).split("\n").map((_, i) => i + 1);
     expect(await paper<string>(`[...r.querySelectorAll(".code.full .n")].map((n) => n.dataset.n).join()`)).toBe(lines.join());
     await review.inSource(id);
+    await review.carets(tab, address, id);
     // A breadcrumb name overrides the source without rewriting it. Clearing it follows the paper again.
     const rename = async (title: string) => {
       await openCard(page);

@@ -45,7 +45,7 @@ import { makeCommentBridge, makePortSocket } from "./port-socket";
 import { caretContext } from "./context";
 import { GUARD_NOT_TEXT, sourceDigest } from "../../shared/page-html";
 import { sleep } from "../../shared/time";
-import { isAppShortcut, isMac } from "../../shared/browser/app-keys";
+import { commentKey, isAppShortcut, isMac } from "../../shared/browser/app-keys";
 import { isPageDoc } from "../../shared/browser/live-scope";
 import { placeOf } from "../../shared/browser/link-target";
 import { signInOffline } from "../../shared/browser/offline";
@@ -429,7 +429,7 @@ function join(run: number) {
   // off the page (standby), as page-editing-api.ts says.
   window.__ergaFile = (path) => {
     const at = collab == c && editing()?.mode == "edit" ? filePathOf(m.path, path) : null;
-    return at ? fileHandle(c.doc, () => editing()?.me ?? null, at) : null;
+    return at ? fileHandle(c.doc, () => editing()?.me ?? null, at, c) : null;
   };
   window.ergaFrame = frameHandle;
   void ready(c, run);
@@ -780,10 +780,6 @@ function slashChosen(kind: SlashKind) {
     if (list.length) void dropFiles(list, { at });
   });
 }
-
-/** ⌘⌥M: a comment on the selection (the Option key changes e.key: the key's code). */
-const commentKey = (e: KeyboardEvent) =>
-  (isMac ? e.metaKey : e.ctrlKey) && e.altKey && !e.shiftKey && (e.code == "KeyM" || e.key.toLowerCase() == "m");
 
 /** A note on the page for a few seconds: where there are no controls to say it (a commenter's page). */
 function sayOnPage(message: string) {

@@ -124,9 +124,11 @@ defineOracle({
         else observe("reach", "path-accepted");
         const doc = new Y.Doc();
         const me = { user: "ada", name: "Ada" } as Author;
+        // (No carets here: the room says none.)
+        const NO_ROOM = { setCursor() {}, peers: () => [], awareness: { on() {}, off() {} } };
         putText(doc, "main.typ", new Y.Text("= Title"));
-        const missingHandle = fileHandle(doc, () => me, "missing.typ") === null;
-        const handle = fileHandle(doc, () => me, "main.typ")!;
+        const missingHandle = fileHandle(doc, () => me, "missing.typ", NO_ROOM) === null;
+        const handle = fileHandle(doc, () => me, "main.typ", NO_ROOM)!;
         let selfEcho = 0;
         const deltas: unknown[] = [];
         const stop = handle.subscribe((_txt, ch) => {

@@ -23,6 +23,10 @@ export function listKey(e: Keys & { code: string }, mac = isMac): "ol" | "ul" | 
   return e.code == "Digit7" ? "ol" : e.code == "Digit8" ? "ul" : null;
 }
 
+/** ⌘⌥M: a comment on the selection (the Option key changes e.key: the key's code). */
+export const commentKey = (e: Keys & { code: string }, mac = isMac): boolean =>
+  (mac ? e.metaKey : e.ctrlKey) && e.altKey && !e.shiftKey && (e.code == "KeyM" || e.key.toLowerCase() == "m");
+
 /** A key held during a render or reload, including the physical key for list shortcuts. */
 export const heldKey = (e: KeyboardEvent) => ({
   key: e.key,

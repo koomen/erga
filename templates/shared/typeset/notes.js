@@ -2,8 +2,9 @@
 // erga-comment and erga-comment-on, which typeset.css styles). The paper says where its selection is in its file,
 // and which ranges show a part of the file (Erga's side: page-runtime/room/comments-file.ts). A typeset block has no
 // text to highlight: one with a thread has a bar in its margin, beside its last line (Erga's card and its button for
-// a comment stand under it, clear of the block): a space that Erga highlights as it does text. A bar takes no
-// click itself (Erga opens a thread by the click's place), so one whose thread is gone is nothing.
+// a comment stand under it, clear of the block): a space that Erga highlights as it does text. Erga opens a thread
+// by the click's place. A bar in a block takes no click itself; a bar beside the picture takes the press (a finger's
+// press would go to the paper next to it), and one whose thread is gone, with no highlight, lets the block be picked.
 // Erga asks again when the paper says that its text moved (the window's event ergaplaced, after each draw).
 
 /**

@@ -158,6 +158,20 @@ export function diff(a, b, caret = -1) {
 }
 
 /**
+ * Someone else's change of `src` into `text`, as replacements, each in the text after the ones before it (`list`):
+ * the `changes` that were said; with none said (or some that do not give this text), the one replacement between
+ * the two texts. `after(at)` is a place of `src` in `text`: after a replacement, moved with the text; in one, as
+ * near as it can stay.
+ */
+export function changed(src, text, changes) {
+  const made = (changes || []).reduce((t, c) => t.slice(0, c.from) + c.insert + t.slice(c.to), src);
+  const list = changes && made == text ? changes : [diff(src, text)];
+  const moved = (at, d) =>
+    at > d.to ? at + d.insert.length - (d.to - d.from) : Math.min(at, Math.max(d.from, d.from + d.insert.length - (d.to - at)));
+  return { list, after: (at) => list.reduce(moved, at) };
+}
+
+/**
  * Where a click on a typeset word lands in its block's source: the place in `src` of the character at `at` of `seen`,
  * the block's words as the page has them, down to the clicked line. The word (its letters and digits) is the same
  * one of its like in both: the second "the" on the page is the second "the" of the source. -1 when the source has no
