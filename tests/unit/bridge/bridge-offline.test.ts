@@ -31,7 +31,7 @@ test("what changed in the folder while the bridge was down is merged at the next
 
     // The bridge stops (a stop, a crash, an update): no unmount, so the folder stays as it is (plus local-only never-synced bridge guides).
     await first.stop();
-    expect(readdirSync(dir).sort()).toEqual([".claude", "AGENTS.md", "index.html", "logo.png", "map.png", "notes.md", "old.html"]);
+    expect(readdirSync(dir).sort()).toEqual(["AGENTS.md", "index.html", "logo.png", "map.png", "notes.md", "old.html"]);
     expect(erga.text("AGENTS.md")).toBeUndefined();
 
     // Meanwhile, in the folder: an edit, a new file, a deleted file, an edit of a file that the document drops, and
@@ -116,7 +116,7 @@ test("an unmount leaves a folder that a process works in, and a folder whose fil
       why: `A process works in the folder (pid ${worker.pid}): the folder stays.`,
     });
     expect([readdirSync(opened.dir).sort(), existsSync(join(home, "trash")), daemon.status().mounts]).toEqual([
-      [".claude", "AGENTS.md", "index.html"],
+      ["AGENTS.md", "index.html"],
       false,
       [],
     ]);

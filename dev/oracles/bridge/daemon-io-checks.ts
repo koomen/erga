@@ -480,13 +480,11 @@ export async function runDaemonIoChecks(): Promise<void> {
       // 7b. Disk guides (parent + per-mount + user AGENTS.md protection) & clean removeMountedFolder stripping bridge guides before trash
       writeParentDiskGuides(home);
       const pAgents = readFileSync(join(home, "docs", "AGENTS.md"), "utf8");
-      const pClaude = readFileSync(join(home, "docs", "CLAUDE.md"), "utf8");
       assert(
-        pAgents === pClaude &&
-          pAgents.includes(BRIDGE_GENERATED_MARKER) &&
+        pAgents.includes(BRIDGE_GENERATED_MARKER) &&
           pAgents.includes("# Erga documents") &&
           pAgents.includes("# Erga synced documents (erga-bridge)"),
-        "writeParentDiskGuides writes matching parent AGENTS.md and CLAUDE.md"
+        "writeParentDiskGuides writes the parent AGENTS.md"
       );
       const userDocDir = join(home, "docs", "erga.example.com", "ada", "custom");
       mkdirSync(userDocDir, { recursive: true });
@@ -498,7 +496,7 @@ export async function runDaemonIoChecks(): Promise<void> {
       assert(
         readFileSync(join(userDocDir, "AGENTS.md"), "utf8") === "# User's own rules\n" &&
           readFileSync(join(userDocDir, ".erga", "AGENTS.md"), "utf8").includes("# Template: Slides") &&
-          readFileSync(join(userDocDir, ".claude", "CLAUDE.md"), "utf8").includes("# Erga text editor"),
+          !existsSync(join(userDocDir, ".claude")),
         "writeMountDiskGuides protects user AGENTS.md and falls back to .erga/AGENTS.md"
       );
       removeMountDiskGuides(userDocDir);

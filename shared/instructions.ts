@@ -142,7 +142,7 @@ export function formatBridgeInstructions(mounts: readonly BridgeMountInfo[], bun
   return parts.join("\n\n");
 }
 
-/** Parent disk instruction file written to ~/.erga/docs/AGENTS.md and ~/.erga/docs/CLAUDE.md (outside synced folders). */
+/** Parent disk instruction file written to ~/.erga/docs/AGENTS.md (outside synced folders). */
 export function formatParentDiskGuide(): string {
   return `${BRIDGE_GENERATED_MARKER}
 # Erga synced documents (erga-bridge)

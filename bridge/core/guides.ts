@@ -1,8 +1,9 @@
-// Bridge-side instruction guides and local-only disk instruction files (~/.erga/docs/AGENTS.md,
-// ~/.erga/docs/CLAUDE.md, and per-mount .claude/CLAUDE.md + sentinel-marked AGENTS.md).
+// Bridge-side instruction guides and local-only disk instruction files (~/.erga/docs/AGENTS.md and each
+// mount's sentinel-marked AGENTS.md). Every agent, Claude Code too, reads AGENTS.md, but Claude Code only when
+// no CLAUDE.md is in the folder or above it: so the bridge writes no CLAUDE.md, and removes the ones it once wrote.
 // Imports templates/**/AGENTS.md directly with `{ type: "text" }` so `bun bridge/core/cli.ts` needs no build step.
 
-import { existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import textEditorGuide from "../../templates/AGENTS.md" with { type: "text" };
 import pageGuide from "../../templates/doc/AGENTS.md" with { type: "text" };
@@ -50,13 +51,32 @@ function writeIfChanged(path: string, content: string): void {
   writeFileSync(path, content, "utf8");
 }
 
-/** Writes shared Document core + Bridge channel guides to ~/.erga/docs/AGENTS.md and ~/.erga/docs/CLAUDE.md (outside synced folders). */
+/** Removes `path` if the bridge wrote it (it starts with the marker); a file a person wrote stays. */
+function removeIfGenerated(path: string): void {
+  const text = readIfExists(path);
+  if (text != null && isBridgeGeneratedText(text)) rmSync(path, { force: true });
+}
+
+const subdirs = (dir: string): string[] => {
+  try {
+    return readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => join(dir, e.name));
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * Writes shared Document core + Bridge channel guides to ~/.erga/docs/AGENTS.md (outside synced folders), and
+ * removes the CLAUDE.md files the bridge once wrote there and in each document's `.claude/` (<host>/<owner>/<slug>).
+ */
 export function writeParentDiskGuides(home: string): void {
   const docsRoot = join(home, "docs");
-  const content = formatParentDiskGuide();
   try {
-    writeIfChanged(join(docsRoot, "AGENTS.md"), content);
-    writeIfChanged(join(docsRoot, "CLAUDE.md"), content);
+    writeIfChanged(join(docsRoot, "AGENTS.md"), formatParentDiskGuide());
+    removeIfGenerated(join(docsRoot, "CLAUDE.md"));
+    for (const doc of subdirs(docsRoot).flatMap(subdirs).flatMap(subdirs)) removeIfGenerated(join(doc, ".claude", "CLAUDE.md"));
   } catch {
     /* best effort */
   }
@@ -71,16 +91,14 @@ export interface MountGuideTarget {
 
 /**
  * Resolves a mounted document's template & text-editor mode and writes local-only, never-synced
- * per-document instruction files inside `dir`:
- * - `.claude/CLAUDE.md` (dot-directory, ignored by sync)
- * - sentinel-marked `AGENTS.md` (skipped by sync; never overwrites a user's own `AGENTS.md`, falling back to `.erga/AGENTS.md`).
+ * per-document instruction file inside `dir`: a sentinel-marked `AGENTS.md` (skipped by sync; never overwrites a
+ * user's own `AGENTS.md`, falling back to `.erga/AGENTS.md`).
  */
 export function writeMountDiskGuides(target: MountGuideTarget, indexHtml?: string | null): ResolvedPageKind {
   const html = indexHtml !== undefined ? indexHtml : readIfExists(join(target.dir, "index.html"));
   const kind = resolvePageKind(target.template, html);
   const content = formatMountDiskGuide(target, kind, BRIDGE_GUIDES);
   try {
-    writeIfChanged(join(target.dir, ".claude", "CLAUDE.md"), content);
     const rootAgents = join(target.dir, "AGENTS.md");
     const existing = readIfExists(rootAgents);
     if (existing == null || isBridgeGeneratedText(existing)) {
@@ -97,19 +115,7 @@ export function writeMountDiskGuides(target: MountGuideTarget, indexHtml?: strin
 /** Removes bridge-generated local instruction files from a mounted folder (never removes a user's own AGENTS.md). */
 export function removeMountDiskGuides(dir: string): void {
   try {
-    const rootAgents = join(dir, "AGENTS.md");
-    const existing = readIfExists(rootAgents);
-    if (existing != null && isBridgeGeneratedText(existing)) rmSync(rootAgents, { force: true });
-    const claudeDir = join(dir, ".claude");
-    const claudeFile = join(claudeDir, "CLAUDE.md");
-    if (existsSync(claudeFile)) {
-      rmSync(claudeFile, { force: true });
-      try {
-        rmdirSync(claudeDir);
-      } catch {
-        /* non-empty */
-      }
-    }
+    removeIfGenerated(join(dir, "AGENTS.md"));
     const ergaDir = join(dir, ".erga");
     const ergaFile = join(ergaDir, "AGENTS.md");
     if (existsSync(ergaFile)) {

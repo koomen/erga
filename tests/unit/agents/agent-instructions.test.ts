@@ -3,7 +3,7 @@
 // Single-module invariants live in their owning oracles (dev/oracles/{workspace,api,agents,bridge}/).
 
 import { expect, spyOn, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, type watch } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, type watch } from "node:fs";
 import { join } from "node:path";
 import { Redacted } from "effect";
 import * as Y from "yjs";
@@ -16,6 +16,7 @@ import { encodeStart } from "../../../contracts/room/socket.ts";
 import { Decoder, Encoder, readSyncMessage, writeSyncStep1, writeUpdate } from "../../../contracts/room/yjs.ts";
 import { putText, roomInfo, textAt } from "../../../document/model/content.ts";
 import { MCP_GUIDE_TTL_MS } from "../../../server/api.ts";
+import { BRIDGE_GENERATED_MARKER } from "../../../shared/instructions.ts";
 import { pageUsesTextEditor, resolvePageKind } from "../../../shared/page-editor.ts";
 import { mcp, mint, person, server } from "../../helpers/app.ts";
 import { objectSql } from "../../helpers/memory-sql.ts";
@@ -481,6 +482,17 @@ test("bridge ACP delivers first-turn-only notes (and re-delivers on reset for no
     };
   };
 
+  // The CLAUDE.md files an older bridge wrote, which keep Claude Code from reading AGENTS.md, and one a person wrote.
+  const deckDir = join(home, "docs", new URL(origin).host.replace(/[^a-zA-Z0-9._-]+/g, "_"), "ada", "deck");
+  const oldGuide = `${BRIDGE_GENERATED_MARKER}\n# Old guide\n`;
+  for (const dir of [join(home, "docs"), join(deckDir, ".claude"), join(home, "docs", "erga.example.com", "ada", "gone", ".claude")]) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "CLAUDE.md"), oldGuide);
+  }
+  const mine = join(home, "docs", "erga.example.com", "ada", "mine", ".claude", "CLAUDE.md");
+  mkdirSync(join(mine, ".."), { recursive: true });
+  writeFileSync(mine, "# My own rules\n");
+
   const daemon = new ErgaDaemon({ version: "v1", home, defaultOrigin: origin, driverFactory, watch: noopWatch, pollEveryMs: 40 });
 
   try {
@@ -488,6 +500,17 @@ test("bridge ACP delivers first-turn-only notes (and re-delivers on reset for no
     // 1. Claude Code on Slides: turn 1 prepends Text-editor (with data-copy) + Slides; turn 2 is clean; after reset, next turn re-prepends notes.
     const cc = await daemon.connectAgent({ origin, document: "/d/doc-slides", agent: "claude-code" });
     if (!cc.ok) throw new Error("failed to connect claude-code");
+    expect(cc.dir).toBe(deckDir);
+    expect(existsSync(join(home, "docs", "CLAUDE.md"))).toBe(false);
+    expect(existsSync(join(deckDir, ".claude", "CLAUDE.md"))).toBe(false);
+    expect(existsSync(join(home, "docs", "erga.example.com", "ada", "gone", ".claude", "CLAUDE.md"))).toBe(false);
+    expect(existsSync(join(deckDir, ".claude"))).toBe(true);
+    expect(readFileSync(mine, "utf8")).toBe("# My own rules\n");
+    expect(readFileSync(join(home, "docs", "AGENTS.md"), "utf8")).toContain("# Erga synced documents (erga-bridge)");
+    const deckGuide = readFileSync(join(deckDir, "AGENTS.md"), "utf8");
+    expect(deckGuide).toContain(`# Deck (${origin}/ada/deck)`);
+    expect(deckGuide).toContain("# Erga text editor");
+    expect(deckGuide).toContain("# Template: Slides (`slides`)");
     await until(() => bridgeSockets.length >= 1);
     const ccWs = bridgeSockets[0]!;
     ccWs.send(JSON.stringify({ type: "prompt", doc: "doc-slides", text: "First turn", context: null }));
@@ -527,7 +550,7 @@ test("bridge ACP delivers first-turn-only notes (and re-delivers on reset for no
       t.insert(0, "<!doctype html><canvas></canvas><script>window.ergaEditor?.register()</script>");
     });
     await until(() => !readFileSync(join(cc.dir!, "AGENTS.md"), "utf8").includes("# Erga text editor"));
-    expect(readFileSync(join(cc.dir!, ".claude", "CLAUDE.md"), "utf8")).not.toContain("# Template: Slides");
+    expect(readFileSync(join(cc.dir!, "AGENTS.md"), "utf8")).not.toContain("# Template: Slides");
     expect(readFileSync(join(cc.dir!, "AGENTS.md"), "utf8")).not.toContain("data-copy-key");
   } finally {
     await daemon.stop();
