@@ -560,13 +560,12 @@ journey("the panels and the bars over a page", () => {
   });
 
   test("phone: quick actions open by default, Erga logo hidden for wider title; avatar toggles only account menu; page tap closes cards only", async () => {
-    // Quiet as the editor starts, and still hiding the page under it: the bar's contents fade, not its glass (Pete's
-    // iPhone, 2026-12-15: the whole bar faded, and the document's lines read through it, over the title).
+    // Quiet as the editor starts: the whole bar fades, glass too, not its buttons alone (client/inline/viewer.css).
     await soon(() =>
       ed.eval<string>(
         `(() => { const b = document.querySelector(".chrome-top"); return getComputedStyle(b).opacity + " " + getComputedStyle(b.querySelector(".quick")).opacity })()`
       )
-    ).toBe("1 0.55");
+    ).toBe("0.55 1");
     // The title would not fit beside every button: the less used are in More (client/common/more.ts).
     const allActions = ["btn-edit", "btn-more", "me"];
     await soon(async () => (await look()).shown).toEqual(allActions);
