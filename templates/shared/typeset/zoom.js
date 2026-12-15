@@ -19,7 +19,8 @@
 
 /**
  * `root`: the paper's root element (.ts). `column`: the element around the one column of text in the window now, or
- * null. Returns `column()`, to call when that changed, and `across(el)`, for the caret's mark as it moves.
+ * null. Returns `column()`, to call when that changed, and `across(el, lead)`, for the caret's mark as it moves (`lead`:
+ * px before the mark that stay in sight with it).
  */
 export function underZoom(root, column) {
   /** The viewer's last word: the level, and the part of the page's window in sight (px of the page). */
@@ -53,14 +54,14 @@ export function underZoom(root, column) {
   };
   return {
     column: () => window.dispatchEvent(new Event("erga-edges")),
-    across(el) {
+    across(el, lead = 0) {
       const z = said?.zoom ?? 1,
         r = el?.getBoundingClientRect();
       // (A mark that is not laid out has no place.)
       if (!(z > 1) || !r?.height) return;
       const room = 24,
         { left, right } = said.shows,
-        dx = r.left < left + room ? r.left - room - left : r.right > right - room ? r.right + room - right : 0;
+        dx = r.left - lead < left + room ? r.left - lead - room - left : r.right > right - room ? r.right + room - right : 0;
       if (!dx) return;
       // (Until Erga says where the page is now, the next key counts from where this one asked for.)
       said = { ...said, shows: { ...said.shows, left: left + dx, right: right + dx } };

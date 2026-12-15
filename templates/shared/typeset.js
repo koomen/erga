@@ -51,7 +51,7 @@ import { problemsFor, sentence, words } from "./typeset/problems.js";
 import { sightOf } from "./typeset/sight.js";
 import { download, fileAsked, openFile, pdfExporter, pdfName } from "./typeset/store.js";
 import { underZoom } from "./typeset/zoom.js";
-import { blockAt, classesOf, diff, esc, lineStart, paint, paragraphs, versions } from "./typeset/text.js";
+import { blockAt, classesOf, diff, esc, lineStart, numbered, paint, paragraphs, versions } from "./typeset/text.js";
 
 // (In Erga, for someone who may edit. Before the pencil: Erga then loads no text editor for this page.)
 window.ergaEditor?.register();
@@ -426,7 +426,7 @@ async function mount(host) {
         html += `${part(pos, b.from, false)}<span class="sb${i == here ? " at" : ""}" data-i="${i}">${part(b.from, b.to, true)}</span>`;
         pos = b.to;
       });
-      put(fullHl, `${html}${part(pos, src.length, true)}\u200b`);
+      put(fullHl, `${numbered(html + part(pos, src.length, true))}\u200b`);
       if (fullTa.value != src && !composing) fullTa.value = src;
     }
 
@@ -576,7 +576,8 @@ async function mount(host) {
       const by = low > bottom ? Math.min(low - bottom, r.top - top) : r.top < top ? r.top - top : 0;
       if (Math.abs(by) > 1)
         (split() ? scroller : window).scrollBy({ top: by, behavior: reduced.matches || moving || typing ? "auto" : "smooth" });
-      if (el.matches(".mk")) zoom.across(el);
+      // (In Source, with the line's number in the margin before it.)
+      if (el.matches(".mk")) zoom.across(el, scroller == srcScroll ? parseFloat(getComputedStyle(fullHl).paddingLeft) : 0);
     };
     // (An open block: the caret's line in its source, which can be far under a tall block's picture.)
     if (m != "source")

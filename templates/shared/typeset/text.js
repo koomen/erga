@@ -113,6 +113,12 @@ export function paint(src, cls, from, to) {
   return out;
 }
 
+/** Painted source with a mark at each line's start that holds the line's number (Source shows it in its margin). */
+export function numbered(html) {
+  let n = 1;
+  return `<i class="n" data-n="1"></i>${html.replace(/\n/g, () => `\n<i class="n" data-n="${++n}"></i>`)}`;
+}
+
 /** The character offset of the start of line `line` (1 is the first). */
 export function lineStart(src, line) {
   let at = 0;

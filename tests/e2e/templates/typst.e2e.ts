@@ -214,6 +214,9 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     expect(seen.filter(([split]) => split).length, "frames with the panes side by side").toBe(0);
     expect([...new Set(seen.map(([, at]) => at).filter(Boolean))], "where the source's first line was drawn").toHaveLength(1);
     expect(await paper<string>(`r.querySelector(".code.full .ta").value`)).toBe(await file());
+    // Each line has its number.
+    const lines = (await file()).split("\n").map((_, i) => i + 1);
+    expect(await paper<string>(`[...r.querySelectorAll(".code.full .n")].map((n) => n.dataset.n).join()`)).toBe(lines.join());
     // A breadcrumb name overrides the source without rewriting it. Clearing it follows the paper again.
     const rename = async (title: string) => {
       await openCard(page);

@@ -625,6 +625,12 @@ test("the one replacement between two texts", () => {
   expect(text.diff("x y", "x() y", 2)).toEqual({ from: 1, to: 1, insert: "()" });
 });
 
+test("Source's painted text has a mark with its number at each line's start", () => {
+  expect(text.numbered("a\n<span>b\n</span>")).toBe(
+    '<i class="n" data-n="1"></i>a\n<i class="n" data-n="2"></i><span>b\n<i class="n" data-n="3"></i></span>'
+  );
+});
+
 test("in raw text a dollar sign is only itself", () => {
   expect(engine.literal("a `code", 7)).toBe(true);
   expect(engine.literal("a `code` b", 10)).toBe(false);
