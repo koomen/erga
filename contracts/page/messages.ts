@@ -116,6 +116,8 @@ export type FromPage =
   | { type: "erga-comment-box"; raw: Record<string, unknown> }
   | { type: "erga-comment-op"; id: number; op: "list"; page?: string }
   | { type: "erga-comment-op"; id: number; op: "resolve" | "reopen"; thread: string }
+  /** The editors to mention with "@" in the page's text (shared/browser/mention-state.ts). */
+  | { type: "erga-comment-op"; id: number; op: "people" }
   | { type: "erga-keep-page"; id: number; path: string; text: string }
   /** The page asks for itself as the shell served it (`path`: its pathname): page-runtime/room/served.ts. */
   | { type: "erga-served"; id: number; path: string }
@@ -481,6 +483,7 @@ export function decodeFromPage(raw: unknown): FromPage | null {
         const page = drawnFile(raw.page);
         return { type: "erga-comment-op", id: raw.id, op: "list", ...(page ? { page } : {}) };
       }
+      if (raw.op === "people") return { type: "erga-comment-op", id: raw.id, op: "people" };
       if ((raw.op === "resolve" || raw.op === "reopen") && typeof raw.thread == "string" && raw.thread && raw.thread.length <= 100)
         return { type: "erga-comment-op", id: raw.id, op: raw.op, thread: raw.thread };
       return null;

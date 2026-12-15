@@ -26,7 +26,7 @@ import { decodeFromPage, drawnFile } from "../../contracts/page/messages";
 import { messageHTML } from "../../shared/browser/mentions";
 import { BOX, LOOK } from "../../shared/browser/look";
 import { hintOf, initial, step, TAG_START, wordsIn, type Ask, type BoxEvent, type Effect } from "./comment-box-state";
-import * as mentions from "./mention-state";
+import * as mentions from "../../shared/browser/mention-state";
 import { runTool } from "./tools";
 
 /** Where the page's card has its place for the box: px of the page's window. */
@@ -157,7 +157,7 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
         label = document.createElement("small");
       row.id = "mention-" + i;
       row.setAttribute("role", "option");
-      label.textContent = { agent: "Agent", owner: "Owner", editor: "Editor" }[role];
+      label.textContent = mentions.ROLE[role];
       row.append("@" + login, label);
       row.onclick = () => suggest({ type: "pick", index: i });
       menu.append(row);
@@ -177,8 +177,7 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
         () => suggest({ type: "loaded", request: effect.request, people: [] })
       );
     } else if (effect?.do == "insert") {
-      const space = /[\s.,!?;:)]/.test(area.value.charAt(effect.end)) ? "" : " ";
-      area.setRangeText(effect.text + space, effect.start, effect.end, "end");
+      area.setRangeText(effect.text + mentions.spaced(area.value.charAt(effect.end)), effect.start, effect.end, "end");
       area.focus();
       grow();
     }
@@ -347,7 +346,8 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
       return;
     }
     // Narrow comments shell bridge: lets the frame list, resolve, and reopen threads on this document's current page (or
-    // on a text file that the page draws: drawnFile)
+    // on a text file that the page draws: drawnFile), and list the editors to mention with "@" in its text (the server
+    // gives them only to a person who may comment)
     // using the shell's session, with no edit key in the frame (add/reply/edit stay strictly in this shadow-DOM box).
     if (m.type == "erga-comment-op") {
       if (!on()) {
@@ -355,13 +355,15 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
         return;
       }
       const req =
-        m.op == "list"
-          ? runTool("comments", { document: doc, page: m.page ?? page() })
-          : runTool("comment", { document: doc, action: m.op, thread: m.thread });
+        m.op == "people"
+          ? runTool("mention_people", { document: doc })
+          : m.op == "list"
+            ? runTool("comments", { document: doc, page: m.page ?? page() })
+            : runTool("comment", { document: doc, action: m.op, thread: m.thread });
       void req.then(
         (result) => {
           if ("threads" in result) keep(result.threads);
-          else if (result.thread) keep([result.thread]);
+          else if ("thread" in result && result.thread) keep([result.thread]);
           tell({ type: "erga-comment-op-answer", id: m.id, ok: true, result });
         },
         (err: Error) => tell({ type: "erga-comment-op-answer", id: m.id, ok: false, error: err.message })

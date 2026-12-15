@@ -26,7 +26,7 @@ import {
   styleStop,
   toggleStyle,
 } from "./format";
-import { slashBlock, slashText } from "./markdown";
+import { mention, mentionText, slashBlock, slashText } from "./markdown";
 import { bind, handOver, insertFiles, release, textDrop } from "./input";
 import { bindScope } from "./scope";
 
@@ -118,6 +118,8 @@ export function createTextEditor(host: EditorHost): TextEditor & { readonly ts: 
     selectionRect: () => selectionRect(ts),
     slashText: () => slashText(ts),
     slashBlock: (kind: SlashKind) => slashBlock(ts, kind),
+    mentionText: () => mentionText(ts),
+    mention: (back: number, text: string) => mention(ts, back, text),
     handOver: () => handOver(ts),
     held: (): HeldInput[] => ts.held.slice(),
     insertFiles: (at: number, items: { href: string; name: string; image: boolean; width?: number; height?: number }[]) =>

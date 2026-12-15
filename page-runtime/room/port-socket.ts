@@ -1,12 +1,13 @@
 // Adapts the viewer shell's MessagePort (relay) to the minimal WebSocket surface Collab expects,
-// and bridges comment list/resolve/reopen ops to the shell over postMessage without any edit key in the document frame.
+// and bridges comment list/resolve/reopen ops (and the editors' list for "@") to the shell over postMessage without any edit key in the document frame.
 
 import { PING, PONG } from "../../contracts/room/socket";
+import type { People } from "../../contracts/page/editor";
 
 const COMMENT_TIMEOUT_MS = 15_000;
 
 /**
- * Narrow comments shell bridge: sends only `list`, `resolve`, and `reopen` requests to the viewer shell over
+ * Narrow comments shell bridge: sends only `list`, `resolve`, `reopen` and `people` requests to the viewer shell over
  * postMessage (handled by client/common/comment-box.ts with the person's first-party session), so the document frame
  * needs no edit key for comments. Comment writes (add, reply, edit) stay strictly inside the shell's comment box.
  */
@@ -14,13 +15,16 @@ export function makeCommentBridge(shell: string) {
   let seq = 0;
   const waits = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
 
-  function call(op: "comment" | "comments", args: Record<string, unknown>): Promise<unknown> {
+  function call(op: "comment" | "comments" | "mention_people", args: Record<string, unknown>): Promise<unknown> {
     const id = ++seq;
     let msg:
       | { type: "erga-comment-op"; id: number; op: "list"; page?: string }
-      | { type: "erga-comment-op"; id: number; op: "resolve" | "reopen"; thread: string };
+      | { type: "erga-comment-op"; id: number; op: "resolve" | "reopen"; thread: string }
+      | { type: "erga-comment-op"; id: number; op: "people" };
     const action = args.action;
-    if (op == "comments") msg = { type: "erga-comment-op", id, op: "list", ...(typeof args.page == "string" ? { page: args.page } : {}) };
+    if (op == "mention_people") msg = { type: "erga-comment-op", id, op: "people" };
+    else if (op == "comments")
+      msg = { type: "erga-comment-op", id, op: "list", ...(typeof args.page == "string" ? { page: args.page } : {}) };
     else if ((action === "resolve" || action === "reopen") && typeof args.thread == "string" && args.thread)
       msg = { type: "erga-comment-op", id, op: action, thread: args.thread };
     else return Promise.reject(new Error("Unsupported comment action."));
@@ -64,7 +68,10 @@ export function makeCommentBridge(shell: string) {
     waits.clear();
   }
 
-  return { call, receive, stop };
+  /** The editors to mention with "@" in the page's text (templates/shared/text/ui/slash.ts). */
+  const people = () => call("mention_people", {}).then((r) => (r as { people: People }).people);
+
+  return { call, receive, stop, people };
 }
 
 /** A direct socket gives only the code. The relay also says whether the shell already knows this room. */

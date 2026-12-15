@@ -4,6 +4,7 @@
 
 import * as M from "../../../../shared/manuscript";
 import { escapeAttr } from "../../../../shared/html";
+import { CODE, inCode } from "../../../../shared/agent-tag";
 import { ChangeSet } from "@codemirror/state";
 import {
   attrOf,
@@ -247,6 +248,19 @@ export function slashText(page: Page, sel: { empty: boolean; head: number }): st
   if (!u || u.tag != "p" || u.node.parent?.tag == "li" || !page.editable(u) || sel.head < M.textEnd(u)) return null;
   const typed = textIn([u], u.contentFrom, u.contentTo);
   return /^\/[a-z-]*$/i.test(typed) ? typed.slice(1) : null;
+}
+
+/**
+ * The "@" list (slash.ts): the caret's paragraph's text before the caret, when it ends in "@" and letters that are
+ * plain text of the source, out of code ("see @ag": "see @ag"); else null.
+ */
+export function mentionText(page: Page, sel: { empty: boolean; head: number }): string | null {
+  const u = sel.empty ? M.unitAt(page.units, sel.head) : null;
+  if (!u || !page.editable(u) || sel.head <= u.contentFrom || inCode(u.node, sel.head - 1)) return null;
+  for (let n: M.ElementNode | null = u.node; n; n = n.parent) if (CODE.has(n.tag)) return null;
+  const before = textIn([u], u.contentFrom, sel.head),
+    tail = /@[a-z0-9-]*$/i.exec(before)?.[0];
+  return tail && page.src.slice(sel.head - tail.length, sel.head) == tail ? before : null;
 }
 
 /** A 3 by 3 table with a header row and an empty paragraph after it, replacing paragraph `u` (the "/" menu's table). */

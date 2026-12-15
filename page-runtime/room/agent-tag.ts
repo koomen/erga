@@ -7,7 +7,7 @@
 
 import * as M from "../../shared/manuscript";
 import { emptyIn, holdsEmpty, type TypedSpan } from "../../contracts/page/source";
-import { emptyLine, TAG_LENGTH, tagsIn } from "../../shared/agent-tag";
+import { CODE, emptyLine, inCode, TAG_LENGTH, tagsIn } from "../../shared/agent-tag";
 
 /**
  * A tag in a page's source: its "@", its end, where it goes out from when its comment goes (with the space before it),
@@ -20,15 +20,6 @@ export interface Tag {
   out: number;
   on: { from: number; to: number };
   alone: boolean;
-}
-
-/** Text an agent's tag never counts in. */
-const CODE = new Set(["pre", "code", "kbd", "samp"]);
-
-/** Whether `pos` of `node` is in code. */
-function inCode(node: M.ElementNode, pos: number): boolean {
-  for (const c of node.children) if (c.kind == "element" && c.from <= pos && pos < c.to) return CODE.has(c.tag) || inCode(c, pos);
-  return false;
 }
 
 /** The tags in a block of the page's source: none in code, in text that can't be edited, or across two of its runs. */

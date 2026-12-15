@@ -1,9 +1,15 @@
-// One lookup per new @ in the shell's comment box. A reply belongs only to the list that asked for it.
-import type { ToolResult } from "../../contracts/tools/index";
+// The "@" list: in the shell's comment box (client/common/comment-box.ts), and in the text editor's page
+// (templates/shared/text/ui/slash.ts). One lookup per new @. A reply belongs only to the list that asked for it.
 
-type People = ToolResult<"mention_people">["people"];
+import type { People } from "../../contracts/page/editor";
 type Choice = People[number] | { login: string; role: "agent" };
 const agents: Choice[] = [{ login: "agent", role: "agent" }];
+
+/** A row's role, as the list shows it. */
+export const ROLE = { agent: "Agent", owner: "Owner", editor: "Editor" } as const;
+
+/** What goes after a picked mention: a space, unless the text after it (`next`, its first character) has one or a stop. */
+export const spaced = (next: string) => (/^[\s.,!?;:)]/.test(next) ? "" : " ");
 
 export type State =
   | { kind: "closed"; request: number }

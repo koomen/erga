@@ -267,6 +267,10 @@ export interface TextEditor extends TextHalf, ControlsPage {
   enter(shift: boolean): boolean;
   slashText(): string | null;
   slashBlock(kind: SlashKind): number | false;
+  /** The "@" list (slash.ts): the caret's paragraph's text before the caret, when it ends in "@" and letters typed in the text; else null. */
+  mentionText(): string | null;
+  /** Puts `text` and a space (none before a space or a stop) in place of the `back` characters before the caret. */
+  mention(back: number, text: string): boolean;
   handOver(): void;
   held(): HeldInput[];
   insertFiles(at: number, items: { href: string; name: string; image: boolean; width?: number; height?: number }[]): boolean;
@@ -291,9 +295,14 @@ export interface Controls {
   remove(): void;
 }
 
-/** The mounted "/" block menu (templates/shared/text/ui/slash.ts). */
+/** The editors to mention with "@" (the tool mention_people), for the "@" list (shared/browser/mention-state.ts). */
+export type People = readonly { login: string; role: "owner" | "editor" }[];
+
+/** The mounted "/" block menu and "@" list (templates/shared/text/ui/slash.ts). */
 export interface Slash {
-  update(filter: string | null): void;
+  /** The caret moved or the text changed (`typed`: by the person, here). */
+  update(typed: boolean): void;
+  /** A key pressed on the page: a menu's own (the arrows, Enter, Tab, Esc) while one is open. Whether it took it. */
   key(e: KeyboardEvent): boolean;
   /** The shell's zoom changed: the menu goes to the caret again, at its own size. */
   zoomed(): void;
@@ -315,7 +324,15 @@ export interface TextRuntime {
     page: ControlsPage,
     o: { place: () => Place | null; zoom: () => number; comment: () => void; writing: () => boolean }
   ): Controls;
-  mountSlash(win: Window, o: { zoom: () => number; choose: (kind: SlashKind) => void }): Slash;
+  mountSlash(
+    win: Window,
+    o: {
+      zoom: () => number;
+      choose: (kind: SlashKind) => void;
+      people: () => Promise<People>;
+      editor: Pick<TextEditor, "slashText" | "mentionText" | "mention">;
+    }
+  ): Slash;
   pickImages(doc: Document): Promise<File[]>;
   drawCaret(win: Window & typeof globalThis, zoom: () => number, hooks: CaretHooks): () => void;
 }

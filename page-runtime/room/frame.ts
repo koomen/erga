@@ -11,16 +11,7 @@ import { history, historyField } from "./history";
 import { bindUndoFeedback } from "./marks";
 import { commenterPage, Page } from "./page";
 import { fileComments } from "./comments-file";
-import type {
-  Controls,
-  HeldInput,
-  PageEditorConfig,
-  Slash,
-  SlashKind,
-  TextEditor,
-  TextRuntime,
-  TypingAgent,
-} from "../../contracts/page/editor";
+import type { Controls, HeldInput, PageEditorConfig, Slash, TextEditor, TextRuntime, TypingAgent } from "../../contracts/page/editor";
 import { signsDark } from "./drop";
 import { pageAlerts } from "./alerts";
 import { watchMoves } from "./moves";
@@ -42,6 +33,7 @@ import { authors, stamp, textAt, texts } from "../../document/model/content";
 import { colorFor, type Author } from "../../shared/author";
 import type { UploadsMessage } from "../../contracts/room/socket";
 import { makeCommentBridge, makePortSocket } from "./port-socket";
+import { mountMenus } from "./menus";
 import { caretContext } from "./context";
 import { GUARD_NOT_TEXT, sourceDigest } from "../../shared/page-html";
 import { sleep } from "../../shared/time";
@@ -631,7 +623,7 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
               made.remove();
               if (controls == made) controls = null;
             });
-            const menu = T.mountSlash(window, { zoom: () => zoom, choose: slashChosen });
+            const menu = mountMenus(T, editor, { zoom: () => zoom, people: commentBridge.people, drop: dropFiles });
             slash = menu;
             unwatch.push(() => {
               menu.remove();
@@ -708,7 +700,7 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
       }
       controls?.queue();
       comments?.queue();
-      if (u.docChanged || u.selectionSet) slash?.update(editor?.slashText() ?? null);
+      if (u.docChanged || u.selectionSet) slash?.update(!!u.changes && !u.remote);
     },
     onKey: (e) => {
       // The "/" menu's keys, while it is open.
@@ -773,15 +765,6 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
   // Its own row of keys over a phone's keyboard, when it shows: the agent's button steps aside (client/styles/agent.css).
   window.__ergaKeysSaid = () => tell({ type: "erga-keys", on: window.__ergaKeys?.() ?? false });
   if (window.__ergaKeys?.()) window.__ergaKeysSaid();
-}
-
-/** The "/" menu's choice: the editor makes the block; for an image, the person picks files, which go in as dropped ones do. */
-function slashChosen(kind: SlashKind) {
-  const at = editor?.slashBlock(kind);
-  if (kind != "image" || at == null || at === false || !textHalf) return;
-  void textHalf.pickImages(document).then((list) => {
-    if (list.length) void dropFiles(list, { at });
-  });
 }
 
 /** A note on the page for a few seconds: where there are no controls to say it (a commenter's page). */

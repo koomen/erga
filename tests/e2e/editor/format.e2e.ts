@@ -40,6 +40,11 @@ const menu = (ed: Editor) =>
   ed.frame<string[] | null>(
     `(() => { const m = ${F}.querySelector("erga-slash")?.shadowRoot?.getElementById("menu"); return m && !m.hidden ? [...m.querySelectorAll("li")].map((li) => (li.classList.contains("on") ? "[" + li.firstChild.textContent + "]" : li.firstChild.textContent)) : null; })()`
   );
+/** The "@" list's rows as it shows them ("@login Role"), the chosen one in brackets; null while it is closed. */
+const people = (ed: Editor) =>
+  ed.frame<string[] | null>(
+    `(() => { const m = ${F}.querySelector("erga-slash")?.shadowRoot?.getElementById("mentions"); return m && !m.hidden ? [...m.querySelectorAll("li")].map((li) => (li.classList.contains("on") ? "[" + li.firstChild.textContent + "]" : li.firstChild.textContent) + " " + li.lastChild.textContent) : null; })()`
+  );
 const ALL = ["Heading", "List", "To-do", "Quote", "Code", "Table", "Image", "Divider"];
 /** The third line, "see the site ok", and its link. */
 const SEE = "p:nth-of-type(3)";
@@ -543,6 +548,46 @@ journey("the format bar, the link bar, Markdown and the slash menu", () => {
     await expect.poll(() => ed.source()).toContain("<p>https://example.com ok</p>");
   });
 
+  test("at a phone's width, @ and letters in the text open the comment box's list at the caret, in sight; Enter puts @agent in the text, as text alone", async ({
+    tab,
+  }) => {
+    const wide = tab.page.viewportSize()!;
+    await tab.page.setViewportSize({ width: 390, height: 760 });
+    const cardsNow = () => ed.comments<number>(`C.querySelectorAll(".card:not([hidden])").length`);
+    const cards = await cardsNow();
+    await ed.clickEnd("body > p:last-child");
+    await ed.press("Enter");
+    await ed.type("Ask @");
+    await expect.poll(() => people(ed)).toEqual(["[@agent] Agent", "@tester Owner"]);
+    await ed.type("ag");
+    await expect.poll(() => people(ed)).toEqual(["[@agent] Agent"]);
+    // In the window's part in sight.
+    const room = await ed.frame<{ top: number; bottom: number; floor: number }>(`(() => {
+      const r = ${F}.querySelector("erga-slash").shadowRoot.getElementById("mentions").getBoundingClientRect(),
+        dock = ${F}.querySelector("erga-controls")?.shadowRoot?.getElementById("dock");
+      return { top: r.top, bottom: r.bottom, floor: Math.min(visualViewport.offsetTop + visualViewport.height, dock && !dock.hidden ? dock.getBoundingClientRect().top : Infinity) };
+    })()`);
+    expect(room!.top).toBeGreaterThanOrEqual(0);
+    expect(room!.bottom).toBeLessThanOrEqual(room!.floor);
+    await ed.press("Enter");
+    await expect.poll(() => people(ed)).toBeNull();
+    // Text alone: no comment for the agent opens.
+    await ed.type("x");
+    await expect.poll(() => ed.source()).toContain("<p>Ask @agent x</p>");
+    expect(await cardsNow()).toBe(cards);
+    // Picked before a space, it puts none: the list stays shut on the name just put in, and Enter is a new line.
+    await ed.press("ArrowLeft");
+    await ed.press("ArrowLeft");
+    await ed.type(" @ag");
+    await expect.poll(() => people(ed)).toEqual(["[@agent] Agent"]);
+    await ed.press("Enter");
+    await expect.poll(() => ed.source()).toContain("Ask @agent @agent x");
+    await ed.press("Enter");
+    await ed.type("z");
+    await expect.poll(() => ed.source()).toContain(">z x</p>");
+    await tab.page.setViewportSize(wide);
+  });
+
   test("for readers, a link that leaves the document opens a new tab; the one set to open in this tab takes the tab", async () => {
     const page = ed.page;
     /** In the document's page, as a reader has it (the tab's own frames). */
@@ -561,6 +606,8 @@ journey("the format bar, the link bar, Markdown and the slash menu", () => {
       .route("https://example.com/**", (route) => route.fulfill({ contentType: "text/html", body: "<title>Example</title>" }));
     await page.goto(ed.address); // the page as a reader has it: the journey's second page load
     await expect.poll(() => inPage<number>(`document.querySelectorAll("a").length || null`)).toBe(3);
+    // The "@agent" picked in the editor was saved: it is there after the load.
+    expect(await inPage<string>(`document.body.textContent`)).toContain("Ask @agent @agent");
     const popup = page.context().waitForEvent("page");
     await inPage(`(document.querySelector("p a").click(), 1)`);
     const other = await popup;

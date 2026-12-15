@@ -1,6 +1,6 @@
 // A late list must not offer old names after Escape or replace a new lookup's choices.
 import { expect, test } from "bun:test";
-import { initial, step, type State } from "../../../client/common/mention-state.ts";
+import { initial, step, type State } from "../../../shared/browser/mention-state.ts";
 
 const type = (text: string, state = initial) => step(state, { type: "input", text, end: text.length });
 const names = (s: State) => (s.kind == "open" ? s.options.map((p) => p.login) : []);

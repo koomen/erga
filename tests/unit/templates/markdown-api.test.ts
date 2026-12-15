@@ -5,7 +5,16 @@ import { describe, expect, test } from "bun:test";
 import { ChangeSet, Text } from "@codemirror/state";
 import * as M from "../../../shared/manuscript";
 import type { Page, Step } from "../../../templates/shared/text/api/rules";
-import { blockRule, enterRule, inputRule, linkRule, slashTable, slashText, tableRow } from "../../../templates/shared/text/api/markdown";
+import {
+  blockRule,
+  enterRule,
+  inputRule,
+  linkRule,
+  mentionText,
+  slashTable,
+  slashText,
+  tableRow,
+} from "../../../templates/shared/text/api/markdown";
 import { toggleStoredStyle, typeAtLinkEdge, typeWithStored } from "../../../templates/shared/text/api/format";
 import { detectUrls, standaloneUrl, stepTypedSpan, type StoredStyles, type TypedSpan } from "../../../contracts/page/source";
 import { parse, show } from "../../helpers/page-keys";
@@ -214,7 +223,7 @@ describe("templates/shared/text/api/markdown.ts", () => {
     expect(run("<p><code>https://example.com |</code></p>")).toBeNull();
   });
 
-  test("tableRow, slashText, and slashTable", () => {
+  test("tableRow, slashText, slashTable and mentionText", () => {
     const { src, head } = parse("<table><tr><th>A</th><th>B|</th></tr></table>");
     expect(applyStep(src, tableRow(pageOf(src), head))?.text).toBe(
       "<table><tr><th>A</th><th>B</th></tr>\n<tr><td>|<br></td><td><br></td></tr></table>"
@@ -228,6 +237,16 @@ describe("templates/shared/text/api/markdown.ts", () => {
     expect(slashText(pageOf(s2.src), { empty: true, head: s2.head })).toBeNull();
     const s3 = parse("<ul><li>/ta|</li></ul>");
     expect(slashText(pageOf(s3.src), { empty: true, head: s3.head })).toBeNull();
+
+    // The "@" list: the text before the caret, when it ends in "@" and letters of plain text, out of code.
+    const at = (html: string) => {
+      const m = parse(html);
+      return mentionText(pageOf(m.src), { empty: true, head: m.head });
+    };
+    expect(at("<p>see @ag|</p>")).toBe("see @ag");
+    expect(at("<p>see @a<b>g|</b></p>")).toBeNull();
+    expect(at("<p><code>see @ag|</code></p>")).toBeNull();
+    expect(at("<pre>see @ag|</pre>")).toBeNull();
 
     const p = pageOf(s1.src);
     const tbl = applyStep(s1.src, slashTable(s1.src, p.units[0]))!;

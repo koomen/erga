@@ -4,20 +4,40 @@
 import * as M from "../../../../shared/manuscript";
 import type { SlashKind } from "../../../../contracts/page/editor";
 import * as MD from "../api/markdown";
+import { spaced } from "../../../../shared/browser/mention-state";
 import { enter, insertText, page, replaceRange, take, type TextState } from "./edit";
 
-/** The "/" menu (slash.ts): what the caret's paragraph holds after "/" at its end, else null. */
-export function slashText(ts: TextState): string | null {
+/** The caret, for the menus at it (slash.ts); null while there is none, or an IME has a draft in the page. */
+function caret(ts: TextState): { empty: boolean; head: number } | null {
   const h = ts.host;
   // A room edit asks again while an IME has a draft in the page. Checking whether the block is
   // editable then would "repair" that draft away, taking the browser's composition range with it.
   if (h.composing) return null;
-  let sel = h.state.selection.main;
-  if (h.doc) {
-    if (!h.inText() || !h.readSelection()) return null;
-    sel = h.currentSelection();
-  }
-  return MD.slashText(page(ts), sel);
+  if (!h.doc) return h.state.selection.main;
+  return h.inText() && h.readSelection() ? h.currentSelection() : null;
+}
+
+/** The "/" menu (slash.ts): what the caret's paragraph holds after "/" at its end, else null. */
+export function slashText(ts: TextState): string | null {
+  const sel = caret(ts);
+  return sel && MD.slashText(page(ts), sel);
+}
+
+/** The "@" list (slash.ts): the caret's paragraph's text before it, when that ends in "@" and letters, else null. */
+export function mentionText(ts: TextState): string | null {
+  const sel = caret(ts);
+  return sel && MD.mentionText(page(ts), sel);
+}
+
+/**
+ * The "@" list's pick: `text` in place of the `back` characters before the caret, and a space after it unless one
+ * (or a stop) is there. Not typed: an "@agent" picked opens no comment (page-runtime/room/agent-tag.ts).
+ */
+export function mention(ts: TextState, back: number, text: string): boolean {
+  const head = ts.host.state.selection.main.head;
+  // (A space of the source may be "&nbsp;".)
+  const next = ts.host.src().slice(head, head + 6);
+  return replaceRange(ts, head - back, head, text + (next == "&nbsp;" ? "" : spaced(next)), "input.complete");
 }
 
 /**
