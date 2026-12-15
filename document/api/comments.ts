@@ -75,7 +75,7 @@ export interface Author {
 /** What a caller asks of the tables. The caller checked the person may comment; `own` limits a change to their own thread. */
 export type CommentCall =
   | { op: "list"; page?: string | null; all?: boolean }
-  | ({ op: "add"; page: string; anchor: Anchor | null; text: string; quote?: string } & Author)
+  | ({ op: "add"; page: string; anchor: Anchor | null; text: string; quote?: string; about?: string } & Author)
   | ({ op: "reply"; thread: string; text: string } & Author)
   | { op: "resolve"; thread: string; by: string; own: boolean }
   | { op: "reopen"; thread: string; by: string; own: boolean }
@@ -178,7 +178,7 @@ export class CommentTables {
           file,
           start,
           end,
-          call.anchor?.quote ?? "",
+          call.anchor?.quote ?? call.about ?? "",
           now,
           call.by
         );

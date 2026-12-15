@@ -4,7 +4,7 @@
 // With the pencil a person's hands are on it: a drag on the stage is the thing's start at 0 s and a key later, and a
 // diamond in the timeline is dragged to another time; a move's bar has its ease, and is dragged, by its end or whole.
 //
-// T11, budget 4.5 s (tests/e2e/budget.ts). The risk it covers: A new animation does not play, or loads Erga's text
+// T11, budget 5.5 s (tests/e2e/budget.ts; 4.5 s until 2026-12-15: eight steps by then, and a comment on a thing). The risk it covers: A new animation does not play, or loads Erga's text
 // editor; a reader cannot pause it or go to a moment; an agent's key does not reach the open page; a person's drag
 // writes no key, or the wrong one; a key cannot be retimed or removed by hand; a move's ease cannot be chosen, or its
 // start cannot be put later; a person cannot add a text and type in it, or a dropped picture is not on the stage;
@@ -175,6 +175,29 @@ journey("the Animation template by hand: a drag at 0 s places the thing, a drag 
     const knob = await middle(".turn", true);
     await dragTo(page, knob, { x: mid.x - (knob.y - mid.y), y: mid.y });
     await expect.poll(async () => (await dot())[2]).toMatch(/data-rotate="(89|90|91)"><\/span>$/);
+    // ⌘⌥M, with no text selected: a new comment on the selected dot at this moment, in the page's words for it. Its
+    // card shows them, and its thread keeps them, for an agent that is tagged in it.
+    await page.keyboard.press("ControlOrMeta+Alt+m");
+    await expect
+      .poll(() => page.evaluate(() => document.querySelector("erga-comment-box")?.shadowRoot?.activeElement?.localName))
+      .toBe("textarea");
+    const about = () =>
+      inPage<string>(page, `document.querySelector("erga-comments")?.shadowRoot?.querySelector(".about")?.textContent ?? ""`);
+    expect(await about()).toBe("Selected: dot, at 1.50 s");
+    await page.keyboard.type("Slower here");
+    await page.keyboard.press("Enter");
+    const threads = async () =>
+      (await runTool<{ threads: { quote: string; anchor: unknown; comments: { text: string }[] }[] }>(s.root, "comments", { document: id }))
+        .result!.threads;
+    await expect.poll(threads).toEqual([
+      expect.objectContaining({
+        quote: "Selected: dot, at 1.50 s",
+        anchor: null,
+        comments: [expect.objectContaining({ text: "Slower here" })],
+      }),
+    ]);
+    expect(await about()).toBe("Selected: dot, at 1.50 s");
+    await page.keyboard.press("Escape");
   });
 
   test("a press on a move's bar opens the six eases; a bar dragged moves the move, with a rest before it from 0 s; its left end dragged later is a rest", async () => {

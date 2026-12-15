@@ -11,6 +11,8 @@
 // `comment(el)` starts a new comment on an element's text (a deck's box, a board's frame, a table's cells), for a
 // control of the page's own (a deck's box bar: templates/shared/deck/editor.js): its card opens as on a selection
 // (window.__ergaComment: page-runtime/room/frame.ts), and "@agent" in it tells the person's agent which thing is meant.
+// A comment with no text selected (⌘⌥M) is on a thing that the page names in its own words
+// (`window.ergaAbout = () => "Selected: Ball, at 1.50 s"`: the thread keeps them, and an agent tagged in it reads them).
 //
 // `register(options)`: a page with an editor of its own says so, as its script first runs. Erga then keeps the text
 // editor off the page (it is never loaded), and the page has room sync alone: this API. A page that wants both (a deck:

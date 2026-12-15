@@ -201,7 +201,13 @@ const upsertThread = (list: CommentThread[], t: CommentThread) =>
 export function toyCommentsBoxOf(s: CommentState): CommentBox | null {
   if (s.editing) return { card: toyEditKey(s.editing.comment), act: "edit", comment: s.editing.comment };
   if (s.draft)
-    return s.draft.tag ? { card: "", act: "add", anchor: s.draft.anchor, tag: true } : { card: "", act: "add", anchor: s.draft.anchor };
+    return {
+      card: "",
+      act: "add",
+      anchor: s.draft.anchor,
+      ...(s.draft.about ? { about: s.draft.about } : {}),
+      ...(s.draft.tag ? { tag: true as const } : {}),
+    };
   if (s.active) return { card: s.active, act: "reply", thread: s.active };
   return null;
 }
@@ -328,7 +334,7 @@ function toyMove(was: CommentState, e: ToyMove): ToyStep {
       if (s.draft && "" in s.sending) return out(s);
       return out({
         ...s,
-        draft: e.tag ? { anchor: e.anchor, tag: e.tag } : { anchor: e.anchor },
+        draft: { anchor: e.anchor, ...(e.about ? { about: e.about } : {}), ...(e.tag ? { tag: e.tag } : {}) },
         errors: omitKey(s.errors, ""),
         active: null,
         editing: null,
@@ -351,7 +357,9 @@ function toyMove(was: CommentState, e: ToyMove): ToyStep {
       // An edit sent closes its box; a new comment sent gives the page the focus, after the typed tag that started it
       // went out of the text, or (one on a selection) after the caret went to the end of its text.
       const untag: CommentEffect[] = e.card === "" && s.draft?.tag ? [{ do: "untag", tag: s.draft.tag }] : [];
-      const caret: CommentEffect[] = e.card === "" && s.draft && !("tag" in s.draft) ? [{ do: "caret", after: s.draft.anchor }] : [];
+      // (A comment on a thing with no text has no anchor: no caret to move.)
+      const caret: CommentEffect[] =
+        e.card === "" && s.draft?.anchor && !("tag" in s.draft) ? [{ do: "caret", after: s.draft.anchor }] : [];
       return out(
         {
           ...s,

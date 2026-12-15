@@ -32,12 +32,13 @@ function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(msg);
 }
 
-function makeThread(comments: Comment[], quote = ""): Thread {
+/** A thread on `quote`: text of the page (with its anchor), or `about`: a thing with no text, in the page's words. */
+function makeThread(comments: Comment[], quote = "", about = false): Thread {
   return {
     id: "th-42",
     page: "notes.html",
     quote,
-    anchor: null,
+    anchor: quote && !about ? { start: "", end: "", quote } : null,
     state: "open",
     created_at: "2026-01-01T00:00:00.000Z",
     created_by: "ada",
@@ -134,6 +135,14 @@ export async function runCommentsDeepChecks(): Promise<void> {
     makeThread([askedComment], 'empty line after "Costs"'),
     askedComment
   ).context;
+  assert(
+    agentTask(
+      { id: "doc11111", owner: "ada", slug: "notes", title: "My Notes" },
+      makeThread([askedComment], "Selected: dot, at 1.50 s", true),
+      askedComment
+    ).context.includes('page notes.html, on what its page calls "Selected: dot, at 1.50 s".'),
+    "agentTask gives the page's words for a thing with no text, as the page's"
+  );
   assert(
     onLine.includes('page notes.html, on the empty line after "Costs".') && !onLine.includes("on the text"),
     "agentTask names an empty line as a place, not as text of the page"

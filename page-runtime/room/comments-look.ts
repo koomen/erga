@@ -22,6 +22,7 @@ ${LOOK}
   background: linear-gradient(to bottom, color-mix(in srgb, var(--bg) 0%, transparent), var(--bg)); }
 .more[hidden] { display: none; }
 .th.dim { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05); cursor: pointer; }
+.about { margin: 0 6px 8px; color: var(--soft); font: 12px/16px var(--font); overflow-wrap: anywhere; }
 .who { display: flex; align-items: center; gap: 8px; margin: 0; }
 .a { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; color: #fff; font: 600 11px/1 var(--font); flex: none; }
 /* An agent's picture: Erga's mark, or a shared agent's letter, on black. */

@@ -75,6 +75,11 @@ export const COMMENT_TOOL_SPECS = {
       quote: Schema.optionalKey(
         str("add: the page's text it's on, exactly as in its source, found there one time only; none: on the whole page.")
       ),
+      about: Schema.optionalKey(
+        str(
+          "add, with no quote or anchor: the page's own words for what it is on, when that is no text (a selected shape). One line, 200 characters."
+        )
+      ),
       anchor: Schema.optionalKey(
         AnchorSchema.annotate({
           description: "add, the editor's: a selection. start, end: Y.encodeRelativePosition in base64; quote: its text.",

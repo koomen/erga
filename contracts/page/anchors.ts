@@ -39,6 +39,12 @@ export interface AnchorJSON {
  */
 export type Resolved = { kind: "found"; from: number; to: number; anchor: Anchor | null } | { kind: "deleted" };
 
+/**
+ * A page's own words for what a comment is on, when that is no text (a selected shape: window.ergaAbout), as a thread
+ * keeps them in place of a quote, with no anchor: one line, 200 characters. "": none.
+ */
+export const aboutOf = (words: unknown): string => (typeof words == "string" ? words.replace(/\s+/g, " ").trim().slice(0, 200) : "");
+
 /** An anchor for text[from, to); null for an empty range. */
 export function anchorOf(text: Y.Text, from: number, to: number): Anchor | null {
   if (from < 0 || to > text.length || to <= from) return null;

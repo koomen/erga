@@ -63,9 +63,9 @@ export interface State {
   active: string | null;
   /**
    * The new comment being written, on this text. `tag`: "@agent" typed in the text started it; where that is, to take
-   * out when the comment goes.
+   * out when the comment goes. No anchor: on a thing of the page's with no text, in the page's words for it (`about`).
    */
-  draft: { anchor: AnchorJSON; tag?: AnchorJSON } | null;
+  draft: { anchor: AnchorJSON | null; about?: string; tag?: AnchorJSON } | null;
   /** The comment open for editing, in its thread. */
   editing: { thread: string; comment: string } | null;
   /** The text each card sent, until the server answers: it shows in the card as its comment. (An edit's key: "e:" and its comment.) */
@@ -94,7 +94,7 @@ export interface State {
 
 /** The box the open card asks the window around the page for: a new comment's (`tag`: it starts with "@agent"), an edit's, or a reply's. */
 export type Box =
-  | { card: ""; act: "add"; anchor: AnchorJSON; tag?: true }
+  | { card: ""; act: "add"; anchor: AnchorJSON | null; about?: string; tag?: true }
   | { card: string; act: "edit"; comment: string }
   | { card: string; act: "reply"; thread: string };
 
@@ -107,7 +107,7 @@ export type CommentEvent =
   | { type: "listed"; threads: Thread[] }
   | { type: "show"; on: boolean }
   /** The Comment button, or ⌘⌥M, on a selection; or "@agent" typed in the text (`tag`: as the draft's). */
-  | { type: "compose"; anchor: AnchorJSON; tag?: AnchorJSON }
+  | { type: "compose"; anchor: AnchorJSON | null; about?: string; tag?: AnchorJSON }
   /** Esc: the new comment closes, or the thread in use. */
   | { type: "cancel" }
   /** The window around the page: the open box has words that are not sent, or none. */
@@ -167,7 +167,10 @@ export const editKey = (comment: string) => `e:${comment}`;
 /** The box the open card has: the comment being edited, else the new comment, else a reply to the thread in use. */
 export function boxOf(s: State): Box | null {
   if (s.editing) return { card: editKey(s.editing.comment), act: "edit", comment: s.editing.comment };
-  if (s.draft) return { card: "", act: "add", anchor: s.draft.anchor, ...(s.draft.tag ? { tag: true as const } : {}) };
+  if (s.draft) {
+    const { anchor, about, tag } = s.draft;
+    return { card: "", act: "add", anchor, ...(about ? { about } : {}), ...(tag ? { tag: true as const } : {}) };
+  }
   if (s.active) return { card: s.active, act: "reply", thread: s.active };
   return null;
 }
@@ -277,7 +280,7 @@ function move(was: State, e: Exclude<CommentEvent, { type: "words" | "keep" | "d
       if (s.draft && "" in s.sending) return done(s);
       return done({
         ...s,
-        draft: { anchor: e.anchor, ...(e.tag ? { tag: e.tag } : {}) },
+        draft: { anchor: e.anchor, ...(e.about ? { about: e.about } : {}), ...(e.tag ? { tag: e.tag } : {}) },
         errors: without(s.errors, ""),
         active: null,
         editing: null,
@@ -302,7 +305,7 @@ function move(was: State, e: Exclude<CommentEvent, { type: "words" | "keep" | "d
       // (A new comment: the focus back to the page's text, as its text goes; and the tag that started it, out of the
       // text. One on a selection: the caret after it.)
       const d = s.draft;
-      const first: Effect[] = !d ? [] : d.tag ? [{ do: "untag", tag: d.tag }] : [{ do: "caret", after: d.anchor }];
+      const first: Effect[] = !d ? [] : d.tag ? [{ do: "untag", tag: d.tag }] : d.anchor ? [{ do: "caret", after: d.anchor }] : [];
       return done({ ...s, sending, errors, words: false, asking: null }, e.card ? [] : [...first, { do: "focus" }]);
     }
     case "edit": {

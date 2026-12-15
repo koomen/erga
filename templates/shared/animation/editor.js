@@ -10,7 +10,8 @@
 // else the selected thing. Under the rows, "+ Text" puts a text in the stage's middle, ready to type in; two clicks on
 // a text change its words (a press elsewhere, or Escape, keeps them; a text with no words goes). A picture that is
 // dropped or pasted is an image on the stage, where it was dropped: Erga keeps the file and asks where it goes
-// (window.ergaDrop). A selected thing that moves shows its path, to look at: a dashed line, with a dot at each key.
+// (window.ergaDrop). A comment (⌘⌥M) is on the selected thing at the playhead's moment, in words (window.ergaAbout:
+// "Selected: dot, at 1.50 s"), which an agent tagged in it reads. A selected thing that moves shows its path, to look at: a dashed line, with a dot at each key.
 // A thing that is unseen at the playhead's moment (opacity 0) has a dashed outline, so a hand still finds it. In a
 // narrow window (a phone) the timeline is one row, the selected thing's.
 // A page that is over one of an animation's limits (motion.js, over) says so under the rows. Every change is one of the page's own edits (api.js), which Erga makes: one step of undo each.
@@ -567,6 +568,8 @@ export default function mount(P) {
   addEventListener("resize", rows);
   document.addEventListener("paste", paste);
   window.ergaDrop = drop;
+  // (A new comment with no text selected is on this: Erga's Comment, ⌘⌥M. An agent tagged in it reads the same words.)
+  window.ergaAbout = () => `${thing(sel) ? `Selected: ${sel}, at` : "At"} ${moment(thing(sel)).toFixed(2)} s`;
   P.hook = rows;
   rows();
   frame = requestAnimationFrame(tick);
@@ -579,6 +582,7 @@ export default function mount(P) {
       removeEventListener("resize", rows);
       document.removeEventListener("paste", paste);
       delete window.ergaDrop;
+      delete window.ergaAbout;
       removeEventListener("touchmove", mine, true);
       typing?.p.blur();
       P.hook = null;

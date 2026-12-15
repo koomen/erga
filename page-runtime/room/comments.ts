@@ -36,7 +36,7 @@ import type * as Y from "yjs";
 import { MARK } from "../../shared/logo/logo";
 import { agentByline, VIA, type AgentNote } from "../../shared/attribution";
 import { esc } from "../../shared/html";
-import { anchorFromJSON, anchorOf, anchorToJSON, resolveAnchor, type Anchor, type AnchorJSON } from "../../contracts/page/anchors";
+import { aboutOf, anchorFromJSON, anchorOf, anchorToJSON, resolveAnchor, type Anchor, type AnchorJSON } from "../../contracts/page/anchors";
 import {
   agentOf,
   boxOf,
@@ -500,7 +500,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
           return p.rects.length ? [{ t, ...p }] : [];
         })
       : [];
-    const draft = state.draft ? where(anchorFromJSON(state.draft.anchor)) : null;
+    const draft = !state.draft ? null : state.draft.anchor ? where(anchorFromJSON(state.draft.anchor)) : NOWHERE;
     syncObserved(wantObserved);
     paint(
       placed.filter((p) => p.t.id != state.active).flatMap((p) => p.ranges),
@@ -529,7 +529,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       shown.push({ el, id: t.id, rects });
     }
     // The new comment's card stands where its thread's card will: sent, it is in its place already.
-    if (draft?.rects.length && (!narrow || !state.active)) {
+    if (draft && (draft.rects.length || !state.draft?.anchor) && (!narrow || !state.active)) {
       want.add("");
       const el = card("", JSON.stringify([state.sending[""], state.errors[""], !!state.asking]), draftHTML);
       el.classList.toggle("sheet", narrow);
@@ -654,7 +654,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
   function untagged(): Range[] | null {
     const text = o.text(),
       d = state.draft!,
-      a = text && resolveAnchor(text, anchorFromJSON(d.anchor)),
+      a = text && d.anchor && resolveAnchor(text, anchorFromJSON(d.anchor)),
       t = text && d.tag && resolveAnchor(text, anchorFromJSON(d.tag));
     if (!a || a.kind != "found" || !t || t.kind != "found") return null;
     return [...page.textRanges(a.from, t.from), ...page.textRanges(t.to, a.to)].filter((r) => visibleRects(r, win).length);
@@ -793,12 +793,14 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     if (a.reason == null) return `<p class="msg typing" role="status">Agent is typing…</p>`;
     return whoHTML(o.me, VIA.agent, null, false) + `<p class="msg why">${esc(a.reason)}</p>`;
   };
+  /** What a thread with no text is on, in its page's words (a selected shape). */
+  const aboutHTML = (about: string | undefined) => (about ? `<p class="about">${esc(about)}</p>` : "");
   const threadHTML = (t: Thread, on: boolean) =>
-    `<div class="msgs">${t.comments.map((c, i) => commentHTML(c, i == 0)).join("") + sentHTML(t.id, false) + agentHTML(t)}</div><div class="more" hidden></div>` +
+    `<div class="msgs">${aboutHTML(t.anchor ? "" : t.quote)}${t.comments.map((c, i) => commentHTML(c, i == 0)).join("") + sentHTML(t.id, false) + agentHTML(t)}</div><div class="more" hidden></div>` +
     (!on ? "" : state.editing?.thread != t.id ? slotHTML(t.id, "Reply") : hint(" gap"));
   /** The new comment's card: who writes it, and its box; sent, as the thread that it will be. */
   const draftHTML = () =>
-    `<div class="msgs">${sentHTML("", true) || whoHTML(o.me, undefined, null, false)}</div><div class="more" hidden></div>` +
+    `<div class="msgs">${aboutHTML(state.draft?.about)}${sentHTML("", true) || whoHTML(o.me, undefined, null, false)}</div><div class="more" hidden></div>` +
     slotHTML("", "" in state.sending ? "Reply" : "Comment");
 
   // ------------------------------------------------------------ their events
@@ -853,14 +855,28 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
   };
   doc.addEventListener("click", onClick, true);
 
+  /** The page's own words for what a new comment is on, with no text selected (window.ergaAbout: a selected shape). */
+  function pageAbout(): string {
+    const hook = (win as Window & { ergaAbout?: unknown }).ergaAbout;
+    try {
+      return typeof hook == "function" ? aboutOf(hook()) : "";
+    } catch (e) {
+      (win as Window & typeof globalThis).console.error("window.ergaAbout threw:", e);
+      return "";
+    }
+  }
+
   /** The Comment button, or ⌘⌥M: a new comment on the selection. Or a typed tag's (`of`), on its paragraph. */
   function compose(of?: { anchor: Anchor; tag: AnchorJSON }) {
     const text = o.text(),
       { from, to } = page.selectionNow();
     const a = of ? of.anchor : text && anchorOf(text, from, to);
-    if (!a || !placeOf(a).rects.length) return of ? undefined : o.explain("Select the text to comment on, then press Comment.");
+    // (No text selected: the page may say what is, in its own words. The comment is on that.)
+    const about = of || a ? "" : pageAbout();
     const was = state.draft;
-    press({ type: "compose", anchor: anchorToJSON(a), ...(of ? { tag: of.tag } : {}) });
+    if (about) press({ type: "compose", anchor: null, about });
+    else if (a && placeOf(a).rects.length) press({ type: "compose", anchor: anchorToJSON(a), ...(of ? { tag: of.tag } : {}) });
+    else return of ? undefined : o.explain("Select the text to comment on, then press Comment.");
     // (The comment just sent keeps its card until it has come: no keys go to its box for a reply meanwhile.)
     if (state.draft == was) return;
     boxFocus = true;

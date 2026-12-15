@@ -88,6 +88,9 @@ function askOf(m: Record<string, unknown>): { ask: Ask | null; place: Place | nu
       anchor: { start: a.start as string, end: a.end as string, quote: a.quote as string },
       ...(b.tag === true ? { tag: true as const } : {}),
     };
+  // (On a thing with no text: no anchor, and the page's words for the thing.)
+  else if (b.act == "add" && b.card === "" && b.anchor === null && str(b.about, 200))
+    ask = { card: "", act: "add", anchor: null, about: b.about as string };
   else if (b.act == "reply" && id("thread") && b.card === b.thread) ask = { card: id("thread")!, act: "reply", thread: id("thread")! };
   else if (b.act == "edit" && id("comment") && b.card === `e:${b.comment}`)
     ask = { card: b.card as string, act: "edit", comment: id("comment")! };
@@ -216,7 +219,7 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
       const { ask, text } = f;
       const args =
         ask.act == "add"
-          ? { action: "add" as const, page: page(), anchor: ask.anchor, text }
+          ? { action: "add" as const, page: page(), ...(ask.anchor ? { anchor: ask.anchor } : { about: ask.about }), text }
           : ask.act == "reply"
             ? { action: "reply" as const, thread: ask.thread, text }
             : { action: "edit" as const, comment: ask.comment, text };

@@ -535,6 +535,16 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
     comment();
   };
   unwatch.push(() => (window.__ergaComment = undefined));
+  // (A page with an editor of its own has no text editor to hear ⌘⌥M: the page's window does.)
+  if (!T) {
+    const key = (e: KeyboardEvent) => {
+      if (!commentKey(e)) return;
+      e.preventDefault();
+      comment();
+    };
+    window.addEventListener("keydown", key);
+    unwatch.push(() => window.removeEventListener("keydown", key));
+  }
   const config: PageEditorConfig = {
     win: window,
     source: reader.src,
@@ -698,7 +708,7 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
         return true;
       }
       // A comment on the selection (⌘⌥M; the Option key changes e.key: the key's code).
-      if (mod && e.altKey && !e.shiftKey && (e.code == "KeyM" || e.key.toLowerCase() == "m")) {
+      if (commentKey(e)) {
         comment();
         return true;
       }
@@ -758,6 +768,10 @@ function slashChosen(kind: SlashKind) {
     if (list.length) void dropFiles(list, { at });
   });
 }
+
+/** ⌘⌥M: a comment on the selection (the Option key changes e.key: the key's code). */
+const commentKey = (e: KeyboardEvent) =>
+  (isMac ? e.metaKey : e.ctrlKey) && e.altKey && !e.shiftKey && (e.code == "KeyM" || e.key.toLowerCase() == "m");
 
 /** A note on the page for a few seconds: where there are no controls to say it (a commenter's page). */
 function sayOnPage(message: string) {
