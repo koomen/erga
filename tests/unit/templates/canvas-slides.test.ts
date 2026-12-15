@@ -154,3 +154,33 @@ test("add_image: in a stop in % of the stop, which it scales with; on the canvas
   );
   expect(made(page, "add_image", { stop: 1, x: 0, y: 0 })).toBe("REFUSED: file.src is the image's address from the page.");
 });
+
+// (These three have no control in the editor: a person asks an agent, which makes them.)
+test("an agent's look edits: style_stop writes the layout, the tone and the skip, tidy_stops the rows with a zoom-in beside its stop, place_item the shape", () => {
+  const tags = (html: string) => [...html.matchAll(/<(?:section|img) [^>]*>/g)].map((m) => m[0]);
+  const styled = made(page, "style_stop", { stop: "s2", layout: "quote", tone: "ink", skip: true });
+  expect(tags(styled)[1]).toBe('<section class="stop quote skip" id="s2" style="left: 1500px; top: -260px; width: 960px" data-tone="ink">');
+  expect(tags(made(styled, "style_stop", { stop: 2, layout: "text", tone: "open", skip: false }))[1]).toBe(
+    '<section class="stop open" id="s2" style="left: 1500px; top: -260px; width: 960px">'
+  );
+  expect(made(page, "style_stop", { stop: 2 })).toBe("REFUSED: Give what changes: layout, tone or skip.");
+  const two = made(made(page, "style_stop", { stop: "s1", skip: true }), "style_stop", { stop: "s4", skip: true });
+  expect(made(two, "style_stop", { stop: "s2", skip: true })).toBe("REFUSED: A talk keeps at least one stop that it does not skip.");
+  const rows = made(page, "tidy_stops", {});
+  expect(stops(rows)).toEqual([
+    "Your big idea #s1 {left: 0px; top: -260px; width: 960px}",
+    "First point #s2 {left: 1200px; top: -260px; width: 960px}",
+    "A closer look #s3 in s2 {left: 1882px; top: 101px; width: 230px}",
+    "Where it leads #s4 {left: 0px; top: 520px; width: 960px}",
+  ]);
+  expect(made(rows, "tidy_stops", {})).toBe("REFUSED: The stops are in rows already.");
+  const image = page.replace("<p>Say it plainly. One idea for each stop.</p>", '<p>Say it.</p>\n      <img src="images/a.png" alt="">');
+  const wide = made(image, "place_item", { stop: "s2", item: 1, shape: "wide" });
+  expect(wide).toContain('<img src="images/a.png" alt="" style="aspect-ratio: 16 / 9; object-fit: cover">');
+  expect(made(wide, "place_item", { stop: "s2", item: 1, shape: "round" })).toContain(
+    '<img src="images/a.png" alt="" style="aspect-ratio: 1; object-fit: cover; border-radius: 50%">'
+  );
+  expect(made(image, "place_item", { stop: "s2", item: 1, shape: "oval" })).toBe(
+    "REFUSED: shape is one of: whole, square, wide, tall, round."
+  );
+});

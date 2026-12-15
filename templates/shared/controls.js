@@ -63,14 +63,6 @@ export const icons = {
   ),
   // A part of a thing, to look at closer (a frame in a frame's corner).
   zoom: svg('<rect x="4.25" y="5.25" width="15.5" height="13.5" rx="2.5"/><rect x="11.25" y="11.25" width="5.5" height="4.5" rx="1"/>'),
-  // A step that a talk passes over (an eye, struck out), and things laid in rows.
-  skip: svg(
-    '<path d="M3.5 12s3-5.5 8.5-5.5 8.5 5.5 8.5 5.5-3 5.5-8.5 5.5S3.5 12 3.5 12z"/><circle cx="12" cy="12" r="2.4"/><path d="m5 4.5 14 15"/>'
-  ),
-  rows: svg(
-    '<rect x="4.5" y="5.5" width="6" height="5" rx="1.2"/><rect x="13.5" y="5.5" width="6" height="5" rx="1.2"/>' +
-      '<rect x="4.5" y="13.5" width="6" height="5" rx="1.2"/><rect x="13.5" y="13.5" width="6" height="5" rx="1.2"/>'
-  ),
   // A page with a source: edit it line by line, as source, or side by side; and its own pages.
   line: svg('<path d="M5 6.25h14M5 17.75h9"/><rect x="4.25" y="9.5" width="15.5" height="5" rx="1.75"/>'),
   source: svg('<path d="m8.25 8-4 4 4 4M15.75 8l4 4-4 4M13.5 6.25l-3 11.5"/>'),
