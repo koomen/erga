@@ -152,6 +152,17 @@ test("text that no typeface has is a warning with its first line: prose and raw 
   expect(worker.lacking(src, tokens.slice(2), latin)?.line).toBe(4);
   expect(worker.lacking(src, tokens.slice(3), latin)).toEqual({ chars: ["日", "本"], line: 5 });
   expect(worker.lacking(src, tokens, () => true)).toBeNull();
+  // The typefaces that a paper's text asks for, each by its file: Devanagari's at any of its letters (a typeface of
+  // the paper has some), the emoji's at an emoji that no typeface has, typed or by Typst's name for it.
+  const asks = (text: string, has: (cp: number) => boolean = latin) => {
+    const got = new Map<string, null>();
+    for (let file: string; (file = worker.wanted([text], has, got)); ) got.set(file, null);
+    return [...got.keys()].map((file) => file.replace(/-Regular\.\w+$/, "")).join();
+  };
+  expect(asks("Plain text, © and emoji. No more.")).toBe("");
+  expect(asks("हिन्दी 🙂", () => true)).toBe("NotoSerifDevanagari");
+  expect(asks("A flag 🇫🇷")).toBe("NotoEmoji");
+  expect(asks("#emoji.rocket", () => true)).toBe("NotoEmoji");
   // In words: the first six, and how they print; one character alone.
   expect(worker.lackingProblem({ chars: [..."你好日本語文字"], line: 2 }, "chapter.typ")).toEqual({
     bad: false,

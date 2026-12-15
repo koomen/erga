@@ -20,8 +20,9 @@ const FONTS = [
  * cannot get such a file, the paper says that no typeface has the text. In this order: each of them has the kana,
  * and many of the others' characters, so Japanese takes the Japanese forms and what is left takes the Chinese.
  * Trap: Typst takes the typeface that is most like the paper's own among those that have a text's first character,
- * and no other after it. So one here for Hebrew (Libertinus Serif has its letters) or Devanagari (New Computer
- * Modern Math has its letters) is never used: a paper names such a typeface itself, in `#set text(font: (…))`.
+ * and no other after it. So one here for Hebrew (Libertinus Serif has its letters) is never used, and the one for
+ * Devanagari (New Computer Modern Math has its letters) only by a paper that names it, in `#set text(font: (…))`.
+ * Noto Emoji is the one-colour one; it comes for Typst's names too (`#emoji.rocket`), which have no such character.
  */
 const SCRIPTS = [
   ["NotoNaskhArabic-Regular.ttf", /[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufeff]/g, true],
@@ -32,6 +33,8 @@ const SCRIPTS = [
   ["NotoSerifJP-Regular.otf", /[\p{Script=Hiragana}\p{Script=Katakana}]/gu],
   ["NotoSerifSC-Regular.otf", /\p{Script=Han}/gu],
   ["NotoSerifTC-Regular.otf", /\p{Script=Han}/gu],
+  ["NotoSerifDevanagari-Regular.ttf", /\p{Script=Devanagari}/gu, true],
+  ["NotoEmoji-Regular.ttf", /[\p{Extended_Pictographic}\p{Regional_Indicator}]|\bemoji\.[a-z]/gu],
 ];
 const here = new URL(".", import.meta.url);
 
@@ -253,6 +256,18 @@ let bundled = [],
 const unread = new Set();
 
 /**
+ * The first file of SCRIPTS that these texts ask for and that is not in `got`, with `has` of the paper's typefaces.
+ * (A match of more than one character is a name of Typst's for an emoji: no typeface has that.)
+ */
+export function wanted(texts, has, got) {
+  const lacks = (text, chars) => {
+    for (const [ch] of text.matchAll(chars)) if (ch.length > 2 || !has(ch.codePointAt(0))) return true;
+    return false;
+  };
+  return SCRIPTS.find(([file, chars, all]) => !got.has(file) && texts.some((t) => (all ? t.search(chars) >= 0 : lacks(t, chars))))?.[0];
+}
+
+/**
  * Whether a typeface has a character, for the typefaces whose characters are `covers`: each one's, as Typst counts
  * them: so many from 0 that it has not, so many that it has, so many that it has not, … Each answer is kept.
  */
@@ -299,12 +314,7 @@ async function typefaces(named = [], src = "") {
     has = hasIn(covers);
   };
   if (!faces || own.length != faces.length || own.some((b, i) => b != faces[i])) await build();
-  const lacks = (text, chars) => {
-    for (const [ch] of text.matchAll(chars)) if (!has(ch.codePointAt(0))) return true;
-    return false;
-  };
-  for (const [file, chars, all] of SCRIPTS) {
-    if (scripts.has(file) || !texts.some((t) => (all ? t.search(chars) >= 0 : lacks(t, chars)))) continue;
+  for (let file; (file = wanted(texts, has, scripts)); ) {
     let told = false;
     const slow = setTimeout(() => self.postMessage({ progress: (told = "Loading a typeface for this paper's text…") }), 1000);
     scripts.set(file, await bytesOf(`fonts/${file}`, 120_000).catch(() => null));

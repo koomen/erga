@@ -16,6 +16,8 @@ others under their own licenses. This file lists them.
 | Noto Serif Bengali | `templates/shared/typst/fonts/NotoSerifBengali-Regular.ttf` (the Typst engine's Bengali text) | SIL OFL 1.1 | `templates/shared/typst/fonts/NotoSerifBengali-OFL.txt` |
 | Noto Serif Tamil | `templates/shared/typst/fonts/NotoSerifTamil-Regular.ttf` (the Typst engine's Tamil text) | SIL OFL 1.1 | `templates/shared/typst/fonts/NotoSerifTamil-OFL.txt` |
 | Noto Serif Thai | `templates/shared/typst/fonts/NotoSerifThai-Regular.ttf` (the Typst engine's Thai text) | SIL OFL 1.1 | `templates/shared/typst/fonts/NotoSerifThai-OFL.txt` |
+| Noto Serif Devanagari | `templates/shared/typst/fonts/NotoSerifDevanagari-Regular.ttf` (the Typst engine's Devanagari text) | SIL OFL 1.1 | `templates/shared/typst/fonts/NotoSerifDevanagari-OFL.txt` |
+| Noto Emoji | `templates/shared/typst/fonts/NotoEmoji-Regular.ttf` (the Typst engine's emoji) | SIL OFL 1.1 | `templates/shared/typst/fonts/NotoEmoji-OFL.txt` |
 | Special Elite | `shared/logo/SpecialElite-Regular.ttf` (`shared/logo/make.ts` draws the logo with it) | Apache 2.0 | `shared/logo/SpecialElite-LICENSE.txt` |
 
 The copyright line of each font comes from the font's own name table.

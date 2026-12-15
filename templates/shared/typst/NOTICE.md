@@ -14,6 +14,8 @@
 | `fonts/NotoSerifBengali-Regular.ttf` | Noto Serif Bengali, from [notofonts.github.io](https://github.com/notofonts/notofonts.github.io) at `0e03236297f1` (`fonts/<Name>/hinted/ttf/`) | SIL OFL 1.1: `fonts/NotoSerifBengali-OFL.txt` |
 | `fonts/NotoSerifTamil-Regular.ttf` | Noto Serif Tamil, from [notofonts.github.io](https://github.com/notofonts/notofonts.github.io) at `0e03236297f1` (`fonts/<Name>/hinted/ttf/`) | SIL OFL 1.1: `fonts/NotoSerifTamil-OFL.txt` |
 | `fonts/NotoSerifThai-Regular.ttf` | Noto Serif Thai, from [notofonts.github.io](https://github.com/notofonts/notofonts.github.io) at `0e03236297f1` (`fonts/<Name>/hinted/ttf/`) | SIL OFL 1.1: `fonts/NotoSerifThai-OFL.txt` |
+| `fonts/NotoSerifDevanagari-Regular.ttf` | Noto Serif Devanagari, from [notofonts.github.io](https://github.com/notofonts/notofonts.github.io) at `0e03236297f1` (`fonts/<Name>/hinted/ttf/`) | SIL OFL 1.1: `fonts/NotoSerifDevanagari-OFL.txt` |
+| `fonts/NotoEmoji-Regular.ttf` | Noto Emoji (one colour; the variable font `NotoEmoji[wght].ttf`), from [google/fonts](https://github.com/google/fonts) at `99c71a05dd6b` (`ofl/notoemoji/`) | SIL OFL 1.1: `fonts/NotoEmoji-OFL.txt` |
 
 The compiler is 28 MB. It is here as one gzip stream (11 MB) in parts of 4 MB at most, which `worker.js` joins and
 unpacks in the browser. Erga's view of a page for agents gives a page no file over 8 MB (`worker/render.ts`).

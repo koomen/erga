@@ -18,6 +18,8 @@ const s = await servers.main();
 
 journey("the Typst template served as it is, on a plain server", () => {
   const SITE = "https://site.example/";
+  // (The line that the manual gives for Devanagari: Typst knows the typeface that comes for it by this name.)
+  const HINDI = '#set text(font: ("Libertinus Serif", "Noto Serif Devanagari"))';
 
   test("the page typesets its file with a pencil of its own, and keeps an edit in the browser", async ({ tab }) => {
     const page = tab.page;
@@ -40,11 +42,11 @@ journey("the Typst template served as it is, on a plain server", () => {
     // The paper's own file names three font files of its folder at its end (one is there, one is no typeface, one is
     // not there), and has text that no typeface has, as its chapter has. (Its Bengali and the chapter's Thai have one:
     // the engine brings a typeface for a script when the paper first has it.)
-    const own = `${readFileSync("templates/typst/main.typ", "utf8")}\n// "fonts/Type.ttf"\n// "fonts/No.ttf" "fonts/Gone.otf"\n#text(font: "Special Elite")[Typed 你好 ওহে.]\n#include "ch.typ"\n`;
+    const own = `${readFileSync("templates/typst/main.typ", "utf8")}\n// "fonts/Type.ttf"\n// "fonts/No.ttf" "fonts/Gone.otf"\n#text(font: "Special Elite")[Typed 你好 ওহে 🙂.]\n#include "ch.typ"\n`;
     await page.route(/typst\/main\.typ$/, (r) => r.fulfill({ body: wrong ? "= Notes\n\nThe sum is #total.\n" : own }));
     await page.route(/typst\/fonts\/Type\.ttf$/, (r) => r.fulfill({ path: "shared/logo/SpecialElite-Regular.ttf" }));
     await page.route(/typst\/fonts\/No\.ttf$/, (r) => r.fulfill({ body: "no typeface" }));
-    await page.route(/typst\/ch\.typ$/, (r) => r.fulfill({ body: "한 ไทย" }));
+    await page.route(/typst\/ch\.typ$/, (r) => r.fulfill({ body: `${HINDI}\n한 ไทย हि` }));
     const warned: string[] = [],
       named = own.slice(0, own.indexOf("// ")).split("\n").length;
     page.on("console", (m) => m.type() == "warning" && warned.push(m.text().replace(/^.*typst\/|: put .*$/g, "")));
@@ -93,9 +95,17 @@ journey("the Typst template served as it is, on a plain server", () => {
         `main.typ:${named + 1}: file not found (hint: "fonts/Gone.otf" is not in the paper's folder)`,
         `main.typ:${named + 1}: "fonts/No.ttf" is no typeface (hint: Typst reads TTF and OTF files)`,
         `main.typ:${named + 2}: no typeface of this paper has 你 好 (hint: they print as boxes or not at all`,
-        "ch.typ:1: no typeface of this paper has 한 (hint: it prints as a box or not at all",
+        "ch.typ:2: no typeface of this paper has 한 (hint: it prints as a box or not at all",
       ]);
-    expect([...asked]).toEqual(["NotoSerifBengali", "NotoSerifThai", "NotoSerifKR", "NotoSerifSC", "NotoSerifTC"]);
+    expect([...asked]).toEqual([
+      "NotoSerifBengali",
+      "NotoSerifThai",
+      "NotoSerifKR",
+      "NotoSerifSC",
+      "NotoSerifTC",
+      "NotoSerifDevanagari",
+      "NotoEmoji",
+    ]);
     expect(await paper<string>(`r.querySelector(".bar").textContent`)).toBe("EditPDF");
     await page.locator("[data-typeset] .erga-btn").first().click();
     // (The pencil's bar counts the pages, which nobody asked for while the paper was only read.)
@@ -118,7 +128,7 @@ journey("the Typst template served as it is, on a plain server", () => {
     kana();
     await expect.poll(says).not.toBe("Loading a typeface for this paper's text…");
     await page.keyboard.press("Backspace");
-    expect([...asked].slice(5)).toEqual(["NotoSerifJP"]);
+    expect([...asked].slice(7)).toEqual(["NotoSerifJP"]);
     // (The files that were not there, and the error that the page said on purpose, are not the test's.)
     tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/status of 404|main\.typ:3: /.test(e)));
     // The line that names the typeface's file leaves the source: the typeface is the paper's no longer.
