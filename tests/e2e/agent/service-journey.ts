@@ -6,6 +6,7 @@ import { openEditor } from "../helpers/editor";
 import { expect, type Server, type Tab, until } from "../helpers/fixtures";
 import { owner, resetSetting } from "../page-model/model";
 import { pressOn } from "../helpers/press";
+import type { Request } from "playwright-core";
 
 const SERVICE = "http://127.0.0.1:9";
 
@@ -21,6 +22,14 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
   // The admin's connect address: the service's page that signs the person in and gives the service its access here.
   const FIRST = `${SERVICE}/connect/erga`;
   const REPLY = `I need your calendar. Open this link, tap Allow, then come back and tell me: ${CONNECT}`;
+  // The asks out now: the service's, and Erga's answer to the pane's own look when the tab comes back (focus, online:
+  // person-agent.ts, serviceAgain), which asks the service next.
+  const out = new Set<Request>();
+  tab.page.on("request", (r) => {
+    if (r.url().startsWith(SERVICE) || r.url().includes("/api/agent?fresh")) out.add(r);
+  });
+  tab.page.on("requestfinished", (r) => out.delete(r));
+  tab.page.on("requestfailed", (r) => out.delete(r));
   await tab.page.context().route(`${SERVICE}/**`, (route) => {
     if (at == "down") return route.abort("connectionrefused");
     const path = new URL(route.request().url()).pathname;
@@ -98,8 +107,15 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
     expect(await pane()).toEqual(DOWN);
 
     // The service is back, and does not know this browser: Try again shows the Connect card, with no reload.
+    // Only once no ask is out: on a busy machine Erga answered the pane's own look seconds late, its ask to the service
+    // came after the service was back, the card showed, and Try again was gone (gates of 12-13, 12-14 and 12-15).
+    // (Twice, a frame apart: Erga's answer has ended before the pane asks the service.)
+    const asked = () => [...out].map((r) => r.url());
+    await until(() => !out.size, 10_000, "the pane's asks end", asked);
+    await ed.settle();
+    await until(() => !out.size, 10_000, "the pane's asks end", asked);
     at = "signed-out";
-    await tab.page.click("#agent-hint button");
+    await pressOn(tab.page, "#agent-hint button");
     const CARD = { hint: "", box: "Connect to start", card: "To use Team Agent here, connect it once.", button: "Connect Team Agent" };
     await expect.poll(pane, { message: "not signed in at the service: one card, one button" }).toEqual(CARD);
 
