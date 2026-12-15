@@ -6,7 +6,7 @@
 // folder stops the paper instead of a stand-in; the document does not hear an error for the agent that wrote it; a
 // card comes up over someone's typing, or stays after the fix. An error that went to the agent with "Fix with agent"
 // is not on the card again when the agent's work leaves it. A file that comes after the paper asked for it does not
-// show until the paper changes.
+// show until the paper changes. An "@" in the source brings no list of the paper's labels and sources to take from.
 // (From typst.e2e.ts, T4, which ran over its 14 s at the gates of 2026-12-14: 2 s there, and its own paper here.)
 import { expect, journey, servers, test } from "../helpers/fixtures";
 import { pressOn } from "../helpers/press";
@@ -53,7 +53,7 @@ journey("the Typst template's problems, where they are", () => {
     // An agent's paper, longer than the window: a paper size that Typst does not know (a rule that only the PDF
     // follows), a picture whose file is not there, and a typeface that is not there.
     const text = Array.from({ length: 16 }, (_, i) => `Paragraph ${i} of the paper, about as long as a line of it.`).join("\n\n");
-    const broken = `#set page(paper: "a44")\n= Thesis\n\n${text}\n\n#figure(image("gone.svg"), caption: [Lost])\n\n#text(font: "Nope")[Odd] words.\n`;
+    const broken = `#set page(paper: "a44")\n= Thesis\n\n${text}\n\n#figure(image("gone.svg"), caption: [Lost]) <lost>\n\n#text(font: "Nope")[Odd] words.\n`;
     // (The paper's bar goes up over Erga's card when the page hears of it. It stops on its way here, under the card,
     // until the test's click below has had its first try: a slow machine's order.)
     await paper(
@@ -117,6 +117,14 @@ journey("the Typst template's problems, where they are", () => {
     // The card closed, the person types another error in the block: the block says it after a pause, and no card
     // comes up over the typing. Out of the block, the card has it, and says that the page is the older one.
     await pressOn(page, "#alerts .alerts-close");
+    // (First, an "@" after the figure's label: the paper's labels come under the caret, and Enter takes the one.)
+    await page.keyboard.press("ControlOrMeta+ArrowDown");
+    await page.keyboard.type(" @");
+    await expect
+      .poll(() => paper<string[]>(`[...r.querySelectorAll(".refs:not([hidden]) li")].map((l) => l.textContent)`))
+      .toEqual(["lost"]);
+    await page.keyboard.press("Enter");
+    expect(await paper<string>(`r.querySelector(".strip .ta").value`)).toMatch(/<lost> @lost$/);
     await page.keyboard.press("ControlOrMeta+a");
     await page.keyboard.type("#foo");
     await expect.poll(message).toBe("Unknown variable: foo.");

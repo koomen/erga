@@ -196,3 +196,14 @@ test("Typst's messages are the paper's problems: errors first, each with its hin
   expect(says(worker.failure(list.slice(2)))).toEqual(["chapter.typ, line 1: unclosed delimiter", 0]);
   expect(says(worker.failure([]))).toEqual(["the Typst doesn't compile", 0]);
 });
+
+test("what a reference can name: the labels of the paper's texts, then the keys of its .bib files, each one time", () => {
+  const bib = `@article{kirk1994,\n  author = {Kirk},\n}\n@string{jan = "January"}\n  @Book { smith-2024 ,\n title = {T}}\n`;
+  expect(worker.keysOf(["= Intro <intro>\n$ a < b $ and <plot>", "== Method <intro>\n#figure([]) <fig:one>"], [bib])).toEqual([
+    "intro",
+    "plot",
+    "fig:one",
+    "kirk1994",
+    "smith-2024",
+  ]);
+});

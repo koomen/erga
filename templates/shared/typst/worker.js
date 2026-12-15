@@ -572,7 +572,8 @@ const clean = (svg) =>
  */
 async function typeset(src, blocks, o) {
   try {
-    const faceless = await typefaces(await files.prefetch(src), src);
+    const named = await files.prefetch(src);
+    const faceless = await typefaces(named, src);
     const tokens = await tokensOf(src);
     const shown = withoutMissing(src, tokens, files.gone);
     const lost = shown.missing.map(({ path, at }) => ({
@@ -604,6 +605,10 @@ async function typeset(src, blocks, o) {
       marked,
       problems: [...lost, ...res.problems, ...faceless, ...lacks],
       words: texts.reduce((n, t) => n + wordsIn(t.src, t.tokens), 0),
+      keys: keysOf(
+        texts.map((t) => t.src),
+        [...named].filter((p) => /\.bib$/i.test(p)).map((p) => new TextDecoder().decode(files.bytes(p) ?? new Uint8Array()))
+      ),
       paged: screen.paged,
       filled: screen.filled,
     };
@@ -736,6 +741,18 @@ async function textsOf(src, tokens, file = MAIN, depth = 0) {
     list.push(...(await textsOf(text, counted.get(path).tokens, path, depth + 1)));
   }
   return list;
+}
+
+/**
+ * What a reference can name in the paper (@name): the labels of its texts (<name>), then the keys of the entries of
+ * its .bib files. Each one time.
+ */
+export function keysOf(texts, bibs) {
+  const out = new Set();
+  for (const t of texts) for (const m of t.matchAll(/<([A-Za-z_][\w:.-]*)>/g)) out.add(m[1]);
+  for (const b of bibs)
+    for (const m of b.matchAll(/^[ \t]*@(?!comment|string|preamble)\w+[ \t]*\{[ \t]*([^\s,{}]+)[ \t]*,/gim)) out.add(m[1]);
+  return [...out];
 }
 
 /** The colours of `src`, from Typst's own reading of it: [[from, to, classes], …], a heading's whole line first. */
