@@ -17,10 +17,10 @@ export function makeCommentBridge(shell: string) {
   function call(op: "comment" | "comments", args: Record<string, unknown>): Promise<unknown> {
     const id = ++seq;
     let msg:
-      | { type: "erga-comment-op"; id: number; op: "list" }
+      | { type: "erga-comment-op"; id: number; op: "list"; page?: string }
       | { type: "erga-comment-op"; id: number; op: "resolve" | "reopen"; thread: string };
     const action = args.action;
-    if (op == "comments") msg = { type: "erga-comment-op", id, op: "list" };
+    if (op == "comments") msg = { type: "erga-comment-op", id, op: "list", ...(typeof args.page == "string" ? { page: args.page } : {}) };
     else if ((action === "resolve" || action === "reopen") && typeof args.thread == "string" && args.thread)
       msg = { type: "erga-comment-op", id, op: action, thread: args.thread };
     else return Promise.reject(new Error("Unsupported comment action."));

@@ -58,5 +58,10 @@ export function paperIn(at: () => Page) {
       return b ? b.textContent!.trim() : null;
     });
   const zoomKey = (key: "Equal" | "Minus" | "Digit0") => at().keyboard.press(`ControlOrMeta+${key}`);
-  return { paper, typeset, click, bar, laidOut, onScreen, drawn, clickDrawn, level, zoomKey };
+  /** Erga's box for a comment (the window's own) has the keys. */
+  const commentBox = () =>
+    expect
+      .poll(() => at().evaluate(() => document.querySelector("erga-comment-box")?.shadowRoot?.activeElement?.localName))
+      .toBe("textarea");
+  return { paper, typeset, click, bar, laidOut, onScreen, drawn, clickDrawn, level, zoomKey, commentBox };
 }

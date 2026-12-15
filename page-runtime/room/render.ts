@@ -53,6 +53,7 @@ html[data-erga-mod] [data-erga-text] a[href]:hover { text-decoration: underline;
 erga-undo-status { all: initial; position: fixed; width: 1px; height: 1px; top: 0; left: 0; clip-path: inset(50%); overflow: hidden; pointer-events: none; }
 erga-undo-point { all: initial; position: absolute; width: 4px; margin-left: -2px; background: #3198ed; border-radius: 2px; z-index: 2147483644; pointer-events: none; }
 ::highlight(erga-linked) { background-color: rgba(59, 124, 240, 0.26); }
+/* (The same two rules are in templates/shared/typeset.css: a paper draws in a shadow root, which these do not reach.) */
 ::highlight(erga-comment) { background-color: rgba(250, 204, 21, 0.3); text-decoration: underline 2px #e0b100; }
 ::highlight(erga-comment-on) { background-color: rgba(250, 204, 21, 0.55); text-decoration: underline 2px #e0b100; }
 erga-peers { all: initial; position: absolute; top: 0; left: 0; width: 0; height: 0; z-index: 2147483644; pointer-events: none; }

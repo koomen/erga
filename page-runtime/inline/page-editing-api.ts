@@ -42,7 +42,7 @@ type CallWindow = Window & {
     cleanClone<T extends Element>(el: T): T;
     comment(el: Element): void;
     file(path: string): Promise<unknown>;
-    register(options?: { text?: boolean; scope?: string; opens?: string[] }): void;
+    register(options?: { text?: boolean; scope?: string; opens?: string[]; comments?: unknown }): void;
     keys(on: boolean): void;
   };
   __ergaHistory?: () => { undo: boolean; redo: boolean };
@@ -52,6 +52,7 @@ type CallWindow = Window & {
   __ergaScope?: () => string | null;
   __ergaOpens?: () => string[];
   __ergaOpensSaid?: () => void;
+  __ergaComments?: () => unknown;
   __ergaKeys?: () => boolean;
   __ergaKeysSaid?: () => void;
 };
@@ -65,10 +66,12 @@ export default function pageEditingApi(): void {
     text = false,
     scope: string | null = null,
     opens: string[] = [],
+    comments: unknown = null,
     keys = false;
   w.__ergaText = () => !own || text;
   w.__ergaScope = () => scope;
   w.__ergaOpens = () => opens;
+  w.__ergaComments = () => comments;
   w.__ergaKeys = () => keys;
   w.ergaEditor = Object.freeze({
     get editing() {
@@ -85,8 +88,9 @@ export default function pageEditingApi(): void {
     },
     comment: (el: Element) => w.__ergaComment?.(el),
     file: (path: string) => Promise.resolve(w.__ergaFile?.(path) ?? null),
-    register: (options?: { text?: boolean; scope?: string; opens?: string[] }) => {
+    register: (options?: { text?: boolean; scope?: string; opens?: string[]; comments?: unknown }) => {
       own = true;
+      if (options?.comments) comments = options.comments;
       if (options?.text === true) text = true;
       if (typeof options?.scope == "string") scope = options.scope;
       if (options?.opens) {

@@ -19,15 +19,18 @@ import { memory, objectSql } from "../../helpers/memory-sql";
 async function world() {
   const dir = new Directory(memory(), { admins: ["ada"] });
   await dir.add({ id: "doc12345", owner: "ada", title: "Trip", created: Date.now(), expires: null });
-  for (const login of ["bo", "cy"]) await Effect.runPromise(dir.users.add({ login: "ada", admin: true }, login));
+  for (const login of ["bo", "cy", "di", "eve"]) await Effect.runPromise(dir.users.add({ login: "ada", admin: true }, login));
   await Effect.runPromise(dir.share({ login: "ada" }, "doc12345", "bo", "editor"));
   await Effect.runPromise(dir.share({ login: "ada" }, "doc12345", "cy", "viewer"));
+  // (di may comment and not edit; eve has no part in the document.)
+  await Effect.runPromise(dir.share({ login: "ada" }, "doc12345", "di", "commenter"));
   const tables = new CommentTables(objectSql());
   // The room's pages, as the document's object has them: an add with a quote finds its place there.
   const room = new Y.Doc();
   const page = new Y.Text("<p>We go to Lisbon in May. Lisbon is warm.</p>");
   putText(room, "index.html", page);
   putText(room, "notes.html", new Y.Text("<p>Notes</p>"));
+  putText(room, "main.typ", new Y.Text("= Trip\nWe fly to Lisbon."));
   /** What each person's agent was asked (agentPrompt's arguments). */
   const asked: unknown[][] = [];
   const platform = {
@@ -37,7 +40,7 @@ async function world() {
     agentSettings: async () => ({ missing: "no API key" }),
     directory: dir,
     docs: {
-      paths: async () => ["index.html", "notes.html"],
+      paths: async () => ["index.html", "notes.html", "main.typ"],
       comments: async (_d: unknown, call: Parameters<CommentTables["run"]>[0]) => {
         const placed = placeQuote(call, textAt(room, call.op == "add" ? call.page : "") ?? null);
         return "ok" in placed ? placed : tables.run(placed, fileNames(room));
@@ -180,4 +183,35 @@ test("an agent comments on the words it quotes: the server gives them positions 
     /more than one time: give a longer quote/
   );
   expect((await ada("comments")).threads).toHaveLength(1);
+});
+
+test("a thread can be on a text file that a page draws (a paper's main.typ)", async () => {
+  const { as } = await world();
+  const ada = await as("ada");
+  const { thread } = await ada("comment", { action: "add", page: "main.typ", quote: "fly to Lisbon", text: "Train?" });
+  expect([thread.page, thread.anchor.quote]).toEqual(["main.typ", "fly to Lisbon"]);
+  expect((await ada("comments", { page: "/main.typ" })).threads.map((t: { id: string }) => t.id)).toEqual([thread.id]);
+  // Who may: whoever may comment on the document, and so reads every file of it. A viewer, and someone the document
+  // is not shared with, neither list nor add, and the answer is the same for a quote that is in the file and one that
+  // is not.
+  const di = await as("di");
+  expect((await di("comments", { page: "main.typ" })).threads).toHaveLength(1);
+  expect((await di("comment", { action: "add", page: "main.typ", quote: "Trip", text: "Where?" })).thread.page).toBe("main.typ");
+  for (const who of ["cy", "eve"]) {
+    const they = await as(who);
+    const said: string[] = [];
+    for (const [op, args] of [
+      ["comments", { page: "main.typ" }],
+      ["comment", { action: "add", page: "main.typ", quote: "fly to Lisbon", text: "x" }],
+      ["comment", { action: "add", page: "main.typ", quote: "not in the file", text: "x" }],
+    ] as const)
+      said.push(
+        await they(op, args).then(
+          () => "done",
+          (e) => String(e.message)
+        )
+      );
+    expect([who, ...new Set(said)]).toEqual([who, "You can't see or add comments on that document."]);
+  }
+  expect((await ada("comments", { page: "main.typ" })).threads).toHaveLength(2);
 });

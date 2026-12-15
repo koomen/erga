@@ -48,6 +48,7 @@ import { button, chooser, icons, keyRow, quiet } from "./controls.js";
 import { together, topOf } from "./typeset/follow.js";
 import { handsOf } from "./typeset/hands.js";
 import { partsOf, place } from "./typeset/layout.js";
+import { notesOf } from "./typeset/notes.js";
 import { pagesFor } from "./typeset/pages.js";
 import { problemsFor, sentence, words } from "./typeset/problems.js";
 import { sightOf } from "./typeset/sight.js";
@@ -188,6 +189,12 @@ async function mount(host) {
     if (text != location.hash.slice(1)) history.replaceState(history.state, "", text ? `#${text}` : location.pathname + location.search);
   }
 
+  // In Erga, the comments are on the paper's own file (typeset/notes.js). (Before the first wait: Erga asks one time.)
+  if (erga() && !asked) {
+    const now = () => ({ ...shown, mode: mode(), ta: activeTa(), length: st.src.length, editing: st.editing, parts });
+    erga().register({ comments: { file: main, ...notesOf(root, now) } });
+  }
+
   let engine = null,
     status = "loading",
     failure = "",
@@ -206,7 +213,9 @@ async function mount(host) {
   // ---- the file's blocks, and the engine's colours for its text
 
   let blocks = [],
-    blocksOf = null;
+    blocksOf = null,
+    /** Each block's part of the picture, as the page was drawn last. */
+    parts = [];
   /** The source that is typeset: the paper's own file. */
   const paperSrc = () => (other ? ownText : st.src);
   /** The engine for the editor's text: none for a file that it does not typeset (a .bib file), which is plain text. */
@@ -446,11 +455,11 @@ async function mount(host) {
     }
 
     // The page, block by block.
-    const part = partsOf(
+    const part = (parts = partsOf(
       layout,
       pv.list.filter((b) => !b.empty).map((b) => psrc.slice(b.from, b.to)),
       psrc
-    );
+    ));
     let k = 0;
     wrong = other ? new Map() : problems.by(src, v.list);
     [...blocksEl.querySelectorAll(".blk")].forEach((el, i) => {
@@ -491,6 +500,7 @@ async function mount(host) {
     keys.kbon();
     news();
     void pump();
+    if (erga()) window.dispatchEvent(new Event("ergaplaced"));
   }
 
   /**

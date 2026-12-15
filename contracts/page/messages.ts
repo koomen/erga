@@ -114,7 +114,7 @@ export type FromPage =
   | { type: "erga-quick-search" }
   | { type: "erga-commenting" }
   | { type: "erga-comment-box"; raw: Record<string, unknown> }
-  | { type: "erga-comment-op"; id: number; op: "list" }
+  | { type: "erga-comment-op"; id: number; op: "list"; page?: string }
   | { type: "erga-comment-op"; id: number; op: "resolve" | "reopen"; thread: string }
   | { type: "erga-keep-page"; id: number; path: string; text: string }
   /** The page asks for itself as the shell served it (`path`: its pathname): page-runtime/room/served.ts. */
@@ -183,6 +183,20 @@ export type ToPage =
 
 const isObj = (v: unknown): v is Record<string, unknown> => v != null && typeof v == "object" && !Array.isArray(v);
 const num = (v: unknown): v is number => typeof v == "number" && Number.isFinite(v);
+/**
+ * The text file that a page says it draws itself and has its comments on (page-runtime/room/comments-file.ts): a
+ * file's path as the frame makes it (filePathOf: an ending, no "..", no backslash, no control character), and never a
+ * page's. Of the pages, a page's code lists and adds on its own alone. (Which files are text is the server's to say:
+ * for any other it finds no page.)
+ */
+export const drawnFile = (v: unknown): string | null =>
+  typeof v == "string" &&
+  v.length <= 300 &&
+  /\.[a-z0-9]+$/i.test(v) &&
+  !/\.html?$/i.test(v) &&
+  !/(^|\/)\.\.?(\/|$)|[\\\x00-\x1f\x7f]|^\//.test(v)
+    ? v
+    : null;
 
 /** Edges in a page: px from its top left. */
 export type PageEdges = { l: number; t: number; r: number; b: number };
@@ -463,7 +477,10 @@ export function decodeFromPage(raw: unknown): FromPage | null {
       return { type: "erga-comment-box", raw };
     case "erga-comment-op": {
       if (!num(raw.id)) return null;
-      if (raw.op === "list") return { type: "erga-comment-op", id: raw.id, op: "list" };
+      if (raw.op === "list") {
+        const page = drawnFile(raw.page);
+        return { type: "erga-comment-op", id: raw.id, op: "list", ...(page ? { page } : {}) };
+      }
       if ((raw.op === "resolve" || raw.op === "reopen") && typeof raw.thread == "string" && raw.thread && raw.thread.length <= 100)
         return { type: "erga-comment-op", id: raw.id, op: raw.op, thread: raw.thread };
       return null;

@@ -22,7 +22,7 @@
 // top was (viewer-band.css), however the phone pans to show the box. A frame that followed the pan went back under
 // the phone's bars each time, with the box.
 
-import { decodeFromPage } from "../../contracts/page/messages";
+import { decodeFromPage, drawnFile } from "../../contracts/page/messages";
 import { messageHTML } from "../../shared/browser/mentions";
 import { BOX, LOOK } from "../../shared/browser/look";
 import { hintOf, initial, step, TAG_START, wordsIn, type Ask, type BoxEvent, type Effect } from "./comment-box-state";
@@ -87,6 +87,8 @@ function askOf(m: Record<string, unknown>): { ask: Ask | null; place: Place | nu
       act: "add",
       anchor: { start: a.start as string, end: a.end as string, quote: a.quote as string },
       ...(b.tag === true ? { tag: true as const } : {}),
+      // (A text file that the page draws itself, and has its comments on: the server refuses one the document lacks.)
+      ...(drawnFile(b.page) ? { page: b.page as string } : {}),
     };
   // (On a thing with no text: no anchor, and the page's words for the thing.)
   else if (b.act == "add" && b.card === "" && b.anchor === null && str(b.about, 200))
@@ -220,7 +222,7 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
       const { ask, text } = f;
       const args =
         ask.act == "add"
-          ? { action: "add" as const, page: page(), ...(ask.anchor ? { anchor: ask.anchor } : { about: ask.about }), text }
+          ? { action: "add" as const, page: ask.page ?? page(), ...(ask.anchor ? { anchor: ask.anchor } : { about: ask.about }), text }
           : ask.act == "reply"
             ? { action: "reply" as const, thread: ask.thread, text }
             : { action: "edit" as const, comment: ask.comment, text };
@@ -344,7 +346,8 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
       send({ type: "asked", ask: null, focus: false, text: null });
       return;
     }
-    // Narrow comments shell bridge: lets the frame list, resolve, and reopen threads on this document's current page
+    // Narrow comments shell bridge: lets the frame list, resolve, and reopen threads on this document's current page (or
+    // on a text file that the page draws: drawnFile)
     // using the shell's session, with no edit key in the frame (add/reply/edit stay strictly in this shadow-DOM box).
     if (m.type == "erga-comment-op") {
       if (!on()) {
@@ -353,7 +356,7 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
       }
       const req =
         m.op == "list"
-          ? runTool("comments", { document: doc, page: page() })
+          ? runTool("comments", { document: doc, page: m.page ?? page() })
           : runTool("comment", { document: doc, action: m.op, thread: m.thread });
       void req.then(
         (result) => {

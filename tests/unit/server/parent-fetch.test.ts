@@ -315,6 +315,12 @@ test("GET /d/<id>/files/<path> enforces headers, Vary, auth, sandbox CSP, worker
 
 test("narrow comment bridge and offline snapshot decoders reject unauthorized ops and invalid paths", async () => {
   expect(decodeFromPage({ type: "erga-comment-op", id: 1, op: "list" })).toEqual({ type: "erga-comment-op", id: 1, op: "list" });
+  // A page that draws a text file lists that file's threads (comments-file.ts): a name, and nothing else.
+  const list = { type: "erga-comment-op", id: 1, op: "list" } as const;
+  expect(decodeFromPage({ ...list, page: "main.typ" })).toEqual({ ...list, page: "main.typ" });
+  // (Never another page of the document, or all of them: a page's code lists its own page's threads alone.)
+  for (const page of [7, { a: 1 }, `${"x".repeat(300)}.typ`, "", "other.html", "notes", "../main.typ", "/main.typ", "a\\b.typ", "a\n.typ"])
+    expect(decodeFromPage({ ...list, page })).toEqual(list);
   expect(decodeFromPage({ type: "erga-comment-op", id: 2, op: "resolve", thread: "th_1" })).toEqual({
     type: "erga-comment-op",
     id: 2,

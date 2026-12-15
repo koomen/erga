@@ -26,7 +26,7 @@ export const TAG_START = "@agent ";
 
 /** The page's word for a box (the page's own, checked: comment-box.ts). */
 export type Ask =
-  | { card: ""; act: "add"; anchor: { start: string; end: string; quote: string } | null; about?: string; tag?: true }
+  | { card: ""; act: "add"; anchor: { start: string; end: string; quote: string } | null; about?: string; tag?: true; page?: string }
   | { card: string; act: "edit"; comment: string }
   | { card: string; act: "reply"; thread: string };
 

@@ -3,7 +3,7 @@
 import * as Schema from "effect/Schema";
 import { DOCUMENT, str, type ToolSpec } from "./types.ts";
 
-const PAGE = str('The page, e.g. "index.html".');
+const PAGE = str('The page, e.g. "index.html"; or a text file that a page draws, e.g. "main.typ".');
 export const COMMENT_ACTIONS = ["add", "reply", "resolve", "reopen", "edit", "delete"] as const;
 
 export const AnchorSchema = Schema.Struct({
@@ -73,7 +73,7 @@ export const COMMENT_TOOL_SPECS = {
       action: Schema.Literals(COMMENT_ACTIONS).annotate({ description: "edit and delete: your own comment only." }),
       page: Schema.optionalKey(PAGE),
       quote: Schema.optionalKey(
-        str("add: the page's text it's on, exactly as in its source, found there one time only; none: on the whole page.")
+        str("add: the page's (or file's) text it's on, exactly as in its source, found there one time only; none: on the whole page.")
       ),
       about: Schema.optionalKey(
         str(

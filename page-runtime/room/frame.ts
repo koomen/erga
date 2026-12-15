@@ -10,6 +10,7 @@ import { EditorState, Transaction, type Extension, type SelectionRange } from "@
 import { history, historyField } from "./history";
 import { bindUndoFeedback } from "./marks";
 import { commenterPage, Page } from "./page";
+import { fileComments } from "./comments-file";
 import type {
   Controls,
   HeldInput,
@@ -73,6 +74,8 @@ declare global {
     /** Whether a row of keys of the page's own shows over a phone's keyboard, and a change of it (the same file). */
     __ergaKeys?: () => boolean;
     __ergaKeysSaid?: () => void;
+    /** The text file that the page draws and has its comments on, as it said (comments-file.ts). */
+    __ergaComments?: () => unknown;
   }
 }
 
@@ -635,7 +638,9 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
           const on = page;
           void import("./comments").then(({ mountComments }) => {
             if (page !== on) return;
-            const drawn = mountComments(window, m.comment || !editor ? commenterPage(on) : editor, {
+            const box = (box: unknown) => tell({ type: "erga-comment-box", box });
+            const own = fileComments(window.__ergaComments?.(), m.path, () => collab?.doc, commentOp, box);
+            const drawn = mountComments(window, own?.page ?? (m.comment || !editor ? commenterPage(on) : editor), {
               text: () => collab?.pageText ?? null,
               person,
               me: m.me.user,
@@ -645,8 +650,9 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
               shows: () => shows,
               shown: commentsShown,
               button: !!m.comment,
-              box: (box) => tell({ type: "erga-comment-box", box }),
-              ...(!m.comment && editor ? { tags: on.core } : {}),
+              box,
+              ...(!own && !m.comment && editor ? { tags: on.core } : {}),
+              ...own?.options,
             });
             comments = drawn;
             // The browser may have moved the caret before selectionchange reaches the editor.
