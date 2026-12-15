@@ -4,6 +4,7 @@
 // (client/viewer/live.ts), the live lists (client/common/live-rows.ts) and the agent panel
 // (client/agent/person-agent.ts) each give it an address and what to do with what comes.
 
+import { noteMessage } from "../../shared/browser/stalls";
 import { asUser } from "../common/tools";
 import { PING, PONG } from "../../contracts/room/socket";
 import { SIGNED_OUT, socketStep, type PhaseEvent, type PhaseRules, type SocketPhase } from "../../shared/socket-phase";
@@ -86,7 +87,7 @@ export function liveSocket(o: LiveSocket): { start(): void; stop(): void; send(d
     };
     ws.onmessage = (e) => {
       heard = Date.now();
-      if (e.data != PONG) o.message(e);
+      if (e.data != PONG) noteMessage(o.name, e.data), o.message(e);
     };
     ws.onclose = (e) => {
       clearInterval(ping);

@@ -42,7 +42,12 @@ import { feedbackContext, keyPressed, messageContext } from "./agent-context";
 import { keepOffline, keepParentFetchPage, rememberOrigin } from "../../shared/browser/offline";
 import { watchStalls } from "../../shared/browser/stalls";
 
-watchStalls("shell");
+watchStalls("shell", () => {
+  const log = document.getElementById("agent-log");
+  return log
+    ? `the agent's log: ${log.children.length} rows, ${log.getElementsByTagName("*").length} elements, ${log.scrollHeight} px tall, ${log.clientWidth} px wide`
+    : "";
+});
 
 declare global {
   interface Window {

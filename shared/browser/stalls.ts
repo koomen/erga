@@ -4,9 +4,11 @@
 // stay in `window.__ergaStalls`, for eval_in_page.
 //
 // A line has the frame's length and its blocking part, the scripts the browser blames (Long Animation Frames: the
-// function, its file and offset, and what called it), what happened just before (`noteBytes`, `noteFiles`: what the
-// room sent, the files it changed; the tab hidden or shown), and the heap. Pure text building (`stallLine`) stays apart
-// from the observer, so it tests without a browser.
+// function, its file and offset, and what called it), what happened just before (`noteMessage`, `noteBytes`,
+// `noteFiles`: a socket's message over 1 KB with its type, what the room sent, the files it changed; the tab hidden or
+// shown), the heap, and the window right after it (its elements, how long one layout of it takes, and what its owner
+// adds: the shell, the agent's log). Pure text building (`stallLine`, `messageNote`) stays apart from the observer, so it
+// tests without a browser.
 
 /** A frame longer than this is a stall. */
 export const STALL_MS = 300;
@@ -35,6 +37,8 @@ export interface Stall {
   scripts: StallScript[];
   notes: string[];
   heapMB?: number;
+  /** The window's elements, and what its owner adds (watchStalls's `state`), right after the stall. */
+  after?: string;
 }
 
 const s = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms)} ms`);
@@ -57,6 +61,7 @@ export function stallLine(st: Stall): string {
     );
   if (st.notes.length) parts.push(`before it: ${st.notes.join("; ")}`);
   if (st.heapMB != null) parts.push(`heap ${st.heapMB} MB`);
+  if (st.after) parts.push(`after it: ${st.after}`);
   return parts.join(" · ");
 }
 
@@ -68,6 +73,11 @@ function note(text: string): void {
   notes.push({ t: performance.now(), text });
   if (notes.length > 40) notes.shift();
 }
+/** A message on the socket `name` (live.ts's sockets: "agent", "news", "view"), as a note: its type and size. */
+export const messageNote = (name: string, data: string) =>
+  `the ${name} socket sent ${/"type":"(\w+)"/.exec(data.slice(0, 200))?.[1] ?? "a message"} of ${Math.round(data.length / 1000)} KB`;
+/** A socket's message: one over 1 KB is a note (the small ones, an agent's streamed words, would push the rest out). */
+export const noteMessage = (name: string, data: unknown) => typeof data == "string" && data.length > 1000 && note(messageNote(name, data));
 /** A message of the room's, of `bytes`: a big one is a note. */
 export const noteBytes = (bytes: number) => bytes > 1000 && note(`the room sent ${Math.round(bytes / 1000)} KB`);
 /** Files that the room's changes touched here. */
@@ -81,8 +91,35 @@ const heap = () => {
 
 type FrameEntry = PerformanceEntry & { blockingDuration: number; styleAndLayoutStart?: number; scripts?: StallScript[] };
 
-/** Starts the recorder in this window, as `where` ("shell", "editor"). */
-export function watchStalls(where: string): void {
+/**
+ * How long one style and layout of the whole window takes now (the body 1 px narrower, and back): a stall's forced
+ * layout over this is how many layouts it did. At most once a minute, and never again once it took long: it runs in the
+ * observer's frame, and a slow one would make a stall of its own, and so on.
+ */
+let probedAt = -Infinity,
+  probeSlow = false;
+function layoutMs(): number | null {
+  if (probeSlow || performance.now() - probedAt < 60_000) return null;
+  probedAt = performance.now();
+  const b = document.body,
+    was = b.style.width,
+    t = performance.now();
+  b.style.width = `${b.clientWidth - 1}px`;
+  void b.offsetHeight;
+  b.style.width = was;
+  void b.offsetHeight;
+  const took = (performance.now() - t) / 2;
+  probeSlow = took > STALL_MS / 4;
+  return took;
+}
+
+const layoutText = () => {
+  const took = layoutMs();
+  return took == null ? "" : `a layout ${s(took)}`;
+};
+
+/** Starts the recorder in this window, as `where` ("shell", "editor"); `state`: what else to say of it after a stall. */
+export function watchStalls(where: string, state?: () => string): void {
   if (!globalThis.PerformanceObserver?.supportedEntryTypes?.includes("long-animation-frame")) return;
   on = true;
   const kept: Stall[] = [];
@@ -112,6 +149,7 @@ export function watchStalls(where: string): void {
         })),
         notes: notes.filter((n) => n.t >= e.startTime - NOTE_WINDOW_MS && n.t <= e.startTime + e.duration).map((n) => n.text),
         heapMB: heap(),
+        after: [`${document.getElementsByTagName("*").length} elements`, layoutText(), state?.()].filter(Boolean).join(", "),
       };
       kept.push(st);
       if (kept.length > KEEP) kept.shift();
