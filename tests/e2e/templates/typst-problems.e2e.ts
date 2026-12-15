@@ -1,13 +1,15 @@
 // The Typst template's problems, in Erga: what Typst says is wrong shows where it is, on the paper and in Erga's card.
 // (The paper itself: typst.e2e.ts.)
 //
-// T12, budget 3 s (tests/e2e/budget.ts). The risk it covers: What Typst says is wrong is not on its block and under
+// T12, budget 3.5 s (tests/e2e/budget.ts). The risk it covers: What Typst says is wrong is not on its block and under
 // the block's source, with its line and hint, or not in Erga's card with a way to each; a picture that is not in the
 // folder stops the paper instead of a stand-in; the document does not hear an error for the agent that wrote it; a
 // card comes up over someone's typing, or stays after the fix. An error that went to the agent with "Fix with agent"
 // is not on the card again when the agent's work leaves it. A file that comes after the paper asked for it does not
-// show until the paper changes. An "@" in the source brings no list of the paper's labels and sources to take from.
+// show until the paper changes. A new paper has no way to a blank one or to a sample. An "@" in the source brings
+// no list of the paper's labels and sources to take from.
 // (From typst.e2e.ts, T4, which ran over its 14 s at the gates of 2026-12-14: 2 s there, and its own paper here.)
+// (3 to 3.5 s, 2026-12-15: the new paper's two starts, with the sample typeset: 0.4 s.)
 import { expect, journey, servers, test } from "../helpers/fixtures";
 import { pressOn } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
@@ -40,6 +42,15 @@ journey("the Typst template's problems, where they are", () => {
       paper<string[]>(`[...r.querySelectorAll(".blk")].flatMap((b, i) => (b.dataset.is ? [i + " " + b.dataset.is] : []))`);
     const message = () =>
       paper<string | null>(`(() => { const e = r.querySelector(".strip .err"); return e && !e.hidden ? e.textContent : null; })()`);
+    // A new paper says so over its bar, with its two starts. "Use sample paper": the sample is the file, typeset with
+    // no problem, and the line is gone. (The agent's paper below comes after the file has the sample.)
+    const news = () => paper<string>(`(() => { const n = r.querySelector(".news.say"); return n.hidden ? "" : n.textContent; })()`);
+    expect(await news()).toBe("A new paper. Start blank Use sample paper");
+    await click(".news.say .act", 1);
+    await expect.poll(() => paper<string>(`r.querySelector(".master svg").textContent`)).toContain("Two runs of the method");
+    expect([await news(), await marks(), await card()]).toEqual(["", [], []]);
+    await expect.poll(async () => (await fetch(`${s.root}/d/${id}/doc/main.typ`)).text()).toContain("A sample paper");
+    expect((await runTool(s.root, "read", { document: id, path: "main.typ" })).ok).toBe(true);
     // (What the viewer says to the document from here on.)
     await page.evaluate(() => {
       const w = window as unknown as { __said: string[]; __send: WebSocket["send"] };

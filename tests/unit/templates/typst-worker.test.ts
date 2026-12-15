@@ -2,6 +2,7 @@
 // before Typst has it, and what it makes of Typst's answers. The engine itself, on a page: tests/e2e/templates/.
 
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 
 // (The worker's own script takes `window` for the bundled typst.js: the test keeps its own.)
 const g = globalThis as unknown as { window?: unknown };
@@ -206,4 +207,9 @@ test("what a reference can name: the labels of the paper's texts, then the keys 
     "kirk1994",
     "smith-2024",
   ]);
+});
+
+test("the template's page says how long its new paper is: the paper offers its two starts while its file is that long", () => {
+  const file = (name: string) => readFileSync(new URL(`../../../templates/typst/${name}`, import.meta.url), "utf8");
+  expect(file("index.html")).toContain(`data-new="${file("main.typ").length}"`);
 });
