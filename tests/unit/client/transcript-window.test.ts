@@ -145,12 +145,18 @@ describe("followStep", () => {
     expect(res.effects).toEqual([]);
   });
 
-  test("browser clamping scrollTop downward when a stretch folds (dist == 0) stays following", () => {
+  test("browser clamping scrollTop downward when a stretch folds (dist == 0) stays following, and asks for the end again", () => {
     const st = initialFollow(true, 400);
     // Content shrank by 60 px so the browser clamped scrollTop from 400 to 340, still flush at the bottom (dist == 0).
+    // The content may be gone for a frame only (at the top, emptied): `repin` takes the log to its end when it is back.
     const res = followStep(st, { t: "scroll", scrollTop: 340, dist: 0, atBottom: true, atTail: true, programmatic: false });
     expect(res.state).toEqual({ mode: "following", lastTop: 340, leaving: false });
-    expect(res.effects).toEqual([]);
+    expect(res.effects).toEqual(["repin"]);
+    // Reading: a clamp asks for nothing.
+    expect(
+      followStep(initialFollow(false, 400), { t: "scroll", scrollTop: 340, dist: 0, atBottom: true, atTail: true, programmatic: false })
+        .effects
+    ).toEqual([]);
   });
 
   test("programmatic scroll events never flip reading back to following or vice versa", () => {

@@ -402,31 +402,60 @@ export async function readerLoadsAgain(tab: Page, address: string) {
 /**
  * A step of turn.e2e.ts: the editor's pane on a long thread (readerLoadsAgain's) keeps its place when the agent's socket
  * closes and opens again (the conversation is read and drawn again), at its end or read back; read back, "Jump to latest"
- * shows, and takes the log to its end. Pete's, 15 December: after the tab locked up, the pane stood at its top, with no
- * button to go back down.
+ * shows, and takes the log to its end; its rows gone for a frame, it is at its end again. Pete's, 15 December: after the
+ * tab locked up, the pane stood at its top, with no button to go back down.
  */
 export async function paneKeepsItsPlace(page: Page) {
-  const sockets: { close(): Promise<void> }[] = [];
-  // (For the tab's life: it passes each message on.)
-  await page.routeWebSocket(/\/api\/agent\/events/, (ws) => (sockets.push(ws), ws.connectToServer()));
+  // The page's agent sockets, each as it opens (not a route of Playwright's: a socket it passed on was at times refused
+  // with 426 by the server, in the gate's run).
+  await page.addInitScript(() => {
+    if (window.top != window) return;
+    const W = window.WebSocket,
+      all: WebSocket[] = ((window as unknown as { __agentSockets: WebSocket[] }).__agentSockets = []);
+    window.WebSocket = class extends W {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        if (String(url).includes("/api/agent/events")) all.push(this);
+      }
+    };
+  });
+  const opened = () =>
+    page.evaluate(() => (window as unknown as { __agentSockets: WebSocket[] }).__agentSockets.filter((w) => w.readyState == 1).length);
+  const made = () => page.evaluate(() => (window as unknown as { __agentSockets: WebSocket[] }).__agentSockets.length);
   /** The agent's socket closes and opens again: the page reads the conversation again and draws it. */
   const reconnect = async () => {
-    const n = sockets.length;
-    await sockets[n - 1].close();
-    await until(() => sockets.length > n, 10_000, "the agent's socket opens again");
+    const n = await made();
+    await page.evaluate(() => (window as unknown as { __agentSockets: WebSocket[] }).__agentSockets.at(-1)!.close());
+    await until(async () => (await made()) > n && (await opened()) == 1, 10_000, "the agent's socket opens again");
     await until(() => page.evaluate(() => !!document.querySelector("#agent-log .msg-spacer")), 5000, "the thread is drawn again");
     await settle(page);
   };
   await page.reload();
   await agentOn(page);
   await until(() => page.evaluate(() => !!document.querySelector("#agent-log .msg-spacer")), 5000, "the long thread is loaded");
-  await until(() => sockets.length > 0, 10_000, "the agent's socket opens");
+  await until(async () => (await opened()) == 1, 10_000, "the agent's socket opens");
   await settle(page);
   expect((await logPlace(page)).below, "at the end after a reload").toBe(0);
   expect(await jumpShows(page), "no Jump to latest at the end").toBe(false);
   await reconnect();
   expect((await logPlace(page)).below, "at the end after a reconnect").toBe(0);
   expect(await jumpShows(page)).toBe(false);
+  // Its rows gone for a frame, then back (Pete, 15 December, after the tab locked up: no reload, no reconnect): the
+  // browser puts the log at its top as it empties, with no scroll of the person's. It goes back to its end.
+  await page.evaluate(
+    () =>
+      new Promise<void>((back) => {
+        const hide = document.head.appendChild(document.createElement("style"));
+        hide.textContent = "#agent-log > * { display: none !important; }";
+        requestAnimationFrame(() => requestAnimationFrame(() => (hide.remove(), back())));
+      })
+  );
+  await expect
+    .poll(async () => [(await logPlace(page)).below, await jumpShows(page)], {
+      message: "at the end after its rows came back",
+      timeout: 3000,
+    })
+    .toEqual([0, false]);
 
   // Read back: the button shows, and the place stays through a reconnect.
   const box = (await page.locator("#agent-log").boundingBox())!;

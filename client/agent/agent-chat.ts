@@ -372,6 +372,19 @@ export function chat(opts: ChatOptions): Chat {
     followState = next.state;
     if (next.effects.includes("pin")) pin();
     else showJump();
+    if (next.effects.includes("repin")) repin();
+  }
+  /** For a second's frames: a log that follows, found away from its end (its content back after a clamp), goes there. */
+  let repinFrame = 0;
+  function repin() {
+    let frames = 60;
+    cancelAnimationFrame(repinFrame);
+    const tick = () => {
+      if (!isFollowing() || frames-- <= 0) return;
+      if (distFromBottom() > BOTTOM_PX) pin();
+      else repinFrame = requestAnimationFrame(tick);
+    };
+    repinFrame = requestAnimationFrame(tick);
   }
   /**
    * "Jump to latest" shows whenever the log is read back from its end, and only then: as the person scrolls up, not

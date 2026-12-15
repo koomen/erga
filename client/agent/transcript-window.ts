@@ -212,7 +212,7 @@ export type FollowEvent =
   | { readonly t: "set"; readonly on: boolean; readonly scrollTop: number };
 
 /** The log's "Jump to latest" shows whenever it is read back from its end (agent-chat.ts, showJump): no effect of its own. */
-export type FollowEffect = "pin";
+export type FollowEffect = "pin" | "repin";
 
 export function initialFollow(following: boolean, scrollTop = 0): FollowState {
   return { mode: following ? "following" : "reading", lastTop: scrollTop, leaving: false };
@@ -245,8 +245,13 @@ export function followStep(state: FollowState, ev: FollowEvent): { readonly stat
         }
         return { state: { ...state, lastTop: ev.scrollTop, leaving: false }, effects: [] };
       }
-      // Stationary scroll event or bottom clamp (`dist <= 0.5`): preserve current mode.
-      return { state: { ...state, lastTop: ev.scrollTop, leaving: ev.atBottom ? state.leaving : false }, effects: [] };
+      // Stationary scroll event or bottom clamp (`dist <= 0.5`): preserve current mode. A clamp under a log that follows
+      // may be its content gone for a frame (at its top, if it emptied): `repin` takes it to its end again when the
+      // content comes back, with no scroll event of its own (Pete, 15 December: at the top after the tab locked up).
+      return {
+        state: { ...state, lastTop: ev.scrollTop, leaving: ev.atBottom ? state.leaving : false },
+        effects: state.mode == "following" && ev.scrollTop < state.lastTop ? ["repin"] : [],
+      };
     }
   }
 }
