@@ -128,9 +128,44 @@ test("the run that holds tests.lock takes a gate slot at once, while stopped run
   await gate("run 1");
   await gate("run 2");
   const t = await gate("the gate's run", true);
-  expect(activeSlots(d, "gate").map((h) => h.command)).toEqual(["run 1", "run 2", "the gate's run"]);
+  // (Sorted: two slots taken in the same millisecond list in a random order.)
+  expect(
+    activeSlots(d, "gate")
+      .map((h) => h.command)
+      .sort()
+  ).toEqual(["run 1", "run 2", "the gate's run"]);
   t.free();
   expect(await gate("run 3").catch((e) => e)).toBeInstanceOf(SlotWaitTooLong);
+});
+
+test("runs that a gate stopped are not ahead: a run takes a slot while stopped runs hold both and one waits", async () => {
+  const d = dir();
+  const folder = join(d, "jobs", "gate.slots");
+  mkdirSync(folder, { recursive: true });
+  const runs = [Bun.spawn(["sleep", "60"]), Bun.spawn(["sleep", "60"]), Bun.spawn(["sleep", "60"])];
+  try {
+    // Two hold both slots and one waits before this run; a gate stopped all three (pauseHeavyJobs).
+    runs.forEach((r, i) => {
+      writeFileSync(
+        join(folder, `00000000000000${i}-run.json`),
+        JSON.stringify({ pid: r.pid, pidStart: processStart(r.pid), command: `run ${i}`, started: "2026-01-01T00:00:00Z", held: i < 2 })
+      );
+      process.kill(r.pid, "SIGSTOP");
+    });
+    const t = await takeSlot({
+      dir: d,
+      kind: "gate",
+      limit: GATE_RUNS,
+      what: "a run",
+      log: () => {},
+      pollMs: 5,
+      parents: [],
+      giveUpMs: 3000,
+    });
+    t.free();
+  } finally {
+    for (const r of runs) r.kill("SIGKILL");
+  }
 });
 
 test("takeSlot caps concurrent heavy jobs in FIFO order and reaps dead processes", async () => {

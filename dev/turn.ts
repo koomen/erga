@@ -87,6 +87,12 @@ function ancestors(pid: number): number[] {
   return out;
 }
 
+/** True while the process is stopped (SIGSTOP: ps's state T). */
+function stopped(pid: number): boolean {
+  const r = Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)], { stdout: "pipe", stderr: "ignore" });
+  return r.stdout.toString().trim().startsWith("T");
+}
+
 /** Returns the live holder of `<dir>/jobs/<host>.lock`, or null if free or stale. */
 export function activeLock(dir: string, host: string, isAlive: (pid: number, start: unknown) => boolean = alive): SlotHolder | null {
   try {
@@ -301,7 +307,10 @@ export async function takeSlot(o: {
       try {
         const h = JSON.parse(readFileSync(p, "utf8")) as SlotHolder;
         if (h && isAlive(h.pid, h.pidStart)) {
-          if (h.lane != o.lane) continue;
+          // (A stopped run, holder or waiter, which a gate paused, is not ahead until it resumes: 2026-12-15, a gate
+          // paused the two runs that held both slots, then a run waited for a slot, and every gate and merge stood still
+          // 16 min. At the gate's end the resumed runs hold their slots again, beside the ones that started meanwhile.)
+          if (h.lane != o.lane || stopped(h.pid)) continue;
           // (A file without the mark, an older run's, holds while it runs. One that waits ranks the others as the
           // older code does, which this one's rank keeps: counted as a holder, the two would wait for each other, as
           // a queue of 10 did on 2026-12-13. The cost: a holder of the code before any mark looks like a waiter while it
