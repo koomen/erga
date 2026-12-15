@@ -232,6 +232,15 @@ function marks(text, at) {
   return math || literal(text, at) ? null : { b: "*", i: "_" };
 }
 
+/**
+ * The reference that the caret at `at` of `text` is in the name of (@smi|): { from, word }, `from` where the name
+ * starts. null elsewhere, and in raw text.
+ */
+function ref(text, at) {
+  const m = /(?:^|[^\w@\\])@([\w:.-]*)$/.exec(text.slice(Math.max(0, at - 80), at));
+  return m && !literal(text, at) ? { from: at - m[1].length, word: m[1] } : null;
+}
+
 /** The paper's title, from its source: what #set document(title: …) says, or its first heading; "" with neither. */
 function title(src) {
   const set = /#set\s+document\([^)]*\btitle:\s*(?:"([^"]*)"|\[([^\]]*)\])/.exec(src);
@@ -299,6 +308,8 @@ export const engine = {
   pairs: { $: "$" },
   /** marks(text, at): what ⌘B and ⌘I put around a selection that starts there. */
   marks,
+  /** ref(text, at): the reference that the caret is in the name of, for the list of what it can name. */
+  ref,
   /** literal(text, at): whether that place is in raw text, where the engine's pairs are not kept. */
   literal,
   /** What an empty block says. */

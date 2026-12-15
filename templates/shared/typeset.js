@@ -232,6 +232,8 @@ async function mount(host) {
     lastW = 0,
     lastMs = 0,
     lastKeyAt = 0,
+    // What a reference can name in the paper: its labels and its citations' keys, as the engine said them last.
+    refs = [],
     pumpTimer = 0,
     moving = false;
 
@@ -283,6 +285,7 @@ async function mount(host) {
     if (picture.svg) layout = (engine.place ?? place)(measure, master, picture, job, titleOf(), layout) || layout;
     lastMs = performance.now() - t0;
     if (res.svg) pages.words(res.words);
+    if (res.keys) refs = res.keys;
     problems.heard(res, () => pages.proof(j.src), j.text);
     draw();
     if (res.svg) keepInView();
@@ -873,6 +876,7 @@ async function mount(host) {
     ...{ root, shadow, master, blocksEl, fullTa, coarse, docPath, st, mode, parse, other },
     ...{ draw, news, keepInView, focusCaret, activeTa, close, go, commit, undo, redo, glide },
     engine: () => engine,
+    refs: () => refs,
     layout: () => layout,
     shown: () => shown,
     store: () => store,
