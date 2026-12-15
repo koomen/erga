@@ -46,6 +46,7 @@ import { blobsOf } from "../blobs";
 import { renderer } from "../app";
 import { safeAvatar } from "../../shared/avatars";
 import * as Duration from "effect/Duration";
+import { timedBindings, timedCalls, timedEvent } from "../timing";
 
 /** The new-document template's page, which a new page starts from. */
 const TEMPLATE =
@@ -55,6 +56,8 @@ const TEMPLATE =
 
 /** The document's work, as the Worker's calls take it: a Promise (a failure rejects it, as a thrown error would). */
 const run = Effect.runPromise;
+
+const log = (line: string) => console.log(line);
 
 export class DocumentObject extends DurableObject<Env> {
   /** The dev server's sockets (ordinary ones): a document on disk. */
@@ -108,9 +111,12 @@ export class DocumentObject extends DurableObject<Env> {
   }
 
   private deps(): DocumentDeps {
-    const env = this.env;
+    // (The document's calls to its storage and to R2 (FILES) timed, with the event that waited on them: timedEvent. Not
+    // D1, which logs its own slow queries; not the browser or the worker loader, which go to other APIs as they are.
+    // Trap: not the other objects (AGENTS, HOME) either: behind a proxy their stubs' calls break.)
+    const env = timedBindings(this.env, log, ["FILES"]);
     return {
-      storage: this.ctx.storage,
+      storage: timedCalls(this.ctx.storage, "storage", log),
       directory: directoryOf(env),
       grantEnds: grantEnds(() => grantsOf(env)),
       tabs: {
@@ -146,7 +152,7 @@ export class DocumentObject extends DurableObject<Env> {
       blobs: blobsOf(env),
       // (This isolate's answers only: elsewhere a viewer's kept answer lasts its few seconds: server/documents/view.ts.)
       viewChanged: (docId) => forgetDecisions(docId),
-      log: (line) => console.log(line),
+      log,
       pageTemplate: TEMPLATE || undefined,
       // Each person's picture, as the app sent it (their users row: shared/avatars.ts); none: their initial shows.
       avatarOf: (person) => safeAvatar(person.avatar) ?? undefined,
@@ -200,7 +206,11 @@ export class DocumentObject extends DurableObject<Env> {
 
   /** The one door to every call below (document-door.ts): the request's name and its arguments. */
   call(op: string, args: readonly unknown[]): Promise<CallAnswer> {
-    return throughDoor(this, CALLS, op, args);
+    return timedEvent(
+      () => `call ${op}`,
+      () => throughDoor(this, CALLS, op, args),
+      log
+    );
   }
 
   create(
@@ -307,10 +317,16 @@ export class DocumentObject extends DurableObject<Env> {
     return answer;
   }
   /** A viewer's page in one call (Document.view): what they may do, which file, the version, its text. */
-  async view(who: Who | null, opts: { page: string; anyone?: boolean }): Promise<ViewAnswer | null> {
-    // Someone the room refused: not on the app's word (RoomSocketQueue.admits).
-    if (await refusedViewer(this.wsQueue, who)) return { role: null, name: null };
-    return run(this.document.view(who, opts));
+  view(who: Who | null, opts: { page: string; anyone?: boolean }): Promise<ViewAnswer | null> {
+    return timedEvent(
+      () => "view",
+      async () => {
+        // Someone the room refused: not on the app's word (RoomSocketQueue.admits).
+        if (await refusedViewer(this.wsQueue, who)) return { role: null, name: null };
+        return run(this.document.view(who, opts));
+      },
+      log
+    );
   }
 
   /** Its unedited time is up (document.wake says what then). */
@@ -318,7 +334,15 @@ export class DocumentObject extends DurableObject<Env> {
     await run(this.document.wake());
   }
 
-  async fetch(request: Request): Promise<Response> {
+  fetch(request: Request): Promise<Response> {
+    return timedEvent(
+      () => `${request.method} ${new URL(request.url).pathname}`,
+      () => this.answer(request),
+      log
+    );
+  }
+
+  private async answer(request: Request): Promise<Response> {
     const url = new URL(request.url);
     // The dev server, bringing the files of a document on disk: before the room opens, which waits for them.
     if (url.pathname == "/api/mirror") return this.mirror(request);
@@ -368,10 +392,21 @@ export class DocumentObject extends DurableObject<Env> {
   /** A tab's message (it may wake the object: the document then opens again from storage). */
   webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const payload = typeof message == "string" ? message : bytesOf(message);
-    return this.wsQueue.message(
-      ws,
-      () => ws.deserializeAttachment() as Tab | null,
-      () => run(this.tabs.message(ws, payload))
+    const from = Date.now();
+    let inLine: number | null = null;
+    return timedEvent(
+      // (How long it waited behind the socket's earlier messages and the room check, before the room took it.)
+      () => `socket message${inLine == null ? ", not taken" : `, in line ${inLine} ms`}`,
+      () =>
+        this.wsQueue.message(
+          ws,
+          () => ws.deserializeAttachment() as Tab | null,
+          () => {
+            inLine = Date.now() - from;
+            return run(this.tabs.message(ws, payload));
+          }
+        ),
+      log
     );
   }
 
