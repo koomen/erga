@@ -1,5 +1,6 @@
 // editor.js: a person's hands on an animation page. The player (player.js) loads it with the pencil.
-// On the stage: a press selects a thing, and a drag moves it. With the playhead at 0 s that is where the thing starts
+// On the stage: a press selects a thing, and a drag moves it; the corner of its box sizes it, and the knob under the box
+// turns it. With the playhead at 0 s that is where the thing starts
 // (the edit "change"); later it is a key at that moment (the edit "keys"), and a badge says so before the drag: "Add
 // key at 1.20 s", or "Edit key at 1.20 s" on a key that is there. Under the stage is the timeline: a row for each
 // thing, a diamond for each key, a bar for each move with its ease, a thin line where the thing rests. A press on a
@@ -9,12 +10,12 @@
 // else the selected thing. Under the rows, "+ Text" puts a text in the stage's middle, ready to type in; two clicks on
 // a text change its words (a press elsewhere, or Escape, keeps them; a text with no words goes). A picture that is
 // dropped or pasted is an image on the stage, where it was dropped: Erga keeps the file and asks where it goes
-// (window.ergaDrop). Every change is one of the page's own edits (api.js), which Erga makes: one step of undo each.
+// (window.ergaDrop). A selected thing that moves shows its path, to look at: a dashed line, with a dot at each key. Every change is one of the page's own edits (api.js), which Erga makes: one step of undo each.
 // Its controls are in a shadow root: no part of the page's text.
 
 import { button, icons, openMenu } from "../controls.js";
 import { dropFiles } from "../local.js";
-import { baseOf, PROPS } from "./motion.js";
+import { baseOf, PROPS, tracks } from "./motion.js";
 
 const round = (n, to = 1) => Math.round(n / to) * to;
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
@@ -22,6 +23,12 @@ const EASES = { linear: "Linear", in: "In", out: "Out", "in-out": "In-out", spri
 const STYLE = `
   :host { position: fixed; inset: 0; z-index: 4; pointer-events: none; font: 500 13px/1.3 var(--erga-ui, system-ui, sans-serif); color: var(--ink, #1b2330); }
   .box { position: fixed; box-sizing: border-box; border: 1.5px solid #3b7cf0; border-radius: 2px; }
+  .box::after { content: ""; position: absolute; left: 50%; top: 100%; width: 1.5px; height: 16px; margin-left: -0.75px; background: #3b7cf0; }
+  .turn { left: 50%; top: calc(100% + 20px); border-radius: 50%; cursor: grab; }
+  .path { position: fixed; overflow: visible; pointer-events: none; }
+  .path polyline { fill: none; stroke: #3b7cf0; stroke-width: 1.5; stroke-dasharray: 5 4; vector-effect: non-scaling-stroke; opacity: 0.75; }
+  .path circle { fill: #fff; stroke: #3b7cf0; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+  .probe { position: absolute; visibility: hidden; }
   .badge { position: fixed; margin: 0; padding: 4px 10px; border-radius: 99px; background: #3b7cf0; color: #fff; font-size: 12px; font-weight: 600;
     white-space: nowrap; transform: translate(-50%, -100%); }
   .tl { position: fixed; left: 50%; bottom: calc(74px + env(safe-area-inset-bottom)); transform: translateX(-50%); box-sizing: border-box;
@@ -62,8 +69,8 @@ export default function mount(P) {
   host.className = "anim-ed";
   host.setAttribute("data-erga-noedit", "");
   const ui = host.attachShadow({ mode: "open" });
-  ui.innerHTML = `<link rel="stylesheet" href="/erga/erga.css"><style>${STYLE}</style><div class="box" hidden></div><p class="badge" hidden></p><div class="tl"></div><div class="erga-menu erga-pop" role="menu" aria-label="Ease" hidden></div>`;
-  const [, , box, badge, tl, menu] = ui.children;
+  ui.innerHTML = `<link rel="stylesheet" href="/erga/erga.css"><style>${STYLE}</style><svg class="path" hidden><polyline/><g/></svg><i class="probe"></i><div class="box" hidden><i class="erga-handle" data-handle="se" style="left: 100%; top: 100%"></i><i class="erga-handle turn"></i></div><p class="badge" hidden></p><div class="tl"></div><div class="erga-menu erga-pop" role="menu" aria-label="Ease" hidden></div>`;
+  const [, , path, probe, box, badge, tl, menu] = ui.children;
   let easeOf = null; // The key whose eases the menu shows: { id, t }.
   let typing = null; // The text that is typed in: { id, p, was }.
   const TEXT = `<div class="foot">${button({ icon: icons.plus, label: "Text", act: "text" }).html}</div>`;
@@ -123,12 +130,48 @@ export default function mount(P) {
       })
       .join("")
       .concat(TEXT);
+    trace();
     if (sel && !thing(sel)) select(null);
     if (easeOf && !(thing(easeOf.id) && keysOf(thing(easeOf.id)).some((k) => k.t == easeOf.t))) closeMenu();
   }
   function closeMenu() {
     menu.hidden = true;
     easeOf = null;
+  }
+  /**
+   * The selected thing's path, where its place has keys: a probe has the thing's own moves of place, and is read at 49
+   * moments. The line is in the stage's px.
+   */
+  function trace() {
+    const el = thing(sel);
+    const keys = [...(el?.querySelectorAll(":scope > .key") ?? [])]
+      .map(({ dataset: d }) => ({
+        t: Number(d.t),
+        ease: d.ease,
+        ...(d.x != null && { x: Number(d.x) }),
+        ...(d.y != null && { y: Number(d.y) }),
+      }))
+      .filter((k) => "x" in k || "y" in k);
+    path.hidden = !keys.length;
+    if (!keys.length) return;
+    const base = baseOf(el.style),
+      len = P.length();
+    Object.assign(probe.style, { left: `${base.x}px`, top: `${base.y}px` });
+    const moves = Object.values(tracks(base, keys, len)).map((frames) => probe.animate(frames, { duration: len * 1000, fill: "both" }));
+    const at = (t) => {
+      for (const m of moves) m.currentTime = t * 1000;
+      const cs = getComputedStyle(probe);
+      return `${Number.parseFloat(cs.left).toFixed(1)},${Number.parseFloat(cs.top).toFixed(1)}`;
+    };
+    for (const m of moves) m.pause();
+    path.setAttribute("viewBox", `0 0 ${stage().offsetWidth} ${stage().offsetHeight}`);
+    path.firstElementChild.setAttribute("points", Array.from({ length: 49 }, (_, i) => at((i / 48) * len)).join(" "));
+    path.lastElementChild.innerHTML = keys
+      .filter((k) => k.t <= len)
+      .map((k) => at(k.t).split(","))
+      .map(([x, y]) => `<circle cx="${x}" cy="${y}" r="5"/>`)
+      .join("");
+    for (const m of moves) m.cancel();
   }
   function select(id, key = null) {
     sel = id;
@@ -147,6 +190,10 @@ export default function mount(P) {
       Object.assign(badge.style, { left: `${r.left + r.width / 2}px`, top: `${r.top - 12}px` });
       const text = `${keysOf(el).some((k) => k.t == t) ? "Edit" : "Add"} key at ${t.toFixed(2)} s`;
       if (badge.textContent != text) badge.textContent = text;
+    }
+    if (!path.hidden) {
+      const r = stage().getBoundingClientRect();
+      Object.assign(path.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
     }
     const left = `${(P.now() / P.length()) * 100}%`;
     for (const ph of tl.querySelectorAll(".ph")) if (ph.style.left != left) ph.style.left = left;
@@ -212,6 +259,44 @@ export default function mount(P) {
       }
     );
   }
+
+  // (The box's corner sizes the selected thing, and its knob turns it, around its centre: at 0 s the thing itself, later a key.)
+  box.addEventListener("pointerdown", (e) => {
+    const el = thing(sel),
+      size = !e.target.classList.contains("turn");
+    if (!el || e.button || !e.target.classList.contains("erga-handle")) return;
+    e.preventDefault();
+    P.pause();
+    const r = el.getBoundingClientRect(),
+      c = { x: r.left + r.width / 2, y: r.top + r.height / 2 },
+      cs = getComputedStyle(el);
+    const was = size ? (cs.scale == "none" ? 1 : Number.parseFloat(cs.scale)) : cs.rotate == "none" ? 0 : Number.parseFloat(cs.rotate);
+    const far = (x, y) => Math.hypot(x - c.x, y - c.y),
+      angle = (x, y) => (Math.atan2(y - c.y, x - c.x) * 180) / Math.PI;
+    let to = was,
+      shown = null;
+    drag(
+      e,
+      (dx, dy) => {
+        const x = e.clientX + dx,
+          y = e.clientY + dy;
+        // (A turn the short way round: under half a turn from where the drag began.)
+        if (size) to = Math.max(0.05, Number(((was * far(x, y)) / far(e.clientX, e.clientY)).toFixed(2)));
+        else to = Math.round(was + ((((angle(x, y) - angle(e.clientX, e.clientY) + 540) % 360) + 360) % 360) - 180);
+        const frame = size ? { scale: [String(to), String(to)] } : { rotate: [`${to}deg`, `${to}deg`] };
+        if (shown) shown.effect.setKeyframes(frame);
+        else shown = el.animate(frame, { duration: 1, fill: "forwards" });
+      },
+      async (moved) => {
+        const t = moment(el),
+          what = size ? { scale: to } : { rotate: to };
+        if (moved && to != was)
+          await (t == 0 ? call("change", { things: [{ id: el.id, ...what }] }) : call("keys", { set: [{ id: el.id, t, ...what }] }));
+        shown?.cancel();
+        if (moved && t > 0) select(el.id, t);
+      }
+    );
+  });
 
   // --- The timeline: go to a moment, select a key, retime it --------------------------------------------------------
   tl.addEventListener("pointerdown", (e) => {
@@ -362,9 +447,14 @@ export default function mount(P) {
       input: at,
     };
   }
+  /** An event of a field or of one of Erga's own parts: not this editor's. */
+  function others(e) {
+    const path = e.composedPath();
+    return path[0]?.closest?.("input, textarea, [contenteditable]") || path.some((n) => n != host && n.localName?.startsWith("erga-"));
+  }
   function paste(e) {
     const images = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith("image/"));
-    if (!images.length || typing || !stage()) return;
+    if (!images.length || e.defaultPrevented || others(e) || !stage()) return;
     e.preventDefault();
     const r = stage().getBoundingClientRect();
     dropFiles(images, r.left + r.width / 2, r.top + r.height / 2);
@@ -372,8 +462,7 @@ export default function mount(P) {
 
   function keys(e) {
     if (typing && e.key == "Escape") return typing.p.blur();
-    const path = e.composedPath();
-    if (path[0]?.closest?.("input, textarea, [contenteditable]") || path.some((n) => n != host && n.localName?.startsWith("erga-"))) return;
+    if (others(e)) return;
     if (e.key == "Escape" && easeOf) return closeMenu();
     if (e.key == "Escape" && sel) return select(null);
     if ((e.key != "Delete" && e.key != "Backspace") || !sel) return;

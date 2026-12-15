@@ -7,7 +7,8 @@
 // T11, budget 4.5 s (tests/e2e/budget.ts). The risk it covers: A new animation does not play, or loads Erga's text
 // editor; a reader cannot pause it or go to a moment; an agent's key does not reach the open page; a person's drag
 // writes no key, or the wrong one; a key cannot be retimed or removed by hand; a move's ease cannot be chosen, or its
-// start cannot be put later; a person cannot add a text and type in it, or a dropped picture is not on the stage.
+// start cannot be put later; a person cannot add a text and type in it, or a dropped picture is not on the stage;
+// a thing cannot be sized or turned by hand, or its path does not show.
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { dragTo as dragFiles, onDisk } from "../helpers/drops";
 import { idOf, runTool } from "../helpers/tools";
@@ -144,7 +145,7 @@ journey("the Animation template by hand: a drag at 0 s places the thing, a drag 
     expect(await badge()).toBe("");
   });
 
-  test("at 1.5 s the badge says Add key, and a drag adds a key there with only what moved; on that key it says Edit", async () => {
+  test("at 1.5 s the badge says Add key, and a drag adds a key there with only what moved; on that key it says Edit; the path shows, and the box's corner and knob size and turn the dot there", async () => {
     const lane = await laneOf();
     await clickAway(page, lane.x + lane.w / 2, lane.y);
     await expect.poll(badge).toBe("Add key at 1.50 s");
@@ -152,6 +153,18 @@ journey("the Animation template by hand: a drag at 0 s places the thing, a drag 
     await dragTo(page, from, { x: from.x, y: from.y - 60 });
     await expect.poll(async () => (await dot())[2]).toMatch(/^<span class="key" data-t="1.5" data-y="\d+"><\/span>$/);
     await expect.poll(badge).toBe("Edit key at 1.50 s");
+    // The dot's path shows, from where it starts; the box's corner, dragged twice as far from the middle, is the key's
+    // size, and its knob, a quarter turn round the middle, the key's turn.
+    await expect
+      .poll(() => inPage<string>(page, `${UI}.querySelector(".path polyline")?.getAttribute("points")?.split(" ")[0] ?? ""`))
+      .toMatch(/^160\.0,4\d\d\.0$/);
+    const corner = await middle('.erga-handle[data-handle="se"]', true),
+      mid = await middle("#dot");
+    await dragTo(page, corner, { x: 2 * corner.x - mid.x, y: 2 * corner.y - mid.y });
+    await expect.poll(async () => (await dot())[2]).toMatch(/data-t="1.5" data-y="\d+" data-scale="(1\.9\d?|2|2\.0\d)"><\/span>$/);
+    const knob = await middle(".turn", true);
+    await dragTo(page, knob, { x: mid.x - (knob.y - mid.y), y: mid.y });
+    await expect.poll(async () => (await dot())[2]).toMatch(/data-rotate="(89|90|91)"><\/span>$/);
   });
 
   test("a press on a move's bar opens the six eases; a bar dragged moves the move, with a rest before it from 0 s; its left end dragged later is a rest", async () => {
@@ -179,7 +192,9 @@ journey("the Animation template by hand: a drag at 0 s places the thing, a drag 
     // The second move's left end, 0.1 s later: the dot rests until then at the height that it had.
     const end = await middle('.bar[data-t="1.5"] .grip', true);
     await dragTo(page, end, { x: end.x + per * 0.1, y: end.y });
-    await expect.poll(async () => (await dot())[3]).toMatch(/^<span class="key" data-t="1.2" data-y="4\d\d"><\/span>$/);
+    await expect
+      .poll(async () => (await dot())[3])
+      .toMatch(/^<span class="key" data-t="1.2" data-y="4\d\d" data-scale="1" data-rotate="0"><\/span>$/);
     // The first move, 0.2 s earlier: the keys at its two ends.
     const first = await middle('.bar[data-t="1.1"]', true);
     await dragTo(page, first, { x: first.x - per * 0.2, y: first.y });
