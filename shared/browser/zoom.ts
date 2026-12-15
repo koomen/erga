@@ -38,6 +38,7 @@
 // the bars; and a wheel that can't be cancelled is a pinch the browser has
 // already: zooming the page with it too would zoom twice.
 
+import { normalizePagePath } from "./live-scope";
 import { TOP_ROOM } from "./top-room";
 
 export const MIN_ZOOM = 0.5,
@@ -185,7 +186,9 @@ export function fitLevel(keep: Keep, band: Band | null, w: number, h: number): n
 
 /** A phone: a narrow window whose pointer is a finger. It keeps no level (client/viewer/zoom.ts). */
 export const PHONE = "(max-width: 759.98px) and (pointer: coarse)";
-/** What this browser keeps of a document's zoom: its level, and Fit ("fit:" and the level it had). */
+/** Where this browser keeps a page's level: each page of a document its own (the path from the document's root). */
+export const zoomPlace = (doc: string, page: string | null | undefined) => `erga:zoom:v2:${doc}:${normalizePagePath(page)}`;
+/** What this browser keeps of a page's zoom: its level, and Fit ("fit:" and the level it had). */
 export const keptZoom = (v: string | null) => ({ fit: !!v?.startsWith("fit:"), level: clampZoom(Number(v?.replace(/^fit:/, "") || 1)) });
 export const keepZoom = (s: { fit: boolean; level: number }) =>
   s.fit || s.level != 1 ? `${s.fit ? "fit:" : ""}${Math.round(s.level * 1000) / 1000}` : null;

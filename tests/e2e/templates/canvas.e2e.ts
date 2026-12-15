@@ -238,7 +238,10 @@ journey("the Canvas template: a diagram by hand, a dropped image, an agent's edi
     expect(await things()).toEqual(source);
     // A level kept for this document from before its page zoomed itself: Erga drops it when the page says so, and the
     // next load is drawn at 100% from its first frame, with no jump at the page's load.
-    const key = "erga:zoom:v1:" + (await page.evaluate(() => document.querySelector<HTMLMetaElement>('meta[name="erga-doc"]')!.content));
+    const key = await page.evaluate(
+      () =>
+        `erga:zoom:v2:${document.querySelector<HTMLMetaElement>('meta[name="erga-doc"]')!.content}:${document.querySelector<HTMLMetaElement>('meta[name="erga-page"]')?.content || "index.html"}`
+    );
     await page.evaluate((key) => localStorage.setItem(key, "1.5"), key);
     await page.reload();
     await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), key)).toBe(null);

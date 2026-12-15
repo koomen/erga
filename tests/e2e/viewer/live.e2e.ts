@@ -573,7 +573,7 @@ journey("a document's page loads one time, for a reader and in the editor", () =
   test("a document zoomed in the editor shows at its zoom from the first frame", async () => {
     // (A page of text alone: the music page draws its widget after its first frame.)
     const light = (await s.fixture("top/light")).address;
-    await page.evaluate((doc) => localStorage.setItem(`erga:zoom:v1:${doc}`, "1.5"), await idOf(light));
+    await page.evaluate((doc) => localStorage.setItem(`erga:zoom:v2:${doc}:index.html`, "1.5"), await idOf(light));
     const want = { l: -WIDTH / 4, r: (WIDTH * 5) / 4 };
     const r = await open("load", want, up, light);
     // (Zoomed in the editor, the page keeps its width and is magnified, in the middle.)

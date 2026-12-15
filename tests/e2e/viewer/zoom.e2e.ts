@@ -4,7 +4,7 @@
 //
 // V5, budget 4.5 s (tests/e2e/budget.ts). The risk it covers: The zoom's level is not in the bar at 100%, its menu has
 // no Fit, or Fit does not fill the place again as the window or the agent's panel changes, or leaves the text less than
-// the place's gutter at a side. A key, a pinch or two fingers zoom more than the page. Export in the top bar does not
+// the place's gutter at a side. A page opens at another page's level. A key, a pinch or two fingers zoom more than the page. Export in the top bar does not
 // download a ZIP whose pages, styles, assets, and links open offline over file://, or its print row lacks the key with
 // a mouse.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -118,6 +118,28 @@ journey("the document's zoom in the viewer", () => {
     await page.evaluate(() => addEventListener("keydown", (e) => ((window as any).__kept = e.defaultPrevented), { once: true }));
     await page.keyboard.press("ControlOrMeta+0");
     await expect.poll(() => page.evaluate(() => (window as any).__kept)).toBe(false);
+  });
+
+  test("each page keeps its own level: another page opens at its own, or at 100%, also after a reload", async () => {
+    const { level, pick } = zoomParts(page);
+    const h1 = async () => (await styled(page))?.h1;
+    await clickInPage(page, page.frameLocator("#frame").getByRole("link", { name: "about us" }));
+    await expect.poll(h1).toBe("About us");
+    await pick(1.25);
+    await expect.poll(level).toBe("125%");
+    await page.goBack();
+    await expect.poll(h1).toBe("The blog");
+    await expect.poll(level).toBe("100%");
+    await page.goForward();
+    await expect.poll(h1).toBe("About us");
+    await expect.poll(level).toBe("125%");
+    await page.reload();
+    await expect.poll(h1).toBe("About us");
+    await expect.poll(level).toBe("125%");
+    await page.keyboard.press("ControlOrMeta+0");
+    await expect.poll(level).toBe("100%");
+    await page.goBack();
+    await expect.poll(h1).toBe("The blog");
   });
 
   test("the level opens the zoom menu: 100%, Fit, the levels; Fit fills the place less its gutter at each side, at 1440, 1058 and 390 px and beside the agent, until a key; on a phone the corner has the level", async () => {

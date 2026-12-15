@@ -533,7 +533,7 @@ journey("the panels and the bars over a page", () => {
     expect(await ed.eval("!!window.__zoomed"), "loaded on a phone, the page was drawn at the zoom kept before").toBe(false);
     expect(await ed.eval<boolean>(`document.body.classList.contains("agent-open")`), "loaded again, the agent stays open").toBe(true);
     await clickOn("#agent-close");
-    const kept = `localStorage.getItem("erga:zoom:v1:" + document.querySelector('meta[name="erga-doc"]').content)`;
+    const kept = `localStorage.getItem("erga:zoom:v2:" + document.querySelector('meta[name="erga-doc"]').content + ":" + (document.querySelector('meta[name="erga-page"]')?.content || "index.html"))`;
     await soon(async () => [await scale(), await ed.eval(kept)]).toEqual([1, null]);
     // Zoomed out on a phone in Edit mode, the page keeps its 100% line breaks, smaller, in the middle (a column page:
     // shared/browser/zoom.ts); and that level is not kept.

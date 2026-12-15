@@ -1,12 +1,12 @@
 // The agent's layout as this browser keeps it, put on the page as its body starts (viewing, for someone with an agent:
 // server/pages/viewer.ts; opened with ?edit, viewer-editing-body.ts), so the first frame already has the document where
 // it stays: the agent open or not on this document (client/common/agent-panel.ts, panelOpen), its side and width
-// (client/agent/layout.ts), and the document's zoom (client/viewer/zoom.ts), which the frame takes
+// (client/agent/layout.ts), and the page's zoom (client/viewer/zoom.ts), which the frame takes
 // (client/inline/viewer-band.css, html.erga-zoomed).
 
 import { layoutVars, load, NARROW, sideOf, windowView } from "../agent/layout";
 import { pageDoc, panelOpen } from "../common/agent-panel";
-import { keptZoom, PHONE } from "../../shared/browser/zoom";
+import { keptZoom, PHONE, zoomPlace } from "../../shared/browser/zoom";
 import { TOP_ROOM } from "../../shared/browser/top-room";
 
 export default function viewerLayoutEarly(): void {
@@ -29,9 +29,8 @@ export default function viewerLayoutEarly(): void {
     try {
       // (Within the zoom's limits, whatever the browser kept — first paint only, never clobber live zoom on resize.)
       // (Fit: the level it had last.)
-      const z = keptZoom(
-        localStorage.getItem("erga:zoom:v1:" + document.querySelector<HTMLMetaElement>('meta[name="erga-doc"]')!.content)
-      ).level;
+      const meta = (name: string) => document.querySelector<HTMLMetaElement>(`meta[name="${name}"]`)?.content;
+      const z = keptZoom(localStorage.getItem(zoomPlace(meta("erga-doc")!, meta("erga-page")))).level;
       // (A phone keeps no level: client/viewer/zoom.ts.)
       if (z != 1 && !matchMedia(PHONE).matches) {
         // (As a column page, as most are: its 100% width, magnified around its middle, its top under the bars below

@@ -10,7 +10,7 @@
 // (#zoom-said), and tells the page
 // ("erga-zoom-aim": the point that stays where it is as the page is laid out again, before its frame gets the new size;
 // "erga-zoomed": the levels, and the part of it in sight). Each
-// document keeps its level on this browser (from the first frame: viewer-layout-early.ts), but on a phone (zoom.ts,
+// page of a document keeps its own level on this browser (from the first frame: viewer-layout-early.ts), but on a phone (zoom.ts,
 // PHONE): there it opens at 100%, and a zoom lasts until the page loads again, as the browser's own pinch does. (A
 // phone kept one pinch's 62% for good: small text between wide margins, and the level only in the corner, under the
 // keyboard.) A page that zooms itself (window.ergaZoom: a canvas's camera) gets the gestures instead, and is drawn at
@@ -50,6 +50,7 @@ import {
   zoomAim,
   zoomFactor,
   zoomKey,
+  zoomPlace,
   zoomStep,
   type Band,
   type Keep,
@@ -64,13 +65,19 @@ import {
 
 export function mountZoom(): void {
   const root = document.documentElement;
-  const KEY = `erga:zoom:v1:${document.querySelector<HTMLMetaElement>('meta[name="erga-doc"]')!.content}`;
+  const meta = (name: string) => document.querySelector<HTMLMetaElement>(`meta[name="${name}"]`)?.content;
+  // (The page shown: client/viewer/nav.ts keeps its meta, before the page says hello.)
+  const pageKey = () => zoomPlace(meta("erga-doc")!, meta("erga-page"));
+  let KEY = pageKey();
   const handheld = matchMedia(PHONE);
-  let saved = { fit: false, level: 1 };
-  try {
-    if (handheld.matches) localStorage.removeItem(KEY);
-    else saved = keptZoom(localStorage.getItem(KEY));
-  } catch {}
+  const savedAt = (key: string) => {
+    try {
+      if (handheld.matches) localStorage.removeItem(key);
+      else return keptZoom(localStorage.getItem(key));
+    } catch {}
+    return { fit: false, level: 1 };
+  };
+  const saved = savedAt(KEY);
   const editing = () => document.body.classList.contains("erga-editing") && !document.body.classList.contains("erga-closing");
   // (What it keeps, and its place across: keep(), as it starts.)
   let zoom: Zoom = { phase: "still", keep: "none", band: null, ...saved, x: 0, y: 0 },
@@ -321,7 +328,13 @@ export function mountZoom(): void {
     if (!m) return;
     const scale = ergaFrames.scale();
     if (m.type == "erga-hello") {
-      // (A page in the frame, again: it hears the zoom, and says whether it zooms itself.)
+      // (A page in the frame, again: it hears the zoom, and says whether it zooms itself. Another page has its own
+      // level, 100% if it kept none; on a phone the level stays, as the browser's own pinch does.)
+      // (It starts as on a first load, from nothing of the page before: keep() and draw() below lay it out.)
+      if (KEY != pageKey()) {
+        KEY = pageKey();
+        if (!handheld.matches) zoom = { phase: "still", keep: zoom.keep, band: null, ...savedAt(KEY), x: 0, y: 0 };
+      }
       zoomsItself = false;
       told = "";
       sizes.disconnect();
