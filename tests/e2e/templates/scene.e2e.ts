@@ -3,13 +3,14 @@
 // it. A drag on the scene looks around, and the address then holds the view; a view's id in the address brings the
 // camera back to it.
 //
-// T11, budget 6 s (tests/e2e/budget.ts). The risk it covers: a new 3D scene draws nothing (three.js does not load, or
+// T11, budget 7 s (tests/e2e/budget.ts). The risk it covers: a new 3D scene draws nothing (three.js does not load, or
 // the browser gives it no WebGL), or does not open on its first view; Erga's text editor is in the page beside the
 // scene's own; an agent's edit does not show until a reload, a scene's setting does not show, or ergaScene.info() tells
 // an agent another place than the edit's; a drag moves no camera, or the address does not hold the view after it; a
 // view's id in the address moves no camera; a browser with no WebGL (Erga's own, which takes an agent's pictures) shows
 // nothing, or tells an agent nothing; the views are no steps (an agent's step looks from no view, or the step it is
-// told is not the view it sees).
+// told is not the view it sees); in the editor a click selects nothing, or ⌘D and Delete do not copy and remove the
+// selected object.
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { pointerOnPage } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
@@ -23,6 +24,7 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
   type Told = {
     objects: { id: string; kind: string; at: number[]; size?: number[] }[];
     camera: { at: number[]; look: number[] };
+    selected?: string | null;
     error?: string;
   };
   const told = () => inPage<Told | null>(page, "window.ergaScene?.info() ?? null");
@@ -97,6 +99,26 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
     await expect.poll(() => inPage(page, `window.ergaStepTo?.("2")`)).toMatchObject({ index: 1, number: "2", count: 2, label: "Detail" });
     await expect.poll(async () => (await told())?.camera).toEqual(detail);
     expect(await inPage<string>(page, "location.hash")).toBe("#o2");
+
+    // In the editor a click on the block selects it (the page says which, with its name), and the keys are the
+    // scene's: ⌘D makes a copy beside it, which is selected then, and Delete removes that one. A click on the ground lets go.
+    await inPage(page, `(location.hash = "#v1")`);
+    await expect.poll(async () => (await told())?.camera).toEqual(FRONT);
+    await pointerOnPage(page, f.x + 600, f.y + 380);
+    await page.mouse.click(f.x + 600, f.y + 380);
+    await expect.poll(async () => (await told())?.selected).toBe("piece");
+    await expect
+      .poll(() => inPage<string | null>(page, `document.querySelector(".scene-hands:not([hidden]) .name")?.textContent ?? null`))
+      .toBe("Piece");
+    await page.keyboard.press("ControlOrMeta+d");
+    await expect.poll(async () => (await told())?.selected).toBe("o3");
+    await page.keyboard.press("Delete");
+    await expect.poll(async () => [(await told())?.selected, (await told())?.objects.some((o) => o.id == "o3")]).toEqual([null, false]);
+    // A click on the ground lets go of the selection.
+    await page.mouse.click(f.x + 600, f.y + 380);
+    await expect.poll(async () => (await told())?.selected).toBe("piece");
+    await page.mouse.click(f.x + 150, f.y + 300);
+    await expect.poll(async () => (await told())?.selected).toBe(null);
   });
 
   test("a browser with no WebGL paints a plain picture of the objects' boxes, and says so to an agent", async ({ tab }) => {

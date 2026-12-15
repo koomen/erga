@@ -1,4 +1,4 @@
-// The scene's own edits (<meta name="erga-api" content="api.js">): add objects, change one, delete some, add a model
+// The scene's own edits (<meta name="erga-api" content="api.js">): add objects, change one, copy one, delete some, add a model
 // from a file of the document, and set the scene's light, ground and background. Agents call them (call_edit).
 // The scene is the <ul class="scene">, and each object is one <li> in it, named by its id; the li's text is its name:
 //   <li id="cube" class="box glossy" data-at="0 0 0" data-size="1 1 1" data-turn="0 45 0" style="--color: #e9572f">Cube</li>
@@ -127,6 +127,11 @@ export default {
       input: { type: "object", properties: { ids: { type: "array", items: ID, minItems: 1 } }, required: ["ids"] },
     },
     {
+      name: "duplicate",
+      description: "Copies an object, with its look and motion: the copy stands beside it, and has an id of its own.",
+      input: { type: "object", properties: { id: ID }, required: ["id"] },
+    },
+    {
       name: "add_model",
       description: "Adds a model from a .glb file of the document (write the file first), or puts it in an object's place.",
       input: {
@@ -236,6 +241,9 @@ export default {
       return `${o}${esc(name)}</li>`;
     };
 
+    /** Whether an element of the page has the id already (an object, or anything a person wrote). */
+    const taken = (id) => new RegExp(`\\sid\\s*=\\s*["']${id}["']`).test(html);
+
     if (edit == "add" || edit == "add_model") {
       // A model that takes an object's place has that object's id, name, place and size, but those given.
       const old = edit == "add_model" && i.replace != null ? all.find((o) => o.id && o.id == i.replace) : null;
@@ -262,15 +270,11 @@ export default {
         const bad = wrong(f, kind, f.id ?? old?.id ?? f.name ?? kind);
         if (bad) return { refused: bad };
         if (f.id != null && !/^[a-z][\w-]*$/i.test(f.id)) return { refused: "id is a letter, then letters, digits, - or _." };
-        if (f.id != null && (all.some((o) => o.id == f.id) || new RegExp(`\\sid\\s*=\\s*["']${f.id}["']`).test(html)))
+        if (f.id != null && (all.some((o) => o.id == f.id) || taken(f.id)))
           return { refused: `The page has an element "${f.id}" already.` };
         // (The next number that no element of the page has: a person may have named one "o3".)
         let id = old?.id ?? f.id;
-        while (
-          !id ||
-          (id != old?.id && id != f.id && (all.some((o) => o.id == id) || new RegExp(`\\sid\\s*=\\s*["']${id}["']`).test(html)))
-        )
-          id = `o${++last}`;
+        while (!id || (id != old?.id && id != f.id && (all.some((o) => o.id == id) || taken(id)))) id = `o${++last}`;
         const light = kind == "sun" || kind == "lamp";
         const size = f.size ?? (kind == "plane" ? [4, 0, 4] : [1, 1, 1]);
         const at = (f.on ?? f.beside) != null ? placed(f, size) : (f.at ?? (kind == "view" ? [4, 3, 6] : light ? [4, 6, 3] : [0, 0, 0]));
@@ -316,6 +320,18 @@ export default {
         ops.push({ op: "replace", el: sel(o.id), html: li(o.open, { ...i, at }, o.kind, i.name ?? o.name) });
       }
       return [...ops, stay];
+    }
+    if (edit == "duplicate") {
+      const o = all.find((x) => x.id && x.id == i.id);
+      if (!o) return { refused: none(i.id) };
+      let last = scene.last,
+        id;
+      do id = `o${++last}`;
+      while (taken(id));
+      // Beside it, as `beside` places one (at +x, a gap of 0.2 m); a light, a view or a model of unknown size: 1 m away.
+      const at = [o.at[0] + (o.size?.[0] ?? 0.8) + 0.2, o.at[1], o.at[2]];
+      const copy = li(withAttr(o.open, "id", id), { at }, o.kind, o.name);
+      return [{ op: "insert", html: copy, after: sel(o.id) }, { op: "attr", el: ".scene", name: "data-last", value: `o${last}` }, stay];
     }
     if (edit == "delete") {
       const ids = [...new Set(i.ids)];

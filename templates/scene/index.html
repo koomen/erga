@@ -34,6 +34,16 @@
   .scene-view canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; outline: none;
     -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
   .scene-view canvas:active { cursor: grabbing; }
+  /* A selection, in the editor: its outline, its name over it, and for a finger its two buttons under it. */
+  .scene-hands { position: absolute; inset: 0; pointer-events: none; font: 500 13px/1.3 var(--erga-ui, system-ui, sans-serif); }
+  .scene-hands svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  .scene-hands path { fill: none; stroke: var(--erga-caret, #2f6fed); stroke-width: 2; stroke-linecap: round; }
+  .scene-hands .name { position: absolute; left: 0; top: 0; margin: 0; padding: 2px 8px; border-radius: 6px; white-space: nowrap;
+    background: var(--erga-caret, #2f6fed); color: #fff; }
+  .scene-hands .bar { position: absolute; left: 0; top: 0; display: none; gap: 6px; pointer-events: auto; }
+  @media (pointer: coarse) { .scene-hands .bar { display: flex; } }
+  .scene-hands button { min-width: 44px; height: 44px; padding: 0 14px; border: 1px solid var(--line); border-radius: 12px;
+    background: var(--bg); color: var(--ink); font: inherit; }
   .scene-view.flat { color: var(--ink); }
   .scene-view.flat canvas { cursor: default; }
   .scene-view.flat p { position: absolute; left: 0; right: 0; top: 14px; margin: 0; text-align: center; color: var(--muted);

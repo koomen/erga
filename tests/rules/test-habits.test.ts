@@ -80,8 +80,9 @@ const PRESSES: Record<string, number> = {
   // (Presses and drags on a design board, in the page's frame, at points with no element of their own: a frame's
   // ground, its corner, half off the frame, the gap between two frames.)
   "tests/e2e/templates/board.e2e.ts": 1,
-  // (A drag on a 3D scene's canvas, which looks around.)
-  "tests/e2e/templates/scene.e2e.ts": 1,
+  // (A drag on a 3D scene's canvas, which looks around, and clicks on an object in it and on its ground, which select
+  // and let go.)
+  "tests/e2e/templates/scene.e2e.ts": 4,
   "tests/e2e/templates/templates.e2e.ts": 3,
   // (A click on a block of a paper under the document's zoom, in a shadow root of the page's frame: the viewer draws
   // the frame larger, and a locator's box is where the frame is at 100%.)

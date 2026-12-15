@@ -3,6 +3,8 @@
 // again when it changes (an agent's edit, another person's). It stores nothing.
 //   look around   drag orbits, right-drag, Shift-drag or two fingers pan, the wheel or a pinch zooms, a double-click
 //                 on an object makes it the orbit's centre
+//   in the editor a click or a tap selects an object (its outline and name show); ⌘D copies it, Delete removes it,
+//                 Escape or a click on the ground lets go; a finger has the two as buttons under the selection
 //   steps         the scene's views are steps: Erga's bar and the arrow keys go from view to view, and Present shows them
 //   the view      the address holds it: #v1 is a view of the scene (an <li class="view" id="v1">), and
 //                 #@x,y,z,tx,ty,tz is a camera's place and the point it looks at, written after a hand moves
@@ -167,8 +169,9 @@ if (renderer) {
         else if (kind == "swing") inner.rotation.y = Math.sin(a) * 0.35;
         else inner.scale.setScalar(1 + Math.sin(a) * 0.06);
       }
-    }
+    } else for (const { inner } of moving) inner.position.set(0, 0, 0), inner.rotation.set(0, 0, 0), inner.scale.setScalar(1);
     renderer.render(scene, camera);
+    outline();
     if (glide || (play && (mixers.length || moving.length))) draw();
   }
 
@@ -360,10 +363,14 @@ if (renderer) {
       if (drawn.get(li.id)?.key == key) continue;
       if (drawn.has(li.id)) drop(drawn.get(li.id).group);
       const made = build(li);
+      made.group.userData.id = li.id;
       things.add(made.group);
       drawn.set(li.id, { key, ...made });
     }
     for (const [id, d] of drawn) if (!seen.has(id)) drop(d.group), drawn.delete(id);
+    const fresh = copied && lis.find((li) => !copied.has(li.id));
+    if (fresh) (chosen = fresh.id), (copied = null);
+    if (chosen && !drawn.has(chosen)) chosen = null;
     const all = lis.map((li) => drawn.get(li.id));
     mixers = all.map((d) => d.group.children[0]?.userData.mixer).filter(Boolean);
     moving = all.map((d) => d.group.userData.move).filter(Boolean);
@@ -410,6 +417,92 @@ if (renderer) {
     }, 250);
   }
 
+  // --- In the editor, a hand selects an object: its outline and name, drawn over the scene, outside the source. ⌘D
+  // copies it and Delete removes it (the page's own edits, so Erga's undo takes them back); a finger has two buttons.
+  const editing = () => !!window.ergaEditor?.editing;
+  /** The selected object's id; and, after a copy, the ids from before it: the new one is selected when it comes. */
+  let chosen = null,
+    copied = null;
+  const hands = document.createElement("div");
+  hands.className = "scene-hands";
+  hands.hidden = true;
+  hands.innerHTML = `<svg aria-hidden="true"><path/></svg><p class="name"></p><div class="bar"><button type="button" data-do="duplicate">Duplicate</button><button type="button" data-do="delete">Delete</button></div>`;
+  view.append(hands);
+  const [edges, label, bar] = [hands.querySelector("path"), hands.querySelector(".name"), hands.querySelector(".bar")];
+  /** The object under a pointer: its id, and the point of it that the pointer is on. */
+  function under(e) {
+    const box = renderer.domElement.getBoundingClientRect(),
+      ray = new T.Raycaster();
+    ray.setFromCamera(new T.Vector2(((e.clientX - box.left) / box.width) * 2 - 1, 1 - ((e.clientY - box.top) / box.height) * 2), camera);
+    const hit = ray.intersectObject(things, true)[0];
+    if (!hit) return null;
+    let o = hit.object;
+    while (o.parent && o.parent != things) o = o.parent;
+    return { id: o.userData.id, point: hit.point };
+  }
+  function select(id) {
+    chosen = id;
+    draw();
+  }
+  /** The selection's outline: the twelve edges of the box it fills, where the camera sees them, with its name over it. */
+  function outline() {
+    const d = editing() && chosen ? drawn.get(chosen) : null,
+      size = d?.told.size;
+    hands.hidden = !size;
+    if (!size) return;
+    const w = view.clientWidth,
+      h = view.clientHeight;
+    const at = [-1, 1].flatMap((x) =>
+      [-1, 1].flatMap((y) =>
+        [-1, 1].map((z) => {
+          const p = d.group.localToWorld(new T.Vector3((x * size[0]) / 2, (y * size[1]) / 2, (z * size[2]) / 2)).project(camera);
+          return [((p.x + 1) / 2) * w, ((1 - p.y) / 2) * h];
+        })
+      )
+    );
+    // (Corners by their bits: x 4, y 2, z 1. An edge joins two that differ in one.)
+    const pairs = [0, 1, 2, 3, 4, 5, 6, 7].flatMap((a) => [1, 2, 4].filter((b) => !(a & b)).map((b) => [a, a | b]));
+    edges.setAttribute("d", pairs.map(([a, b]) => `M${at[a].map((n) => n.toFixed(1))}L${at[b].map((n) => n.toFixed(1))}`).join(""));
+    const xs = at.map((p) => p[0]),
+      ys = at.map((p) => p[1]),
+      mid = (Math.min(...xs) + Math.max(...xs)) / 2;
+    label.textContent = d.told.name;
+    label.style.transform = `translate(${mid}px, ${Math.min(...ys) - 12}px) translate(-50%, -100%)`;
+    bar.style.transform = `translate(${mid}px, ${Math.min(h - 64, Math.max(...ys) + 12)}px) translate(-50%, 0)`;
+  }
+  /** One of the scene's own edits on the selection, as Erga makes it. (A copy that is refused selects nothing later.) */
+  async function act(what) {
+    if (!editing() || !chosen) return;
+    if (what == "duplicate") copied = new Set(drawn.keys());
+    const done = await window.ergaEditor.call(what, what == "duplicate" ? { id: chosen } : { ids: [chosen] });
+    if (!done?.ok) copied = null;
+  }
+  bar.addEventListener("click", (e) => act(e.target.closest("button")?.dataset.do));
+  addEventListener("keydown", (e) => {
+    // (Not in a field, and not in a part of Erga's on the page: a comment's box, the steps' bar.)
+    const path = e.composedPath();
+    if (
+      !editing() ||
+      !chosen ||
+      path[0]?.closest?.("input, textarea, [contenteditable]") ||
+      path.some((n) => n.localName?.startsWith("erga-"))
+    )
+      return;
+    const what =
+      e.key == "Delete" || e.key == "Backspace"
+        ? "delete"
+        : (e.metaKey || e.ctrlKey) && e.key.toLowerCase() == "d"
+          ? "duplicate"
+          : e.key == "Escape"
+            ? "none"
+            : null;
+    if (!what) return;
+    e.preventDefault();
+    if (what == "none") select(null);
+    else act(what);
+  });
+  addEventListener("erga-editing", () => editing() || select(null));
+
   // A hand looks around.
   const el = renderer.domElement,
     fingers = new Map();
@@ -445,7 +538,7 @@ if (renderer) {
   el.addEventListener("contextmenu", (e) => e.preventDefault());
   el.addEventListener("pointerdown", (e) => {
     el.setPointerCapture(e.pointerId);
-    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY, pans: e.button == 2 || e.shiftKey });
+    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY, pans: e.button == 2 || e.shiftKey, x0: e.clientX, y0: e.clientY });
     span = 0;
   });
   el.addEventListener("pointermove", (e) => {
@@ -464,7 +557,15 @@ if (renderer) {
     }
     moved();
   });
-  for (const type of ["pointerup", "pointercancel"]) el.addEventListener(type, (e) => (fingers.delete(e.pointerId), (span = 0)));
+  for (const type of ["pointerup", "pointercancel"])
+    el.addEventListener(type, (e) => {
+      const f = fingers.get(e.pointerId);
+      fingers.delete(e.pointerId);
+      span = 0;
+      // In the editor, a click or a tap (no drag) selects the object under it; on the ground, none.
+      if (type == "pointerup" && f && !fingers.size && editing() && e.button == 0 && Math.hypot(e.clientX - f.x0, e.clientY - f.y0) < 5)
+        select(under(e)?.id ?? null);
+    });
   el.addEventListener(
     "wheel",
     (e) => {
@@ -475,10 +576,7 @@ if (renderer) {
     { passive: false }
   );
   el.addEventListener("dblclick", (e) => {
-    const box = el.getBoundingClientRect(),
-      ray = new T.Raycaster();
-    ray.setFromCamera(new T.Vector2(((e.clientX - box.left) / box.width) * 2 - 1, 1 - ((e.clientY - box.top) / box.height) * 2), camera);
-    const hit = ray.intersectObject(things, true)[0];
+    const hit = under(e);
     if (!hit) return;
     go(camera.position.clone().add(hit.point).sub(look).toArray(), hit.point.toArray(), true, true);
   });
@@ -513,7 +611,7 @@ if (renderer) {
   open(false);
   window.ergaScene = {
     /** What the scene holds, as it is drawn: for an agent that can't see it. */
-    info: () => ({ ...info, camera: { at: camera.position.toArray().map(round), look: look.toArray().map(round) } }),
+    info: () => ({ ...info, camera: { at: camera.position.toArray().map(round), look: look.toArray().map(round) }, selected: chosen }),
   };
 } else {
   // With no WebGL (Erga's own browser, which takes an agent's pictures, has none): a plain picture of the objects'

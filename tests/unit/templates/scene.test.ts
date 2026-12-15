@@ -22,14 +22,14 @@ const scene = (html: string) => /<ul class="scene"[^>]*>/.exec(html)?.[0];
 const START = objects(page);
 const NONE = "the objects are base, piece, sun, v1.";
 
-test("the starter is a block on a base with a sun and a view, and the scene has five edits", () => {
+test("the starter is a block on a base with a sun and a view, and the scene has six edits", () => {
   expect(START).toEqual([
     `<li id="base" class="cylinder matte" data-size="2.6 0.2 2.6" style="--color: #fffaf0">Base</li>`,
     `<li id="piece" class="box glossy" data-at="0 0.2 0" data-size="1 1.4 0.6" data-move="spin 8s" style="--color: #2552cc">Piece</li>`,
     `<li id="sun" class="light sun" data-at="-3 5 2" data-power="2">Sun</li>`,
     `<li id="v1" class="view" data-at="3 2 4" data-look="0 0.8 0">Front</li>`,
   ]);
-  expect(api.edits.map((e) => e.name)).toEqual(["add", "change", "delete", "add_model", "set_scene"]);
+  expect(api.edits.map((e) => e.name)).toEqual(["add", "change", "delete", "duplicate", "add_model", "set_scene"]);
 });
 
 test("add: a whole scene in one call, each object on the ground, on another or beside it; ids are given one time", () => {
@@ -94,6 +94,22 @@ test("change: only the fields given, in each object's own <li>, for one object o
   expect(made(page, "change", { color: "teal" })).toBe("REFUSED: Give id, or ids.");
   expect(objects(made(page, "delete", { ids: ["piece", "v1"] }))).toEqual([START[0], START[2]]);
   expect(made(page, "delete", { ids: ["piece", "nope"] })).toBe(`REFUSED: There's no object "nope": ${NONE}`);
+});
+
+test("duplicate: a copy beside the object, with its look and motion and an id of its own", () => {
+  const after = made(page, "duplicate", { id: "piece" });
+  expect(objects(after)).toEqual([
+    START[0],
+    START[1],
+    `<li id="o1" class="box glossy" data-at="1.2 0.2 0" data-size="1 1.4 0.6" data-move="spin 8s" style="--color: #2552cc">Piece</li>`,
+    ...START.slice(2),
+  ]);
+  expect(scene(after)).toContain(`data-last="o1"`);
+  // (The base has no data-at: the copy gets one. A copy of a copy takes the next number.)
+  expect(objects(made(after, "duplicate", { id: "base" }))[1]).toBe(
+    `<li id="o2" class="cylinder matte" data-size="2.6 0.2 2.6" style="--color: #fffaf0" data-at="2.8 0 0">Base</li>`
+  );
+  expect(made(page, "duplicate", { id: "nope" })).toBe(`REFUSED: There's no object "nope": ${NONE}`);
 });
 
 test("add_model: a .glb of the document, with its own shape unless a size is given, or in an object's place; set_scene", () => {
