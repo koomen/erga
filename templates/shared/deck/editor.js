@@ -64,6 +64,7 @@ export async function mount(deck) {
 <div class="deckbar erga-glass bar" role="toolbar" aria-label="Deck"></div>
 <div class="dock erga-glass bar" role="toolbar" aria-label="Deck"></div>
 <div class="menu erga-menu erga-pop" role="menu" hidden></div>
+<input class="photo" type="file" accept="image/*" hidden>
 <div class="sr" aria-live="polite"></div>
 </div>`;
   const $ = (s) => root.querySelector(s);
@@ -815,7 +816,15 @@ export async function mount(deck) {
     });
   });
 
-  store.listen(on, { undo: () => act.undo(), redo: () => act.redo(), addImage: act.addImage, slide });
+  const mine = { undo: () => act.undo(), redo: () => act.redo(), addImage: act.addImage, slide };
+  store.listen(on, mine);
+  // A phone's picture button opens the system's picker (the input is on the page: Safari tells a loose one nothing).
+  // The picture picked is a box in the slide's middle, as a pasted one is.
+  const photo = $(".photo");
+  on(photo, "change", () => {
+    if (photo.files.length) store.images([...photo.files], mine);
+    photo.value = "";
+  });
 
   on(ed, "click", (e) => {
     // A slide in the list, pressed without a pointer (a screen reader): it shows. (A pointer's press is taken above.)
@@ -835,6 +844,7 @@ export async function mount(deck) {
       pop(root.querySelector(`.thumb[data-i="${i}"] .more`) ?? deckbar, layoutItems(i, deck.slides()[i]), keyed, true);
     else if (a.startsWith("layout-")) b.dataset.i == null ? act.addSlide(a.slice(7)) : act.setLayout(i, a.slice(7)).then(film.focus);
     else if (a == "add-text") act.addText();
+    else if (a == "add-image") photo.click();
     else if (a == "undo") act.undo();
     else if (a == "redo") act.redo();
     else if (a == "present") setSel(null), deck.present();

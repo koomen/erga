@@ -6,8 +6,8 @@
 // - In Erga (ergaStore): ergaEditor.call makes the edit in the document's source, as one step of Erga's undo, and
 //   Erga's text editor has the text. Erga gives a page no undo of its own to call: undo and redo go in as the
 //   browser's own history input, which Erga's editor takes wherever the focus is. Whether there is a step to take
-//   back is Erga's word (ergaEditor.history). An image pasted goes to Erga as a drop on the slide: Erga keeps the
-//   file with the document and asks the deck where it lands (slides.js, window.ergaDrop).
+//   back is Erga's word (ergaEditor.history). An image pasted or picked goes to Erga as a drop on the slide: Erga
+//   keeps the file with the document and asks the deck where it lands (slides.js, window.ergaDrop).
 // - On a plain server (pageStore): the module's operations are made on the page's elements, the browser edits the
 //   text (contenteditable), and undo is a list of the deck's HTML as it was. slides.js keeps the result in the browser.
 //
@@ -79,6 +79,14 @@ async function ergaStore() {
       return true;
     },
     leaveText() {},
+    /** Image files that a person pasted or picked: to Erga as a drop on the middle of the editor's slide. */
+    images(files, ed) {
+      const r = ed.slide()?.getBoundingClientRect();
+      if (!r) return;
+      // (To the deck, slides.js: this drop is a paste, and takes no picture's place. Until files are dragged in.)
+      if (window.ergaDrop) window.ergaDrop.pasted = true;
+      dropFiles(files, r.left + r.width / 2, r.top + r.height / 2);
+    },
     /**
      * An image pasted, in a box's text or with a box selected: a box of its own on the slide, as one dropped is (in
      * the text, Erga's editor would put it in the line). `ed` has the editor's slide.
@@ -88,14 +96,11 @@ async function ergaStore() {
         window,
         "paste",
         (e) => {
-          const files = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith("image/")),
-            r = ed.slide()?.getBoundingClientRect();
-          if (!files.length || !r) return;
+          const files = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith("image/"));
+          if (!files.length || !ed.slide()) return;
           e.preventDefault();
           e.stopPropagation();
-          // (To the deck, slides.js: this drop is a paste, and takes no picture's place. Until files are dragged in.)
-          if (window.ergaDrop) window.ergaDrop.pasted = true;
-          dropFiles(files, r.left + r.width / 2, r.top + r.height / 2);
+          this.images(files, ed);
         },
         true
       );
@@ -242,6 +247,10 @@ async function pageStore(deck, hooks) {
       }
       return { src, name: file.name || "image", width: img.naturalWidth, height: img.naturalHeight };
     },
+    /** An image file that a person pasted or picked: a box in the slide's middle (`ed` has the editor's addImage). */
+    async images(files, ed) {
+      return ed.addImage(await this.image(files[0]));
+    },
     /**
      * The browser types in a box: the deck keeps what it was before each run of typing, the browser's own undo is the
      * deck's, a paste is plain text (an address over selected words: a link), "- " and "1. " start a list, a box
@@ -306,7 +315,7 @@ async function pageStore(deck, hooks) {
       });
       on(document, "paste", async (e) => {
         const files = images(e.clipboardData);
-        if (files.length) return (e.preventDefault(), ed.addImage(await this.image(files[0])));
+        if (files.length) return (e.preventDefault(), this.images(files, ed));
         if (!boxOf(e)) return;
         e.preventDefault();
         const text = e.clipboardData?.getData("text/plain") ?? "";

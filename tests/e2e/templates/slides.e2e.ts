@@ -6,7 +6,7 @@
 // in; a slide cannot be added; the editor that the pencil turns on does not take Erga's zoom for the slide; Present
 // does not take the window, does not come back, or leaves the zoom with the editor that is away; the list of slides
 // shows old words; an image dropped on a slide lands away from the pointer, or its corner does not size it in its
-// shape; the deck does not get Erga's text editor beside its own.
+// shape; the deck does not get Erga's text editor beside its own; a phone has no way to add a picture.
 import { dragTo, onDisk } from "../helpers/drops";
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { idOf } from "../helpers/tools";
@@ -384,6 +384,17 @@ journey("the Slides template: a new deck", () => {
       near(on[1]?.box ?? [], top.box),
     ]).toEqual([true, ["into", "ghost", "chip Imagein place of the picture on slide 2"], true]);
     await third.cancel();
+    // A phone has no file to drop: its row of tools has a picture button, which opens the system's picker. The picture
+    // picked is a box of the slide too.
+    await page.setViewportSize({ width: 390, height: 844 });
+    // (Escape ends the typing, and Escape again lets go of the box: the row has the deck's tools.)
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    const [picker] = await Promise.all([page.waitForEvent("filechooser"), pressDeck(page, '.dock [data-act="add-image"]')]);
+    await picker.setFiles(onDisk("photo.png"));
+    await expect
+      .poll(async () => (await pictures(page)).map((i) => [i.src, i.in, i.loaded]).at(-1), { timeout: 10_000 })
+      .toEqual(["images/photo.png", "slide", true]);
     expected(tab);
     // Slides PDF: exact 16:9 pages (960 × 540 pt = 13.333 × 7.5 in), one per slide with no trailing blank page.
     const pdf = await exportPdfCheck(s, await idOf(page.url().split("?")[0]));

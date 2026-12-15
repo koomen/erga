@@ -59,6 +59,10 @@ export const icons = {
   left: svg('<path d="M5 6.5h14M5 10.5h8M5 14.5h14M5 18.5h8"/>'),
   center: svg('<path d="M5 6.5h14M8 10.5h8M5 14.5h14M8 18.5h8"/>'),
   right: svg('<path d="M5 6.5h14M11 10.5h8M5 14.5h14M11 18.5h8"/>'),
+  // A picture: a frame with a sun over a hill.
+  image: svg(
+    '<rect x="4" y="5" width="16" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.4"/><path d="M4.5 16.5l4.5-4 3.5 3 2.5-2 4.5 4"/>'
+  ),
   // A presentation: start it, and leave it.
   present: svg('<path d="M8.5 6v12l9.5-6z" fill="currentColor"/>'),
   exit: svg(

@@ -73,6 +73,8 @@ export function bars({ box, text, typing, role, align, undo, redo, layouts }) {
         arrow +
         `</span>` +
         button({ act: "add-text", icon: icon.text, name: "New text box" }) +
+        // (A phone has no file to drop: its pictures come from the system's picker.)
+        button({ act: "add-image", icon: icon.image, name: "New picture" }) +
         sep +
         history +
         '<span class="grow"></span>' +

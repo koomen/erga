@@ -229,7 +229,7 @@ export function makeActs(h) {
       settle();
     },
     /**
-     * A picture a person dropped or pasted on a plain server (store.js reads the file): a box at that point of the
+     * A picture a person dropped, pasted or picked on a plain server (store.js reads the file): a box at that point of the
      * slide (percent), or in its middle. Dropped on a picture (the box on top there; `swap`: the first of the files),
      * it takes the picture's place.
      */

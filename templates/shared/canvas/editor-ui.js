@@ -14,9 +14,7 @@ const I = {
   box: icon('<rect x="4.5" y="6.5" width="15" height="11" rx="2.5"/>'),
   text: icons.text,
   arrow: icon('<path d="M5.5 18.5l13-13M10 5.5h8.5V14"/>'),
-  image: icon(
-    '<rect x="4" y="5" width="16" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.4"/><path d="M4.5 16.5l4.5-4 3.5 3 2.5-2 4.5 4"/>'
-  ),
+  image: icons.image,
   undo: icons.undo,
   redo: icons.redo,
   edit: icons.text,
