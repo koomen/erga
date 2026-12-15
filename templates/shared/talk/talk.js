@@ -800,7 +800,8 @@ function refresh() {
   seen = now;
   drawPath();
   if (own) tools?.arm();
-  if (performance.now() - mineAt > 3000) mine = next = null;
+  // (An image's edit moves no stop: it says nothing of a later change.)
+  if (mine == "item" || performance.now() - mineAt > 3000) mine = next = null;
   const kind = changed ? mine : null,
     hint = changed ? next : null;
   if (changed) mine = next = null;
