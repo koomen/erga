@@ -128,8 +128,8 @@
 .code.full .hl, .code.full .ta { padding-left: 3.2em; }
 .n::before { content: attr(data-n); position: absolute; left: 0; width: 2.5em; text-align: right; font-size: 0.85em; font-style: normal; color: var(--ts-soft); opacity: 0.75; }
 /* What a reference can name, under the caret while its name is typed (typeset/complete.js): Erga's glass. */
-.refs { position: absolute; z-index: 5; margin: 0; padding: 4px; list-style: none; min-width: 120px; max-width: min(100%, 320px); border: 0.5px solid var(--erga-glass-border); border-radius: 10px;
-  background: var(--erga-glass-bg); -webkit-backdrop-filter: var(--erga-glass-blur); backdrop-filter: var(--erga-glass-blur); box-shadow: var(--erga-glass-shadow); font: 400 12.5px/1.3 var(--erga-mono); color: var(--ts-ink); cursor: default; }
+.refs { position: absolute; z-index: 5; margin: 0; padding: 4px; list-style: none; min-width: 120px; max-width: min(100%, 320px); border-radius: 10px;
+  font: 400 12.5px/1.3 var(--erga-mono); color: var(--ts-ink); cursor: default; }
 .refs li { padding: 5px 8px; border-radius: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .refs li[aria-selected="true"] { background: var(--ts-open); box-shadow: inset 0 0 0 1px var(--ts-ring); }
 @media (pointer: coarse) { .refs { font-size: 15px; } .refs li { padding: 9px 10px; } }

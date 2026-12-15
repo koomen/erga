@@ -209,7 +209,9 @@ test("what a reference can name: the labels of the paper's texts, then the keys 
   ]);
 });
 
-test("the template's page says how long its new paper is: the paper offers its two starts while its file is that long", () => {
+test("the template's page names its new paper's text: the paper offers its two starts while its file is that text", async () => {
+  const { sum } = await import("../../../templates/shared/typeset/text.js" as string);
   const file = (name: string) => readFileSync(new URL(`../../../templates/typst/${name}`, import.meta.url), "utf8");
-  expect(file("index.html")).toContain(`data-new="${file("main.typ").length}"`);
+  expect(file("index.html")).toContain(`data-new="${sum(file("main.typ"))}"`);
+  expect(sum("ab")).not.toBe(sum("ba"));
 });

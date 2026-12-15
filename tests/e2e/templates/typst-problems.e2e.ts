@@ -165,6 +165,10 @@ journey("the Typst template's problems, where they are", () => {
     expect((await runTool(s.root, "read", { document: id, path: "main.typ" })).ok).toBe(true);
     expect((await runTool(s.root, "write", { document: id, path: "main.typ", content: short })).ok).toBe(true);
     await expect.poll(async () => [await card(), await marks()]).toEqual([[], []]);
+    // (The paper is the new one again, with its two starts. "Start blank": no text, and the caret in the paper.)
+    await click(".news.say .act", 0);
+    await expect.poll(() => paper<string | null>(`r.activeElement?.value ?? null`)).toBe("");
+    expect([await news(), await paper<number>(`r.querySelectorAll(".blk").length`)]).toEqual(["", 1]);
     // (The errors that the page said on purpose, and the file that is not there, are not the test's.)
     const meant = tab.errors.filter((e) => /main\.typ:\d+: |Failed to load resource/.test(e));
     tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !meant.includes(e)));

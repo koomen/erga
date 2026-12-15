@@ -52,7 +52,7 @@ import { problemsFor, sentence, words } from "./typeset/problems.js";
 import { sightOf } from "./typeset/sight.js";
 import { download, fileAsked, openFile, pdfExporter, pdfName } from "./typeset/store.js";
 import { underZoom } from "./typeset/zoom.js";
-import { blockAt, classesOf, diff, esc, lineStart, numbered, paint, paragraphs, versions } from "./typeset/text.js";
+import { blockAt, classesOf, diff, esc, lineStart, numbered, paint, paragraphs, sum, versions } from "./typeset/text.js";
 
 // (In Erga, for someone who may edit. Before the pencil: Erga then loads no text editor for this page.)
 window.ergaEditor?.register();
@@ -809,8 +809,8 @@ async function mount(host) {
             : said ||
               (status == "loading" && st.editing && !paper.classList.contains("wait")
                 ? { text: `Loading ${engine?.name || "the engine"}… ${Math.round(progress * 100)}%` }
-                : // (A new paper, as its template made it, <main data-new="119">: its two starts.)
-                  st.editing && !other && engine?.sample && st.src.length == host.dataset.new
+                : // (A new paper, as its template made it, <main data-new="…">: its two starts.)
+                  st.editing && !other && engine?.sample && sum(st.src) == host.dataset.new
                   ? {
                       text: "A new paper.",
                       acts: [

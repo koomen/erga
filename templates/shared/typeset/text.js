@@ -250,3 +250,10 @@ export function versions() {
     },
   };
 }
+
+/** A number for a text, the same for the same text: what a template's page says of its new file (data-new). */
+export function sum(text) {
+  let h = 0;
+  for (let i = 0; i < text.length; i++) h = (h * 31 + text.charCodeAt(i)) | 0;
+  return h;
+}
