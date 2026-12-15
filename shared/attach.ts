@@ -40,6 +40,11 @@ export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 export const MAX_IMAGE_DATA = 5 * 1024 * 1024;
 const MAX_THUMB = 200 * 1024;
 
+/** The most pictures one comment has (server/operations/comments.ts). */
+export const COMMENT_IMAGES_MAX = 4;
+/** A comment's largest picture (bytes), under the admin's max_file_mb too. */
+export const COMMENT_IMAGE_MAX = 10 * 1024 * 1024;
+
 export const IMAGE_TYPES: Record<string, string> = {
   png: "image/png",
   jpg: "image/jpeg",

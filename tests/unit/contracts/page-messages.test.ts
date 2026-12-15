@@ -208,3 +208,15 @@ test("decodeFromPage: the frame's ask for the page it was served has a number id
   expect(decodeFromPage({ ...ask, path: 7 })).toBeNull();
   for (const id of ["3", null, undefined, {}, NaN]) expect(decodeFromPage({ ...ask, id })).toBeNull();
 });
+
+test("decodeFromPage: a comment picture's bytes are asked for by a sha-256 only", () => {
+  const h = "a".repeat(64);
+  expect(decodeFromPage({ type: "erga-comment-op", id: 1, op: "image", image: h })).toEqual({
+    type: "erga-comment-op",
+    id: 1,
+    op: "image",
+    image: h,
+  });
+  for (const image of ["../x", "A".repeat(64), "a".repeat(65), 7])
+    expect(decodeFromPage({ type: "erga-comment-op", id: 1, op: "image", image })).toBeNull();
+});

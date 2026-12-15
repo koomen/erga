@@ -118,6 +118,7 @@ function normThread(t: Thread, tMap: Map<string, number>, cMap: Map<string, numb
 function normAnswer(a: CommentAnswer, tMap: Map<string, number>, cMap: Map<string, number>) {
   if (!a.ok) return { ok: false, status: a.status, hasError: a.error.length > 0 };
   if ("threads" in a) return { ok: true, threads: a.threads.map((t) => normThread(t, tMap, cMap)) };
+  if ("image" in a) return { ok: true, image: a.image };
   return { ok: true, thread: a.thread ? normThread(a.thread, tMap, cMap) : null };
 }
 

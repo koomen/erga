@@ -2,6 +2,7 @@
 
 import * as Schema from "effect/Schema";
 import { DOCUMENT, str, type ToolSpec } from "./types.ts";
+import { COMMENT_IMAGE_MAX as IMAGE_MAX, COMMENT_IMAGES_MAX as IMAGES_MAX } from "../../shared/attach.ts";
 
 const PAGE = str('The page, e.g. "index.html"; or a text file that a page draws, e.g. "main.typ".');
 export const COMMENT_ACTIONS = ["add", "reply", "resolve", "reopen", "edit", "delete"] as const;
@@ -12,11 +13,18 @@ export const AnchorSchema = Schema.Struct({
   quote: Schema.String,
 });
 
+export const PictureSchema = Schema.Struct({
+  id: Schema.String.annotate({ description: "Its bytes' sha-256: GET /api/comment-images/<document id>/<id> gives them." }),
+  type: Schema.String,
+  size: Schema.Number,
+});
+
 export const CommentSchema = Schema.Struct({
   id: Schema.String,
   by: Schema.String,
   via: Schema.optionalKey(Schema.String),
   text: Schema.String,
+  images: Schema.optionalKey(Schema.Array(PictureSchema)),
   at: Schema.String,
   edited_at: Schema.optionalKey(Schema.String),
 });
@@ -95,6 +103,11 @@ export const COMMENT_TOOL_SPECS = {
         str(
           "add, with a quote or an anchor: a suggestion, the text to put in the quote's place (\"\": take the quote out). It changes nothing: someone who edits accepts it in the comment's card, or you make the edit and resolve the thread."
         )
+      ),
+      images: Schema.optionalKey(
+        Schema.Array(Schema.Struct({ base64: Schema.String })).annotate({
+          description: `add, reply: pictures that go with it, each its bytes in base64: PNG, JPEG, GIF or WebP, at most ${IMAGES_MAX}, each up to ${IMAGE_MAX / 1024 / 1024} MB. With pictures, text may be "".`,
+        })
       ),
       thread: Schema.optionalKey(str("reply, resolve, reopen: the thread's id.")),
       comment: Schema.optionalKey(str("edit, delete: the comment's id.")),

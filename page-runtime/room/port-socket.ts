@@ -7,7 +7,8 @@ import type { People } from "../../contracts/page/editor";
 const COMMENT_TIMEOUT_MS = 15_000;
 
 /**
- * Narrow comments shell bridge: sends only `list`, `resolve`, `reopen` and `people` requests to the viewer shell over
+ * Narrow comments shell bridge: sends only `list`, `resolve`, `reopen`, `people` and a picture's `image` requests to the viewer
+ * shell over
  * postMessage (handled by client/common/comment-box.ts with the person's first-party session), so the document frame
  * needs no edit key for comments. Comment writes (add, reply, edit) stay strictly inside the shell's comment box.
  */
@@ -15,14 +16,16 @@ export function makeCommentBridge(shell: string) {
   let seq = 0;
   const waits = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
 
-  function call(op: "comment" | "comments" | "mention_people", args: Record<string, unknown>): Promise<unknown> {
+  function call(op: "comment" | "comments" | "mention_people" | "image", args: Record<string, unknown>): Promise<unknown> {
     const id = ++seq;
     let msg:
       | { type: "erga-comment-op"; id: number; op: "list"; page?: string }
       | { type: "erga-comment-op"; id: number; op: "resolve" | "reopen"; thread: string }
-      | { type: "erga-comment-op"; id: number; op: "people" };
+      | { type: "erga-comment-op"; id: number; op: "people" }
+      | { type: "erga-comment-op"; id: number; op: "image"; image: string };
     const action = args.action;
     if (op == "mention_people") msg = { type: "erga-comment-op", id, op: "people" };
+    else if (op == "image" && typeof args.id == "string") msg = { type: "erga-comment-op", id, op: "image", image: args.id };
     else if (op == "comments")
       msg = { type: "erga-comment-op", id, op: "list", ...(typeof args.page == "string" ? { page: args.page } : {}) };
     else if ((action === "resolve" || action === "reopen") && typeof args.thread == "string" && args.thread)
@@ -70,8 +73,10 @@ export function makeCommentBridge(shell: string) {
 
   /** The editors to mention with "@" in the page's text (templates/shared/text/ui/slash.ts). */
   const people = () => call("mention_people", {}).then((r) => (r as { people: People }).people);
+  /** A comment's picture's bytes, by its id. */
+  const picture = (id: string) => call("image", { id }).then((b) => (b instanceof Blob ? b : Promise.reject(new Error("No picture."))));
 
-  return { call, receive, stop, people };
+  return { call, receive, stop, people, picture };
 }
 
 /** A direct socket gives only the code. The relay also says whether the shell already knows this room. */

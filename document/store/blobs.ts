@@ -7,7 +7,8 @@
 // has them, and the edge keeps a blob by its hash with no time limit.
 //
 // No blob is ever deleted yet. A sweep that deletes the blobs nothing
-// refers to (no file, no version, no copy of a document) comes later.
+// refers to (no file, no version, no copy of a document, no comment's
+// picture: document/api/comments.ts, comment_images) comes later.
 
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

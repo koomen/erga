@@ -100,3 +100,30 @@ test("an edit's box opens with its comment's text, in one step: none is ever ope
   expect(refused.effects.filter((f) => f.do == "fill")).toEqual([{ do: "fill", text: "July?" }]);
   expect(run(refused.state, { type: "send", text: "August?" }).effects.map((f) => f.do)).toEqual(["tell", "call"]);
 });
+
+test("pictures dropped on a new comment's box: at most 4, the rest refused with the reason; they go with it, words or none, and come back when it's refused; Esc asks first", () => {
+  const ask = { card: "", act: "add", anchor: ANCHOR } as const;
+  const pic = (n: number) => ({ file: new Blob([String(n)]), url: `blob:${n}` });
+  const opened = run(initial, { type: "asked", ask, focus: true, text: null });
+  const dropped = run(opened.state, { type: "attach", pics: [1, 2, 3, 4, 5].map(pic), refused: "“a.txt”: not a picture." });
+  expect(dropped.state.pics.map((p) => p.url)).toEqual(["blob:1", "blob:2", "blob:3", "blob:4"]);
+  expect(dropped.effects).toContainEqual({
+    do: "tell",
+    message: { type: "erga-comment-failed", card: "", action: "add", message: "“a.txt”: not a picture. A comment has at most 4 pictures." },
+  });
+  const one = run(dropped.state, { type: "detach", index: 1 }, { type: "detach", index: 1 }, { type: "detach", index: 1 });
+  expect(one.state.pics.map((p) => p.url)).toEqual(["blob:1"]);
+  // Words that are not sent: a picture is some.
+  expect(run(one.state, { type: "cancel", text: "" }).effects).toEqual([
+    { do: "tell", message: { type: "erga-comment-cancel", card: "", words: true } },
+  ]);
+  // Sent with no words: it goes with the call, and the box is empty; refused, it is back in the box.
+  const sent = run(one.state, { type: "send", text: " " });
+  expect(sent.effects).toContainEqual({ do: "call", ask, text: "", pics: one.state.pics });
+  expect(sent.state.pics).toEqual([]);
+  const failed = run(sent.state, { type: "failed", card: "", action: "add", message: "No.", text: "", pics: one.state.pics });
+  expect(failed.state.pics).toEqual(one.state.pics);
+  // An edit's box takes none.
+  const edit = run(initial, { type: "asked", ask: { card: "e:c1", act: "edit", comment: "c1" }, focus: true, text: "Hi" });
+  expect(run(edit.state, { type: "attach", pics: [pic(1)] }).state.pics).toEqual([]);
+});

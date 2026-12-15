@@ -788,7 +788,7 @@ defineOracle({
     ],
   },
   model: (events) => {
-    let s: BoxState = { ask: null, was: null, busy: [], held: null, ended: null };
+    let s: BoxState = { ask: null, was: null, busy: [], held: null, ended: null, pics: [] };
     return events.map((e) => {
       let effects: BoxEffect[] = [];
       if (e.type === "asked") {

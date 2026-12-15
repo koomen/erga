@@ -17,9 +17,18 @@
 //        the page is told alone: its card asks the person first (Discard, or Keep), and the page closes the box then.
 //        The page hears that the box has such words, never which (comment-box.ts), so no press there loses them either.
 //   ended (the person's agent's turn) --> the page told; while a comment is on its way, after its answer
+//   attach (pictures dropped or pasted on a new comment's or a reply's box) --> they show in the box, and go with its
+//        comment (at most IMAGES_MAX); with pictures, a comment may have no words. Refused files: the page told why.
 
 import { TAG_HINT } from "../../shared/agent-tag";
 import type { AgentNote } from "../../shared/attribution";
+import { COMMENT_IMAGES_MAX as IMAGES_MAX } from "../../shared/attach";
+
+/** A picture in the box: its bytes, and their address in this window, for its thumbnail. */
+export interface Pic {
+  file: Blob;
+  url: string;
+}
 
 /** What the box of a comment that a typed tag started opens with. */
 export const TAG_START = "@agent ";
@@ -46,6 +55,8 @@ export interface State {
   held: { card: string; text: string; was: string } | null;
   /** The end of the agent's turn, heard while a comment was on its way: the page hears it after the answer. */
   ended: string | null;
+  /** The pictures in the open box, which go with its comment. */
+  pics: Pic[];
 }
 
 export type BoxEvent =
@@ -58,7 +69,10 @@ export type BoxEvent =
   | { type: "answered"; card: string; action: Action; thread: unknown; agent?: AgentNote; busy?: boolean }
   /** The person's agent ended a turn; `why`: what a thread that has no reply from it says. */
   | { type: "ended"; why: string }
-  | { type: "failed"; card: string; action: Action; message: string; text: string };
+  | { type: "failed"; card: string; action: Action; message: string; text: string; pics?: Pic[] }
+  /** Pictures dropped or pasted on the box; `refused`: why some files are not. */
+  | { type: "attach"; pics: Pic[]; refused?: string }
+  | { type: "detach"; index: number };
 
 /** What the page hears (frame.ts gives it to comments.ts). */
 export type ToPage =
@@ -75,10 +89,16 @@ export type Effect =
   | { do: "focus" }
   /** The focus, if the box has it, back to the page. */
   | { do: "page" }
-  | { do: "call"; ask: Ask; text: string }
+  /** `pics`: the pictures that go with it (none: no key). */
+  | { do: "call"; ask: Ask; text: string; pics?: Pic[] }
+  /** The box's pictures now. */
+  | { do: "pics"; pics: Pic[] }
   | { do: "tell"; message: ToPage };
 
-export const initial: State = { ask: null, was: null, busy: [], held: null, ended: null };
+export const initial: State = { ask: null, was: null, busy: [], held: null, ended: null, pics: [] };
+
+/** The pictures go: an effect only when the box had some. */
+const unpic = (s: State): Effect[] => (s.pics.length ? [{ do: "pics", pics: [] }] : []);
 
 /** The line at the bottom of a new comment's or a reply's box: how its words reach the agent. An edit asks none, and has no line. */
 export const hintOf = (ask: Ask): string | null => (ask.act != "edit" ? TAG_HINT : null);
@@ -91,6 +111,7 @@ export const hintOf = (ask: Ask): string | null => (ask.act != "edit" ? TAG_HINT
 export function wordsIn(s: State, text: string): boolean {
   const ask = s.ask,
     words = text.trim();
+  if (ask && ask.act != "edit" && s.pics.length) return true;
   if (!ask || !words) return false;
   if (ask.act == "edit") return !s.busy.includes(ask.card) && words != s.was;
   return !(ask.act == "add" && ask.tag && words == TAG_START.trim());
@@ -102,7 +123,7 @@ export function step(s: State, e: BoxEvent): { state: State; effects: Effect[] }
     case "asked": {
       const same = !!e.ask && JSON.stringify(e.ask) == JSON.stringify(s.ask);
       if (same) return done(s, e.focus ? [{ do: "focus" }] : []);
-      if (!e.ask) return done({ ...s, ask: null, was: null }, [{ do: "page" }]);
+      if (!e.ask) return done({ ...s, ask: null, was: null, pics: [] }, [{ do: "page" }, ...unpic(s)]);
       // The new comment's thread, which the page has before the answer (the document told of it): its box, the same one.
       if (s.ask?.card == "" && s.busy.includes("") && e.ask.act == "reply")
         return done({ ...s, ask: e.ask }, e.focus ? [{ do: "focus" }] : []);
@@ -111,30 +132,40 @@ export function step(s: State, e: BoxEvent): { state: State; effects: Effect[] }
         return done({ ...s, ask: e.ask, was: held.was, held: null }, [{ do: "fill", text: held.text }, { do: e.focus ? "focus" : "page" }]);
       const text = e.ask.act == "edit" ? e.text : null,
         start = e.ask.act == "add" && e.ask.tag ? TAG_START : "";
-      return done({ ...s, ask: e.ask, was: text }, [{ do: "fill", text: text ?? start }, { do: e.focus ? "focus" : "page" }]);
+      return done({ ...s, ask: e.ask, was: text, pics: [] }, [
+        { do: "fill", text: text ?? start },
+        { do: e.focus ? "focus" : "page" },
+        ...unpic(s),
+      ]);
     }
     case "send": {
       const text = e.text.trim(),
-        ask = s.ask;
-      if (!ask || !text || s.busy.includes(ask.card)) return done(s);
+        ask = s.ask,
+        pics = ask?.act == "edit" ? [] : s.pics;
+      if (!ask || (!text && !pics.length) || s.busy.includes(ask.card)) return done(s);
       if (ask.act == "edit" && text == s.was)
         return done({ ...s, ask: null, was: null }, [
           { do: "tell", message: { type: "erga-comment-cancel", card: ask.card } },
           { do: "page" },
         ]);
-      return done({ ...s, busy: [...s.busy, ask.card], held: ask.act == "edit" ? { card: ask.card, text, was: s.was! } : s.held }, [
-        { do: "tell", message: { type: "erga-comment-sent", card: ask.card, text } },
-        ...(ask.act == "edit" ? [] : [{ do: "fill", text: "" } as const]),
-        { do: "call", ask, text },
-        ...(ask.act == "add" ? [{ do: "page" } as const] : []),
-      ]);
+      return done(
+        { ...s, busy: [...s.busy, ask.card], held: ask.act == "edit" ? { card: ask.card, text, was: s.was! } : s.held, pics: [] },
+        [
+          { do: "tell", message: { type: "erga-comment-sent", card: ask.card, text } },
+          ...(ask.act == "edit" ? [] : [{ do: "fill", text: "" } as const]),
+          ...unpic(s),
+          { do: "call", ask, text, ...(pics.length ? { pics } : {}) },
+          ...(ask.act == "add" ? [{ do: "page" } as const] : []),
+        ]
+      );
     }
     case "cancel":
       if (!s.ask || (s.ask.act == "edit" && s.busy.includes(s.ask.card))) return done(s);
       if (wordsIn(s, e.text)) return done(s, [{ do: "tell", message: { type: "erga-comment-cancel", card: s.ask.card, words: true } }]);
-      return done({ ...s, ask: null, was: null }, [
+      return done({ ...s, ask: null, was: null, pics: [] }, [
         { do: "tell", message: { type: "erga-comment-cancel", card: s.ask.card } },
         { do: "page" },
+        ...unpic(s),
       ]);
     case "answered": {
       const { type: _, busy: atWork, ...rest } = e;
@@ -156,11 +187,29 @@ export function step(s: State, e: BoxEvent): { state: State; effects: Effect[] }
       if (s.busy.length) return done({ ...s, ended: e.why });
       return done(s, [{ do: "tell", message: { type: "erga-comment-turn", why: e.why } }]);
     case "failed": {
-      const back: Effect[] = s.ask?.card == e.card && e.action != "edit" ? [{ do: "fill", text: e.text }] : [];
-      return done({ ...s, busy: s.busy.filter((c) => c != e.card), ended: s.busy.length > 1 ? s.ended : null }, [
+      const here = s.ask?.card == e.card && e.action != "edit",
+        pics = here && e.pics?.length ? [...e.pics, ...s.pics].slice(0, IMAGES_MAX) : s.pics;
+      const back: Effect[] = here ? [{ do: "fill", text: e.text }, ...(pics != s.pics ? [{ do: "pics", pics } as const] : [])] : [];
+      return done({ ...s, busy: s.busy.filter((c) => c != e.card), ended: s.busy.length > 1 ? s.ended : null, pics }, [
         { do: "tell", message: { type: "erga-comment-failed", card: e.card, action: e.action, message: e.message } },
         ...back,
       ]);
+    }
+    case "attach": {
+      const ask = s.ask;
+      if (!ask || ask.act == "edit" || s.busy.includes(ask.card)) return done(s);
+      const pics = [...s.pics, ...e.pics].slice(0, IMAGES_MAX),
+        over = s.pics.length + e.pics.length > IMAGES_MAX ? `A comment has at most ${IMAGES_MAX} pictures.` : null,
+        why = [e.refused, over].filter(Boolean).join(" ");
+      return done({ ...s, pics }, [
+        ...(pics.length != s.pics.length ? [{ do: "pics", pics } as const] : []),
+        ...(why ? [{ do: "tell", message: { type: "erga-comment-failed", card: ask.card, action: ask.act, message: why } } as const] : []),
+        { do: "focus" },
+      ]);
+    }
+    case "detach": {
+      const pics = s.pics.filter((_, i) => i != e.index);
+      return pics.length == s.pics.length ? done(s) : done({ ...s, pics }, [{ do: "pics", pics }, { do: "focus" }]);
     }
   }
 }

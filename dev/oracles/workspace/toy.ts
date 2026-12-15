@@ -425,6 +425,9 @@ export class ToyComments {
         const t = this.threads.get(c.thread_id);
         return { ok: true, thread: t ? this.materialize(t) : null };
       }
+      // (Pictures are out of this model: no history here adds one.)
+      case "image":
+        return { ok: true, image: null };
     }
   }
 

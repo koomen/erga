@@ -25,6 +25,7 @@ import {
   addFile,
   type Caller,
   cleanFilePath,
+  commentImage,
   guideFor,
   guideForToolCall,
   OperationError,
@@ -34,6 +35,7 @@ import { isPagesSite } from "./documents/index.ts";
 import { KINDS, type ToolContent } from "../contracts/tools/index.ts";
 import { agentModeOf, authOps, type Grant, pastedTokensOn } from "./identity/index.ts";
 import { Base64 } from "effect/encoding";
+import { blobPointer, serveBlob } from "../document/store/blobs.ts";
 import { RESOURCE } from "../gate/core.ts";
 import { bridgeInstallUrl } from "../shared/bridge-install.ts";
 import { formatProblemNotice, type PendingProblem } from "../shared/problem-hold.ts";
@@ -210,6 +212,35 @@ const runOne = ({ request, origin, platform, session }: Asked, { name }: Record<
         )
       ),
       Effect.catchTag("OperationError", (e) => Effect.succeed(failure(e.message, e.status, e.offer)))
+    );
+  });
+
+/**
+ * GET /api/comment-images/<document>/<id>: a picture of a comment (server/operations/comments.ts), for one who may
+ * comment on the document: the editor's and a commenter's box fetch it for the page's card, and an agent with a token.
+ * Its id is its bytes' sha-256, so a browser keeps it; for this person only.
+ */
+const commentImageRoute = ({ request, origin, platform, session }: Asked, { document, id }: Record<string, string>): Route =>
+  Effect.gen(function* () {
+    if (!session) return signInFirst(session)!;
+    const caller = callerOf(platform, session, origin);
+    return yield* commentImage(caller, document, id).pipe(
+      Effect.flatMap((p) =>
+        Effect.orDie(
+          serveBlob(
+            blobPointer({ hash: p.id, size: p.size, at: 0 }, p.type, {
+              "Cache-Control": "private, max-age=31536000, immutable",
+              "Content-Security-Policy": "sandbox",
+              "X-Content-Type-Options": "nosniff",
+            }),
+            request,
+            platform.blobs?.() ?? null
+          )
+        )
+      ),
+      Effect.map((r) => (r ? HttpServerResponse.raw(r, { status: r.status }) : failure("The picture's bytes are gone.", 404))),
+      Effect.catchTag("OperationError", (e) => Effect.succeed(failure(e.message, e.status))),
+      Effect.catchTag("DocumentBehind", () => Effect.succeed(failure("The document is updating: try again.", 503)))
     );
   });
 
@@ -528,6 +559,14 @@ export const ROUTES: readonly RouteRow<(a: Asked, params: Record<string, string>
     exempt: API,
   },
   { method: "POST", path: "/api/tools/<name>", run: runOne, action: "A page or an agent runs an operation", domain: "none", exempt: API },
+  {
+    method: "GET",
+    path: "/api/comment-images/<document>/<id>",
+    run: commentImageRoute,
+    action: "A comment's picture, shown in its card",
+    domain: "document",
+    tool: "comments",
+  },
   {
     method: "POST",
     path: "/api/upload",

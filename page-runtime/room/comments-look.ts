@@ -38,6 +38,13 @@ ${LOOK}
 .msg { margin: 4px 6px 10px 30px; font-size: 13.5px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mention { background: color-mix(in srgb, var(--caret) 14%, transparent); color: var(--link); border-radius: 5px; padding: 1px 4px; }
 .dim .msg:last-child { margin-bottom: 0; }
+/* A comment's pictures, small; one opens whole over the page (#whole). */
+.pics { margin: 4px 6px 10px 30px; display: flex; flex-wrap: wrap; gap: 6px; }
+.dim .pics:last-child { margin-bottom: 0; }
+.pic { width: 72px; height: 72px; padding: 0; border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; background: var(--rule); cursor: zoom-in; }
+.pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
+#whole { position: fixed; inset: 0; z-index: 2147483647; display: grid; place-items: center; background: rgba(0, 0, 0, 0.8); cursor: zoom-out; }
+#whole img { max-width: 92%; max-height: 92%; object-fit: contain; box-shadow: var(--shadow); }
 .err { margin: 0 0 6px; color: #c2410c; font-size: 12.5px; }
 /* A suggestion: what would take the thread's words' place, and Accept (for someone who edits). */
 .sug { margin: 0 6px 8px; display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 18px; }

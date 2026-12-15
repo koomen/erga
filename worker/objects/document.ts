@@ -303,7 +303,7 @@ export class DocumentObject extends DurableObject<Env> {
     if ("ok" in placed) return placed;
     // (Which file each page is, from the room: a thread is its file's, wherever that is now.)
     const answer = this.commentTables.run(placed, await this.document.fileNames());
-    if (answer.ok && placed.op != "list") this.tabs.commentsChanged();
+    if (answer.ok && placed.op != "list" && placed.op != "image") this.tabs.commentsChanged();
     return answer;
   }
   /** A viewer's page in one call (Document.view): what they may do, which file, the version, its text. */

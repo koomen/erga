@@ -14,7 +14,11 @@
 // A thread is open, resolved (it disappears; reopen brings it back) or hidden (its text was deleted). Its rows stay.
 //
 // A suggestion is a thread with a replacement for its quote (`replace`, in a table of its own): words, which change
-// nothing here. Someone who edits takes it in their own tab, as an edit of theirs (page-runtime/room/comments.ts).
+// nothing here.
+//
+// A comment's pictures are blobs (document/store/blobs.ts: the server stored their bytes before it asked): here, each
+// one's sha-256, type and size, in their comment's order (`comment_images`). Only a picture of a comment that is here
+// is this document's to show (op image: server/operations/comments.ts, commentImage); a deleted comment's go with it. Someone who edits takes it in their own tab, as an edit of theirs (page-runtime/room/comments.ts).
 // A Durable Object's deleteAll drops these tables too, so each call makes them again if they're gone.
 
 import type * as Y from "yjs";
@@ -46,11 +50,20 @@ export interface Anchor {
   quote: string;
 }
 
+/** A picture of a comment: its bytes' sha-256 (`id`), their type and size. */
+export interface Picture {
+  id: string;
+  type: string;
+  size: number;
+}
+
 export interface Comment {
   id: string;
   by: string;
   via?: string;
   text: string;
+  /** Its pictures, in their order (none: no key). */
+  images?: Picture[];
   at: string;
   edited_at?: string;
 }
@@ -80,8 +93,19 @@ export interface Author {
 /** What a caller asks of the tables. The caller checked the person may comment; `own` limits a change to their own thread. */
 export type CommentCall =
   | { op: "list"; page?: string | null; all?: boolean }
-  | ({ op: "add"; page: string; anchor: Anchor | null; text: string; quote?: string; about?: string; replace?: string } & Author)
-  | ({ op: "reply"; thread: string; text: string } & Author)
+  | ({
+      op: "add";
+      page: string;
+      anchor: Anchor | null;
+      text: string;
+      quote?: string;
+      about?: string;
+      replace?: string;
+      images?: Picture[];
+    } & Author)
+  | ({ op: "reply"; thread: string; text: string; images?: Picture[] } & Author)
+  /** A picture of a comment here, by its sha-256: its type and size, or null. */
+  | { op: "image"; id: string }
   | { op: "resolve"; thread: string; by: string; own: boolean }
   | { op: "reopen"; thread: string; by: string; own: boolean }
   | { op: "edit"; comment: string; text: string; by: string }
@@ -90,6 +114,7 @@ export type CommentCall =
 export type CommentAnswer =
   | { ok: true; threads: Thread[] }
   | { ok: true; thread: Thread | null }
+  | { ok: true; image: Picture | null }
   | { ok: false; status: number; error: string };
 
 interface ThreadRow {
@@ -146,6 +171,10 @@ export class CommentTables {
     );
     this.sql.exec("CREATE INDEX IF NOT EXISTS comments_thread ON comments (thread_id, at)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS comment_suggestions (thread_id TEXT PRIMARY KEY, text TEXT NOT NULL)");
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS comment_images (comment_id TEXT NOT NULL, n INTEGER NOT NULL, hash TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (comment_id, n))"
+    );
+    this.sql.exec("CREATE INDEX IF NOT EXISTS comment_images_hash ON comment_images (hash)");
     return this.sql.transaction(() => this.step(call, files, now));
   }
 
@@ -189,12 +218,12 @@ export class CommentTables {
           call.by
         );
         if (call.replace != null) this.sql.exec("INSERT INTO comment_suggestions (thread_id, text) VALUES (?, ?)", id, call.replace);
-        this.insert(id, call, call.text, now);
+        this.insert(id, call, call.text, now, call.images);
         return { ok: true, thread: thread(id) };
       }
       case "reply": {
         if (!this.row(call.thread)) return no(404, `There's no thread "${call.thread}".`);
-        this.insert(call.thread, call, call.text, now);
+        this.insert(call.thread, call, call.text, now, call.images);
         return { ok: true, thread: thread(call.thread) };
       }
       case "resolve":
@@ -220,6 +249,7 @@ export class CommentTables {
         if (call.op == "edit") this.sql.exec("UPDATE comments SET text = ?, edited_at = ? WHERE id = ?", call.text, now, c.id);
         else {
           this.sql.exec("DELETE FROM comments WHERE id = ?", c.id);
+          this.sql.exec("DELETE FROM comment_images WHERE comment_id = ?", c.id);
           // A thread with no comments left goes with its last one.
           const left = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM comments WHERE thread_id = ?", c.thread_id)[0].n;
           if (!left) {
@@ -229,18 +259,29 @@ export class CommentTables {
         }
         return { ok: true, thread: thread(c.thread_id) };
       }
+      case "image": {
+        const p = this.sql.exec<{ type: string; size: number }>(
+          "SELECT i.type, i.size FROM comment_images i JOIN comments c ON c.id = i.comment_id WHERE i.hash = ? LIMIT 1",
+          call.id
+        )[0];
+        return { ok: true, image: p ? { id: call.id, type: p.type, size: p.size } : null };
+      }
     }
   }
 
-  private insert(thread: string, who: Author, text: string, now: number): void {
+  private insert(thread: string, who: Author, text: string, now: number, images: Picture[] = []): void {
+    const id = `c${randomToken(6)}`;
     this.sql.exec(
       "INSERT INTO comments (id, thread_id, by, via, text, at) VALUES (?, ?, ?, ?, ?, ?)",
-      `c${randomToken(6)}`,
+      id,
       thread,
       who.by,
       who.via ?? null,
       text,
       now
+    );
+    images.forEach((p, n) =>
+      this.sql.exec("INSERT INTO comment_images (comment_id, n, hash, type, size) VALUES (?, ?, ?, ?, ?)", id, n, p.id, p.type, p.size)
     );
   }
 
@@ -262,14 +303,21 @@ export class CommentTables {
       created_by: r.created_by,
       ...(r.resolved_at != null ? { resolved_at: iso(r.resolved_at), resolved_by: r.resolved_by ?? "" } : {}),
       ...(suggested ? { replace: suggested.text } : {}),
-      comments: comments.map((c) => ({
-        id: c.id,
-        by: c.by,
-        ...(c.via ? { via: c.via } : {}),
-        text: c.text,
-        at: iso(c.at),
-        ...(c.edited_at != null ? { edited_at: iso(c.edited_at) } : {}),
-      })),
+      comments: comments.map((c) => {
+        const images = this.sql.exec<{ hash: string; type: string; size: number }>(
+          "SELECT hash, type, size FROM comment_images WHERE comment_id = ? ORDER BY n",
+          c.id
+        );
+        return {
+          id: c.id,
+          by: c.by,
+          ...(c.via ? { via: c.via } : {}),
+          text: c.text,
+          ...(images.length ? { images: images.map((p) => ({ id: p.hash, type: p.type, size: p.size })) } : {}),
+          at: iso(c.at),
+          ...(c.edited_at != null ? { edited_at: iso(c.edited_at) } : {}),
+        };
+      }),
     };
   }
 }

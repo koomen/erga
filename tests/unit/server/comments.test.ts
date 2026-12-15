@@ -11,7 +11,7 @@ import { CommentTables, fileNames, placeQuote } from "../../../document/api/comm
 import { putText, textAt } from "../../../document/model/content";
 import { anchorFromJSON, resolveAnchor } from "../../../contracts/page/anchors";
 import { Directory } from "../../../server/directory/index.ts";
-import type { Caller } from "../../../server/operations/index.ts";
+import { commentImage, type Caller } from "../../../server/operations/index.ts";
 import type { Platform } from "../../../server/platform";
 import { VIA } from "../../../shared/attribution";
 import { memory, objectSql } from "../../helpers/memory-sql";
@@ -33,7 +33,13 @@ async function world() {
   putText(room, "main.typ", new Y.Text("= Trip\nWe fly to Lisbon."));
   /** What each person's agent was asked (agentPrompt's arguments). */
   const asked: unknown[][] = [];
+  /** The blobs (R2 in the Worker), by sha-256. */
+  const blobs = new Map<string, Uint8Array>();
   const platform = {
+    blobs: () => ({
+      head: async (h: string) => (blobs.has(h) ? { size: blobs.get(h)!.length } : null),
+      put: async (h: string, b: Uint8Array) => void blobs.set(h, b),
+    }),
     personAgent: () => ({
       agentPrompt: async (...a: unknown[]) => (asked.push(a), { ok: true }),
     }),
@@ -66,7 +72,7 @@ async function world() {
       return JSON.parse((out.content[0] as { text: string }).text);
     };
   };
-  return { as, asked, page, person };
+  return { as, asked, page, person, blobs };
 }
 
 const anchor = { start: btoa("start-pos"), end: btoa("end-pos"), quote: "Lisbon in May" };
@@ -236,4 +242,32 @@ test("a suggestion is a thread with a replacement for its words: a commenter's t
   await expect(di("comment", { action: "add", page: "index.html", text: "x", replace: "y" })).rejects.toThrow(/"replace" needs a quote/);
   const long = { action: "add", page: "index.html", quote: "warm", text: "x", replace: "y".repeat(10_001) };
   await expect(di("comment", long)).rejects.toThrow(/at most 10000 characters/);
+});
+
+test("a comment's pictures: stored as blobs by their bytes' type, shown to whoever may comment, and only while a comment has them", async () => {
+  const { as, person, blobs } = await world();
+  const di = await as("di", true);
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  const b64 = (b: Uint8Array) => btoa(String.fromCharCode(...b));
+  // A commenter's comment with a picture and no words; a reply with one.
+  const { thread } = await di("comment", { action: "add", page: "index.html", text: "", images: [{ base64: b64(png) }] });
+  const [p] = thread.comments[0].images;
+  expect(p).toEqual({ id: expect.stringMatching(/^[0-9a-f]{64}$/), type: "image/png", size: png.length });
+  expect(blobs.get(p.id)).toEqual(png);
+  // What isn't a PNG, JPEG, GIF or WebP is refused, whatever it says it is; so are more than 4 pictures.
+  await expect(
+    di("comment", { action: "reply", thread: thread.id, text: "x", images: [{ base64: b64(new TextEncoder().encode("<svg/>")) }] })
+  ).rejects.toThrow(/PNG, JPEG, GIF or WebP/);
+  await expect(
+    di("comment", { action: "reply", thread: thread.id, text: "x", images: Array(5).fill({ base64: b64(png) }) })
+  ).rejects.toThrow(/at most 4/);
+  // Whoever may comment gets it; a viewer, and someone with no part in the document, don't; nor a hash no comment has.
+  const image = (login: string, id = p.id) => Effect.runPromise(commentImage(person(login), "doc12345", id));
+  expect(await image("ada")).toEqual(p);
+  await expect(image("cy")).rejects.toThrow(/can't see or add comments/);
+  await expect(image("eve")).rejects.toThrow();
+  await expect(image("ada", "0".repeat(64))).rejects.toThrow(/No comment/);
+  // A deleted comment's pictures go with it.
+  await di("comment", { action: "delete", comment: thread.comments[0].id });
+  await expect(image("ada")).rejects.toThrow(/No comment/);
 });

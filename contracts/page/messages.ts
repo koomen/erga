@@ -118,6 +118,8 @@ export type FromPage =
   | { type: "erga-comment-op"; id: number; op: "resolve" | "reopen"; thread: string }
   /** The editors to mention with "@" in the page's text (shared/browser/mention-state.ts). */
   | { type: "erga-comment-op"; id: number; op: "people" }
+  /** A comment's picture's bytes (its id: their sha-256): the shell answers with a Blob. */
+  | { type: "erga-comment-op"; id: number; op: "image"; image: string }
   | { type: "erga-keep-page"; id: number; path: string; text: string }
   /** The page asks for itself as the shell served it (`path`: its pathname): page-runtime/room/served.ts. */
   | { type: "erga-served"; id: number; path: string }
@@ -486,6 +488,8 @@ export function decodeFromPage(raw: unknown): FromPage | null {
       if (raw.op === "people") return { type: "erga-comment-op", id: raw.id, op: "people" };
       if ((raw.op === "resolve" || raw.op === "reopen") && typeof raw.thread == "string" && raw.thread && raw.thread.length <= 100)
         return { type: "erga-comment-op", id: raw.id, op: raw.op, thread: raw.thread };
+      if (raw.op === "image" && typeof raw.image == "string" && /^[0-9a-f]{64}$/.test(raw.image))
+        return { type: "erga-comment-op", id: raw.id, op: "image", image: raw.image };
       return null;
     }
     case "erga-keep-page": {

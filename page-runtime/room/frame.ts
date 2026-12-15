@@ -640,6 +640,7 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
               person,
               me: m.me.user,
               call: commentOp,
+              picture: commentBridge.picture,
               explain: (message) => (controls ? controls.explain(message) : sayOnPage(message)),
               zoom: () => zoom,
               shows: () => shows,

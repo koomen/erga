@@ -29,6 +29,7 @@
 // sent, the text stays as typed.
 // A thread whose place has no text (the empty line that such a tag left) has a mark at its line's start, which opens it.
 //
+// A comment's pictures: comments-pics.ts.
 // The state and what moves it are comments-state.ts. This draws it, and does what its steps say: the edit op comment
 // (through `o.call`: resolve and reopen), the undo's timer, the focus.
 
@@ -58,6 +59,7 @@ import { TOP_ROOM } from "../../shared/browser/top-room";
 import { TAG_HINT } from "../../shared/agent-tag";
 import { tagOut, typedTag } from "./agent-tag";
 import { dispatch } from "./change";
+import { commentPictures } from "./comments-pics";
 import { ICON, RAIL, STYLE, svg, UNDER } from "./comments-look";
 import { EDGE, place } from "./comments-place";
 import { acceptAt, suggestHTML } from "./comments-suggest";
@@ -96,6 +98,8 @@ export interface CommentsOptions {
   shown: boolean;
   /** A "Comment" button at the page's selection: where the editor's style bar, which has one, isn't (a commenter's page). */
   button?: boolean;
+  /** A comment's picture's bytes, by id (comment-box.ts); none: no pictures show. */
+  picture?: (id: string) => Promise<Blob>;
   /** Asks the window around the page for the box (comment-box.ts), or none (null). */
   box: (box: unknown) => void;
   /** The editor's page: "@agent" typed in its text starts a comment that tags the person's agent. */
@@ -224,6 +228,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
   const timers = new Set<number>();
   /** The cards on the page, by thread ("" for the new comment's), with what each was drawn from. */
   const cards = new Map<string, { el: HTMLElement; drawn: string }>();
+  const pics = commentPictures(win, root, o.picture, () => queue());
   /** The cards in whose thread the person scrolled up, with where to: these keep that place (settle()). */
   const up = new WeakMap<HTMLElement, number>();
   /** Each thread's anchor, decoded once. */
@@ -529,7 +534,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       if (had && !on && !had.classList.contains("dim")) up.delete(had);
       const editing = state.editing?.thread == t.id ? state.editing : null;
       const drawn = [t.comments, on, state.sending, state.errors, editing, state.asked[t.id], on && !!state.asking, accepts(t)];
-      const el = card(t.id, JSON.stringify(drawn), () => threadHTML(t, on));
+      const el = card(t.id, JSON.stringify(drawn) + pics.loaded(), () => threadHTML(t, on));
       el.classList.toggle("dim", !on);
       el.classList.toggle("sheet", narrow);
       el.classList.toggle("under", !rail && !narrow);
@@ -797,7 +802,8 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
           ...(edit && c.by == o.me && !c.via ? { edit: c.id } : {}),
         });
     if (state.editing?.comment == c.id) return who(false) + slotHTML(key, "Edit your comment", c.text);
-    return who(true) + `<p class="msg">${messageHTML(state.sending[key] ?? c.text)}</p>`;
+    const text = state.sending[key] ?? c.text;
+    return who(true) + (text || !c.images?.length ? `<p class="msg">${messageHTML(text)}</p>` : "") + pics.html(c.images);
   }
   /**
    * The person's agent, asked by them in this thread: "Agent is typing…" while it works (whichever agent of theirs
@@ -842,6 +848,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     const act = (target.closest("button") as HTMLButtonElement | null)?.dataset.act;
     if (act == "resolve" && id != null) return press({ type: "resolve", id });
     if (act == "accept" && id != null) return accept(id);
+    if (act == "pic") return pics.open((target.closest("button") as HTMLElement).dataset.pic ?? null);
     if (act == "keep" || act == "discard") {
       // (The keys back to the box that is open then: the one kept, or the one that the press opens.)
       boxFocus = true;
@@ -973,6 +980,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     remove() {
       gone = true;
       for (const t of timers) win.clearTimeout(t);
+      pics.remove();
       doc.removeEventListener("click", onClick, true);
       for (const type of ["toggle", "change", "input"]) doc.removeEventListener(type, onLayout, true);
       for (const type of ["ergastep", "ergaplaced"]) win.removeEventListener(type, onLayout);

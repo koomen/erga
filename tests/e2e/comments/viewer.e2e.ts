@@ -1,11 +1,13 @@
 // Comments from the viewer: a person who "Can view" gets none; a person who "Can comment" sees the threads, comments
-// on a selection, asks their agent with @agent, and can change no text.
+// on a selection (with a picture dropped on its box), asks their agent with @agent, and can change no text.
 //
-// C4, budget 1.7 s (tests/e2e/budget.ts). The risk it covers: A viewer gets the comments; a commenter does not see
-// them, cannot comment, or changes the text.
+// C4, budget 2.2 s (tests/e2e/budget.ts). The risk it covers: A viewer gets the comments; a commenter does not see
+// them, cannot comment, or changes the text. A picture dropped on a comment's box is lost, or doesn't show in its card.
+// (1.7 s before 2026-12-15: the picture's step, with its reload, took 0.47 s.)
 import { agentClosed, expect, journey, servers, test, until } from "../helpers/fixtures";
 import { editor, type Editor } from "../helpers/editor";
 import { runTool } from "../helpers/tools";
+import { dragAt, onDisk } from "../helpers/drops";
 import { boxFocused, cards, conversation, selectText, signIn, threadsOf, unique } from "./comments";
 
 const s = await servers.main();
@@ -116,6 +118,36 @@ journey("comments in the viewer", () => {
           ["Trip", "tester", "A better title?"],
         ].sort()
       );
+  });
+
+  test("a PNG dropped on a commenter's new comment goes with it: after a reload its card shows it, and a click opens it whole", async () => {
+    const page = ed.page;
+    await selectText(ed, "p", TEXT.indexOf("the crowds"), TEXT.length - 1);
+    await ed.clickIn("erga-comments", "#cbtn");
+    await boxFocused(ed, "Comment");
+    // A real drag, from a file on this machine's disk, onto the box.
+    const b = (await page.locator("erga-comment-box #box").boundingBox())!;
+    await (await dragAt(page, { x: b.x + b.width / 2, y: b.y + b.height / 2 }, [onDisk("dot.png")])).drop();
+    await expect.poll(() => page.locator("erga-comment-box .pic img").count()).toBe(1);
+    await page.keyboard.type("Like this?");
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(async () => (await threadsOf(s.root, id)).find((t) => t.quote == "the crowds")?.comments[0].images?.map((p) => p.type))
+      .toEqual(["image/png"]);
+    await page.reload();
+    await until(() => ed.frame<boolean>("!!window.ergaFrame?.page"), 10_000, "the comments are up");
+    const at = await ed.charAt("p", TEXT.indexOf("the crowds") + 2);
+    await ed.click(at.x, at.y);
+    await until(
+      () => ed.comments<boolean>(`[...C.querySelectorAll(".card.th .pic img")].some((i) => i.complete && i.naturalWidth == 200)`),
+      5000,
+      "the picture shows in its card"
+    );
+    expect((await cards(ed))!.join(" | ")).toContain("now Like this?");
+    await ed.clickIn("erga-comments", ".pic");
+    await until(() => ed.comments<boolean>(`C.querySelector("#whole img")?.naturalWidth == 200`), 5000, "the picture opens whole");
+    await page.keyboard.press("Escape");
+    await expect.poll(() => ed.comments<boolean>(`!!C.querySelector("#whole")`)).toBe(false);
   });
 
   test("no key that a commenter presses changes the text", async () => {

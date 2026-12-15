@@ -16,11 +16,18 @@
 // A person types a comment in the box that the window around the page draws (client/common/comment-box.ts), and it
 // comes with their session: their @agent runs at once, and the answer says so (`agent`: working, or why not).
 // "@agent" typed in a page's text starts such a comment, on its paragraph (page-runtime/room/agent-tag.ts).
-// A document's page never writes comments directly: it uses the shell's narrow bridge (list, resolve, reopen only).
+// A document's page never writes comments directly: it uses the shell's narrow bridge (list, resolve, reopen, and a
+// picture's bytes).
+//
+// A comment's pictures (add, reply: `images`) are blobs, as a document's images are, stored before the comment; their
+// type is their bytes', never the caller's word. Whoever may comment gets one by its id, only if a comment of the
+// document has it (commentImage: GET /api/comment-images/<document>/<id>, server/api.ts).
 
 import * as Effect from "effect/Effect";
 import { LOGIN, type DocRow } from "../directory/index.ts";
-import type { Anchor, Comment, CommentAnswer, CommentCall, Thread } from "../../document/api/comments.ts";
+import type { Anchor, Comment, CommentAnswer, CommentCall, Picture, Thread } from "../../document/api/comments.ts";
+import { storeBlob } from "../../document/store/blobs.ts";
+import { COMMENT_IMAGE_MAX as IMAGE_MAX, COMMENT_IMAGES_MAX as IMAGES_MAX } from "../../shared/attach.ts";
 import { isTextPath } from "../../document/model/content.ts";
 import { addressOf } from "../../document/model/names.ts";
 import { asksAgent, namesEmptyLine } from "../../shared/agent-tag.ts";
@@ -131,6 +138,69 @@ const textOf = (args: Args, action: string): Effect.Effect<string, OperationErro
       : Effect.succeed(text)
   );
 
+/** A picture's type, from its first bytes: PNG, JPEG, GIF or WebP; else null. */
+export function pictureType(b: Uint8Array): string | null {
+  const at = (s: string, i = 0) => [...s].every((ch, k) => b[i + k] == ch.charCodeAt(0));
+  if (at("\x89PNG\r\n\x1a\n")) return "image/png";
+  if (b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff) return "image/jpeg";
+  if (at("GIF87a") || at("GIF89a")) return "image/gif";
+  if (at("RIFF") && at("WEBP", 8)) return "image/webp";
+  return null;
+}
+
+const refuse = (message: string, status = 400) => new OperationError({ message, status });
+
+/**
+ * The text and the pictures of an add or a reply (`images`): with pictures, the text may be "". The pictures are
+ * stored as blobs once both are checked.
+ */
+const wordsAndPictures = Effect.fnUntraced(function* (
+  caller: Caller,
+  args: Args,
+  action: string
+): Effect.fn.Return<{ text: string; images: Picture[] }, OperationError> {
+  const raw = args.images ?? [];
+  if (!Array.isArray(raw) || raw.length > IMAGES_MAX) return yield* refuse(`"images" is a list of at most ${IMAGES_MAX} pictures.`);
+  const text = raw.length && (args.text == null || (typeof args.text == "string" && !args.text.trim())) ? "" : yield* textOf(args, action);
+  if (!raw.length) return { text, images: [] };
+  const mb = yield* Effect.promise(() => caller.dir.config.get("max_file_mb"));
+  const max = Math.min(IMAGE_MAX, typeof mb == "number" ? mb * 1024 * 1024 : IMAGE_MAX);
+  const blobs = (yield* platformOf(caller)).blobs?.() ?? null;
+  if (!blobs) return yield* refuse("This server keeps no pictures.", 503);
+  const checked: { bytes: Uint8Array; type: string }[] = [];
+  for (const p of raw) {
+    const b64 = (p as { base64?: unknown } | null)?.base64;
+    // (A base64 string that long is more bytes than any picture may be: refused before it is decoded.)
+    if (typeof b64 != "string" || b64.length > Math.ceil(max / 3) * 4 + 4)
+      return yield* refuse(`A comment's picture is at most ${Math.round(max / 1024 / 1024)} MB, as {"base64": its bytes}.`, 413);
+    const bytes = yield* Effect.try({ try: () => fromBase64(b64), catch: () => refuse("A comment's picture is its bytes in base64.") });
+    const type = pictureType(bytes);
+    if (!type) return yield* refuse("A comment's picture is a PNG, JPEG, GIF or WebP.", 415);
+    if (bytes.length > max) return yield* refuse(`A comment's picture is at most ${Math.round(max / 1024 / 1024)} MB.`, 413);
+    checked.push({ bytes, type });
+  }
+  const images: Picture[] = [];
+  for (const { bytes, type } of checked) {
+    const ref = yield* Effect.orDie(storeBlob(blobs, bytes));
+    images.push({ id: ref.hash, type, size: ref.size });
+  }
+  return { text, images };
+});
+
+/** A picture of a comment of the document `document`, for one who may comment there: its type and size. */
+export const commentImage = Effect.fnUntraced(function* (
+  caller: Caller,
+  document: string,
+  id: string
+): Effect.fn.Return<Picture, OperationError | DocumentBehind> {
+  const doc = yield* findDocument(caller, document, "comment");
+  if (!/^[0-9a-f]{64}$/.test(id)) return yield* refuse("A picture's id is its sha-256, in hex.", 404);
+  const r = yield* ask(caller, doc, { op: "image", id });
+  const image = "image" in r ? r.image : null;
+  if (!image) return yield* refuse("No comment of this document has that picture.", 404);
+  return image;
+});
+
 /** An anchor as given: its positions must be base64. */
 function anchorOf(a: unknown): Effect.Effect<Anchor | null, OperationError> {
   if (a == null) return Effect.succeed(null);
@@ -205,20 +275,24 @@ export const COMMENT_OPERATIONS = byContract([
             status: 400,
           });
         // A quote (an agent's): the document's object finds it in the page's text, and gives it positions.
+        const { text, images } = yield* wordsAndPictures(caller, args, action);
         call = {
           op: "add",
           page,
           anchor,
-          text: yield* textOf(args, action),
+          text,
           by,
           via,
+          ...(images.length ? { images } : {}),
           ...(quote ? { quote } : {}),
           ...(about ? { about } : {}),
           ...(replace != null ? { replace } : {}),
         };
-      } else if (action == "reply")
-        call = { op: "reply", thread: yield* need(args, "thread", action), text: yield* textOf(args, action), by, via };
-      else if (action == "resolve" || action == "reopen")
+      } else if (action == "reply") {
+        const thread = yield* need(args, "thread", action),
+          { text, images } = yield* wordsAndPictures(caller, args, action);
+        call = { op: "reply", thread, text, by, via, ...(images.length ? { images } : {}) };
+      } else if (action == "resolve" || action == "reopen")
         call = {
           op: action,
           thread: yield* need(args, "thread", action),

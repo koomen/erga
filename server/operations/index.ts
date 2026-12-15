@@ -37,6 +37,7 @@ export {
 } from "./operation.ts";
 export { addFile, cleanFilePath, guideFor, guideForToolCall, resolveDocumentGuide } from "./documents.ts";
 export { sharedTool } from "./shared.ts";
+export { commentImage } from "./comments.ts";
 
 /** Every operation. Add one here and the front end's API, every agent, REST and MCP have it. */
 export const OPERATIONS: Operation[] = [

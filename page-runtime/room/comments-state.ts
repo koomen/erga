@@ -41,6 +41,8 @@ export interface Comment {
   by: string;
   via?: string;
   text: string;
+  /** Its pictures (their ids: their bytes' sha-256). */
+  images?: { id: string; type: string; size: number }[];
   at: string;
   /** When it was last edited. */
   edited_at?: string;

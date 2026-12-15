@@ -18,6 +18,10 @@
 // element from the window's own corner. A phone's keyboard moves the first from the second (visualViewport.offsetTop),
 // so a box placed by the frame's rect alone stood that far over its card. Every place here is from the host's corner.
 //
+// A picture dropped or pasted on a new comment's or a reply's box shows in it, and goes with its comment
+// (server/operations/comments.ts: `images`). The page's card shows a comment's pictures: it asks this window for each
+// one's bytes (op image), which come with the person's session (GET /api/comment-images/<document>/<id>).
+//
 // While the box has the keys, <html> has the class erga-commenting: the frame's end then stays where the keyboard's
 // top was (viewer-band.css), however the phone pans to show the box. A frame that followed the pan went back under
 // the phone's bars each time, with the box.
@@ -25,9 +29,11 @@
 import { decodeFromPage, drawnFile } from "../../contracts/page/messages";
 import { messageHTML } from "../../shared/browser/mentions";
 import { BOX, LOOK } from "../../shared/browser/look";
-import { hintOf, initial, step, TAG_START, wordsIn, type Ask, type BoxEvent, type Effect } from "./comment-box-state";
+import { hintOf, initial, step, TAG_START, wordsIn, type Ask, type BoxEvent, type Effect, type Pic } from "./comment-box-state";
+import { base64 } from "../../shared/bytes";
+import { COMMENT_IMAGE_MAX as IMAGE_MAX, IMAGE_TYPES } from "../../shared/attach";
 import * as mentions from "../../shared/browser/mention-state";
-import { runTool } from "./tools";
+import { asUser, runTool } from "./tools";
 
 /** Where the page's card has its place for the box: px of the page's window. */
 interface Place {
@@ -54,6 +60,14 @@ textarea::placeholder { color: transparent; }
 .marks { position: absolute; inset: 0; height: 100%; overflow: hidden; pointer-events: none; color: transparent; }
 .marks .mention { background: color-mix(in srgb, var(--caret) 18%, transparent); border-radius: 5px; }
 button:focus-visible { outline: 2px solid var(--caret); outline-offset: 1px; }
+.field { position: relative; }
+.pics { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 0 2px; }
+.pics[hidden] { display: none; }
+.pic { position: relative; width: 48px; height: 48px; border-radius: 6px; overflow: hidden; border: 1px solid var(--rule); }
+.pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pic button { position: absolute; top: 2px; right: 2px; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 50%;
+  background: rgba(0, 0, 0, 0.6); color: #fff; font: 12px/16px var(--font); cursor: pointer; }
+.reply.drop { border-color: var(--caret); }
 .menu { position: absolute; left: -1px; right: -1px; box-sizing: border-box; padding: 4px; overflow-y: auto; overscroll-behavior: contain;
   background: var(--bg); border: 1px solid var(--panel-border); border-radius: 9px; box-shadow: var(--shadow); }
 .menu [role=option] { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 9px; min-height: 36px;
@@ -65,6 +79,8 @@ button:focus-visible { outline: 2px solid var(--caret); outline-offset: 1px; }
 `;
 
 const LABEL = { add: "Comment", reply: "Reply", edit: "Edit your comment" } as const;
+/** A comment's pictures' types (the server reads each one's from its bytes). */
+const TYPES = Object.values(IMAGE_TYPES);
 
 const str = (v: unknown, max: number) => (typeof v == "string" && v.length <= max ? v : null);
 const num = (v: unknown): v is number => typeof v == "number" && Number.isFinite(v) && Math.abs(v) < 1e6;
@@ -109,8 +125,9 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
   const root = host.attachShadow({ mode: "open" });
   root.innerHTML = `<style>${STYLE}</style><div class="c" id="c"><div class="reply" id="box" hidden>
     <div class="draft">
-      <div class="marks" aria-hidden="true"></div>
-      <textarea rows="1" aria-autocomplete="list" aria-controls="mentions" aria-describedby="hint" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore></textarea>
+      <div class="pics" role="list" aria-label="Pictures" hidden></div>
+      <div class="field"><div class="marks" aria-hidden="true"></div>
+      <textarea rows="1" aria-autocomplete="list" aria-controls="mentions" aria-describedby="hint" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore></textarea></div>
     </div>
     <button type="button" class="go" aria-label="Send (Enter)" title="Send  Enter"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V6M6.5 11.5 12 6l5.5 5.5"/></svg></button>
     <p class="hint" id="hint"></p>
@@ -122,6 +139,7 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
     menu = root.getElementById("mentions")!,
     hint = root.getElementById("hint")!,
     marks = box.querySelector<HTMLElement>(".marks")!,
+    strip = box.querySelector<HTMLElement>(".pics")!,
     area = box.querySelector("textarea")!;
 
   // Only the backgrounds show through the textarea. The native control keeps the caret, selection and spelling.
@@ -217,28 +235,50 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
     } else if (f.do == "page") {
       if (root.activeElement == area) ergaFrames.frame.focus();
     } else if (f.do == "tell") tell(f.message);
-    else {
-      const { ask, text } = f;
+    else if (f.do == "pics") {
+      strip.replaceChildren(
+        ...f.pics.map((p, i) => {
+          const el = document.createElement("div"),
+            img = document.createElement("img"),
+            x = document.createElement("button");
+          el.className = "pic";
+          el.setAttribute("role", "listitem");
+          img.src = p.url;
+          img.alt = "Picture " + (i + 1);
+          x.type = "button";
+          x.textContent = "×";
+          x.setAttribute("aria-label", "Remove picture " + (i + 1));
+          x.onclick = () => send({ type: "detach", index: i });
+          el.append(img, x);
+          return el;
+        })
+      );
+      strip.hidden = !f.pics.length;
+      grow();
+    } else {
+      const { ask, text, pics = [] } = f;
       const args =
         ask.act == "add"
           ? { action: "add" as const, page: ask.page ?? page(), ...(ask.anchor ? { anchor: ask.anchor } : { about: ask.about }), text }
           : ask.act == "reply"
             ? { action: "reply" as const, thread: ask.thread, text }
             : { action: "edit" as const, comment: ask.comment, text };
-      runTool("comment", { document: doc, ...args }).then(
-        (r) => {
-          if (r.thread) keep([r.thread]);
-          send({
-            type: "answered",
-            card: ask.card,
-            action: ask.act,
-            thread: r.thread ?? null,
-            ...(r.agent ? { agent: r.agent } : {}),
-            busy: !!window.ergaAgentPanel?.busy,
-          });
-        },
-        (err: Error) => send({ type: "failed", card: ask.card, action: ask.act, message: err.message, text })
-      );
+      Promise.all(pics.map(async (p) => ({ base64: base64(new Uint8Array(await p.file.arrayBuffer())) })))
+        .then((images) => runTool("comment", { document: doc, ...args, ...(images.length ? { images } : {}) }))
+        .then(
+          (r) => {
+            if (r.thread) keep([r.thread]);
+            send({
+              type: "answered",
+              card: ask.card,
+              action: ask.act,
+              thread: r.thread ?? null,
+              ...(r.agent ? { agent: r.agent } : {}),
+              busy: !!window.ergaAgentPanel?.busy,
+            });
+          },
+          (err: Error) => send({ type: "failed", card: ask.card, action: ask.act, message: err.message, text, pics })
+        );
     }
   }
 
@@ -247,8 +287,8 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
     area.style.height = Math.min(160, area.scrollHeight) + "px";
     marks.innerHTML = area.value.includes("@") ? messageHTML(area.value, true) + "\n" : "";
     marks.scrollTop = area.scrollTop;
-    box.classList.toggle("has", !!area.value.trim());
-    box.classList.toggle("any", !!area.value);
+    box.classList.toggle("has", !!area.value.trim() || !strip.hidden);
+    box.classList.toggle("any", !!area.value || !strip.hidden);
   }
 
   /**
@@ -354,6 +394,17 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
         tell({ type: "erga-comment-op-answer", id: m.id, ok: false, error: "Comments are not open." });
         return;
       }
+      // (A picture's bytes: a Blob, which the page shows from an address of its own.)
+      if (m.op == "image") {
+        void fetch(asUser(`/api/comment-images/${encodeURIComponent(doc)}/${m.image}`))
+          .then(async (r) => {
+            if (!r.ok)
+              throw new Error(((await r.json().catch(() => null)) as { error?: string } | null)?.error ?? "The picture didn't load.");
+            tell({ type: "erga-comment-op-answer", id: m.id, ok: true, result: await r.blob() });
+          })
+          .catch((err: Error) => tell({ type: "erga-comment-op-answer", id: m.id, ok: false, error: err.message }));
+        return;
+      }
       const req =
         m.op == "people"
           ? runTool("mention_people", { document: doc })
@@ -434,6 +485,43 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
     const ask = state.ask;
     if (ask?.act == "add" && ask.tag && e.data == " " && area.value == TAG_START && area.selectionStart == TAG_START.length)
       e.preventDefault();
+  });
+  // Pictures dropped or pasted on a new comment's or a reply's box go with its comment (only images; each up to IMAGE_MAX).
+  const attach = (files: File[]) => {
+    const ok = files.filter((f) => TYPES.includes(f.type) && f.size <= IMAGE_MAX),
+      no = files.filter((f) => !ok.includes(f));
+    if (!files.length) return;
+    send({
+      type: "attach",
+      pics: ok.map((file) => ({ file, url: URL.createObjectURL(file) }) satisfies Pic),
+      ...(no.length
+        ? {
+            refused: `${no.map((f) => `“${f.name}”`).join(", ")}: a comment's picture is a PNG, JPEG, GIF or WebP, up to ${IMAGE_MAX / 1024 / 1024} MB.`,
+          }
+        : {}),
+    });
+  };
+  const takes = (e: DragEvent) => !!state.ask && state.ask.act != "edit" && !!e.dataTransfer?.types.includes("Files");
+  box.addEventListener("dragover", (e) => {
+    if (!takes(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer!.dropEffect = "copy";
+    box.classList.add("drop");
+  });
+  box.addEventListener("dragleave", () => box.classList.remove("drop"));
+  box.addEventListener("drop", (e) => {
+    box.classList.remove("drop");
+    if (!takes(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    attach([...e.dataTransfer!.files]);
+  });
+  area.addEventListener("paste", (e) => {
+    const files = [...(e.clipboardData?.files ?? [])];
+    if (!files.length || !state.ask || state.ask.act == "edit") return;
+    e.preventDefault();
+    attach(files);
   });
   area.addEventListener("blur", closeList);
   area.addEventListener("selectionchange", () => {
