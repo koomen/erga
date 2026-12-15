@@ -11,8 +11,9 @@
 import * as Effect from "effect/Effect";
 import { HttpServerResponse } from "effect/http";
 import { call, ctx, fromWeb } from "../http.ts";
-import { ASSET_PREFIX, type AssetManifest, LIBRARIES, SHARED_PREFIX, sharedBuildOf } from "../../shared/assets.ts";
+import { ASSET_PREFIX, type AssetManifest, LIBRARIES, SHARED_PREFIX, type SharedPart, sharedBuildOf } from "../../shared/assets.ts";
 import { FETCHED } from "../../shared/fetched.ts";
+import { bring } from "./fetched.ts";
 import { blobPointer, serveBlob } from "../../document/store/blobs.ts";
 import type { Platform } from "../platform.ts";
 import type { ReaderConfig } from "../../shared/page-html.ts";
@@ -151,8 +152,8 @@ export function frameScripts(): NonNullable<ReaderConfig["editor"]> {
  * from there, as one plain file (a Range of it too), through the edge's cache.
  *
  * Trap: the blob store holds people's files too, each under its sha-256. Only a file that this build's own list names
- * as a shared part, or a typeface that the deploy fetched (FETCHED), comes from it here, with the type that the list
- * says: never any blob by its hash.
+ * as a shared part, or a typeface of the pinned list (FETCHED: the server gets one itself the first time, fetched.ts),
+ * comes from it here, with the type that the list says: never any blob by its hash.
  */
 export const serveAsset = Effect.gen(function* () {
   const { request, url, platform } = yield* ctx;
@@ -180,14 +181,25 @@ async function largeShared(platform: Platform, request: Request, url: URL): Prom
   if (!hash || !blobs) return null;
   // (The list is not read for a hashed file's path: app.ts. Here it is needed.)
   await loadAssets(platform, url);
-  const part = [...Object.values(manifest?.shared ?? {}), ...Object.values(FETCHED)].find((p) => p.at == url.pathname && p.sha256 == hash);
+  const named = (p: SharedPart) => p.at == url.pathname && p.sha256 == hash;
+  const pinned = Object.values(FETCHED).find(named);
+  const part = Object.values(manifest?.shared ?? {}).find(named) ?? pinned;
   if (!part) return null;
-  const answer = await Effect.runPromise(
-    Effect.orElseSucceed(serveBlob(blobPointer({ hash, size: part.size, at: 0 }, part.type), request, blobs), () => null)
-  );
-  if (answer && !answer.ok && answer.status != 304) {
+  const serve = async () => {
+    const answer = await Effect.runPromise(
+      Effect.orElseSucceed(serveBlob(blobPointer({ hash, size: part.size, at: 0 }, part.type), request, blobs), () => null)
+    );
+    if (!answer || answer.ok || answer.status == 304) return answer;
     await answer.body?.cancel();
     return null;
-  }
-  return answer;
+  };
+  const answer = await serve();
+  if (answer || !pinned) return answer;
+  // A typeface of the pinned list that the store lacks: the server gets it, one time, and keeps it (fetched.ts).
+  // (Only then: no answer can also be a Range that the file has not, or a store that did not answer.)
+  const lacks = await blobs.head(hash).then(
+    (h) => !h,
+    () => false
+  );
+  return lacks && (await bring(pinned, blobs)) ? serve() : null;
 }

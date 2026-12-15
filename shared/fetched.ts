@@ -8,8 +8,8 @@ import { SHARED_BUILDS, type SharedPart } from "./assets.ts";
  * shared parts by path. The Typst engine asks for one at /erga/<path> when a paper first has its script
  * (templates/shared/typst/worker.js). No build has their bytes, and the build's list does not name them: each one
  * is served from the instance's blob store, under its `sha256` (server/pages/assets.ts). Where the store lacks one,
- * its address is a 404 and the paper says that no typeface has the text, as on a plain server. `from`: where a
- * deploy from a machine gets the bytes for the store. (No deploy does yet: the deployer's next change.)
+ * the server gets it from `from` the first time it is asked for, checks it and keeps it (server/pages/fetched.ts).
+ * Where that fails, its address is a 404 and the paper says that no typeface has the text, as on a plain server.
  */
 export const FETCHED: Record<string, SharedPart & { sha256: string; at: string; from: string }> = Object.fromEntries(
   (

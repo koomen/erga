@@ -69,7 +69,7 @@ export const serveShared = (path: string): Route =>
         status: 302,
         headers: { Location: `${SHARED_PREFIX}index.json`, "Cache-Control": "no-cache", ...OPEN },
       });
-    // (A typeface that the deploy fetched is no part of the build: its address goes on to its exact build all the same.)
+    // (A typeface of the pinned list is no part of the build: its address goes on to its exact build all the same.)
     const part = sharedParts()[path] ?? FETCHED[path];
     const missing = HttpServerResponse.text("Not found", { status: 404, headers: { "Cache-Control": "no-store", ...OPEN } });
     if (!part?.sha256) return missing;

@@ -116,7 +116,11 @@ const megabytes = (n: number) => (n >= GB ? `${(n / GB).toFixed(2)} GB` : `${(n 
 const utf8 = (bytes: Uint8Array) => new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
 
 /** A body's bytes, if it has exactly `size` of them: it reads no more than that. */
-async function exactly(body: ReadableStream<Uint8Array> | null, size: number, count?: (n: number) => void): Promise<Uint8Array | null> {
+export async function exactly(
+  body: ReadableStream<Uint8Array> | null,
+  size: number,
+  count?: (n: number) => void
+): Promise<Uint8Array | null> {
   const out = new Uint8Array(size);
   let n = 0;
   const reader = body?.getReader();

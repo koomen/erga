@@ -14,11 +14,32 @@ import { sha256Hex } from "../../../shared/bytes";
 import { analyzeHtml } from "../../../shared/manuscript";
 import { TEMPLATE_IDS } from "../../../shared/page-editor";
 import guide from "../../../templates/AGENTS.md" with { type: "text" };
+import { bring } from "../../../server/pages/fetched.ts";
 import { buildsAt } from "../../../server/pages/shared.ts";
 import { TEMPLATES } from "../../../server/pages/templates.ts";
 import { MANIFEST, mcp, person, server, signedOut } from "../../helpers/app";
+import { MemoryBlobs } from "../../helpers/memory-store";
 
-test("a typeface that a deploy fetches is no part of the build: its address goes on to its exact build, which the blob store gives when it has it", async () => {
+/** The world's fetch for a test: each address asked, answered by `answer`. */
+async function withFetch<T>(
+  answer: (url: string, init?: RequestInit) => Response | Promise<Response>,
+  run: (asked: string[]) => Promise<T>
+): Promise<T> {
+  const real = globalThis.fetch,
+    asked: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input == "string" ? input : input instanceof URL ? input.href : input.url;
+    asked.push(url);
+    return answer(url, init);
+  }) as typeof fetch;
+  try {
+    return await run(asked);
+  } finally {
+    globalThis.fetch = real;
+  }
+}
+
+test("a pinned typeface is no part of the build: its address goes on to its exact build, which the server fetches one time from its pinned address; no other address makes it fetch", async () => {
   const { manifest, assets } = await shared();
   const s = server({ manifest, assets });
   for (const [path, font] of Object.entries(FETCHED)) {
@@ -26,19 +47,125 @@ test("a typeface that a deploy fetches is no part of the build: its address goes
     const to = await s.fetch(`/erga/${path}`, { headers: signedOut() });
     expect([to.status, to.headers.get("location")]).toEqual([302, font.at]);
   }
-  // (No deploy has put it in the store: a 404 that nothing keeps, and the paper keeps its warning.)
-  const { at, sha256 } = FETCHED["typst/fonts/NotoSerifSC-Regular.otf"];
-  const before = await s.fetch(at, { headers: signedOut() });
-  expect([before.status, before.headers.get("cache-control")]).toEqual([404, "no-store"]);
-  // (A machine's deploy put it there. Here: other bytes under its name, straight into the test's store.)
-  s.blobs.data.set(sha256, FONT);
-  const got = await s.fetch(at, { headers: signedOut() });
-  expect([got.status, got.headers.get("content-type"), got.headers.get("cache-control")]).toEqual([
-    200,
-    "font/otf",
-    "public, max-age=31536000, immutable",
-  ]);
-  expect(new Uint8Array(await got.arrayBuffer())).toEqual(FONT);
+  const { at, sha256, from } = FETCHED["typst/fonts/NotoSerifSC-Regular.otf"];
+  await withFetch(
+    () => new Response(FONT),
+    async (asked) => {
+      // A sha-256 that the list does not name, or a listed one under another name: a 404, and nothing is fetched.
+      const other = await sha256Hex(FONT);
+      for (const path of [`/_erga/shared/${other}/NotoSerifSC-Regular.otf`, `/_erga/shared/${sha256}/x.otf`])
+        expect((await s.fetch(path, { headers: signedOut() })).status).toBe(404);
+      expect(asked).toEqual([]);
+      // The store lacks the typeface: the server asks its pinned address. What came is not the file: a 404 that
+      // nothing keeps, and the store stays without it.
+      const before = await s.fetch(at, { headers: signedOut() });
+      expect([before.status, before.headers.get("cache-control")]).toEqual([404, "no-store"]);
+      expect(asked).toEqual([from]);
+      expect(s.blobs.data.has(sha256)).toBe(false);
+      // (The store has it. Here: other bytes under its name, straight into the test's store.) It comes from there.
+      s.blobs.data.set(sha256, FONT);
+      const got = await s.fetch(at, { headers: signedOut() });
+      expect([got.status, got.headers.get("content-type"), got.headers.get("cache-control")]).toEqual([
+        200,
+        "font/otf",
+        "public, max-age=31536000, immutable",
+      ]);
+      expect(new Uint8Array(await got.arrayBuffer())).toEqual(FONT);
+      expect(asked).toEqual([from]);
+    }
+  );
+  // A typeface of the list whose bytes do come (one of the test's own, on the list for this test): the ask that
+  // brings it in has it, in that same answer, and the next comes from the store. An ask for a part of it that it
+  // has not is no reason to fetch it again.
+  const mine = await sha256Hex(ENGINE);
+  const own = {
+    size: ENGINE.length,
+    type: "font/otf",
+    about: "",
+    sha256: mine,
+    at: `/_erga/shared/${mine}/Mine.otf`,
+    from: "https://fonts.example/Mine.otf",
+  };
+  FETCHED["typst/fonts/Mine.otf"] = own;
+  try {
+    await withFetch(
+      () => new Response(ENGINE),
+      async (asked) => {
+        for (let i = 0; i < 2; i++) {
+          const got = await s.fetch(own.at, { headers: signedOut() });
+          expect([got.status, got.headers.get("content-type")]).toEqual([200, "font/otf"]);
+          expect(new Uint8Array(await got.arrayBuffer())).toEqual(ENGINE);
+        }
+        expect((await s.fetch(own.at, { headers: { ...signedOut(), Range: "bytes=99999-" } })).status).toBe(404);
+        expect(asked).toEqual([own.from]);
+      }
+    );
+  } finally {
+    delete FETCHED["typst/fonts/Mine.otf"];
+  }
+});
+
+test("a pinned typeface comes into the store by one fetch at a time, exactly its bytes; after a failure it is not tried again for five minutes", async () => {
+  const blobs = new MemoryBlobs();
+  const said: string[] = [],
+    log = console.log;
+  console.log = (line: string) => void said.push(line);
+  let time = 0;
+  const now = () => time;
+  const part = async (bytes: Uint8Array, name: string) => ({
+    sha256: await sha256Hex(bytes),
+    size: bytes.length,
+    from: `https://fonts.example/${name}`,
+  });
+  try {
+    // Two ask at once: one fetch, both have it; the store has the bytes, and nobody fetches again.
+    const good = await part(ENGINE, "Good.otf");
+    let go!: () => void;
+    const held = new Promise<void>((done) => (go = done));
+    await withFetch(
+      async () => (await held, new Response(ENGINE)),
+      async (asked) => {
+        const both = [bring(good, blobs, now), bring(good, blobs, now)];
+        go();
+        expect(await Promise.all(both)).toEqual([true, true]);
+        expect(asked).toEqual([good.from]);
+        expect(await blobs.bytes(good.sha256)).toEqual(ENGINE);
+      }
+    );
+    expect(said).toEqual([`erga: the typeface Good.otf (${ENGINE.length} bytes): kept in the blob store`]);
+    // Wrong bytes, too many, too few, an answer that is no file, no answer in the fetch's time (it has a limit): not
+    // kept, each with its reason in the log.
+    const late = (_: string, init?: RequestInit): Response => {
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+      throw new DOMException("no answer in time", "TimeoutError");
+    };
+    const cases: [string, (url: string, init?: RequestInit) => Response, string][] = [
+      ["Late.otf", late, "no answer in time"],
+      ["Other.otf", () => new Response(ENGINE.map((b) => b ^ 1)), "the bytes are not those that the list names"],
+      ["Long.otf", () => new Response(new Uint8Array(ENGINE.length + 1)), `what came is not ${ENGINE.length} bytes`],
+      ["Short.otf", () => new Response(ENGINE.subarray(1)), `what came is not ${ENGINE.length} bytes`],
+      ["Gone.otf", () => new Response("no", { status: 503 }), "its address answered 503"],
+    ];
+    for (const [name, answer, why] of cases) {
+      // (Each its own file: other bytes, so another sha-256.)
+      const bad = await part(new TextEncoder().encode(name), name);
+      const want = /Gone|Late/.test(name) ? bad : { ...bad, size: ENGINE.length };
+      await withFetch(answer, async (asked) => {
+        expect(await bring(want, blobs, now)).toBe(false);
+        // Not again within five minutes; then one more try.
+        time += 299_000;
+        expect(await bring(want, blobs, now)).toBe(false);
+        expect(asked).toEqual([want.from]);
+        time += 1_000;
+        expect(await bring(want, blobs, now)).toBe(false);
+        expect(asked).toEqual([want.from, want.from]);
+      });
+      expect(await blobs.head(want.sha256)).toBeNull();
+      expect(said.at(-1)).toBe(`erga: the typeface ${name} (${want.size} bytes): not fetched (${why}): the next try is in five minutes`);
+    }
+  } finally {
+    console.log = log;
+  }
 });
 
 const CSS = "/* The minimal Erga look. */\n:root { --ink: #111; }\n";

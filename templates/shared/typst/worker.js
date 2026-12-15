@@ -17,8 +17,8 @@ const FONTS = [
  * all]. It comes when the paper first has a character of the script that no typeface of the paper has, one time; with
  * `all`, at any character of the script (DejaVu Sans Mono has Arabic letters, which are not for a paper's text).
  * Noto Serif for Korean, Japanese and Chinese is not in the repository (shared/fetched.ts): where the server
- * has no such file, the paper says that no typeface has the text. In this order: each of them has the kana, and many
- * of the others' characters, so Japanese takes the Japanese forms and what is left takes the Chinese.
+ * cannot get such a file, the paper says that no typeface has the text. In this order: each of them has the kana,
+ * and many of the others' characters, so Japanese takes the Japanese forms and what is left takes the Chinese.
  * Trap: Typst takes the typeface that is most like the paper's own among those that have a text's first character,
  * and no other after it. So one here for Hebrew (Libertinus Serif has its letters) or Devanagari (New Computer
  * Modern Math has its letters) is never used: a paper names such a typeface itself, in `#set text(font: (…))`.

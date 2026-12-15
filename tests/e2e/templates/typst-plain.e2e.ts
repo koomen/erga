@@ -49,12 +49,13 @@ journey("the Typst template served as it is, on a plain server", () => {
       named = own.slice(0, own.indexOf("// ")).split("\n").length;
     page.on("console", (m) => m.type() == "warning" && warned.push(m.text().replace(/^.*typst\/|: put .*$/g, "")));
     // (The typefaces that the engine asks for by a script of the paper's text, each one time: the folder has four of
-    // them; those for Korean and Chinese are not in it, and no plain server has them.)
+    // them; those for Korean and Chinese are not in it, and no plain server has them: Erga would fetch them.)
     const asked = new Set<string>();
     page.on("request", (r) => {
       const name = /typst\/fonts\/(Noto\w+)-Regular/.exec(r.url())?.[1];
       if (name) asked.add(name);
     });
+    await page.route(/typst\/fonts\/NotoSerif(KR|SC|TC)/, (r) => r.fulfill({ status: 404, body: "" }));
     // (The one for Japanese is slow to say that it is not there.)
     let kana!: () => void;
     const slowKana = new Promise<void>((done) => (kana = done));
