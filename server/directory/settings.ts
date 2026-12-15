@@ -539,6 +539,8 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
   private changed: (key: string, by: Actor) => Promise<void>;
   private also: (key: string) => Statement[];
   private rows: { at: number; byKey: Map<string, Row> } | null = null;
+  /** The table's read on its way: a caller meanwhile takes its answer instead of asking D1 again. */
+  private reading: Promise<Map<string, Row>> | null = null;
   /** Stored rows that another query read with its own (remember), since the table was last read: `get` answers from them. */
   private seen = new Map<string, { text: string | null; at: number }>();
 
@@ -710,8 +712,7 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
       if (under && parsed !== s.default && (yield* Effect.promise(() => this.get(under as keyof S & string, { fresh: true }))) !== true)
         return yield* new ConfigError({ message: `${key} is set only while ${under} is true.` });
       yield* this.write(key, JSON.stringify(parsed), by.login.toLowerCase(), by.via ?? null, by.grant ?? null);
-      this.rows = null;
-      this.seen.clear();
+      this.forget();
       yield* Effect.promise(() => this.tell(key, by));
       return yield* this.entry(key);
     });
@@ -730,8 +731,7 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
       yield* this.setting(key);
       yield* this.unlocked(key);
       yield* this.write(key, null, by.login.toLowerCase(), by.via ?? null, by.grant ?? null);
-      this.rows = null;
-      this.seen.clear();
+      this.forget();
       yield* Effect.promise(() => this.tell(key, by));
       return yield* this.entry(key);
     });
@@ -903,16 +903,33 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
   /** Forgets the table remembered: the next read is the database's (an open page asks for a row that just changed elsewhere). */
   forget(): void {
     this.rows = null;
+    this.reading = null;
     this.seen.clear();
   }
 
-  /** The table, remembered for a few seconds (it's small, and read on ordinary requests). */
-  private async table(fresh = false): Promise<Map<string, Row>> {
-    if (!fresh && this.rows && Date.now() - this.rows.at < REMEMBER_MS) return this.rows.byKey;
-    const byKey = new Map((await this.sql.all<Row>("SELECT * FROM server_config")).map((r) => [r.key, r]));
-    this.rows = { at: Date.now(), byKey };
-    // (The table is the later read now.)
-    this.seen.clear();
-    return byKey;
+  /**
+   * The table, remembered for a few seconds (it's small, and read on ordinary requests). Callers that come while it is
+   * read share that read; one that asks `fresh` reads again, and later callers share its read.
+   */
+  private table(fresh = false): Promise<Map<string, Row>> {
+    if (!fresh && this.rows && Date.now() - this.rows.at < REMEMBER_MS) return Promise.resolve(this.rows.byKey);
+    if (!fresh && this.reading) return this.reading;
+    const read: Promise<Map<string, Row>> = this.sql
+      .all<Row>("SELECT * FROM server_config")
+      .then((rows) => {
+        const byKey = new Map(rows.map((r) => [r.key, r]));
+        // (A read that forget() dropped while it was on its way is not remembered.)
+        if (this.reading == read) {
+          this.rows = { at: Date.now(), byKey };
+          // (The table is the later read now.)
+          this.seen.clear();
+        }
+        return byKey;
+      })
+      .finally(() => {
+        if (this.reading == read) this.reading = null;
+      });
+    this.reading = read;
+    return read;
   }
 }
