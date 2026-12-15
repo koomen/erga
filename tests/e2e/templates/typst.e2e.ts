@@ -48,7 +48,7 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
   let page: Page;
   let address = "";
   let file: () => Promise<string>;
-  const { paper, typeset, click, bar, laidOut, onScreen, drawn, clickDrawn, level, zoomKey } = paperIn(() => page);
+  const { paper, typeset, click, bar, laidOut, onScreen, drawn, clickDrawn, wheelDrawn, level, zoomKey } = paperIn(() => page);
   /** The paper's layout at 100% in the wide window, for the reader's step. */
   let wideLayout: Awaited<ReturnType<typeof laidOut>>;
 
@@ -486,6 +486,25 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
         { message: "side by side: split, the two panes the window's height, the source's beside the page's" }
       )
       .toEqual([true, true, true, true]);
+    // A longer paper, an agent's: the wheel over the source takes the page with it, to the same block at its top.
+    const was = await file();
+    const more = Array.from({ length: 40 }, (_, i) => `Paragraph ${i} of the paper.`).join("\n\n");
+    const doc = await idOf(address);
+    const put = (content: string) => runTool(s.root, "write", { document: doc, path: "main.typ", content });
+    expect((await put(`${was}\n${more}\n`)).ok).toBe(true);
+    // (The paper has it, and the panes are at rest: one that moves follows nothing.)
+    await expect
+      .poll(() => paper<boolean>(`r.querySelector(".master svg").textContent.includes("Paragraph 39") && !r.getAnimations().length`))
+      .toBe(true);
+    await wheelDrawn(".srcp", 400);
+    const tops = `[".srcp .sb", ".pagep .blk"].map((q) => { const top = r.querySelector(q.split(" ")[0] + " .scroll").getBoundingClientRect().top + 60; return Number([...r.querySelectorAll(q)].find((e) => e.getBoundingClientRect().bottom > top)?.dataset.i); })`;
+    await expect
+      .poll(async () => {
+        const [source, shown] = await paper<number[]>(tops);
+        return [source > 5, Math.abs(source - shown) <= 1];
+      })
+      .toEqual([true, true]);
+    expect((await put(was)).ok).toBe(true);
     // (Last, at 125% and side by side: the paper comes anew for each file, and no step after it waits for its bar.)
     // A chapter, an agent's, which the paper includes: a click on its file in Erga's file tree opens no tab of the
     // file, and the paper's own editor has the chapter, beside the paper. A key there is an edit of the chapter's
