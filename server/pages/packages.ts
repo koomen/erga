@@ -8,7 +8,12 @@
 //   that the registry has (lower-case letters, digits and hyphens; three numbers), with no redirect followed;
 // - an archive is at most ARCHIVE_MAX bytes, and UNPACKED_MAX unpacked; it is a gzip of a tar whose entries are plain
 //   files and folders inside it (no link, no path that leaves it or names a place), with a typst.toml;
-// - the instance keeps at most STORE_MAX bytes of archives: after that no new package comes (nothing is ever dropped);
+// - the instance fetches at most NEW_HOUR new packages an hour (counted in its table, so for all its isolates), and an
+//   isolate at most FAILED_HOUR fetches an hour that fail (a name that the registry lacks): past either, a package that
+//   is not kept is none, with no fetch. One whose archive the store has comes all the same. Whoever uses a limit up
+//   (30 real names, 60 made-up ones, or a registry that is down) stops new packages for all, for an hour at most.
+//   (No limit on what the store holds: a blob is kept by its hash and never deleted, so the store has at most the
+//   registry itself, each version one time.)
 // - one fetch at a time, and at most WAITING in line; who asks for a package that is under way waits for that fetch;
 //   after a failure the package is not tried again for five minutes (fetched.ts, `once`); a fetch has 30 seconds.
 // Each fetch says how it ended in one line of the log.
@@ -24,11 +29,15 @@ export const REGISTRY = "https://packages.typst.org/preview/";
 export const ARCHIVE_MAX = 8_000_000,
   UNPACKED_MAX = 32_000_000,
   FILES_MAX = 2000,
-  STORE_MAX = 512_000_000;
+  NEW_HOUR = 30,
+  FAILED_HOUR = 60;
 const WAIT_MS = 30_000,
-  WAITING = 8;
+  WAITING = 8,
+  HOUR = 3_600_000;
 let line: Promise<unknown> = Promise.resolve(),
   waiting = 0;
+/** When each fetch of the last hour failed, oldest first. */
+const fails: number[] = [];
 
 type Kept = { hash: string; size: number };
 
@@ -101,7 +110,7 @@ async function archiveOf(name: string): Promise<Uint8Array> {
  * The archive of the package `name` ("cetz-0.3.1") as a blob of `blobs`: the one the instance keeps, or else fetched
  * from the registry now and kept; null: there is none (see the top). `now`: the time, for the tests.
  */
-export async function bringPackage(name: string, blobs: BlobStore, kept: Packages, now?: () => number): Promise<Kept | null> {
+export async function bringPackage(name: string, blobs: BlobStore, kept: Packages, now: () => number = Date.now): Promise<Kept | null> {
   const spec = `preview/${name}`;
   const has = await kept.find(spec);
   if (has && (await blobs.head(has.hash))) return has;
@@ -112,13 +121,17 @@ export async function bringPackage(name: string, blobs: BlobStore, kept: Package
       if (waiting >= WAITING) throw new Error(`${WAITING} packages wait for their fetch`);
       waiting++;
       const mine = line.then(async (): Promise<Kept> => {
-        const total = await kept.total();
-        const bytes = total < STORE_MAX ? await archiveOf(name) : null;
-        if (!bytes || total + bytes.length > STORE_MAX)
-          throw new Error(`the instance keeps ${total} bytes of packages, of at most ${STORE_MAX}`);
+        const hour = now() - HOUR;
+        while (fails.length && fails[0] <= hour) fails.shift();
+        if (fails.length >= FAILED_HOUR) throw new Error(`${FAILED_HOUR} fetches failed in the last hour`);
+        if ((await kept.since(hour)) >= NEW_HOUR) throw new Error(`${NEW_HOUR} new packages came in the last hour`);
+        const bytes = await archiveOf(name).catch((e: unknown) => {
+          fails.push(now());
+          throw e;
+        });
         const hash = await sha256Hex(bytes);
         await blobs.put(hash, bytes, bytes.length);
-        await kept.keep(spec, hash, bytes.length);
+        await kept.keep(spec, hash, bytes.length, now());
         return { hash, size: bytes.length };
       });
       line = mine.then(

@@ -10,7 +10,8 @@ import {
   FILES_MAX,
   packageOf,
   REGISTRY,
-  STORE_MAX,
+  FAILED_HOUR,
+  NEW_HOUR,
   UNPACKED_MAX,
   wrongTar,
 } from "../../../server/pages/packages.ts";
@@ -51,7 +52,7 @@ test("a package's archive comes from the registry one time, at the registry's ow
         expect(new Uint8Array(await got.arrayBuffer())).toEqual(GOOD);
       }
       expect(asked).toEqual([`${REGISTRY}mine-0.1.0.tar.gz`]);
-      expect(await s.dir.packages.total()).toBe(GOOD.length);
+      expect(await s.dir.packages.since(0)).toBe(1);
       for (const name of [
         "Mine-0.1.0",
         "mine-0.1",
@@ -138,10 +139,10 @@ test("a package is fetched one at a time, and two asks for one share its fetch; 
         expect(asked.length).toBe(2);
         expect(said.at(-1)).toBe(`erga: the package ${name}: not fetched (${why}): the next try is in five minutes`);
       });
-    expect(await s.dir.packages.total()).toBe(2 * GOOD.length);
+    expect(await s.dir.packages.since(-1)).toBe(2);
     expect(wrongTar(tarOf({ ...TOML, "cut.typ": "x".repeat(600) }).subarray(0, 2048))).toBe("it ends in the middle of a file");
     // A package that the instance kept, whose archive the store has no more: fetched again.
-    await s.dir.packages.keep("preview/lost-1.0.0", "1".repeat(64), 7);
+    await s.dir.packages.keep("preview/lost-1.0.0", "1".repeat(64), 7, 0);
     await withFetch(
       () => new Response(GOOD),
       async (asked) => {
@@ -164,18 +165,52 @@ test("a package is fetched one at a time, and two asks for one share its fetch; 
     );
     expect(said.at(-1)).toBe("erga: the package q7-1.0.0: kept in the blob store");
     expect(said).toContain("erga: the package q9-1.0.0: not fetched (8 packages wait for their fetch): the next try is in five minutes");
-    // The instance keeps so many bytes of packages and no more: then no new one is fetched.
-    const total = await s.dir.packages.total();
-    expect(total).toBe(11 * GOOD.length);
-    await s.dir.packages.keep("preview/huge-1.0.0", "0".repeat(64), STORE_MAX);
+  } finally {
+    console.log = log;
+  }
+});
+
+test("the server fetches so many new packages an hour, and so many that fail, and no more; a kept package comes all the same, and the store's size stops none", async () => {
+  const s = server();
+  const said: string[] = [],
+    log = console.log;
+  console.log = (line: string) => void said.push(line);
+  // (After the other tests' times: the failed fetches are one list for the process.)
+  let time = 1e12;
+  const bring = (name: string) => bringPackage(name, s.blobs, s.dir.packages, () => time);
+  try {
     await withFetch(
       () => new Response(GOOD),
       async (asked) => {
-        expect(await bring("more-1.0.0")).toBeNull();
-        expect(asked).toEqual([]);
+        // The table holds more than the store's limit was (512 MB: main stopped there), from long ago: a new package comes.
+        for (let i = 0; i < NEW_HOUR - 1; i++)
+          await s.dir.packages.keep(`preview/old${i}-1.0.0`, "0".repeat(64), 20_000_000, time - 2 * 3_600_000);
+        expect((await bring("kept-1.0.0"))?.size).toBe(GOOD.length);
+        // With it, 30 new ones in this hour: the next is not fetched; the kept one comes. An hour later, it is.
+        for (let i = 0; i < NEW_HOUR - 1; i++) await s.dir.packages.keep(`preview/new${i}-1.0.0`, "0".repeat(64), 1, time);
+        expect([await bring("more-1.0.0"), (await bring("kept-1.0.0"))?.size, asked.length]).toEqual([null, GOOD.length, 1]);
+        expect(said.at(-1)).toBe(
+          `erga: the package more-1.0.0: not fetched (${NEW_HOUR} new packages came in the last hour): the next try is in five minutes`
+        );
+        time += 3_600_000;
+        expect([(await bring("more-1.0.0"))?.size, asked.length]).toEqual([GOOD.length, 2]);
       }
     );
-    expect(said.at(-1)).toContain(`the instance keeps ${STORE_MAX + total} bytes of packages, of at most ${STORE_MAX}`);
+    // Names that the registry lacks: each is asked there, until 60 failed in the hour. Then none is.
+    await withFetch(
+      () => new Response("no", { status: 404 }),
+      async (asked) => {
+        for (let i = 0; i <= FAILED_HOUR; i++) expect(await bring(`none${i}-1.0.0`)).toBeNull();
+        expect(asked.length).toBe(FAILED_HOUR);
+        expect(said.at(-1)).toBe(
+          `erga: the package none${FAILED_HOUR}-1.0.0: not fetched (${FAILED_HOUR} fetches failed in the last hour): the next try is in five minutes`
+        );
+        expect((await bring("kept-1.0.0"))?.size).toBe(GOOD.length);
+        time += 3_600_000;
+        expect(await bring("none-again-1.0.0")).toBeNull();
+        expect(asked.length).toBe(FAILED_HOUR + 1);
+      }
+    );
   } finally {
     console.log = log;
   }

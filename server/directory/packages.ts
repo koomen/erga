@@ -1,4 +1,4 @@
-// The packages of Typst's registry that the instance keeps (server/migrations/0020_packages.sql): for each, the blob
+// The packages of Typst's registry that the instance keeps (server/migrations/0020_packages.sql, 0021_packages_at.sql): for each, the blob
 // that is its archive. The server fetches one the first time a paper names it and writes its row here
 // (server/pages/packages.ts); a package never changes, so a row is written one time.
 
@@ -13,14 +13,14 @@ export class Packages {
     return row ? { hash: row.hash, size: Number(row.size) } : null;
   }
 
-  /** How many bytes of archives the instance keeps. */
-  async total(): Promise<number> {
-    const [{ n }] = await this.sql.all<{ n: number | null }>("SELECT SUM(size) AS n FROM packages");
-    return Number(n ?? 0);
+  /** How many packages the instance fetched after the time `at`. */
+  async since(at: number): Promise<number> {
+    const [{ n }] = await this.sql.all<{ n: number }>("SELECT COUNT(*) AS n FROM packages WHERE at > ?1", at);
+    return Number(n);
   }
 
-  /** The package `spec` is kept: its archive is the blob `hash`, of `size` bytes. */
-  keep(spec: string, hash: string, size: number): Promise<void> {
-    return this.sql.run("INSERT OR REPLACE INTO packages (spec, hash, size) VALUES (?1, ?2, ?3)", spec, hash, size);
+  /** The package `spec` is kept: its archive is the blob `hash`, of `size` bytes, fetched at the time `at`. */
+  keep(spec: string, hash: string, size: number, at: number): Promise<void> {
+    return this.sql.run("INSERT OR REPLACE INTO packages (spec, hash, size, at) VALUES (?1, ?2, ?3, ?4)", spec, hash, size, at);
   }
 }
