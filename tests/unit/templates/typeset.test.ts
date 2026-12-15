@@ -856,6 +856,7 @@ test("a click on a typeset word lands on that word in its block's source: the se
   expect(text.wordAt("1 Method", 0, "= Method")).toBe(-1);
   // (A function's name is not one of the page's words.)
   expect(text.wordAt("Use emph here.", 5, "Use #emph[emph] here.")).toBe(11);
+});
 
 test("side by side, the other pane follows the block at the top of the scrolled one, as far through", async () => {
   const { follow } = await import("../../../templates/shared/typeset/follow.js");

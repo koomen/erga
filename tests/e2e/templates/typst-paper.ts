@@ -51,12 +51,6 @@ export function paperIn(at: () => Page) {
     await pointerOnPage(at(), b.x + b.width / 2, b.y + b.height / 2);
     await at().mouse.click(b.x + b.width / 2, b.y + b.height / 2);
   };
-  /** The wheel over the middle of one of the paper's elements, where the tab draws it. */
-  const wheelDrawn = async (selector: string, dy: number) => {
-    const b = await onScreen(selector);
-    await pointerOnPage(at(), b.x + b.width / 2, b.y + b.height / 2);
-    await at().mouse.wheel(0, dy);
-  };
   /** The level in Erga's bar (on a narrow window: the pill in the corner), or null at 100%. */
   const level = () =>
     at().evaluate(() => {
@@ -64,5 +58,5 @@ export function paperIn(at: () => Page) {
       return b ? b.textContent!.trim() : null;
     });
   const zoomKey = (key: "Equal" | "Minus" | "Digit0") => at().keyboard.press(`ControlOrMeta+${key}`);
-  return { paper, typeset, click, bar, laidOut, onScreen, drawn, clickDrawn, wheelDrawn, level, zoomKey };
+  return { paper, typeset, click, bar, laidOut, onScreen, drawn, clickDrawn, level, zoomKey };
 }

@@ -1,7 +1,7 @@
 // The Typst template's problems, in Erga: what Typst says is wrong shows where it is, on the paper and in Erga's card.
 // (The paper itself: typst.e2e.ts.)
 //
-// T12, budget 3.5 s (tests/e2e/budget.ts). The risk it covers: What Typst says is wrong is not on its block and under
+// T12, budget 3 s (tests/e2e/budget.ts). The risk it covers: What Typst says is wrong is not on its block and under
 // the block's source, with its line and hint, or not in Erga's card with a way to each; a picture that is not in the
 // folder stops the paper instead of a stand-in; the document does not hear an error for the agent that wrote it; a
 // card comes up over someone's typing, or stays after the fix. An error that went to the agent with "Fix with agent"

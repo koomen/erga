@@ -10,7 +10,7 @@
 export const follow = (lead, mate) => mate.top + (lead.top < 0 ? Math.min(1, -lead.top / (lead.height || 1)) * mate.height : -lead.top);
 
 /**
- * Hears the scroll of the two panes, [source, page]. `on()`: whether they are side by side now. `sight(pane)`: the
+ * Hears the scroll of the two panes, [source, page]. `on()`: whether they are side by side now, with the same blocks. `sight(pane)`: the
  * part of the window that a pane's text can use, { top }.
  */
 export function together(panes, on, sight) {
@@ -19,8 +19,10 @@ export function together(panes, on, sight) {
   let hand = null,
     at = 0;
   for (const pane of panes) {
-    for (const type of ["wheel", "touchmove", "pointerdown"])
-      pane.addEventListener(type, () => ((hand = pane), (at = performance.now())), { passive: true });
+    const mine = () => ((hand = pane), (at = performance.now()));
+    for (const type of ["wheel", "touchmove"]) pane.addEventListener(type, mine, { passive: true });
+    // (A press on the pane's scroll bar, right of what it holds: a press in the text is no scroll.)
+    pane.addEventListener("pointerdown", (e) => e.target == pane && e.offsetX >= pane.clientWidth && mine());
     pane.addEventListener("scroll", () => {
       const now = performance.now();
       if (hand != pane || now - at > 400 || !on()) return;

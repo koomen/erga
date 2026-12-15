@@ -126,7 +126,7 @@
 @media (pointer: coarse) { .hl, .ta { font-size: 16px; } }
 /* Source's lines have their numbers in the box's margin: the mark at a line's start says its number there. */
 .code.full .hl, .code.full .ta { padding-left: 3.2em; }
-.hl .n::before { content: attr(data-n); position: absolute; left: 0; width: 2.5em; text-align: right; font-size: 0.85em; font-style: normal; color: var(--ts-soft); opacity: 0.75; }
+.n::before { content: attr(data-n); position: absolute; left: 0; width: 2.5em; text-align: right; font-size: 0.85em; font-style: normal; color: var(--ts-soft); opacity: 0.75; }
 .hl .mk { display: inline-block; width: 0; height: 1.25em; vertical-align: text-bottom; }
 .sb { border-radius: 4px; box-decoration-break: clone; -webkit-box-decoration-break: clone; transition: background 140ms ease; }
 .sb.at { background: var(--ts-open); box-shadow: 0 0 0 3px var(--ts-open); }

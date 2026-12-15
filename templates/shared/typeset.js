@@ -522,7 +522,7 @@ async function mount(host) {
   /** The window's part that a pane's text can use (typeset/sight.js). */
   const sight = sightOf(root, dock, split, () => keepInView());
   dock.addEventListener("transitionend", () => keepInView());
-  together([srcScroll, pageScroll], () => mode() == "side" && split() && !moving, sight);
+  together([srcScroll, pageScroll], () => mode() == "side" && split() && !moving && !other, sight);
   /** The first block in sight in a pane (its index), or -1. */
   function topBlock(m) {
     const scroller = scrollerOf(m),
@@ -890,7 +890,8 @@ async function mount(host) {
   const editor = async () => {
     if (!store) return;
     remote(await store.editor());
-    if (other) ownText = await ownStore.editor();
+    // (With a chapter in the editor, the paper's own file opens after the chapter: the pencil can come between them.)
+    if (ownStore) ownText = await ownStore.editor();
     setEditing(!!erga()?.editing);
     news();
   };
