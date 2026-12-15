@@ -7,8 +7,8 @@
 //
 // - A range with its ends in two scopes is not typed over, deleted or pasted on.
 // - A step that would change the source outside the caret's scope, or leave the caret outside it, is not made:
-//   Backspace at a scope's start and Delete at its end stay. (Backspace there still makes a heading, a quote or a
-//   list's first item a paragraph: blocks.ts, backspaceBlock.)
+//   Backspace at a scope's start and Delete at its end stay. (Backspace there still takes a quote's paragraph out of
+//   its quote, and makes a list's first item a paragraph: blocks.ts, backspaceBlock. A heading stays as it is.)
 // - Tab moves a list's item or types in a code block. It gives no paragraph a margin: a scope is laid out by its page.
 
 import { ChangeSet } from "@codemirror/state";

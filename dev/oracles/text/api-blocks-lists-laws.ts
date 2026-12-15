@@ -412,18 +412,18 @@ defineOracle<BlocksPlan, BlocksPlan, { ok: true }>({
       name: "real",
       kind: "real",
       drive(plan, observe) {
-        // 1. retag & backspaceBlock on closed and unclosed headings
+        // 1. retag on closed and unclosed headings; backspaceBlock leaves a heading to the join (rules.ts), which at the
+        // page's top does nothing (Pete's decision, 2026-12-15)
         let unclosedOk = true;
         try {
           const eofSrc = `<${plan.headingLevel}>Hello`;
           const eofU = M.analyzeHtml(eofSrc).units[0]!;
-          const eofEd = backspaceBlock(eofSrc, eofU, M.textStart(eofU));
-          if (!eofEd || applyChanges(eofSrc, eofEd.changes) !== "<p>Hello" || eofEd.selection.anchor !== 3) unclosedOk = false;
+          if (backspaceBlock(eofSrc, eofU, M.textStart(eofU)) !== null) unclosedOk = false;
+          if (applyChanges(eofSrc, retag(eofSrc, eofU.node, "p")) !== "<p>Hello") unclosedOk = false;
 
           const impSrc = `<${plan.headingLevel}>One<h1>Two</h1>`;
           const impU = M.analyzeHtml(impSrc).units[0]!;
-          const impEd = backspaceBlock(impSrc, impU, M.textStart(impU));
-          if (!impEd || applyChanges(impSrc, impEd.changes) !== "<p>One<h1>Two</h1>") unclosedOk = false;
+          if (applyChanges(impSrc, retag(impSrc, impU.node, "p")) !== "<p>One<h1>Two</h1>") unclosedOk = false;
 
           const closedSrc = `<${plan.headingLevel} class="x">Title</${plan.headingLevel}>`;
           const closedU = M.analyzeHtml(closedSrc).units[0]!;

@@ -6,7 +6,7 @@
 // | Block | Enter | Backspace at its start | Tab, Shift+Tab |
 // |---|---|---|---|
 // | paragraph | splits it (rules.ts) | joins it to the block before (rules.ts) | indents it one step, or back |
-// | heading | splits it; at the end, a paragraph after | a paragraph (the next Backspace joins) | indents it |
+// | heading | splits it; at the end, a paragraph after | under a blank line: the line goes; at the top: nothing; else joins | indents it |
 // | list item | lists.ts | the list's first: a paragraph; a later one joins the item above | lists.ts |
 // | quote's paragraph | empty: leaves the quote | first in the quote: leaves the quote | indents it |
 // | code block | a new line; at the end, one that shows | joins | two spaces (rules.ts) |
@@ -17,6 +17,7 @@ import { escapeAttr } from "../../../../shared/html";
 import { ChangeSet } from "@codemirror/state";
 import { attrOf, contentIn, emptyIn, HEADING, placeholderBr, setAttr, unitsIn } from "../../../../contracts/page/source";
 import { elements, itemOf, type Change, type ListEdit } from "./lists";
+import type { Page } from "./rules";
 
 /** One indent step of Tab in a paragraph, a heading or a quote, as Google Docs steps (and as a list's own indent). */
 export const INDENT = 40;
@@ -80,14 +81,14 @@ function unquote(src: string, p: M.ElementNode, quote: M.ElementNode): Change[] 
 }
 
 /**
- * Backspace at the start of `u`'s text: a quote's first paragraph leaves the quote; a heading, and the first item of a
- * list at the top level, become a paragraph (Pete's decision, as Notion and Typora do). The next Backspace joins it.
- * Null for a join (rules.ts, joinBlocks), and for a heading that stays as it is (M.fixed).
+ * Backspace at the start of `u`'s text: a quote's first paragraph leaves the quote; the first item of a list at the top
+ * level becomes a paragraph (Pete's decision, as Notion and Typora do), and the next Backspace joins it. Null for a
+ * join (rules.ts, joinBlocks), also for a heading, whose text joins the block above as a paragraph's does, and does
+ * nothing at the top of the page or of its scope (Pete's decision, 2026-12-15; headingUnderBlank has his third case).
  */
 export function backspaceBlock(src: string, u: M.Unit, pos: number): ListEdit | null {
   const q = quoteOf(u);
   if (q && elements(q.quote)[0] == q.p) return edit(src, unquote(src, q.p, q.quote), pos, "delete.backward");
-  if (HEADING.test(u.tag) && !u.node.selfClosing && !M.fixed(src, u)) return edit(src, retag(src, u.node, "p"), pos, "delete.backward");
   const item = itemOf(u);
   if (!item || item.text != item.li || item.lists.length || item.list.parent?.tag == "li" || item.li.selfClosing) return null;
   const { li, list } = item;
@@ -101,6 +102,21 @@ export function backspaceBlock(src: string, u: M.Unit, pos: number): ListEdit | 
     { from: li.closeFrom, to: only ? list.to : li.to, insert: close },
   ];
   return edit(src, changes, pos, "delete.backward");
+}
+
+/**
+ * Backspace at the start of a heading with text under a blank line (an empty paragraph, div or heading of the heading's
+ * part): the blank line goes, the heading stays a heading, and the caret stays at its start (Pete's decision, as Word
+ * does). Null elsewhere; an empty heading goes, as an empty paragraph does. (rules.ts's join would join the two, the
+ * blank one's type kept: it removes a blank block only where no join can be made.)
+ */
+export function headingUnderBlank({ src, units, editable }: Page, u: M.Unit): ListEdit | null {
+  const above = units[u.id - 1];
+  const blank = (b: M.Unit) => !!placeholderBr(src, b) || emptyIn(src, b, b.contentFrom, b.contentTo);
+  if (!HEADING.test(u.tag) || blank(u) || !above || !editable(above) || !/^(p|div|h[1-6])$/.test(above.tag)) return null;
+  if (M.part(src, above) != M.part(src, u) || !blank(above)) return null;
+  const gone = removeBlankBlock(src, above, u, false);
+  return gone && { ...gone, userEvent: "delete.backward" };
 }
 
 /**

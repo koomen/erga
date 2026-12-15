@@ -12,8 +12,20 @@ import { slashItems } from "../../../templates/shared/text/ui/slash";
 
 /** Each key in a place: the source, the keys, the source after them. */
 const CASES: [string, string, string[], string][] = [
-  ["Backspace at the start of a heading first in the page", '<h1 id="t">|Title</h1>', ["Backspace"], '<p id="t">|Title</p>'],
-  ["Backspace twice at the start of a heading after a paragraph", "<p>A</p>\n<h2>|B</h2>", ["Backspace", "Backspace"], "<p>A|B</p>"],
+  // Pete's decision (2026-12-15); the top of the page, a paragraph above and undo: tests/e2e/editor/typing.e2e.ts.
+  ["Backspace at the start of a heading under a blank line", "<p>A</p>\n<p><br></p>\n<h2>|B</h2>", ["Backspace"], "<p>A</p>\n<h2>|B</h2>"],
+  [
+    "Backspace at the start of a heading after a list joins its last item",
+    "<ul>\n  <li>A</li>\n</ul>\n<h2>|B</h2>",
+    ["Backspace"],
+    "<ul>\n  <li>A|B</li>\n</ul>",
+  ],
+  [
+    "Backspace at the start of a heading under a blank line of another part: nothing",
+    "<aside data-erga-apart><p>A</p><p><br></p></aside>\n<h2>|B</h2>",
+    ["Backspace"],
+    "<aside data-erga-apart><p>A</p><p><br></p></aside>\n<h2>|B</h2>",
+  ],
   [
     "Backspace at the start of a list's first item after a paragraph",
     "<p>A</p>\n<ul>\n  <li>|One</li>\n</ul>",
@@ -149,18 +161,6 @@ const CASES: [string, string, string[], string][] = [
     "<p>This ends in a line break<br></p>\n<p>|and the break goes on</p>",
     ["Backspace"],
     "<p>This ends in a line break|and the break goes on<br></p>",
-  ],
-  [
-    "Backspace twice at a heading's start, one undo: a paragraph again",
-    "<p>A</p>\n<h2>|B</h2>",
-    ["Backspace", "Backspace", "Undo"],
-    "<p>A</p>\n<p>|B</p>",
-  ],
-  [
-    "Backspace twice at a heading's start, two undos: the start",
-    "<p>A</p>\n<h2>|B</h2>",
-    ["Backspace", "Backspace", "Undo", "Undo"],
-    "<p>A</p>\n<h2>|B</h2>",
   ],
   [
     "Backspace twice at a list's first item, one undo: a paragraph again",
@@ -396,13 +396,10 @@ const JOINS: [string, string, string, ("Backspace" | "Delete")?, { Backspace: nu
     '<div class="box">\n  <p>One in the box</p>\n  <p id="outofbox-a">Last in the box{D}</p>\n</div>\n<p id="outofbox-b">{B}After the box</p>',
     '<div class="box">\n  <p>One in the box</p>\n  <p id="outofbox-a">Last in the box|After the box</p>\n</div>',
   ],
-  // (Backspace at a heading's start makes it a paragraph first: the second Backspace joins.)
   [
     "a section's heading",
     '<p id="section-a">Before the section{D}</p>\n<section>\n  <h3 id="section-b">{B}The section\'s heading</h3>\n  <p>The section\'s text</p>\n</section>',
     "<p id=\"section-a\">Before the section|The section's heading</p>\n<section>\n  <p>The section's text</p>\n</section>",
-    undefined,
-    { Backspace: 2, Delete: 1 },
   ],
   [
     "a quote's second paragraph",

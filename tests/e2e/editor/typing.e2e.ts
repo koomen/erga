@@ -1,15 +1,16 @@
 // Typing on a page: text, Enter, Backspace, Tab and undo, as a writer does them. The page, the source and the file on
-// disk agree, no key is lost, and undo gives the text back. Five journeys, each on one page: a page of every kind of
-// content (tests/e2e/fixtures/page), a page of plain blocks (editing), two pages of blocks to join (join, join-cases), and
-// a deck, whose own keys work after Escape.
+// disk agree, no key is lost, and undo gives the text back. Three journeys, each on one page: a page of every kind of
+// content (tests/e2e/fixtures/page), a page of plain blocks (editing), and a deck, whose own keys work after Escape.
+// Joins of blocks: joins.e2e.ts.
 //
-// E1, budget 13.5 s (tests/e2e/budget.ts). The risk it covers: Typed or dictated text is lost (a release reloads the tab
+// E1, budget 10.5 s (tests/e2e/budget.ts). The risk it covers: Typed or dictated text is lost (a release reloads the tab
 // mid-sentence), lands in the wrong place, or the page, the source and the file on disk differ. Undo does not give the
-// text back. After keys, the page is not the page that its file renders, in elements, boxes or pixels (one seed; many:
-// tests/e2e/live/keys.e2e.ts, by name). What a key styles and lays out in the page differs from the counts the journey
+// text back. What a key styles and lays out in the page differs from the counts the journey
 // holds, or it sends the room more bytes (tests/e2e/helpers/cost.ts).
 // (13.5 s, from 15 s, on 2026-12-14 UTC: the quiet moment before a release's reload follows the tests' timescale, and the
 // dictation's step takes 1.4 s, not 4.8 s. One gate with it: 12 s, against 15.1 to 15.8 s in the eight before; plus 10%.)
+// (10.5 s, from 13.5 s, on 2026-12-15 UTC: the two journeys of joins went to joins.e2e.ts, with 3 s: 2.4 s of their
+// steps in one run on this machine, and a page's opening.)
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Request } from "playwright-core";
@@ -18,8 +19,7 @@ import { cost, socketBytes } from "../helpers/cost";
 import { DISK_MS, editor, F, openEditor, type Editor } from "../helpers/editor";
 import { newToken } from "../helpers/new-token";
 import { idOf, runTool, textOf } from "../helpers/tools";
-import { keysOf, looksAsItsFile, pressKeys } from "./keys-helpers";
-import { backspaceAt, burst, callsKeepTheWindow, editable, html, joins, list, moves, textNow, weight } from "./typing-helpers";
+import { burst, callsKeepTheWindow, editable, html, list, textNow, weight } from "./typing-helpers";
 import { pressOn } from "../helpers/press";
 
 const s = await servers.main();
@@ -236,16 +236,40 @@ journey("everyday editing in a page of plain blocks", () => {
     expect(await ed.source()).toContain(`<p id="last">Last paragraph.Y <strong>bold</strong> plain</p>`);
   });
 
-  // Pete's decision: the first Backspace makes the heading a paragraph, as Notion and Typora do (it joined at once).
-  test("Backspace at the start of a heading makes it a paragraph; the next joins it to the block above", async () => {
+  // Backspace at a heading's start made it a paragraph (Pete's screenshots, 2026-12-15: the heading at the top of his
+  // document). Now, as he asked: at the top, nothing; under a blank line, the line goes; else it joins the block above.
+  test("Backspace at the start of the heading at the page's top does nothing: it stays a heading", async () => {
+    await ed.clickEnd("h1");
+    await ed.press("Home");
+    await ed.press("Backspace");
+    await ed.type("Z");
+    await ed.shows(now.replace("# Title here", "# Z|Title here"));
+    await ed.press("Backspace");
+    await ed.shows(now.replace("# Title here", "# |Title here"));
+    expect(await ed.source()).toContain("<h1>Title here</h1>");
+  });
+
+  test("Backspace at the start of a heading under a blank line takes the line away; the heading stays; one undo brings it back", async () => {
+    await ed.clickEnd("h2");
+    await ed.press("Home");
+    await ed.press("Enter");
+    await expect.poll(() => ed.source()).toMatch(/<h2><br><\/h2>\s*<h2>XSection<\/h2>/);
+    await ed.press("Backspace");
+    await ed.shows(now.replace("## XSection", "## |XSection"));
+    expect(await ed.source()).toMatch(/<\/p>\s*<h2>XSection<\/h2>/);
+    await ed.press("ControlOrMeta+z");
+    await expect.poll(() => ed.source()).toMatch(/<h2><br><\/h2>\s*<h2>XSection<\/h2>/);
+    await ed.press("ControlOrMeta+Shift+z");
+    await ed.shows(now.replace("## XSection", "## |XSection"));
+  });
+
+  test("Backspace at the start of a heading under a paragraph joins its text to the paragraph's end", async () => {
     await ed.clickEnd("h2");
     await ed.press("Home");
     await ed.press("Backspace");
-    await ed.shows(now.replace("## XSection", "|XSection"));
-    expect(await ed.source()).toContain("<p>XSection</p>");
-    await ed.press("Backspace");
     await ed.shows(now.replace(`${FIRST}\n\n## XSection`, `${FIRST}|XSection`));
     now = now.replace(`${FIRST}\n\n## XSection`, `${FIRST}XSection`);
+    expect(await ed.source()).toContain(`${FIRST}XSection</p>`);
   });
 
   // Tab moved the focus to the next block, and the text typed next went there or was lost.
@@ -416,91 +440,6 @@ journey("everyday editing in a page of plain blocks", () => {
     } finally {
       page.off("request", reloaded);
     }
-  });
-});
-
-journey("Backspace joins a block to the one before", () => {
-  let ed: Editor;
-
-  test("a paragraph into a paragraph: it joins, the page shows it, the caret is at the join, and one undo brings back both", async ({
-    tab,
-  }) => {
-    ed = await openEditor(tab, s, "join");
-    const original = await ed.source();
-    const joined = `<p id="alpha">Press Backspace at the <em>start</em>|of a paragraph to join it.</p>\n    <h2`;
-    const plain = joined.replace("|", "");
-    await backspaceAt(ed, "#beta");
-    const src = await ed.source();
-    expect(src).toContain(plain);
-    expect(src).not.toContain(`id="beta"`);
-    await expect
-      .poll(
-        async () =>
-          (await ed.count("#beta")) == 0 && (await ed.textOf("#alpha")) == "Press Backspace at the startof a paragraph to join it."
-      )
-      .toBe(true);
-    expect((await ed.selection()).head).toBe(src.indexOf(plain) + joined.indexOf("|"));
-    expect(await ed.caretIn("#alpha")).toBe(true);
-    await ed.press("ControlOrMeta+z");
-    await expect.poll(async () => (await ed.source()) == original && (await ed.count("#beta")) == 1).toBe(true);
-  });
-
-  // The keys sent right after the join were lost while the page drew it.
-  test("a join that empties a list, then Backspace and typing at once: no key is lost", async () => {
-    await ed.idle();
-    await ed.clickEnd("#two");
-    await ed.press("Home");
-    await ed.press("Backspace");
-    await ed.press("Home");
-    // (The first Backspace takes the bullet off.)
-    await ed.press("Backspace");
-    await burst(ed, "Backspace", "+");
-    await expect.poll(() => ed.source()).toContain(`<p id="gamma">keeps its own type.+Item oneItem two</p>`);
-  });
-
-  // The Editor oracle's central law in a browser (keys-helpers.ts): after the journey's keys and a seed's more, a
-  // second tab makes the page anew of the file, and the two are the same in elements, boxes and pixels.
-  test("after all these keys, and 14 more of a seed, the page is the page that its file renders: elements, boxes, pixels", async () => {
-    await pressKeys(ed, keysOf(1, 14));
-    await looksAsItsFile(ed, "joins-journey");
-  });
-});
-
-journey("joins of blocks of every kind", () => {
-  let ed: Editor;
-
-  test("Backspace: a block that starts in nested inline elements joins, the caret at the join, and one undo splits it again", async ({
-    tab,
-  }) => {
-    ed = await openEditor(tab, s, "join-cases");
-    await joins(ed, "Before a span", "Deep at the start", "Backspace");
-  });
-
-  test("Tab adds a final row, Shift-Tab goes back, Escape skips the rest of the table without adding a row", async () => {
-    const original = await textNow(ed);
-    await ed.clickEnd("#table-a");
-    await ed.press("Tab");
-    expect(await ed.count("table tr")).toBe(2);
-    await ed.press("Shift+Tab");
-    expect(await ed.caretIn("#table-a")).toBe(true);
-    await burst(ed, "Escape", "X");
-    expect(await ed.textOf("#table-b")).toBe("XAfter the table");
-    expect(await ed.count("table tr")).toBe(2);
-    await ed.press("ControlOrMeta+z");
-    await ed.press("ControlOrMeta+z");
-    await expect.poll(() => textNow(ed)).toBe(original);
-    await ed.clickEnd("#table-a");
-    await ed.press("Escape");
-    expect(await ed.caretIn("#table-b")).toBe(true);
-    expect(await textNow(ed)).toBe(original);
-  });
-
-  test("with a widget between: Backspace puts the caret at the end of the block before, and Delete at the start of the next", async () => {
-    await moves(ed, "Before a widget", "After the widget");
-  });
-
-  test("Delete: a paragraph after a div joins, the caret at the join, and one undo splits it again", async () => {
-    await joins(ed, "A div", "then a paragraph", "Delete");
   });
 });
 

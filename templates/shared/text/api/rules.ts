@@ -36,7 +36,7 @@ import {
   WHOLE_BLOCKS,
   undoOf,
 } from "../../../../contracts/page/source";
-import { backspaceBlock, enterBlock, indentBlocks, removeBlankBlock } from "./blocks";
+import { backspaceBlock, enterBlock, headingUnderBlank, indentBlocks, removeBlankBlock } from "./blocks";
 import {
   carryLists,
   compatibleLists,
@@ -477,7 +477,7 @@ function deleteKey(page: Page, sel: Sel, forward: boolean): Step | null {
     // An empty title at the top of the page stays a title: a new document's, which names it. Over another title
     // (Enter at the title's start made it), it goes.
     if (blank && u.tag == "h1" && u.id == 0) return units[1]?.tag == "h1" ? join(page, 0, 1, pos, true) : null;
-    const rule = !blank || u.id == 0 ? backspaceBlock(src, u, pos) : null;
+    const rule = (blank && u.id ? null : backspaceBlock(src, u, pos)) ?? headingUnderBlank(page, u);
     return rule ? { ...rule, undo: "own" } : join(page, u.id - 1, u.id, pos, false);
   }
   if (forward && (blank || pos >= M.textEnd(u))) return join(page, u.id, u.id + 1, pos, true);
