@@ -117,12 +117,16 @@ journey("the Typst template's problems, where they are", () => {
     // The card closed, the person types another error in the block: the block says it after a pause, and no card
     // comes up over the typing. Out of the block, the card has it, and says that the page is the older one.
     await pressOn(page, "#alerts .alerts-close");
-    // (First, an "@" after the figure's label: the paper's labels come under the caret, and Enter takes the one.)
+    // (First, an "@" after the figure's label: the paper's labels come under the caret. Escape closes the list and
+    // not the block's source, the next letter has the list again, and Enter takes the one in it.)
+    const names = () => paper<string[]>(`[...r.querySelectorAll(".refs:not([hidden]) li")].map((l) => l.textContent)`);
     await page.keyboard.press("ControlOrMeta+ArrowDown");
     await page.keyboard.type(" @");
-    await expect
-      .poll(() => paper<string[]>(`[...r.querySelectorAll(".refs:not([hidden]) li")].map((l) => l.textContent)`))
-      .toEqual(["lost"]);
+    await expect.poll(names).toEqual(["lost"]);
+    await page.keyboard.press("Escape");
+    expect([await names(), await paper<boolean>(`!!r.querySelector(".strip .ta")`)]).toEqual([[], true]);
+    await page.keyboard.type("l");
+    await expect.poll(names).toEqual(["lost"]);
     await page.keyboard.press("Enter");
     expect(await paper<string>(`r.querySelector(".strip .ta").value`)).toMatch(/<lost> @lost$/);
     await page.keyboard.press("ControlOrMeta+a");

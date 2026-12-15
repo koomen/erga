@@ -3,11 +3,11 @@
 // one, Escape closes it; every other key is typing, and the list follows it. It is no menu to open: it comes only
 // with the typing, and nothing is lost when it is ignored.
 
-/** The names to show for the typed start `word`: those that start with it first, then those that have it; `most` at most. */
-export function matches(names, word, most = 6) {
+/** The names to show for the typed start `word`: those that start with it first, then those that have it; 6 at most. */
+export function matches(names, word) {
   const w = word.toLowerCase(),
     at = (n) => n.toLowerCase().indexOf(w);
-  return [...names.filter((n) => at(n) == 0 && n != word), ...names.filter((n) => at(n) > 0)].slice(0, most);
+  return [...names.filter((n) => at(n) == 0 && n != word), ...names.filter((n) => at(n) > 0)].slice(0, 6);
 }
 
 /**
@@ -70,6 +70,8 @@ export function completion(root, { ref, names, put }) {
     "keydown",
     (e) => {
       if (!open || e.isComposing) return;
+      // (With Shift, ⌘, Ctrl or Alt, a key is not the list's: ⌘Enter, Shift+Tab.)
+      if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return /^(Enter|Tab|Arrow)/.test(e.key) ? close() : undefined;
       const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
       if (!step && !["Enter", "Tab", "Escape"].includes(e.key))
         return ["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key) ? close() : undefined;
