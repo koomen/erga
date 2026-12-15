@@ -6,14 +6,14 @@
 // the things, and each thing its keys (index.html of the template says how they are written). This script makes one
 // Web Animation for each property of a thing that has a key (motion.js), fits the stage in the window, and shows the
 // controls: play and pause (Space too, and a reader's click on the stage), the playhead to drag, the time, and loop. It plays when the page opens; it
-// opens paused for a reader who asked for less motion, and at a moment that the address names (#t=1.2). When the
+// opens paused for a reader who asked for less motion, and at a moment that the address names (#t=1.2), then or later. When the
 // page changes (an agent's edit), it makes the animations again and stays at its moment.
 // window.ergaAnimation.time is its moment, in seconds.
 // With Erga's pencil it loads a person's hands (editor.js): select, move, the timeline. The page uses no text editor:
 // its things change through its own edits (api.js).
 
 import { button, icons } from "../controls.js";
-import { PROPS, tracks } from "./motion.js";
+import { baseOf, PROPS, tracks } from "./motion.js";
 
 window.ergaEditor?.register();
 
@@ -57,20 +57,12 @@ function build(time, play) {
   const timing = { duration: length * 1000, iterations: loops ? Infinity : 1, fill: "both" };
   all.push(stage.animate(null, timing));
   for (const el of stage.querySelectorAll(":scope > .thing")) {
-    const s = el.style;
-    const base = {
-      x: Number.parseFloat(s.left) || 0,
-      y: Number.parseFloat(s.top) || 0,
-      scale: s.scale == "" ? 1 : Number(s.scale),
-      rotate: Number.parseFloat(s.rotate) || 0,
-      opacity: s.opacity == "" ? 1 : Number(s.opacity),
-    };
     const keys = [...el.querySelectorAll(":scope > .key")].map((k) => {
       const key = { t: Number(k.dataset.t), ease: k.dataset.ease };
       for (const p of PROPS) if (k.dataset[p] != null) key[p] = Number(k.dataset[p]);
       return key;
     });
-    for (const frames of Object.values(tracks(base, keys, length))) all.push(el.animate(frames, timing));
+    for (const frames of Object.values(tracks(baseOf(el.style), keys, length))) all.push(el.animate(frames, timing));
   }
   for (const a of all) {
     a.currentTime = Math.min(time, length) * 1000;
@@ -171,17 +163,25 @@ addEventListener("resize", fit);
 function start() {
   document.body.append(ctl);
   fit();
-  const at = /^#t=(\d+(?:\.\d+)?)$/.exec(location.hash);
-  build(at ? Number(at[1]) : 0, !at && !matchMedia("(prefers-reduced-motion: reduce)").matches);
+  const named = () => /^#t=(\d+(?:\.\d+)?)$/.exec(location.hash)?.[1];
+  build(Number(named() ?? 0), named() == null && !matchMedia("(prefers-reduced-motion: reduce)").matches);
+  // (An address that names a moment while the page is open: it stops there.)
+  addEventListener("hashchange", () => {
+    if (named() == null) return;
+    pause();
+    seek(Number(named()));
+  });
   // An edit of the page (Erga's, an agent's) changes the stage: the animations are made again, at the same moment.
   // (Only the stage is watched, and the body for a new stage: the controls change with each frame.)
-  let again = false;
-  const changed = new MutationObserver(() => {
+  let again = false,
+    watched = null;
+  const changed = new MutationObserver((records) => {
+    // (A reader's own choice of loop holds until the stage itself changes.)
+    if (document.querySelector(".stage") != watched || records.some((r) => watched?.contains(r.target))) looped = null;
     if (again) return;
     again = true;
     queueMicrotask(() => {
       again = false;
-      looped = null;
       watch();
       fit();
       build(now(), playing());
@@ -192,8 +192,8 @@ function start() {
     if (!ctl.isConnected) document.body.append(ctl); // (An edit may write the body again: the controls go back in.)
     changed.observe(html, { childList: true });
     changed.observe(document.body, { childList: true });
-    const stage = document.querySelector(".stage");
-    if (stage) changed.observe(stage, { subtree: true, childList: true, attributes: true });
+    watched = document.querySelector(".stage");
+    if (watched) changed.observe(watched, { subtree: true, childList: true, attributes: true });
   };
   watch();
   hands();

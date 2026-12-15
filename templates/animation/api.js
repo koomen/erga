@@ -10,10 +10,20 @@
 const PROPS = ["x", "y", "scale", "rotate", "opacity"];
 const EASES = ["linear", "in", "out", "in-out", "spring", "hold"];
 const PREFIX = { rect: "r", ellipse: "e", text: "t", image: "i" };
-const PRESETS = ["fade", "slide-up", "slide-down", "slide-left", "slide-right", "pop"].flatMap((p) => {
-  const [name, way] = p.split("-");
-  return ["in", "out"].map((io) => [name, io, way].filter(Boolean).join("-"));
-});
+const PRESETS = [
+  "fade-in",
+  "fade-out",
+  "slide-in-up",
+  "slide-out-up",
+  "slide-in-down",
+  "slide-out-down",
+  "slide-in-left",
+  "slide-out-left",
+  "slide-in-right",
+  "slide-out-right",
+  "pop-in",
+  "pop-out",
+];
 const SLIDE = { up: [0, 80], down: [0, -80], left: [80, 0], right: [-80, 0] };
 const VOID = /^(area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/i;
 const NAME = /^[A-Za-z][\w-]*$/;
@@ -362,7 +372,9 @@ function add(page, input, no) {
       : t.kind == "image"
         ? [`<img src="${esc(t.src)}" alt="${esc(t.alt ?? "")}">`]
         : [];
-    const ks = [...(t.keys ?? [])].sort((a, b) => a.t - b.t).map((k) => keyHtml(checkKey(k, no)));
+    // (A value of null is no value: the key says nothing of it.)
+    const said = (k) => Object.fromEntries(Object.entries(k).filter(([, v]) => v != null));
+    const ks = [...(t.keys ?? [])].sort((a, b) => a.t - b.t).map((k) => keyHtml(said(checkKey(k, no))));
     const lines = [...inner, ...ks];
     out.push(
       `<div class="${cls}" id="${id}" style="${style}">${lines.length ? `\n${lines.map((l) => `    ${l}`).join("\n")}\n  ` : ""}</div>`
@@ -413,19 +425,27 @@ const keyAt = (thing, t, no) =>
 
 function keys(input, thing, no) {
   const ops = [];
+  // Retimed keys first: a key that moves has left its time for the others of this call.
+  const moves = (input.move ?? []).map((m) => {
+    if (!num(m.to) || m.to <= 0) no("A key's time is a number of seconds after 0.");
+    return { t: thing(m.id), k: keyAt(thing(m.id), m.from, no), to: m.to };
+  });
+  for (const m of moves) {
+    if (
+      m.t.keys.some((o) => same(o.t, m.to) && !moves.some((x) => x.k == o)) ||
+      moves.some((x) => x != m && x.t == m.t && same(x.to, m.to))
+    )
+      no(`${m.t.id} has a key at ${fmt(m.to)} s already.`);
+    ops.push({ op: "attr", el: keySel(m.t.id, m.k), name: "data-t", value: fmt(m.to) });
+  }
+  // (An edit finds a key by its time as the page has it now: only the model's times change.)
+  for (const m of moves) m.k.t = m.to;
   const byThing = new Map();
   for (const k of input.set ?? []) {
     const { id, ...key } = k;
     byThing.set(id, [...(byThing.get(id) ?? []), checkKey(key, no)]);
   }
   for (const [id, wanted] of byThing) ops.push(...writeKeys(thing(id), wanted));
-  for (const m of input.move ?? []) {
-    const t = thing(m.id),
-      k = keyAt(t, m.from, no);
-    if (!num(m.to) || m.to <= 0) no("A key's time is a number of seconds after 0.");
-    if (t.keys.some((o) => o != k && same(o.t, m.to))) no(`${t.id} has a key at ${fmt(m.to)} s already.`);
-    ops.push({ op: "attr", el: keySel(t.id, k), name: "data-t", value: fmt(m.to) });
-  }
   for (const r of input.remove ?? []) {
     const t = thing(r.id);
     ops.push({ op: "remove", el: keySel(t.id, keyAt(t, r.t, no)) });
@@ -464,15 +484,17 @@ function animate(input, thing, no) {
       if (name == "slide") Object.assign(away, { x: rest.x + SLIDE[way][0], y: rest.y + SLIDE[way][1] });
       if (name == "pop") away.scale = rest.scale * 0.6;
       const props = Object.keys(away).filter((p) => away[p] != rest[p]);
+      if (!props.length) return; // (A thing that is away already has nowhere to go.)
       const pick = (o) => Object.fromEntries(props.map((p) => [p, o[p]]));
       const ease = name == "pop" && io == "in" ? { ease: "spring" } : {};
       if (io == "out") return want(t, [...(start > 0 ? [{ t: start, ...pick(rest) }] : []), { t: start + duration, ...pick(away) }]);
-      // An entrance: the thing is away from 0 s, so its own style changes, unless a key before the start holds it.
-      const free = props.filter((p) => !t.keys.some((k) => p in k && k.t <= start + 0.005));
-      const style = Object.fromEntries(free.map((p) => STYLE_OF[p](away[p])));
-      if (free.length) ops.push({ op: "attr", el: sel(t.id), name: "style", value: styled(attrOf(t.open, "style"), style) });
+      // An entrance: a thing with no key of these before the start is away from 0 s, in its own style. One that
+      // has moved before stays as it is until the start, and is away from then (a key that holds).
+      const fresh = !props.some((p) => t.keys.some((k) => p in k && k.t <= start + 0.005));
+      const style = Object.fromEntries(props.map((p) => STYLE_OF[p](away[p])));
+      if (fresh) ops.push({ op: "attr", el: sel(t.id), name: "style", value: styled(attrOf(t.open, "style"), style) });
       want(t, [
-        ...(start > 0 ? [{ t: start, ...pick(away), ...(free.length < props.length && { ease: "hold" }) }] : []),
+        ...(start > 0 ? [{ t: start, ...pick(away), ...(!fresh && { ease: "hold" }) }] : []),
         { t: start + duration, ...pick(rest), ...ease },
       ]);
     });

@@ -55,6 +55,10 @@ describe("the animation template's edits", () => {
     expect(a.run("add", { things: [{ kind: "rect", x: 1, y: 1, keys: [{ t: 0, x: 5 }] }] })).toContain(
       "the thing's own style is the thing at 0 s"
     );
+    // A value of null in a new thing's key is no value.
+    expect(a.run("add", { things: [{ kind: "rect", x: 1, y: 1, keys: [{ t: 1, x: null, y: 2 }] }] })).toContain(
+      '<span class="key" data-t="1" data-y="2"></span>'
+    );
   });
 
   test("keys: a new key goes in time's order, more goes on the key at that time; a key is retimed and removed; a refusal says what is there", () => {
@@ -76,7 +80,19 @@ describe("the animation template's edits", () => {
     ).toContain(
       `${DOT}\n    <span class="key" data-t="0.4" data-opacity="0.5"></span>\n    <span class="key" data-t="0.5" data-x="960" data-y="300" data-ease="spring"></span>\n  </div>`
     );
-    expect(a.run("keys", { remove: [{ id: "dot", t: 0.7 }] })).toBe("REFUSED: dot has no key at 0.7 s: its keys are at 0.4, 0.5.");
+    // Two keys go later together, one to the time that the other leaves; a new key takes the time that is free then.
+    expect(
+      a.run("keys", {
+        move: [
+          { id: "dot", from: 0.4, to: 0.5 },
+          { id: "dot", from: 0.5, to: 0.6 },
+        ],
+        set: [{ id: "dot", t: 0.4, x: 160 }],
+      })
+    ).toContain(
+      `${DOT}\n    <span class="key" data-t="0.4" data-x="160"></span>\n    <span class="key" data-t="0.5" data-opacity="0.5"></span>\n    <span class="key" data-t="0.6" data-x="960" data-y="300" data-ease="spring"></span>\n  </div>`
+    );
+    expect(a.run("keys", { remove: [{ id: "dot", t: 0.7 }] })).toBe("REFUSED: dot has no key at 0.7 s: its keys are at 0.4, 0.5, 0.6.");
     expect(a.run("keys", { move: [{ id: "dot", from: 0.4, to: 0.5 }] })).toBe("REFUSED: dot has a key at 0.5 s already.");
     expect(a.run("keys", { set: [{ id: "sun", t: 1, x: 1 }] })).toBe('REFUSED: The stage has no thing "sun": it has dot.');
   });
@@ -111,6 +127,12 @@ describe("the animation template's edits", () => {
     expect(a.run("animate", { moves: two })).toContain(
       `    <span class="key" data-t="1" data-y="500"></span>\n    <span class="key" data-t="1.5" data-y="100"></span>\n    <span class="key" data-t="2" data-y="100"></span>\n    <span class="key" data-t="2.5" data-y="200"></span>\n  </div>`
     );
+    // An entrance of a thing that has moved before changes nothing before its start: it is away from then, held.
+    expect(a.run("animate", { ids: ["dot"], preset: "pop-in", at: 2.2 })).toContain(
+      `${DOT}\n    <span class="key" data-t="0.8" data-x="960"></span>\n    <span class="key" data-t="1.5" data-y="360" data-scale="1"></span>\n    <span class="key" data-t="2.1" data-y="100" data-scale="2" data-ease="spring"></span>\n    <span class="key" data-t="2.2" data-scale="1.2" data-opacity="0" data-ease="hold"></span>\n    <span class="key" data-t="2.7" data-scale="2" data-opacity="1" data-ease="spring"></span>\n  </div>`
+    );
+    // A thing that is unseen already has no exit to make.
+    expect(a.run("animate", { ids: ["one"], preset: "fade-out", at: 2.6 })).not.toContain('data-t="2.6"');
     expect(a.run("animate", { ids: ["one"], preset: "wobble" })).toStartWith(
       "REFUSED: The ready-made motions are fade-in, fade-out, slide-in-up,"
     );

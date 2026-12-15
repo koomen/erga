@@ -2,11 +2,12 @@
 // the stage pauses it; the playhead goes to a moment; and an agent's edit of a key changes the motion on the open page.
 //
 // With the pencil a person's hands are on it: a drag on the stage is the thing's start at 0 s and a key later, and a
-// diamond in the timeline is dragged to another time.
+// diamond in the timeline is dragged to another time; a move's bar has its ease, and is dragged, by its end or whole.
 //
 // T11, budget 4.5 s (tests/e2e/budget.ts). The risk it covers: A new animation does not play, or loads Erga's text
 // editor; a reader cannot pause it or go to a moment; an agent's key does not reach the open page; a person's drag
-// writes no key, or the wrong one; a key cannot be retimed or removed by hand.
+// writes no key, or the wrong one; a key cannot be retimed or removed by hand; a move's ease cannot be chosen, or its
+// start cannot be put later.
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { idOf, runTool } from "../helpers/tools";
 import { clickAway, dragTo, editorReady, ergaScripts, frameAt, inPage, newDoc, openTab } from "./templates";
@@ -76,6 +77,10 @@ journey("the Animation template: it plays on open, a reader pauses it and goes t
     await expect.poll(dotX).toBeLessThan(before);
     expect(await dotX()).toBeGreaterThan(160);
     expect(await time()).toBeCloseTo(t, 2);
+    expect(await label()).toBe("Play");
+    // An address that names a moment: the page is there, and stays.
+    await inPage(page, `void (location.hash = "#t=1.2")`);
+    await expect.poll(time).toBeCloseTo(1.2, 2);
     expect(await label()).toBe("Play");
   });
 });
@@ -148,14 +153,42 @@ journey("the Animation template by hand: a drag at 0 s places the thing, a drag 
     await expect.poll(badge).toBe("Edit key at 1.50 s");
   });
 
+  test("a press on a move's bar opens the six eases; a bar dragged moves the move, with a rest before it from 0 s; its left end dragged later is a rest", async () => {
+    const bar = await middle('.bar[data-t="0.8"]', true);
+    await press('.bar[data-t="0.8"]', true);
+    await expect
+      .poll(() => inPage<string>(page, `[...${UI}.querySelectorAll(".erga-menu:not([hidden]) .erga-mi")].map((b) => b.textContent).join()`))
+      .toBe("Linear,In,Out,In-out,Spring,Hold");
+    await press('.erga-mi[data-ease="spring"]', true);
+    await expect.poll(async () => (await dot())[1]).toBe('<span class="key" data-t="0.8" data-x="960" data-ease="spring"></span>');
+    // The move, 0.3 s later: until then the dot rests where it was (a key that repeats its place), and its key is later.
+    const per = (await laneOf()).w / 3;
+    await dragTo(page, bar, { x: bar.x + per * 0.3, y: bar.y });
+    const times = async () =>
+      (await dot())
+        .slice(1, 3)
+        .map((l) => /data-t="([\d.]+)"/.exec(l)?.[1])
+        .join();
+    await expect.poll(async () => (await dot())[1]).toBe('<span class="key" data-t="0.3" data-x="160"></span>');
+    expect(await times()).toBe("0.3,1.1");
+    // The second move's left end, 0.1 s later: the dot rests until then at the height that it had.
+    const end = await middle('.bar[data-t="1.5"] .grip', true);
+    await dragTo(page, end, { x: end.x + per * 0.1, y: end.y });
+    await expect.poll(async () => (await dot())[3]).toMatch(/^<span class="key" data-t="1.2" data-y="4\d\d"><\/span>$/);
+    // The first move, 0.2 s earlier: the keys at its two ends.
+    const first = await middle('.bar[data-t="1.1"]', true);
+    await dragTo(page, first, { x: first.x - per * 0.2, y: first.y });
+    await expect.poll(times).toBe("0.1,0.9");
+  });
+
   test("a diamond dragged left is a key at an earlier time; Delete takes the selected key away, then the thing; the loop's button writes the stage", async () => {
-    const key = await middle('.k[data-t="0.8"]', true);
+    const key = await middle('.k[data-t="0.9"]', true);
     // 0.4 s earlier: that part of the line's 3 s.
     await dragTo(page, key, { x: key.x - ((await laneOf()).w * 0.4) / 3, y: key.y });
-    await expect.poll(async () => (await dot())[1]).toBe('<span class="key" data-t="0.4" data-x="960"></span>');
+    await expect.poll(async () => (await dot())[2]).toBe('<span class="key" data-t="0.5" data-x="960" data-ease="spring"></span>');
     await page.keyboard.press("Delete");
-    await expect.poll(dot).toHaveLength(3);
-    expect((await dot())[1]).toMatch(/data-t="1.5"/);
+    await expect.poll(dot).toHaveLength(5);
+    expect((await dot())[2]).toMatch(/data-t="1.2"/);
     // With no key selected, Delete takes the thing; and the loop's button writes the stage's own loop.
     await page.keyboard.press("Delete");
     await expect.poll(dot).toHaveLength(0);

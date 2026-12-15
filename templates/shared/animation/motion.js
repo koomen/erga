@@ -7,9 +7,19 @@ export const PROPS = ["x", "y", "scale", "rotate", "opacity"];
 /** The CSS property that each one animates, and its unit. x and y are the thing's centre: left and top. */
 const CSS_OF = { x: ["left", "px"], y: ["top", "px"], scale: ["scale", ""], rotate: ["rotate", "deg"], opacity: ["opacity", ""] };
 
+/** A thing at 0 s, from its own style: what its first move starts from. */
+export const baseOf = (s) => ({
+  x: Number.parseFloat(s.left) || 0,
+  y: Number.parseFloat(s.top) || 0,
+  scale: s.scale == "" ? 1 : Number(s.scale),
+  rotate: Number.parseFloat(s.rotate) || 0,
+  opacity: s.opacity == "" ? 1 : Number(s.opacity),
+});
+
 /** A spring as a CSS linear() curve: a little too far, then settled, in the move's own length. */
-export function spring(points = 24) {
-  const damp = 5,
+function spring() {
+  const points = 24,
+    damp = 5,
     turn = 8.66;
   const at = (t) => 1 - Math.exp(-damp * t) * (Math.cos(turn * t) + (damp / turn) * Math.sin(turn * t));
   const ys = Array.from({ length: points + 1 }, (_, i) => (i == points ? 1 : Math.round(at(i / points) * 1000) / 1000));

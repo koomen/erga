@@ -2,12 +2,19 @@
 // On the stage: a press selects a thing, and a drag moves it. With the playhead at 0 s that is where the thing starts
 // (the edit "change"); later it is a key at that moment (the edit "keys"), and a badge says so before the drag: "Add
 // key at 1.20 s", or "Edit key at 1.20 s" on a key that is there. Under the stage is the timeline: a row for each
-// thing, a diamond for each key, a bar for each move with its ease to read. A press on a diamond goes to its moment;
-// a drag retimes it. A press on a row's line moves the playhead. Delete removes the selected key, or else the
-// selected thing. Every change is one of the page's own edits (api.js), which Erga makes: one step of undo each.
+// thing, a diamond for each key, a bar for each move with its ease, a thin line where the thing rests. A press on a
+// diamond goes to its moment; a drag retimes it. A press on a bar opens the six eases (the hands' one menu); a drag on
+// it moves the move, both its keys; a drag on its left end says when the move starts: the thing rests until then (a
+// key that repeats what it held). A press on a row's line moves the playhead. Delete removes the selected key, or
+// else the selected thing. Every change is one of the page's own edits (api.js), which Erga makes: one step of undo each.
 // Its controls are in a shadow root: no part of the page's text.
 
+import { openMenu } from "../controls.js";
+import { baseOf, PROPS } from "./motion.js";
+
 const round = (n, to = 1) => Math.round(n / to) * to;
+const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
+const EASES = { linear: "Linear", in: "In", out: "Out", "in-out": "In-out", spring: "Spring", hold: "Hold" };
 const STYLE = `
   :host { position: fixed; inset: 0; z-index: 4; pointer-events: none; font: 500 13px/1.3 var(--erga-ui, system-ui, sans-serif); color: var(--ink, #1b2330); }
   .box { position: fixed; box-sizing: border-box; border: 1.5px solid #3b7cf0; border-radius: 2px; }
@@ -25,7 +32,11 @@ const STYLE = `
   .lane > * { position: absolute; top: 50%; }
   .bar { height: 16px; margin-top: -8px; box-sizing: border-box; border-radius: 5px; background: rgb(59 124 240 / 0.14);
     box-shadow: inset 0 0 0 1px rgb(59 124 240 / 0.35); color: #3559b0; font-size: 10px; font-weight: 600; line-height: 16px; text-align: center;
-    overflow: hidden; white-space: nowrap; }
+    overflow: hidden; white-space: nowrap; cursor: pointer; }
+  .bar.rest { height: 2px; margin-top: -1px; border-radius: 1px; background: rgb(59 124 240 / 0.3); box-shadow: none; pointer-events: none; }
+  .grip { position: absolute; top: 0; bottom: 0; width: 11px; cursor: ew-resize; }
+  .grip::after { content: ""; position: absolute; left: 4.5px; top: 4px; bottom: 4px; width: 2px; border-radius: 1px; background: rgb(59 124 240 / 0.55); }
+  .erga-menu { position: fixed; pointer-events: auto; }
   .k { width: 11px; height: 11px; margin: -5.5px 0 0 -5.5px; box-sizing: border-box; transform: rotate(45deg); border-radius: 2px;
     background: var(--ink, #3f3f46); cursor: ew-resize; }
   .k::after { content: ""; position: absolute; inset: -8px; }
@@ -33,7 +44,7 @@ const STYLE = `
   .ph { top: 0; bottom: 0; width: 1.5px; margin-left: -0.75px; background: #3b7cf0; pointer-events: none; }
 `;
 
-/** Starts the hands. `P` is the player's: now(), seek(t), pause(), length(), ctl, and hook, which it calls after each build. */
+/** Starts the hands. `P` is the player's: now(), seek(t), pause(), length(), and hook, which it calls after each build. */
 export default function mount(P) {
   const stage = () => document.querySelector(".stage");
   const thing = (id) => (id ? document.getElementById(id) : null);
@@ -45,8 +56,9 @@ export default function mount(P) {
   host.className = "anim-ed";
   host.setAttribute("data-erga-noedit", "");
   const ui = host.attachShadow({ mode: "open" });
-  ui.innerHTML = `<style>${STYLE}</style><div class="box" hidden></div><p class="badge" hidden></p><div class="tl"></div>`;
-  const [, box, badge, tl] = ui.children;
+  ui.innerHTML = `<link rel="stylesheet" href="/erga/erga.css"><style>${STYLE}</style><div class="box" hidden></div><p class="badge" hidden></p><div class="tl"></div><div class="erga-menu erga-pop" role="menu" aria-label="Ease" hidden></div>`;
+  const [, , box, badge, tl, menu] = ui.children;
+  let easeOf = null; // The key whose eases the menu shows: { id, t }.
 
   const call = async (edit, input) => {
     const r = await window.ergaEditor.call(edit, input);
@@ -54,10 +66,22 @@ export default function mount(P) {
     if (document.activeElement == document.body) document.body.blur();
     return !!r?.ok;
   };
-  const keysOf = (el) =>
-    [...el.querySelectorAll(":scope > .key")]
-      .map((k) => ({ t: Number(k.dataset.t), ease: k.dataset.ease || "out" }))
-      .sort((a, b) => a.t - b.t);
+  /**
+   * A thing's keys in time's order. Each has `before`, what the thing held of the key's own properties until it, and
+   * `rest`: it repeats that, so the thing waits there.
+   */
+  function keysOf(el) {
+    const held = baseOf(el.style);
+    return [...el.querySelectorAll(":scope > .key")]
+      .map((k) => ({ t: Number(k.dataset.t), ease: k.dataset.ease || "out", data: k.dataset }))
+      .sort((a, b) => a.t - b.t)
+      .map(({ t, ease, data }) => {
+        const own = PROPS.filter((p) => data[p] != null);
+        const before = Object.fromEntries(own.map((p) => [p, held[p]]));
+        for (const p of own) held[p] = Number(data[p]);
+        return { t, ease, before, rest: own.every((p) => before[p] == held[p]) };
+      });
+  }
   /** The playhead's moment as a key's time: 0 at the start, a key of the thing that is near, or two decimals. */
   function moment(el) {
     const t = round(P.now(), 0.01);
@@ -70,13 +94,19 @@ export default function mount(P) {
     if (!host.isConnected) document.body.append(host);
     const len = P.length();
     const pct = (t) => `${(t / len) * 100}%`;
+    const wide = Math.max(1, tl.clientWidth - 152); // A row's line, in px.
     tl.innerHTML = [...(stage()?.querySelectorAll(":scope > .thing") ?? [])]
       .reverse()
       .map((el) => {
         const keys = keysOf(el);
         const bars = keys.map((k, i) => {
           const from = keys[i - 1]?.t ?? 0;
-          return `<div class="bar" style="left: ${pct(from)}; width: ${pct(k.t - from)}">${k.ease.includes("(") ? "custom" : k.ease}</div>`;
+          const at = `data-from="${from}" data-t="${k.t}" style="left: ${pct(from)}; width: ${pct(k.t - from)}"`;
+          if (k.rest) return `<div class="bar rest" ${at}></div>`;
+          // (Its left end to drag, where the bar has room: beside the diamond of the key it starts at, which a press
+          // takes for 19 px around.)
+          const grip = ((k.t - from) / len) * wide >= 48 ? `<span class="grip" style="left: ${from ? 20 : 0}px"></span>` : "";
+          return `<div class="bar" ${at}>${grip}${k.ease.includes("(") ? "custom" : k.ease}</div>`;
         });
         const marks = keys.map(
           (k) => `<i class="k${el.id == sel && k.t == selKey ? " on" : ""}" data-t="${k.t}" style="left: ${pct(k.t)}"></i>`
@@ -85,6 +115,11 @@ export default function mount(P) {
       })
       .join("");
     if (sel && !thing(sel)) select(null);
+    if (easeOf && !(thing(easeOf.id) && keysOf(thing(easeOf.id)).some((k) => k.t == easeOf.t))) closeMenu();
+  }
+  function closeMenu() {
+    menu.hidden = true;
+    easeOf = null;
   }
   function select(id, key = null) {
     sel = id;
@@ -132,6 +167,7 @@ export default function mount(P) {
 
   // --- The stage: select, and move ----------------------------------------------------------------------------------
   function press(e) {
+    if (!e.composedPath().includes(menu)) closeMenu();
     if (e.button || e.composedPath().includes(host) || e.target.closest?.(".anim-ctl")) return;
     const el = e.target.closest?.(".stage > .thing");
     if (!el)
@@ -173,8 +209,10 @@ export default function mount(P) {
     e.preventDefault();
     const lane = row.querySelector(".lane").getBoundingClientRect();
     const at = (x) => Math.max(0, Math.min(P.length(), ((x - lane.left) / lane.width) * P.length()));
-    const key = e.target.closest(".k");
+    const key = e.target.closest(".k"),
+      bar = e.target.closest(".bar");
     P.pause();
+    if (bar && !key) return pressBar(e, row, bar, lane.width / P.length());
     if (!key) {
       if (e.target.closest(".nm")) return select(row.dataset.id);
       P.seek(at(e.clientX));
@@ -205,9 +243,66 @@ export default function mount(P) {
     );
   });
 
+  /**
+   * A press on a move's bar. With no drag it opens the eases. A drag on its left end is when the move starts: the thing
+   * rests until then. A drag on the bar moves the move: both its keys, or from 0 s the rest before it and its key.
+   * `per`: the line's px for a second.
+   */
+  function pressBar(e, row, bar, per) {
+    const id = row.dataset.id,
+      from = Number(bar.dataset.from),
+      t = Number(bar.dataset.t);
+    const all = keysOf(thing(id)),
+      i = all.findIndex((k) => k.t == t);
+    const grip = !!e.target.closest(".grip");
+    const fix = (n) => Number(round(n, 0.05).toFixed(2));
+    const pct = (s) => `${(s / P.length()) * 100}%`;
+    // How far it may go: its start not to the key before (or under 0 s), its end not to the key after (or the end).
+    const lo = grip ? 0.05 : from ? (all[i - 2]?.t ?? 0) + 0.05 - from : 0,
+      hi = grip ? t - from - 0.05 : (all[i + 1] ? all[i + 1].t - 0.05 : P.length()) - t;
+    const marks = [from, t].map((at) => row.querySelector(`.k[data-t="${at}"]`));
+    let by = 0;
+    drag(
+      e,
+      (dx) => {
+        by = fix(clamp(dx / per, lo, hi));
+        bar.style.left = pct(from + by);
+        if (grip) bar.style.width = pct(t - from - by);
+        else marks.forEach((m, n) => m && (m.style.left = pct([from, t][n] + by)));
+      },
+      async (moved) => {
+        if (!moved) return openEases(id, t, bar.getBoundingClientRect());
+        const rest = { id, t: fix(from + by), ...all[i].before };
+        const move = (at) => ({ id, from: at, to: fix(at + by) });
+        if (by > 0 && grip) await call("keys", { set: [rest] });
+        else if (by && from) await call("keys", { move: [move(from), move(t)] });
+        else if (by > 0) await call("keys", { set: [rest], move: [move(t)] });
+        select(id, grip ? rest.t : fix(t + by));
+        P.seek(selKey);
+      }
+    );
+  }
+  function openEases(id, t, at) {
+    select(id, t);
+    P.seek(t);
+    const now = keysOf(thing(id)).find((k) => k.t == t)?.ease;
+    const anchor = { getBoundingClientRect: () => at, setAttribute() {} };
+    const items = Object.entries(EASES).map(([name, label]) => ({ act: "ease", label, on: name == now, data: { ease: name } }));
+    openMenu(menu, anchor, items, { left: 0, top: 0, width: innerWidth, height: innerHeight }, false);
+    easeOf = { id, t };
+  }
+  menu.addEventListener("click", (e) => {
+    const name = e.target.closest(".erga-mi")?.dataset.ease;
+    if (!name || !easeOf) return;
+    // (Out is a move's own ease: the key says nothing.)
+    call("keys", { set: [{ ...easeOf, ease: name == "out" ? "" : name }] });
+    closeMenu();
+  });
+
   function keys(e) {
     const path = e.composedPath();
     if (path[0]?.closest?.("input, textarea, [contenteditable]") || path.some((n) => n != host && n.localName?.startsWith("erga-"))) return;
+    if (e.key == "Escape" && easeOf) return closeMenu();
     if (e.key == "Escape" && sel) return select(null);
     if ((e.key != "Delete" && e.key != "Backspace") || !sel) return;
     e.preventDefault();
