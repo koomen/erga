@@ -175,6 +175,24 @@ const DRIFT = "the page does not show its HTML";
 /** A page's errors and refused requests, kept for as long as the page lives: a journey's steps share one page. */
 const heard = new WeakMap<Page, { errors: string[]; refused: string[]; strict: boolean }>();
 
+/**
+ * A page's uncaught errors and console.error lines go to `errors`, each one time. Chrome tells a frame that is new
+ * what it has kept of the frame's origin (Log.enable sends "the entries collected so far"), and Playwright gives each
+ * as a new message, with its first time. So a reader's load was told the editor's 404 of a dropped image's first load,
+ * long after the step that expected it: "the page had errors" with no request that failed then (board.e2e.ts, 3
+ * gates' runs of 2026-12-15).
+ */
+export function errorsOf(page: Page, errors: string[]): void {
+  const told = new Set<string>();
+  page.on("pageerror", (e) => errors.push(e.stack ?? e.message));
+  page.on("console", (m) => {
+    const key = `${m.timestamp()} ${m.location().url} ${m.text()}`;
+    if (m.type() != "error" || told.has(key)) return;
+    told.add(key);
+    errors.push(`console.error: ${m.text()}`);
+  });
+}
+
 const extended = web.extend<{ tab: Tab }>({
   tab: async ({ browser }, use) => {
     // The attempt's page exists once something has navigated it. A journey's later steps find the page of the first.
@@ -197,10 +215,7 @@ const extended = web.extend<{ tab: Tab }>({
       // brief gate load spikes don't time out at 5 s (live.e2e.ts:330, caret.e2e.ts:878).
       page.context().setDefaultTimeout(scaleMs(5_000, FACTOR));
       page.context().setDefaultNavigationTimeout(scaleMs(10_000, FACTOR));
-      page.on("pageerror", (e) => errors.push(e.stack ?? e.message));
-      page.on("console", (m) => {
-        if (m.type() == "error") errors.push(`console.error: ${m.text()}`);
-      });
+      errorsOf(page, errors);
       // (The browser's own "Failed to load resource" never names the address: these do, beside it.)
       page.on("response", (r) => {
         if (r.status() >= 400) refused.push(`${r.status()} ${r.request().method()} ${r.url()}`);

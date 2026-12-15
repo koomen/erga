@@ -447,7 +447,7 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
     await page.emulateMedia({ reducedMotion: "no-preference" });
   });
 
-  test("an agent gives f8 a whole mock from the page's kit, and the page shows it: a switch that is on, and a sheet at the mock's end, as wide as the mock; an image dropped on f8 takes the mock's place, from edge to edge", async ({
+  test("an agent gives f8 a whole mock from the page's kit, and the page shows it: a switch that is on, and a sheet at the mock's end, as wide as the mock; an image dropped on f8 takes the mock's place, from edge to edge; the error of its first load, told again to a new frame of the page, is no new error", async ({
     tab,
   }) => {
     const html = `<ul class="list">\n  <li>Reminders <input class="toggle" type="checkbox" checked></li>\n</ul>\n<div class="sheet">\n  <h2>Sign out?</h2>\n</div>`;
@@ -490,6 +490,20 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
       )
       .toEqual([0, 0, 390, 293]);
     expected(tab);
+    // A second frame of the page's origin: Chrome tells it the errors it kept of that origin, and none is an error
+    // again. (A reader's load was told the 404 of the image's first load: "the page had errors", in 3 gates' runs.)
+    await page.evaluate(() => {
+      const f = document.body.appendChild(document.createElement("iframe"));
+      f.src = (document.getElementById("frame") as HTMLIFrameElement).src.replace(/[^/]*$/, "images/shot.png");
+      f.id = "again";
+    });
+    await expect.poll(() => page.frames().some((f) => f.url().endsWith("images/shot.png"))).toBe(true);
+    await page
+      .frames()
+      .find((f) => f.url().endsWith("images/shot.png"))!
+      .evaluate(() => 0);
+    expect(tab.errors).toEqual([]);
+    await page.evaluate(() => document.getElementById("again")!.remove());
   });
 
   test("the + at the first row's end adds a phone frame after the third, its name selected to type over, and the camera shows it", async () => {

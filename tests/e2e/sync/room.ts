@@ -12,7 +12,7 @@
 import type { Page } from "playwright-core";
 import type { Author } from "../../../shared/author";
 import { editor, TIMESCALE, type Editor } from "../helpers/editor";
-import { agentClosed, until, type Tab } from "../helpers/fixtures";
+import { agentClosed, errorsOf, until, type Tab } from "../helpers/fixtures";
 import { Replica, roomUrl } from "../helpers/room";
 import { pressOn } from "../helpers/press";
 
@@ -157,10 +157,7 @@ export async function secondPage(
 ): Promise<Editor> {
   const page = await tab.page.context().newPage();
   await before?.(page);
-  page.on("pageerror", (e) => tab.errors.push(e.stack ?? e.message));
-  page.on("console", (m) => {
-    if (m.type() == "error") tab.errors.push(`console.error: ${m.text()}`);
-  });
+  errorsOf(page, tab.errors);
   const size = tab.page.viewportSize();
   if (size) await page.setViewportSize(size);
   // As openEditor's page: fast timers, the check that the page shows its HTML, and the agent pane closed.
