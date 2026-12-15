@@ -44,6 +44,7 @@
 // says what its bars cover (--erga-inset-top…, shared/browser/top-room.ts): typeset.css keeps clear of that itself.
 
 import { button, chooser, icons, keyRow, quiet } from "./controls.js";
+import { together, topOf } from "./typeset/follow.js";
 import { handsOf } from "./typeset/hands.js";
 import { partsOf, place } from "./typeset/layout.js";
 import { pagesFor } from "./typeset/pages.js";
@@ -521,13 +522,11 @@ async function mount(host) {
   /** The window's part that a pane's text can use (typeset/sight.js). */
   const sight = sightOf(root, dock, split, () => keepInView());
   dock.addEventListener("transitionend", () => keepInView());
+  together([srcScroll, pageScroll], () => mode() == "side" && split() && !moving && !other, sight);
   /** The first block in sight in a pane (its index), or -1. */
   function topBlock(m) {
-    const scroller = scrollerOf(m),
-      { top } = sight(scroller);
-    for (const el of scroller.querySelectorAll(m == "source" ? ".sb" : ".blk"))
-      if (el.getBoundingClientRect().bottom > top + 4) return Number(el.dataset.i);
-    return -1;
+    const scroller = scrollerOf(m);
+    return Number(topOf(scroller, m == "source" ? ".sb" : ".blk", sight(scroller).top)?.dataset.i ?? -1);
   }
   /** A pane shows the block `i` at the top of what is in sight. */
   function showBlock(m, i) {
@@ -888,7 +887,8 @@ async function mount(host) {
   const editor = async () => {
     if (!store) return;
     remote(await store.editor());
-    if (other) ownText = await ownStore.editor();
+    // (With a chapter in the editor, the paper's own file opens after the chapter: the pencil can come between them.)
+    if (ownStore) ownText = await ownStore.editor();
     setEditing(!!erga()?.editing);
     news();
   };

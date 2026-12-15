@@ -2,7 +2,7 @@
 // editor a key in a block is an edit of that file, an agent's edit shows at once, and the PDF is a download. A reader
 // gets the typeset paper. (The same page on a plain server, with a pencil of its own: typst-plain.e2e.ts.)
 //
-// T4, budget 12 s (tests/e2e/budget.ts). The risk it covers: A Typst paper is not typeset or its document title fails
+// T4, budget 12.5 s (tests/e2e/budget.ts). The risk it covers: A Typst paper is not typeset or its document title fails
 // to follow the heading before or after a manual override; a key in it does not reach its file, or an agent's edit does
 // not show; its PDF does not download, or Export calls it print; a reader gets the pencil; the paper loads Erga's text
 // editor. The document's zoom lays a paper out or typesets it again, scales its bar, or puts a key at a level in the
@@ -14,8 +14,9 @@
 // lines. The screen changes prose that looks like a page rule, shows a rule's text after a bracket in a comment, leaves
 // a block without its part of the picture under columns or a floating figure, or sends a link to another page's place;
 // Find's match is not in its block while someone edits, or print has no picture. A click on a typeset word puts the caret
-// at the block's end and not in that word. The screen drops a paper's own fill or puts the
-// theme's ink on it; an equation or a table wider than the page is cut or squeezed instead of scrolling in its place.
+// at the block's end and not in that word. Side by side, the wheel over one pane leaves the other where it was. The
+// screen drops a paper's own fill or puts the theme's ink on it; an equation or a table wider than the page is cut or
+// squeezed instead of scrolling in its place.
 // Pages does not show the paper's pages as its PDF has them (the header, white in a dark theme), holds the picture of
 // sheets far out of sight, misses an agent's edit or a changed file that the paper includes, or stays beside the paper;
 // a link in a sheet goes nowhere, or print from Pages has the sheets; the
@@ -28,7 +29,9 @@
 // 0.3 s: 11 s alone, 2026-12-14. With the chapter's step, where the paper comes anew twice, 13 s, and over 14 s at
 // three gates; the step went last in the zoom's test, where no step waits for the bar after it, and Fit's second
 // close of the panel went: 11.7 s. The paper's helpers went to typst-paper.ts, as this file passed 48 KB again.
-// What Typst says is wrong went to typst-problems.e2e.ts, T12, as this file ran over 14 s at the gates: 12 s here.)
+// What Typst says is wrong went to typst-problems.e2e.ts, T12, as this file ran over 14 s at the gates: 12 s here.
+// With the step for the panes that scroll together, 0.7 s (0.5 s of it the wait for the doors of Side by side), 12.5 s;
+// typst-problems.e2e.ts gave its spare 0.5 s.)
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { act, openCard } from "../documents/tree-rows";
@@ -36,7 +39,7 @@ import { ROOT } from "../helpers/env";
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { dragAt, onDisk, SIGN } from "../helpers/drops";
 import { hold } from "../helpers/hold";
-import { pressOn } from "../helpers/press";
+import { pointerOnPage, pressOn } from "../helpers/press";
 import { cost } from "../helpers/cost";
 import { idOf, runTool } from "../helpers/tools";
 import { editorReady, ergaScripts, exportPdfCheck, inPage, newDoc, openTab, pageFrame } from "./templates";
@@ -486,6 +489,39 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
         { message: "side by side: split, the two panes the window's height, the source's beside the page's" }
       )
       .toEqual([true, true, true, true]);
+    // A longer paper, an agent's: the wheel over the source takes the page with it, to the same block at its top
+    // (a block's top is "past" 60 px under a pane's top here: within one block of what the paper itself counts).
+    const was = await file();
+    const more = Array.from({ length: 40 }, (_, i) => `Paragraph ${i} of the paper.`).join("\n\n");
+    const doc = await idOf(address);
+    const put = (content: string) => runTool(s.root, "write", { document: doc, path: "main.typ", content });
+    expect((await put(`${was}\n${more}\n`)).ok).toBe(true);
+    // (The paper has it, and the panes are at rest: one that moves follows nothing.)
+    await expect
+      .poll(() =>
+        paper<boolean>(
+          `r.querySelector(".master svg").textContent.includes("Paragraph 39") && !r.querySelector(".srcp").getAnimations().length`
+        )
+      )
+      .toBe(true);
+    const wheel = async (pane: string, dy: number) => {
+      const b = await onScreen(pane);
+      await pointerOnPage(page, b.x + b.width / 2, b.y + b.height / 2);
+      await page.mouse.wheel(0, dy);
+    };
+    await wheel(".srcp", 400);
+    const tops = `[".srcp .sb", ".pagep .blk"].map((q) => { const top = r.querySelector(q.split(" ")[0] + " .scroll").getBoundingClientRect().top + 60; return Number([...r.querySelectorAll(q)].find((e) => e.getBoundingClientRect().bottom > top)?.dataset.i); })`;
+    await expect
+      .poll(async () => {
+        const [source, shown] = await paper<number[]>(tops);
+        return [source > 5, Math.abs(source - shown) <= 1];
+      })
+      .toEqual([true, true]);
+    // The wheel over the page, to its end: the source is at its end too.
+    await wheel(".pagep", 99999);
+    const ends = `[".srcp", ".pagep"].map((q) => { const s = r.querySelector(q + " .scroll"); return s.scrollTop >= s.scrollHeight - s.clientHeight - 1; })`;
+    await expect.poll(() => paper<boolean[]>(ends)).toEqual([true, true]);
+    expect((await put(was)).ok).toBe(true);
     // (Last, at 125% and side by side: the paper comes anew for each file, and no step after it waits for its bar.)
     // A chapter, an agent's, which the paper includes: a click on its file in Erga's file tree opens no tab of the
     // file, and the paper's own editor has the chapter, beside the paper. A key there is an edit of the chapter's
