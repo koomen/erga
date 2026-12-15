@@ -15,9 +15,9 @@
 // erga-build, a digest of its inline scripts: server/live.ts), which a GET of
 // the page with X-Erga-Check: build answers in a header, without the page.
 // This page asks after a connection comes back, after a request fails as a
-// server going away fails, when the tab is shown again, and every
-// minute. If none of the files it uses changed (it has each at the address the
-// server names now), nothing happens. If only style.css did, the page takes
+// server going away fails, when the tab is hidden or shown again, and every
+// minute, hidden or not. If none of the files it uses changed (it has each at
+// the address the server names now), nothing happens. If only style.css did, the page takes
 // the new one in place. Otherwise it reloads itself, but only when you are
 // away: the tab hidden, or no input for 10 minutes. A release the page's code
 // can't work with any more (the server's WIRE is another, or the page's
@@ -737,21 +737,23 @@ export function mountLive(restore: () => Saved | null = restored): void {
       throw e;
     }
   }) as typeof fetch;
-  // The tab shown again after a while; and every minute while it's shown.
+  // As the tab is hidden, and every minute, hidden or shown: a release found while the person is away reloads the page
+  // then, unseen, so it is ready when they come back. Before, a hidden tab never asked, and the person's return found
+  // the release and reloaded the page in front of them, blank for as long as a large document takes to open (Pete's,
+  // 2026-12-15). And when it is shown again after a while (a check while hidden may have failed).
   let hiddenAt = 0;
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState == "hidden") {
       hiddenAt = now();
       look();
+      check("hidden");
       return;
     }
     if (now() - hiddenAt > 30_000) check("shown");
   });
   // (Every minute: one small answer, the files' builds and the release; the page itself only when the release changed.)
   const POLL_MS = (window as { __ergaLivePoll?: number }).__ergaLivePoll ?? 60_000;
-  setInterval(() => {
-    if (document.visibilityState == "visible") check("every minute");
-  }, POLL_MS);
+  setInterval(() => check("every minute"), POLL_MS);
   // The first look: the builds of the files this page uses, before any redeploy could change them.
   check("loaded");
 

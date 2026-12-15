@@ -104,10 +104,12 @@ export type Asks = typeof AsksSchema.Type;
 const pollMs = (h: Asks) => (h.by.what == "poll" && h.by.every == "knob" ? KNOB_MS : 60_000);
 /** When the page has its reason to ask: its first poll after the change, or 100 s in. */
 const reasonAt = (h: Asks) => (h.by.what == "poll" ? pollMs(h) : 100_000);
-const newFrom = (h: Asks) => (h.answers == "old first" ? reasonAt(h) + ROLLS_OUT_MS : CHANGE_AT);
+/** (A tab that is hidden and shown again: the release comes while it is hidden, after its ask as it was hidden.) */
+const newFrom = (h: Asks) =>
+  h.answers == "old first" ? reasonAt(h) + ROLLS_OUT_MS : h.by.what == "shown" ? reasonAt(h) - h.by.hiddenMs + 1000 : CHANGE_AT;
 
 /**
- * The page asks every minute while shown, when shown again after more than 30 s, when a connection that was down is up
+ * The page asks every minute, as it is hidden, when shown again after more than 30 s, when a connection that was down is up
  * (then again 10 s and 60 s later), and when a request fails as a server going away fails. It asks for the page's own
  * inline code too only for the last two reasons or when the release's name changed. A new stylesheet alone is taken in
  * place; any other change of a file it uses, or of its inline code, reloads it; an answer that fails does nothing. A
@@ -134,6 +136,8 @@ export function asksModel(h: Asks) {
   const by = h.by;
   if (by.what == "poll") for (let t = at; t <= at + WATCH_MS; t += pollMs(h)) asks.push({ at: t, strong: false });
   else if (by.what == "shown") {
+    // (As it is hidden, and when shown again after more than 30 s.)
+    asks.push({ at: at - by.hiddenMs, strong: false });
     if (by.hiddenMs > 30_000) asks.push({ at, strong: false });
   } else if (by.what == "page" && by.finds != "nothing") {
     asks.push({ at, strong: true });
@@ -157,6 +161,7 @@ export function asksModel(h: Asks) {
   let seen = "v1";
   let pageAsks = 0;
   let reloads = 0;
+  let reloadAt = Infinity;
   let sheet = OLD["style.css"];
   // (In the order of time: a second file's miss asks at once, before the asks 10 s and a minute on.)
   for (const a of asks.sort((x, y) => x.at - y.at)) {
@@ -176,6 +181,7 @@ export function asksModel(h: Asks) {
       missedOf(by) && (h.file == "comes" || h.file == "comes in part") && stale.every((n) => n == "style.css") && a.at - at >= MISS_MS;
     if (comes) {
       reloads = 1;
+      reloadAt = a.at;
       break;
     }
     if (!stale.length) continue;
@@ -184,10 +190,12 @@ export function asksModel(h: Asks) {
       continue;
     }
     reloads = 1;
+    reloadAt = a.at;
     break;
   }
   return {
-    asked: asks.some((a) => a.at == at) ? 1 : 0,
+    // (A page that went before its reason to ask, as it was hidden, asks no more.)
+    asked: asks.some((a) => a.at == at && a.at <= reloadAt) ? 1 : 0,
     pageAsks,
     reloads,
     sheets: [sheet],

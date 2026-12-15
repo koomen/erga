@@ -7,7 +7,8 @@
 // the tab again and again; a chunk of the editor's that doesn't load on the server's own release (a release rolling
 // out) is the page's problem with "Fix with agent", and the editor stays dead until the tab loads again by hand; the
 // agent panel's script that doesn't load leaves the panel dead, silently; live.js that doesn't load (a chunk it shares
-// with the viewer's) leaves nothing to load the tab again. The editor's scripts before it takes typing pass the size
+// with the viewer's) leaves nothing to load the tab again; a release found only as the person comes back to a hidden
+// tab loads it again in front of them. The editor's scripts before it takes typing pass the size
 // the journey holds (16 KB above main's), or are 1 KB or more under that room and the limit stays.
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -72,14 +73,15 @@ journey("a release while a tab is open: the editor's files that its page names",
       lostLive = false;
       return route.fulfill({ status: 404, body: "" });
     });
-    // (And the server names the new release's while `released`: the tab asks it, and loads again for another release only.)
+    // (And the server names the new release's while `released`, with the same WIRE: the tab asks it, and loads again for
+    // another release only.)
     await ctx.route(/\/api\/release$/, async (route) => {
       if (!released) return route.continue();
       const r = await route.fetch();
       const release = (await r.json()) as { files: Record<string, string>; version: string };
       await route.fulfill({
         response: r,
-        json: { version: `${release.version}-next`, files: { ...release.files, "frame.js": "/_erga/frame-next.js" } },
+        json: { ...release, version: `${release.version}-next`, files: { ...release.files, "frame.js": "/_erga/frame-next.js" } },
       });
     });
     ({ dir, address } = await fixtureWith(s, "multi", {}));
@@ -300,6 +302,40 @@ journey("a release while a tab is open: the editor's files that its page names",
       lostLive = false;
       page.off("request", ask);
       tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/status of 404/.test(e)));
+    }
+  });
+
+  // Was a bug (Pete's, 2026-12-15: "every time I come back to this browser tab it's blank and takes multiple seconds"):
+  // a hidden tab never asked for the release, so the person's return found it and reloaded the editor in front of them.
+  // Now the tab asks as it is hidden, and loads again then, unseen.
+  test("a release while the tab is hidden: it loads again then, not when the person comes back", async () => {
+    // (Once the page has asked for the release as it loaded and as its editor started: the release comes after.)
+    let asked = 0;
+    const answered = (r: { url(): string }) => /\/api\/release$/.test(r.url()) && asked++;
+    page.on("response", answered);
+    await page.goto(`${address}?edit`);
+    await soon(async () => `${await where(page)} ${await editorUp(page)}`, 10_000).toBe(`${path()}?edit true`);
+    await soon(() => asked).toBe(2);
+    page.off("response", answered);
+    // (The journey's tab loaded again for releases a moment ago: such a tab waits longer each time. This one did not.)
+    await page.evaluate(() => sessionStorage.removeItem("erga:live:reloads"));
+    let loads = 0;
+    const reloaded = (r: Request) => {
+      if (r.isNavigationRequest() && r.frame() == page.mainFrame()) loads++, (released = false);
+    };
+    page.on("request", reloaded);
+    released = true;
+    try {
+      // The person goes to another tab.
+      await page.evaluate(() => {
+        Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await soon(() => loads, 5000).toBe(1);
+      await soon(async () => `${await where(page)} ${await editorUp(page)}`, 10_000).toBe(`${path()}?edit true`);
+    } finally {
+      page.off("request", reloaded);
+      released = false;
     }
   });
 });

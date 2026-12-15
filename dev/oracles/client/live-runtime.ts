@@ -100,7 +100,7 @@ defineOracle({
   law: {
     id: "client-live-restyle-safe-reload-and-state-restore",
     statement:
-      "An open page asks the server about its code as it loads, every minute while it is shown, when it is shown again after more than half a minute, when a connection that was down is back, and when a request fails as a server that is going away fails. A new stylesheet alone is taken in place. Any other change reloads the page only once the person is away (the tab hidden, or no input for 10 minutes), unless the page's code can no longer work with the server's (another WIRE, or a request or file failed); then at the first safe moment: not while the person types, points or composes, not while a script holds it back, and only after what they wrote was sent; a hidden page does not wait for the person. A page that reloaded a moment ago waits longer each time; the reloaded page says \"Erga was updated\" for a few seconds. The page that goes keeps the fields the person changed, the scroll, the focus and what scripts asked it to keep, but no password, file, hidden field or field marked to skip. When the storage is too small, what the scripts keep goes first, the largest before the rest, and the page's own fields and scroll stay. The page that comes puts them back, never over what the person did since, and a scroll once there is room for it down and across, again until the panel takes it. While a connection stays down, or the person is signed out, a note at the foot of the page says so; it does not go on with the words of a connection that is back.",
+      "An open page asks the server about its code as it loads, every minute (hidden or shown), as the tab is hidden, when it is shown again after more than half a minute, when a connection that was down is back, and when a request fails as a server that is going away fails. A new stylesheet alone is taken in place. Any other change reloads the page only once the person is away (the tab hidden, or no input for 10 minutes), unless the page's code can no longer work with the server's (another WIRE, or a request or file failed); then at the first safe moment: not while the person types, points or composes, not while a script holds it back, and only after what they wrote was sent; a hidden page does not wait for the person. A page that reloaded a moment ago waits longer each time; the reloaded page says \"Erga was updated\" for a few seconds. The page that goes keeps the fields the person changed, the scroll, the focus and what scripts asked it to keep, but no password, file, hidden field or field marked to skip. When the storage is too small, what the scripts keep goes first, the largest before the rest, and the page's own fields and scroll stay. The page that comes puts them back, never over what the person did since, and a scroll once there is room for it down and across, again until the panel takes it. While a connection stays down, or the person is signed out, a note at the foot of the page says so; it does not go on with the words of a connection that is back.",
     authority: "client/live/live.ts",
   },
   arbitrary: Arbitrary.schema(ReloadHistorySchema),
@@ -306,24 +306,27 @@ defineOracle({
                 env.reloaded == 0;
               if (restyleOk) observe("reach", "live:restyle");
 
-              // Hidden tab: interval poll skipped; returning visible <= 30s skipped; > 30s triggers "shown"
+              // Hidden tab: asks as it is hidden, and every minute while hidden; shown again after <= 30s asks nothing
+              // more, after > 30s asks ("shown")
               const relBeforeHide = releaseFetches;
               env.doc.visibilityState = "hidden";
               env.doc.dispatchEvent({ type: "visibilitychange" });
-              await env.advance(20_000);
+              await env.advance(5000); // (the poll just before: the gap between two asks)
+              const hideAsked = releaseFetches == relBeforeHide + 1;
+              await env.advance(15_000);
               env.doc.visibilityState = "visible";
               env.doc.dispatchEvent({ type: "visibilitychange" });
               await env.flushMicrotasks();
-              const shortHideIgnored = releaseFetches == relBeforeHide;
+              const shortHideIgnored = releaseFetches == relBeforeHide + 1;
 
               env.doc.visibilityState = "hidden";
               env.doc.dispatchEvent({ type: "visibilitychange" });
-              await env.advance(65_000); // passes 60s interval while hidden (must NOT poll!)
-              const hiddenPollSkipped = releaseFetches == relBeforeHide;
+              await env.advance(65_000); // passes the 60s interval while hidden: it asks
+              const hiddenPolled = releaseFetches == relBeforeHide + 3;
               env.doc.visibilityState = "visible";
               env.doc.dispatchEvent({ type: "visibilitychange" });
               await env.flushMicrotasks();
-              const longHideChecked = releaseFetches == relBeforeHide + 1;
+              const longHideChecked = releaseFetches == relBeforeHide + 4;
 
               // Page build 500 throws (caught as failed check), then page build change triggers reload
               await env.advance(5000);
@@ -339,7 +342,7 @@ defineOracle({
               await env.advance(20_000);
               await env.runIdle();
               const pageBuildReloaded = env.reloaded == 1;
-              const pollVisOk = shortHideIgnored && hiddenPollSkipped && longHideChecked && s500NoReload && pageBuildReloaded;
+              const pollVisOk = hideAsked && shortHideIgnored && hiddenPolled && longHideChecked && s500NoReload && pageBuildReloaded;
               if (pollVisOk) observe("reach", "live:poll-vis");
               if (restyleOk && pollVisOk) kind = h.kind;
             }
