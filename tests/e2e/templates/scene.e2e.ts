@@ -10,7 +10,7 @@
 // view's id in the address moves no camera; a browser with no WebGL (Erga's own, which takes an agent's pictures) shows
 // nothing, or tells an agent nothing; the views are no steps (an agent's step looks from no view, or the step it is
 // told is not the view it sees); in the editor a click selects nothing, or ⌘D and Delete do not copy and remove the
-// selected object.
+// selected object, or a drag on it turns the camera and does not slide it.
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { pointerOnPage } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
@@ -117,6 +117,20 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
     // A click on the ground lets go of the selection.
     await page.mouse.click(f.x + 600, f.y + 380);
     await expect.poll(async () => (await told())?.selected).toBe("piece");
+    // A drag on the selected block slides it: a little way, and it rests on its base still; then off the base, and it
+    // rests on the ground. The camera stays.
+    const piece = async () => (await told())?.objects.find((o) => o.id == "piece")?.at;
+    await page.mouse.down();
+    await page.mouse.move(f.x + 720, f.y + 400, { steps: 4 });
+    await page.mouse.up();
+    await expect.poll(async () => ((await piece())?.[0] ?? 0) > 0.3).toBe(true);
+    expect((await piece())?.[1]).toBe(0.2);
+    await page.mouse.down();
+    await page.mouse.move(f.x + 1180, f.y + 490, { steps: 4 });
+    await page.mouse.up();
+    await expect.poll(async () => (await piece())?.[1]).toBe(0);
+    expect((await piece())?.[0]).toBeGreaterThan(1.3);
+    expect((await told())?.camera).toEqual(FRONT);
     await page.mouse.click(f.x + 150, f.y + 300);
     await expect.poll(async () => (await told())?.selected).toBe(null);
   });
@@ -138,15 +152,18 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
       1,
       "Detail",
     ]);
-    // The picture is painted: the middle of the canvas, where the view looks, is the block's blue.
+    // The picture is painted: from the first view, the block's blue is on the canvas (the block stands beside its base
+    // since the slide).
+    await inPage(page, `(location.hash = "#v1")`);
     await expect
       .poll(() =>
         inPage<number>(
           page,
           `(() => { const c = document.querySelector(".scene-view.flat canvas"); if (!c) return 0;
-            const [r, , b] = c.getContext("2d").getImageData(c.width / 2, c.height / 2, 1, 1).data; return b - r; })()`
+            const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; let blue = 0;
+            for (let i = 0; i < d.length; i += 4 * 101) if (d[i + 2] - d[i] > 60) blue++; return blue; })()`
         )
       )
-      .toBeGreaterThan(60);
+      .toBeGreaterThan(50);
   });
 });

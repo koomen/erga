@@ -3,8 +3,9 @@
 // again when it changes (an agent's edit, another person's). It stores nothing.
 //   look around   drag orbits, right-drag, Shift-drag or two fingers pan, the wheel or a pinch zooms, a double-click
 //                 on an object makes it the orbit's centre
-//   in the editor a click or a tap selects an object (its outline and name show); ⌘D copies it, Delete removes it,
-//                 Escape or a click on the ground lets go; a finger has the two as buttons under the selection
+//   in the editor a click or a tap selects an object (its outline and name show); a drag on the selected object slides
+//                 it over the ground, and it rests on what is under it; ⌘D copies it, Delete removes it, Escape or a
+//                 click on the ground lets go; a finger has the two as buttons under the selection
 //   steps         the scene's views are steps: Erga's bar and the arrow keys go from view to view, and Present shows them
 //   the view      the address holds it: #v1 is a view of the scene (an <li class="view" id="v1">), and
 //                 #@x,y,z,tx,ty,tz is a camera's place and the point it looks at, written after a hand moves
@@ -429,12 +430,16 @@ if (renderer) {
   hands.innerHTML = `<svg aria-hidden="true"><path/></svg><p class="name"></p><div class="bar"><button type="button" data-do="duplicate">Duplicate</button><button type="button" data-do="delete">Delete</button></div>`;
   view.append(hands);
   const [edges, label, bar] = [hands.querySelector("path"), hands.querySelector(".name"), hands.querySelector(".bar")];
-  /** The object under a pointer: its id, and the point of it that the pointer is on. */
-  function under(e) {
+  /** The line from the camera through a pointer. */
+  function aim(e) {
     const box = renderer.domElement.getBoundingClientRect(),
       ray = new T.Raycaster();
     ray.setFromCamera(new T.Vector2(((e.clientX - box.left) / box.width) * 2 - 1, 1 - ((e.clientY - box.top) / box.height) * 2), camera);
-    const hit = ray.intersectObject(things, true)[0];
+    return ray;
+  }
+  /** The object under a pointer: its id, and the point of it that the pointer is on. */
+  function under(e) {
+    const hit = aim(e).intersectObject(things, true)[0];
     if (!hit) return null;
     let o = hit.object;
     while (o.parent && o.parent != things) o = o.parent;
@@ -469,6 +474,36 @@ if (renderer) {
     label.textContent = d.told.name;
     label.style.transform = `translate(${mid}px, ${Math.min(...ys) - 12}px) translate(-50%, -100%)`;
     bar.style.transform = `translate(${mid}px, ${Math.min(h - 64, Math.max(...ys) + 12)}px) translate(-50%, 0)`;
+  }
+  /**
+   * A drag on the selected object slides it: the point that the pointer took stays under the pointer, at its height,
+   * and the object rests on the highest thing under its middle (another object's top, else the ground). `grab` is that point
+   * less the object's place.
+   */
+  function slide(e, grab) {
+    const d = drawn.get(chosen),
+      { origin, direction } = aim(e).ray,
+      t = (grab.y - origin.y) / direction.y;
+    if (!d || !(t > 0)) return;
+    const x = origin.x + direction.x * t - grab.x,
+      z = origin.z + direction.z * t - grab.z,
+      down = new T.Raycaster(new T.Vector3(x, 1000, z), new T.Vector3(0, -1, 0)),
+      rest = down.intersectObjects(
+        things.children.filter((g) => g != d.group),
+        true
+      )[0];
+    d.group.position.set(x, (rest?.point.y ?? 0) + (d.told.size?.[1] ?? 0) / 2, z);
+    draw();
+  }
+  /** The slide's end: the object's new place goes into the page (the scene's own edit); a refusal puts it back. */
+  async function settle() {
+    const d = drawn.get(chosen);
+    if (!d) return;
+    const { x, y, z } = d.group.position,
+      at = [x, y - (d.told.size?.[1] ?? 0) / 2, z].map((n) => Math.round(n * 100) / 100);
+    const done = await window.ergaEditor.call("change", { id: chosen, at });
+    // (Refused: the object is drawn again from its <li>, which did not change.)
+    if (!done?.ok && drawn.get(chosen) == d) (d.key = ""), sync();
   }
   /** One of the scene's own edits on the selection, as Erga makes it. (A copy that is refused selects nothing later.) */
   async function act(what) {
@@ -538,7 +573,10 @@ if (renderer) {
   el.addEventListener("contextmenu", (e) => e.preventDefault());
   el.addEventListener("pointerdown", (e) => {
     el.setPointerCapture(e.pointerId);
-    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY, pans: e.button == 2 || e.shiftKey, x0: e.clientX, y0: e.clientY });
+    // (In the editor, a drag that starts on the selected object slides it; any other drag looks around.)
+    const hit = editing() && chosen && !fingers.size && e.button == 0 && !e.shiftKey ? under(e) : null,
+      grab = hit && hit.id == chosen ? hit.point.clone().sub(drawn.get(chosen).group.position).setY(hit.point.y) : null;
+    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY, pans: e.button == 2 || e.shiftKey, x0: e.clientX, y0: e.clientY, grab });
     span = 0;
   });
   el.addEventListener("pointermove", (e) => {
@@ -547,6 +585,7 @@ if (renderer) {
     const dx = e.clientX - f.x,
       dy = e.clientY - f.y;
     Object.assign(f, { x: e.clientX, y: e.clientY });
+    if (f.grab && fingers.size == 1) return slide(e, f.grab);
     if (fingers.size == 1) f.pans ? pan(dx, dy) : orbit(dx, dy);
     else {
       const [a, b] = [...fingers.values()],
@@ -563,8 +602,9 @@ if (renderer) {
       fingers.delete(e.pointerId);
       span = 0;
       // In the editor, a click or a tap (no drag) selects the object under it; on the ground, none.
-      if (type == "pointerup" && f && !fingers.size && editing() && e.button == 0 && Math.hypot(e.clientX - f.x0, e.clientY - f.y0) < 5)
-        select(under(e)?.id ?? null);
+      const tap = f && Math.hypot(e.clientX - f.x0, e.clientY - f.y0) < 5;
+      if (type == "pointerup" && f && !fingers.size && editing() && e.button == 0 && tap) select(under(e)?.id ?? null);
+      else if (f?.grab && !tap) void settle();
     });
   el.addEventListener(
     "wheel",
