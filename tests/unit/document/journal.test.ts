@@ -5,7 +5,7 @@
 // still loads whole; big states are cut into parts; files the room hadn't
 // written yet are written when it opens again.
 
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
@@ -405,4 +405,33 @@ test("a snapshot written while a write goes on takes no key that a compaction st
   await b.commit({ update: enc("two"), files: {}, remove: [], unwritten: [] });
   await compacted;
   expect(await new Journal(s).load()).toMatchObject({ updates: [enc("snap two"), enc("two")] });
+});
+
+test("a commit that storage makes durable only after 250 ms or more is logged with its size, and the room doesn't wait for it", async () => {
+  let durable = () => {};
+  class Slow extends MemoryStorage {
+    override sync() {
+      return new Promise<void>((r) => (durable = r));
+    }
+  }
+  const lines: string[] = [];
+  const store = stateStoreOf(new Slow(), { log: (l) => lines.push(l) });
+  const commit = (text: string) =>
+    Effect.runPromise(store.commit({ update: new Uint8Array(10), write: [["a.html", text]], remove: [], unwritten: [] }));
+  try {
+    setSystemTime(new Date("2026-12-15T20:00:00Z"));
+    await commit("fast");
+    setSystemTime(new Date("2026-12-15T20:00:00.249Z"));
+    durable();
+    await tick();
+    expect(lines).toEqual([]);
+    setSystemTime(new Date("2026-12-15T20:00:10Z"));
+    await commit("slow");
+    setSystemTime(new Date("2026-12-15T20:00:13.5Z"));
+    durable();
+    await tick();
+    expect(lines).toEqual(["  commit of 14 B: durable 3500 ms"]);
+  } finally {
+    setSystemTime();
+  }
 });

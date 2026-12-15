@@ -59,7 +59,7 @@ export async function openRoom(h: RoomHost): Promise<Opened> {
   const files = fileStoreOf(storage, { touch: () => h.touch() }, { blobs, refs, times });
   // Its history, with its files written in the same transaction (and its record, as touch notes the edit).
   // On disk the files change while it's closed, so it reads them all as it opens.
-  const state = stateStoreOf(storage, { reconcile: !!info.disk, edited: () => h.touch(), blobs, refs, times });
+  const state = stateStoreOf(storage, { reconcile: !!info.disk, edited: () => h.touch(), blobs, refs, times, log: deps.log });
 
   // The room's scope lasts until the document closes (idle, deleted, replaced): closing it writes what's left.
   const scope = Effect.runSync(Scope.make());

@@ -618,11 +618,22 @@ export class Journal {
  * every write. `edited`: a file was written or deleted (the document's
  * record notes it, in the same transaction). With `blobs`, a text whose
  * stored copy would be over OBJECT_MAX is stored as a blob (its ref, in
- * `refs`): the file stays text in the room, whatever its size.
+ * `refs`): the file stays text in the room, whatever its size. With `log`, a
+ * commit that storage takes DURABLE_SLOW_MS or more to make durable is logged
+ * (a Durable Object holds its answers, D1 calls and socket sends until then);
+ * the room doesn't wait for it.
  */
 export function stateStoreOf(
   storage: Storage,
-  opts: { reconcile?: boolean; edited?: () => Promise<void>; journal?: Journal; blobs?: BlobStore; refs?: RefIndex; times?: TimeIndex } = {}
+  opts: {
+    reconcile?: boolean;
+    edited?: () => Promise<void>;
+    journal?: Journal;
+    blobs?: BlobStore;
+    refs?: RefIndex;
+    times?: TimeIndex;
+    log?: (line: string) => void;
+  } = {}
 ): StateStore["Service"] {
   const journal = opts.journal ?? new Journal(storage);
   const refs = opts.refs ?? new RefIndex(storage);
@@ -681,6 +692,19 @@ export function stateStoreOf(
           { update: c.update, files, remove: c.remove, unwritten: c.unwritten, drop, ...(c.ids ? { ids: c.ids } : {}) },
           c.write.length || c.remove.length ? opts.edited : undefined
         );
+        const { log } = opts;
+        if (log) {
+          const wrote = Date.now();
+          const bytes = Object.values(files).reduce<number>((n, v) => n + (v instanceof Uint8Array ? v.length : 0), c.update?.length ?? 0);
+          // (A sync that fails: the next write fails as well, and the room says so.)
+          storage.sync().then(
+            () => {
+              const ms = Date.now() - wrote;
+              if (ms >= DURABLE_SLOW_MS) log(`  commit of ${bytes} B: durable ${ms} ms`);
+            },
+            () => {}
+          );
+        }
         for (const path of timeWrite) knownTimes.set(path, now);
         for (const path of refAdd) knownRefs.add(path);
         for (const path of refDrop) knownRefs.delete(path);
@@ -695,6 +719,9 @@ export function stateStoreOf(
     lazyFiles: !opts.reconcile,
   });
 }
+
+/** A commit that takes this long to be durable is logged (stateStoreOf's `log`). */
+export const DURABLE_SLOW_MS = 250;
 
 /** A Storage as the versions' KV. */
 export function kvOf(storage: Storage): KV {
