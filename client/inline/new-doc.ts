@@ -15,9 +15,13 @@ export default function newDoc(): void {
     error = own.querySelector<HTMLElement>(".hint")!;
   const me = dialog.dataset.me!;
   const el = (tag: string, text: string) => Object.assign(document.createElement(tag), { textContent: text });
-  /** The templates that are documents, as they are now: the standard ones, and the person's own. */
+  let asked = 0;
+  /** The templates that are documents, as they are now: the standard ones, and the person's own. Only the last open's
+   * answer shows: an earlier one that comes later (a slow server) never clears its error or its list. */
   async function load() {
+    const ask = ++asked;
     const answer = await runTool("list_documents", { templates: true, ...WHOLE_LIST }).catch((e: Error) => e);
+    if (ask != asked) return;
     const failed = answer instanceof Error;
     // (The built-in ones are in the dialog already, as links of their own.)
     const docs = failed ? [] : answer.documents.filter((d) => !d.builtIn);

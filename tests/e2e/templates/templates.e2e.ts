@@ -124,6 +124,19 @@ journey("a new document from the picker", () => {
     };
     await builtIn();
     await openTab(tab, `${s.root}/documents`);
+    // The first open's answer comes last, as on a busy machine: it never clears the next open's error (below).
+    await page.evaluate(() => {
+      const w = window as unknown as { late?: () => Promise<void> };
+      const send = window.fetch;
+      let first = true;
+      window.fetch = Object.assign((input: RequestInfo | URL, init?: RequestInit) => {
+        if (!first || !String(input instanceof Request ? input.url : input).includes("/api/tools/list_documents"))
+          return send.call(window, input, init);
+        first = false;
+        const answer = send.call(window, input, init);
+        return new Promise<Response>((done) => (w.late = async () => done(await answer)));
+      }, send);
+    });
     await clickIn("header .erga-new-btn");
     const standard = { open: true, standard: ROWS, inRow: 2, icons: false };
     // With no template of their own: no line, and nothing under the standard ones.
@@ -135,7 +148,11 @@ journey("a new document from the picker", () => {
     const asks = await hold(page, { url: /\/api\/tools\/list_documents/ });
     await clickIn("header .erga-new-btn");
     await asks.answer(500, { ok: false, error: "The server is busy." });
-    await expect.poll(() => page.locator(".erga-new-own .hint").textContent()).toBe("Couldn't read your templates: The server is busy.");
+    const busy = "Couldn't read your templates: The server is busy.";
+    await expect.poll(() => page.locator(".erga-new-own .hint").textContent()).toBe(busy);
+    await page.evaluate(() => (window as unknown as { late: () => Promise<void> }).late());
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    expect(await page.locator(".erga-new-own .hint").textContent(), "the first open's late answer").toBe(busy);
     await asks.end();
     await page.mouse.click(5, 5);
     await expect.poll(async () => (await picker()).open).toBe(false);
