@@ -9,7 +9,7 @@
 // frame's id in the address opens the board on that frame. Shift+1 and Shift+2 show the whole board and the selected
 // frame, a double click fits a frame, and the names stay readable from far. A
 // row's menu moves it. Loaded again on a phone, the words are there, the board opens on its first frame, and a drag
-// moves the camera.
+// moves the camera. Present shows the frames one at a time over all of the screen, with Erga's steps.
 //
 // T8, budget 8 s (tests/e2e/budget.ts). The risk it covers: A design board's mocks overlap, or keep no even gaps after
 // a frame is added or resized; words typed in a mock are lost at a reload; the board does not get Erga's text editor
@@ -29,7 +29,8 @@
 // the middle button over words moves no board, or places a caret; with the board out of sight nothing leads back to it; a frame added from far stays too small to name; a
 // row's menu does not move it; a row with no frame is gone or takes no frame; with a
 // finger for a pointer the bar is no dock of 44 px targets, the caret goes under Erga's strip of keys or under the dock, or a
-// caret in a cut part moves the board away; on a phone it does not open on a frame, or a drag does not move it.
+// caret in a cut part moves the board away; on a phone it does not open on a frame, or a drag does not move it;
+// Present shows no frame alone, has no steps, or a press on a button that names a frame does not go to it.
 import { dragTo, onDisk } from "../helpers/drops";
 import { expect, goto, journey, servers, settle, test, type Page } from "../helpers/fixtures";
 import { clickInPage, pointerOnPage } from "../helpers/press";
@@ -675,7 +676,7 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
     await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
   });
 
-  test("loaded again on a phone, dark, as a reader: the typed words are there; the board opens on its first frame, whole and large; a drag moves the camera; the ground is dark; a link to a frame goes to it, and opens the board on it", async () => {
+  test("loaded again on a phone, dark, as a reader: the typed words are there; the board opens on its first frame, whole and large; a drag moves the camera; the ground is dark; a link to a frame goes to it, and opens the board on it; Present shows that frame alone over all of the screen, with a step of Erga's for each frame: the arrow keys step, a press on f1's button that names f2 goes to f2, and Escape leaves", async () => {
     await page.emulateMedia({ colorScheme: "dark" });
     await page.setViewportSize({ width: 390, height: 844 });
     await goto(page, address);
@@ -721,11 +722,41 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
           return !!b && b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight && b.width > innerWidth * 0.6 &&
             document.querySelector("board-tools").shadowRoot.querySelector('.links path[data-from="f1"][data-to="f2"]')?.getBoundingClientRect().height > 0; })()`
       );
+    // (No move takes time.)
+    await page.emulateMedia({ reducedMotion: "reduce" });
     await goto(page, `${address}#f9`);
     await expect.poll(() => whole("f9")).toBe(true);
     await page.goto("about:blank");
     await goto(page, `${address}#f2`);
     await settle(page);
+    await expect.poll(() => whole("f2")).toBe(true);
+    // Present: Erga's full screen, with the frame in the window's middle alone, and a step of Erga's for each frame.
+    const ids = (await rows()).flat().map((f) => f.split(" ")[0]),
+      step = (frame: string) => [`${ids.indexOf(frame) + 1} / ${ids.length}`, frame];
+    /** Where Erga's steps say the board is ("" with no steps), and the frames that show. */
+    const shown = () =>
+      inPage<string[]>(
+        page,
+        `[document.querySelector("erga-steps")?.shadowRoot.querySelector(".bar:not([hidden]) .at")?.textContent ?? "",
+          [...document.querySelectorAll(".frame")].filter((f) => getComputedStyle(f).visibility == "visible").map((f) => f.id).join(" ")]`
+      );
+    const present = tools().locator(".present");
+    await clickInPage(page, present);
+    await expect.poll(shown).toEqual(step("f2"));
+    expect([await page.evaluate(() => document.documentElement.classList.contains("erga-full")), await present.isHidden()]).toEqual([
+      true,
+      true,
+    ]);
+    // The arrow keys step, back to f1; a press on its button that names f2 goes to f2.
+    await page.keyboard.press("ArrowLeft");
+    await expect.poll(shown).toEqual(step(ids[ids.indexOf("f2") - 1]));
+    for (let i = ids.indexOf("f2") - 1; i > 0; i--) await page.keyboard.press("ArrowLeft");
+    await expect.poll(shown).toEqual(step("f1"));
+    await clickInPage(page, page.frameLocator("#frame").locator('#f1 [data-to="f2"]'));
+    await expect.poll(shown).toEqual(step("f2"));
+    await page.keyboard.press("Escape");
+    await expect.poll(async () => [...(await shown()), await present.isVisible()]).toEqual(["", ids.join(" "), true]);
+    // (The board stays at the frame it showed.)
     await expect.poll(() => whole("f2")).toBe(true);
   });
 });

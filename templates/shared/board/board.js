@@ -11,7 +11,7 @@
 // The page's CSS lays the board out (rows under each other, frames side by side): this script places nothing. The
 // camera is Erga's stage (../stage.js): a drag or the wheel moves it (with the middle button also over text), a pinch
 // zooms, the view rests in the address (a frame's id there, #f3, opens the board on that frame), and Erga's zoom keys
-// zoom it. ./find.js helps to find the way: "Back to board" when the board is out of sight, a double click that fits a frame, names that stay readable from far; Shift+1 shows the whole board, Shift+2 the selected frame. The words of the mocks are Erga's text editor's, as on any page (register({ text: true })).
+// zoom it. ./show.js presents the frames one at a time. ./find.js helps to find the way: "Back to board" when the board is out of sight, a double click that fits a frame, names that stay readable from far; Shift+1 shows the whole board, Shift+2 the selected frame. The words of the mocks are Erga's text editor's, as on any page (register({ text: true })).
 // The tools are this script's. A frame is an object: a click in it selects it (an outline, three handles and its bar),
 // and a click on its ground, not its words, takes the caret out of the text, so that the keys are the board's: the
 // arrows move the frame, ⌘D copies it, ⌘C and ⌘V copy it after the one selected, Backspace deletes it, Escape lets
@@ -38,6 +38,7 @@ import { editorHistory } from "../local.js";
 import { handlePoints, resize } from "../place.js";
 import { createStage } from "../stage.js";
 import { FAR, find } from "./find.js";
+import { presenting } from "./show.js";
 
 const html = document.documentElement;
 /** The board's element: Erga may put a new one in its place (an edit that changes it whole). */
@@ -99,7 +100,7 @@ const root = tools.attachShadow({ mode: "open" });
 root.innerHTML = `<link rel="stylesheet" href="${new URL("../erga.css", import.meta.url).href}"><style>
   :host { position: fixed; inset: 0; overflow: hidden; overflow: clip; pointer-events: none; font: 500 13px/1 var(--erga-ui);
     color: var(--erga-ink); z-index: 1; outline: 0; }
-  :host(:not(.on)) > :not(.links, .back, link, style) { display: none; }
+  :host(:not(.on)) > :not(.links, .corner, link, style), :host(.show) > :not(link, style) { display: none; }
   .links { overflow: visible; fill: none; stroke: var(--erga-caret); stroke-width: max(3px, calc(2px * var(--inv)));
     stroke-linecap: round; stroke-linejoin: round; }
   .links .dot { stroke-width: max(12px, calc(7px * var(--inv))); }
@@ -134,11 +135,14 @@ root.innerHTML = `<link rel="stylesheet" href="${new URL("../erga.css", import.m
     white-space: nowrap; font-variant-numeric: tabular-nums; pointer-events: none; }
   .erga-menu { pointer-events: auto; }
   :host(.far) .grips { display: none; }
-  .back { position: absolute; bottom: calc(var(--end, 0px) + 10px); height: 32px; padding: 0 12px; border-radius: 16px;
-    font: inherit; color: inherit; white-space: nowrap; cursor: pointer; pointer-events: auto; }
-  .back[hidden] { display: none; }
-  .back:hover { background: color-mix(in srgb, var(--erga-chrome) 12%, var(--erga-pop-bg)); }
-  :host(.phone) .back { height: 44px; border-radius: 22px; }
+  .corner { position: absolute; right: calc(var(--right, 0px) + 12px); bottom: calc(var(--end, 0px) + 10px); display: flex; gap: 8px; }
+  .corner button { min-width: 32px; height: 32px; padding: 0 12px; border-radius: 16px; font: inherit; color: inherit; white-space: nowrap;
+    cursor: pointer; pointer-events: auto; }
+  .corner button[hidden] { display: none; }
+  .corner button:hover { background: color-mix(in srgb, var(--erga-chrome) 12%, var(--erga-pop-bg)); }
+  .corner .present { display: grid; place-items: center; padding: 0; }
+  .present svg { width: 18px; height: 18px; }
+  :host(.phone) .corner button { min-width: 44px; height: 44px; border-radius: 22px; }
   .toast { position: absolute; left: 50%; bottom: calc(var(--end, 0px) + 10px); translate: -50% 0; display: flex; align-items: center;
     gap: 4px; padding: 3px 3px 3px 12px; border-radius: 12px; white-space: nowrap; pointer-events: auto; }
   :host(.phone) .bar { z-index: 1; }
@@ -201,7 +205,7 @@ for (const type of ["pointerdown", "keydown", "wheel"]) addEventListener(type, (
 const again = () => untouched && !st.moved && st.open(first());
 document.fonts?.ready.then(again);
 // (A link to a frame, followed in the open page: the camera goes to it. The address then has the view, as after any move.)
-addEventListener("hashchange", () => named() && st.glide(st.fit(box(named()))));
+addEventListener("hashchange", () => named() && !showing() && st.glide(st.fit(box(named()))));
 addEventListener("resize", again);
 const inset = window.ergaInset;
 window.ergaInset = (to) => (inset(to), again());
@@ -492,6 +496,8 @@ function placeBar() {
     }
   }
   tools.style.setProperty("--end", `${Math.round(innerHeight - top)}px`);
+  // (The corner's buttons stay clear of what covers the window's side.)
+  tools.style.setProperty("--right", `${Math.round(innerWidth - v.x - v.w)}px`);
 }
 
 /**
@@ -745,7 +751,18 @@ window.ergaDrop = ({ x, y, files }) => {
 
 // Finding the way (find.js): the way back to the board, a double click on a frame, the names' sizes. (After the click that selects: the fit
 // moves the frames from under the pointer.)
-find({ st, root, tools, board, box, frameOf, all, words, dragged });
+const corner = root.appendChild(el("div", "corner"));
+find({ st, corner, tools, board, box, frameOf, all, words, dragged });
+// Presenting (show.js): the frames one at a time. The board's keys and tools rest meanwhile.
+const showing = presenting({
+  st,
+  corner,
+  tools,
+  frames: () => rows().flatMap(framesOf),
+  picked: () => sel() ?? frameOf(document.getSelection()?.anchorNode?.parentElement),
+  box,
+  nameOf,
+});
 
 // A press on a button of the tools leaves the caret where it is. (Before Erga's text editor, which puts the caret in
 // the text nearest a press beside it: after Fit height the keys went into another block.)
@@ -783,6 +800,7 @@ addEventListener(
     // Shift+1 shows the whole board, for a reader too. (Not from a field: there it types.)
     const field = e.composedPath()[0].closest?.("input, textarea, select"),
       whole = !field && e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && e.code == "Digit1" && !e.isComposing;
+    if (showing()) return;
     if (!editing()) return whole ? take(() => st.glide(all())) : undefined;
     // (Not while a handle or a frame is dragged: Escape is the drag's.)
     if (dragging || e.isComposing) return;

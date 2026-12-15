@@ -20,16 +20,16 @@ export const FAR = 0.2;
 const SMALL = 0.5;
 
 /**
- * `st`: the board's stage; `root`, `tools`: the tools' shadow root and its host (it gets the class "far" under 20%,
+ * `st`: the board's stage; `corner`, `tools`: the tools' corner (for the button) and their host (it gets the class "far" under 20%,
  * and the titles' scale as --titles); `board()`: the board's element; `box(el)`: an element's box on the board;
  * `frameOf(node)`; `all()`: the camera that shows the whole board; `words(el)`: in the editor, the element is text
  * that a press types in; `dragged(click)`: the pointer moved since its press.
  */
-export function find({ st, root, tools, board, box, frameOf, all, words, dragged }) {
+export function find({ st, corner, tools, board, box, frameOf, all, words, dragged }) {
   const sheet = new CSSStyleSheet(),
     back = Object.assign(document.createElement("button"), { className: "back pop", textContent: "Back to board", hidden: true });
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-  root.append(back);
+  corner.prepend(back);
   back.onclick = () => st.glide(all());
 
   let zoom = 0;
@@ -40,7 +40,6 @@ export function find({ st, root, tools, board, box, frameOf, all, words, dragged
       v = st.view(),
       a = st.toScreen({ x: 0, y: 0 });
     back.hidden = !b || overlap({ x: a.x, y: a.y, w: b.offsetWidth * c.s, h: b.offsetHeight * c.s }, v);
-    if (!back.hidden) back.style.right = `${Math.round(innerWidth - v.x - v.w) + 12}px`;
     if (c.s == zoom) return;
     zoom = c.s;
     // (From the sizes that the page's own CSS gives them.)
