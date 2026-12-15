@@ -27,19 +27,32 @@ import { type Live, type Person } from "./setup.ts";
 
 export const WAIT = 20_000;
 
-export type Ok = { ok: boolean | null; note: string };
+/** `sec`: the seconds the check took (`timed`; a failed one's include keeping its evidence), for the telemetry row. */
+export type Ok = { ok: boolean | null; note: string; sec?: number };
 export const pass = (note = ""): Ok => ({ ok: true, note });
 export const fail = (note: string): Ok => ({ ok: false, note });
+export const secondsSince = (t: number) => Math.round((Date.now() - t) / 100) / 10;
+/** A check's result with the seconds it took. */
+export const timed = async (body: () => Promise<Ok>): Promise<Ok> => {
+  const t = Date.now();
+  return { ...(await body()), sec: secondsSince(t) };
+};
 
 /** The run's lines, as they come. */
 export class Report {
-  rows: { check: string; browser: string; ok: boolean | null; note: string }[] = [];
+  rows: { check: string; browser: string; ok: boolean | null; note: string; sec?: number }[] = [];
   add(check: string, browser: string, r: Ok) {
     this.rows.push({ check, browser, ...r });
     const mark = r.ok == null ? "SKIP" : r.ok ? "PASS" : "FAIL";
     console.log(`${mark}  ${browser ? `[${browser}] ` : ""}${check}${r.note ? `: ${r.note}` : ""}`);
   }
 }
+
+/** A row's name in the run's telemetry row. */
+export const rowName = (r: { check: string; browser: string }) => `${r.check}${r.browser ? ` (${r.browser})` : ""}`;
+/** Each timed check's seconds, by its name: a slow run's telemetry row names its check. */
+export const checkSeconds = (rows: Report["rows"]): Record<string, number> =>
+  Object.fromEntries(rows.flatMap((r) => (r.sec == null ? [] : [[rowName(r), r.sec]])));
 
 /** One instance's run: its file, its addresses, and what the run made. */
 export interface Run {

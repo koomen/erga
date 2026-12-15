@@ -353,3 +353,17 @@ test("a stalled goto's line keeps its stall note within the cut", async () => {
     server.stop(true);
   }
 });
+
+test("a live run's telemetry row names each timed check with the seconds it took", async () => {
+  const { checkSeconds, pass, timed } = await import("../../../../deploy/live/session.ts");
+  const r = await timed(async () => pass("fine"));
+  expect(r).toMatchObject({ ok: true, note: "fine" });
+  expect(r.sec).toBeGreaterThanOrEqual(0);
+  expect(
+    checkSeconds([
+      { check: "A cold link", browser: "firefox", ok: true, note: "", sec: 2.5 },
+      { check: "Offline reload", browser: "", ok: false, note: "no frame", sec: 20.1 },
+      { check: "Attach-self 1/7", browser: "", ok: true, note: "" },
+    ])
+  ).toEqual({ "A cold link (firefox)": 2.5, "Offline reload": 20.1 });
+});

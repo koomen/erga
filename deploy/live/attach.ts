@@ -17,8 +17,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "playwright-core";
 import { ROOT, scratchRoot } from "../root.ts";
-
-type Ok = { ok: boolean | null; note: string };
+import { type Ok, secondsSince, timed } from "./session.ts";
 
 export interface AttachRun {
   origin: string;
@@ -168,6 +167,8 @@ export function startAttachWarmup(): AttachWarmup {
       return;
     }
     if (cancelled) return;
+    const began = Date.now();
+    const took = (r: Ok): Ok => ({ ...r, sec: secondsSince(began) });
     try {
       const started = await hcJson<HcTerminal>(
         "run",
@@ -184,18 +185,20 @@ export function startAttachWarmup(): AttachWarmup {
         "Reply to each message that starts with [erga-pane] with PONG and the message's word, and do nothing else."
       );
       if (!started?.address) {
-        step2Res = { ok: false, note: `hc run: ${(await hc("ls")).err || "no terminal"}` };
+        step2Res = took({ ok: false, note: `hc run: ${(await hc("ls")).err || "no terminal"}` });
         return;
       }
       terminal = started.address;
       if (cancelled) return;
       const turned = await poll(() => (cancelled ? true : idle(terminal, 1)), 90_000);
       if (cancelled) return;
-      step2Res = turned
-        ? { ok: true, note: `${terminal} (${name})` }
-        : { ok: false, note: `its first turn did not end: ${(await screen(terminal)).slice(-300)}` };
+      step2Res = took(
+        turned
+          ? { ok: true, note: `${terminal} (${name})` }
+          : { ok: false, note: `its first turn did not end: ${(await screen(terminal)).slice(-300)}` }
+      );
     } catch (e) {
-      step2Res = { ok: false, note: errNote(e) };
+      step2Res = took({ ok: false, note: errNote(e) });
     }
   })();
 
@@ -215,12 +218,7 @@ export function startAttachWarmup(): AttachWarmup {
       let detached = false;
       let tokenId: string | null = null;
       const step = async (n: number, what: string, body: () => Promise<Ok>) => {
-        let res: Ok;
-        try {
-          res = await body();
-        } catch (e) {
-          res = { ok: false, note: errNote(e) };
-        }
+        const res = await timed(() => body().catch((e): Ok => ({ ok: false, note: errNote(e) })));
         r.line(title(n, what), res);
         return res.ok === true;
       };

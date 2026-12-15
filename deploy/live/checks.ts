@@ -44,6 +44,7 @@ import {
   asksSignIn,
   atIssuer,
   backAt,
+  checkSeconds,
   describeFrames,
   docFrame,
   fail,
@@ -51,8 +52,10 @@ import {
   gotoPage,
   newDoc,
   pass,
+  rowName,
   short,
   signIn,
+  timed,
   tool,
   runPausedSince,
   until,
@@ -105,7 +108,7 @@ async function inBrowser(
   const person: Person = BROWSER_PERSON[name] ?? "ada";
   const fresh = () => tracedContext(browser, { viewport: { width: 1100, height: 800 } });
   const check = async (id: string, title: string, body: () => Promise<Ok>) => {
-    if (only(id)) run.report.add(title, name, await checked(run.evidence, `${name}-${id}`, title, body));
+    if (only(id)) run.report.add(title, name, await timed(() => checked(run.evidence, `${name}-${id}`, title, body)));
   };
   const ownerCtx = await fresh();
   let owned: { page: Page; doc: Awaited<ReturnType<typeof newDoc>> } | null = null;
@@ -388,7 +391,7 @@ async function once(
   await (coord.plan.overlapOnceWithBrowsers ? coord.adaReady : coord.browsersDone);
   const fresh = () => tracedContext(browser, { viewport: { width: 1100, height: 800 } });
   const check = async (id: string, title: string, body: () => Promise<Ok>) => {
-    if (only(id)) run.report.add(title, "", await checked(run.evidence, id, title, body));
+    if (only(id)) run.report.add(title, "", await timed(() => checked(run.evidence, id, title, body)));
   };
   const ada = await fresh();
   const adaPage = (await signIn(run, ada, "ada")).page;
@@ -876,7 +879,8 @@ export async function liveChecks(host: string, o: { browsers: string[]; only: st
       leakedTokens: run.tokens.length,
       maxPauseMs: runPausedSince(t0),
       ok: failed + run.tokens.length == 0,
-      failedChecks: run.report.rows.filter((r) => r.ok === false).map((r) => `${r.check}${r.browser ? ` (${r.browser})` : ""}`),
+      failedChecks: run.report.rows.filter((r) => r.ok === false).map(rowName),
+      checkSec: checkSeconds(run.report.rows),
       load1m: load1mStart,
       load1mEnd: Math.round(loadavg()[0] * 100) / 100,
     });
