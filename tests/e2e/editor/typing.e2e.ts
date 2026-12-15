@@ -790,24 +790,48 @@ test("typing 50 characters on a 100 KB page and typing/scrolling a 2,000-item ag
       })
     )
     .toBe(true);
-  const logBox = (await page.locator("#agent-log").boundingBox())!;
   const beforeScrollUp = await page.evaluate(() => {
     const l = document.getElementById("agent-log")!;
     return { top: l.scrollTop, max: l.scrollHeight - l.clientHeight };
   });
   expect(beforeScrollUp.max - beforeScrollUp.top, "starts pinned at the very bottom").toBeLessThanOrEqual(4);
+  // On a busy machine the box's own height transition (#agent-field, 160 ms) still ran here: the log got shorter frame
+  // by frame, the pinned log followed its bottom, and that drift hid the wheel's 4 px from a place read before it
+  // (49337 vs 49337 at load 54). The step makes that drift on purpose, slow and long, and reads the log's place when
+  // the wheel comes.
+  const fieldHeight = await page.evaluate(() => {
+    const f = document.getElementById("agent-field")!,
+      was = f.style.height;
+    f.style.transition = "height 1s linear";
+    f.style.height = `${f.offsetHeight + 120}px`;
+    const l = document.getElementById("agent-log")!,
+      w = window as unknown as { atWheel?: number };
+    l.addEventListener("wheel", () => (w.atWheel = l.scrollTop), { once: true, passive: true });
+    return was;
+  });
+  await expect.poll(() => page.evaluate(() => document.getElementById("agent-log")!.scrollTop)).toBeGreaterThan(beforeScrollUp.top + 4);
 
   // Move pointer over #agent-log and dispatch a small 4 px upward wheel scroll (inside the 8 px bottom zone)
-  // while streaming new paragraphs: the view moves up and stays unpinned (a re-pin would hold it at the bottom). It
-  // waits for the browser's scroll, not one frame: under load the wheel lands frames later (49373 vs 49373).
+  // while streaming new paragraphs: the view moves up from where the wheel found it and stays unpinned (a re-pin
+  // would hold it at the bottom).
+  const logBox = (await page.locator("#agent-log").boundingBox())!;
   await page.mouse.move(logBox.x + logBox.width / 2, logBox.y + logBox.height / 2);
   await page.mouse.wheel(0, -4);
   pushAgent({ t: "text", delta: "\n\nStreamed paragraph two that grows the log height." });
+  const atWheel = () => page.evaluate(() => (window as unknown as { atWheel?: number }).atWheel ?? null);
+  await expect.poll(atWheel).not.toBeNull();
   await expect
     .poll(() => page.evaluate(() => document.getElementById("agent-log")!.scrollTop), {
       message: "4 px upward wheel from bottom moves up without sticking",
     })
-    .toBeLessThan(beforeScrollUp.top);
+    .toBeLessThan((await atWheel())!);
+  await page.evaluate((h) => {
+    const f = document.getElementById("agent-field")!;
+    f.style.transition = "none";
+    f.style.height = h;
+    f.offsetHeight;
+    f.style.transition = "";
+  }, fieldHeight);
   const afterSmallUp = await page.evaluate(() => document.getElementById("agent-log")!.scrollTop);
 
   // Stream several more paragraphs and trigger a late load event: scrollTop must stay put and Jump to latest shows.
