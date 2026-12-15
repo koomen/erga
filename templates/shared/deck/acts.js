@@ -19,6 +19,7 @@ export function makeActs(h) {
     objectMode,
     clearSel,
     textMode,
+    typeNotes,
     settle,
     flush,
     drawFrames,
@@ -112,6 +113,10 @@ export function makeActs(h) {
       if (!(await edit("add_box", { slide: deck.at + 1, x: p.x, y: p.y, w }))) return;
       const el = boxes().at(-1);
       if (el) textMode(el, "end");
+    },
+    /** The slide's notes, to type in: made if it has none. */
+    async addNotes() {
+      if (slide() && (slide().querySelector(":scope > aside") || (await edit("set_notes", { slide: deck.at + 1, text: "" })))) typeNotes();
     },
     /** Copies of the selected boxes, a little lower and to the right: they are selected. */
     async dupBox() {

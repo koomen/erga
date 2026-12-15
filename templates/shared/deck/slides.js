@@ -139,7 +139,8 @@ document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
 function paint() {
   sheet.replaceSync(
     // (A slide never scrolls inside itself: a caret past its edge would move its text up, and it stayed so on stage.)
-    `@media screen { html body > section { display: none !important; overflow: clip !important; }\nhtml body > section:nth-of-type(${at + 1}) { display: block !important; }\n${waits(cur, part, `html body > section:nth-of-type(${at + 1}) `)} }\n` +
+    // (A slide's notes, an <aside>, show to the one who edits, under the slide (view.js): never on it.)
+    `html body > section > aside { display: none !important; }\n@media screen { html body > section { display: none !important; overflow: clip !important; }\nhtml body > section:nth-of-type(${at + 1}) { display: block !important; }\n${waits(cur, part, `html body > section:nth-of-type(${at + 1}) `)} }\n` +
       (presenting
         ? `@media screen { html, html body { background: #000 !important; }\nhtml body > section { box-shadow: none !important; }\nerga-steps { display: none !important; } }\n`
         : "") +
@@ -214,7 +215,7 @@ async function picture(slide, { width, height }, p) {
     style = document.createElement("style");
   style.textContent =
     css +
-    `\nsection.slide { display: block !important; width: ${w}px !important; height: ${h}px !important; box-shadow: none !important; }\n` +
+    `\nsection.slide { display: block !important; width: ${w}px !important; height: ${h}px !important; box-shadow: none !important; }\nsection > aside { display: none !important; }\n` +
     waits(slide, p);
   const copy = clean(slide);
   await Promise.all(

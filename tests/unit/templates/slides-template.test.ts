@@ -64,6 +64,7 @@ describe("the Slides template's edits", () => {
       "move_box",
       "align_boxes",
       "delete_box",
+      "set_notes",
       "split_box",
       "add_image",
       "several",
@@ -321,6 +322,17 @@ describe("the Slides template's edits", () => {
       expect(edit(starter, name, input)).toBe(
         "REFUSED: A slide's layout is one of title, section, content, two, picture, quote, statement, blank."
       );
+  });
+
+  test("a slide's notes are an <aside> in it: set_notes writes them, a layout keeps them, and they are no box", () => {
+    const one = edit(starter, "set_notes", { slide: 1, text: "Say <hello>\nThen wait" });
+    expect(slides(one)[0]).toEndWith('<aside class="notes"><p>Say &lt;hello&gt;</p><p>Then wait</p></aside>\n</section>');
+    const k = (slides(one)[0]?.match(/<(div|img|aside) class=/g) ?? []).length;
+    expect(edit(one, "delete_box", { slide: 1, box: k })).toBe(`REFUSED: Element ${k} of slide 1 is a <aside>, not a box.`);
+    // Again: the same element, with the new words. A layout's boxes take the slide's texts, and the notes stay notes.
+    const two = edit(edit(one, "set_notes", { slide: 1, text: "" }), "set_layout", { slide: 1, layout: "statement" });
+    expect(slides(two)[0]?.match(/<aside[\s\S]*?<\/aside>/g)).toEqual(['<aside class="notes"><p></p></aside>']);
+    expect(edit(starter, "set_notes", { slide: 9, text: "x" })).toStartWith("REFUSED: There's no slide 9");
   });
 
   test("the menu's drawing of a layout escapes the page's colours; the deck's edits import nothing (the sandbox gives a page's module only the modules it names)", () => {

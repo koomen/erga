@@ -156,7 +156,7 @@ export function sortAt(places, i, dx, dy) {
 
 /**
  * Where the slide sits in a window of W by H px, under `top` px of the page's own bar. A desktop: beside the list
- * (`film` px wide), over the deck's bar. A phone upright: at the top, as wide as the window; its tools and its list
+ * (`film` px wide), over its notes (56 px) and the deck's bar. A phone upright: at the top, as wide as the window; its tools and its list
  * go under it. A phone on its side (`side`): between a narrow list and the tools, which are a column at the right
  * (`rows` of 44 px in it; a second column where seven tools are too high), at the window's full height. A phone
  * while a person types (`bar`: the px that Erga's own bar and the keyboard take at the window's end): the deck's tools
@@ -177,7 +177,7 @@ export function slidePlace(W, H, top, bar = 0) {
   } else {
     const [L, R, T, B] = side
       ? [film + 4, bar ? W - 8 : W - Math.ceil(7 / rows) * 44 - 18, top + 4, H - bar - 8]
-      : [film + 8, W - 28, top + 6, H - 70];
+      : [film + 8, W - 28, top + 6, H - 126];
     w = Math.max(120, Math.min(R - L, ((B - T) * 16) / 9));
     x = L + Math.max(0, (R - L - w) / 2);
     y = T + Math.max(0, (B - T - (w * 9) / 16) / 2);

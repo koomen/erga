@@ -18,7 +18,7 @@ export function makeFilm(deck, root, list, grid) {
   const pageSheet = new CSSStyleSheet(),
     thumbSheet = new CSSStyleSheet();
   thumbSheet.replaceSync(
-    ":host { display: block; } section { display: block !important; position: relative !important; left: 0 !important; top: 0 !important; width: 960px !important; margin: 0 !important; transform: scale(var(--k, .11)) !important; transform-origin: 0 0 !important; overflow: clip !important; box-shadow: none !important; }"
+    ":host { display: block; } section { display: block !important; position: relative !important; left: 0 !important; top: 0 !important; width: 960px !important; margin: 0 !important; transform: scale(var(--k, .11)) !important; transform-origin: 0 0 !important; overflow: clip !important; box-shadow: none !important; } section > aside { display: none !important; }"
   );
   /** The page's own styles, for the small slides (the document's fonts reach them by themselves). */
   function readCss() {

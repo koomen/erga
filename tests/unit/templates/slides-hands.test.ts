@@ -208,7 +208,7 @@ describe("a box of a slide under a hand", () => {
   });
 
   test("the slide's place in the window: beside the list on a desktop, over a row of tools on a phone, between the list and a column of tools on a phone on its side", () => {
-    expect(slidePlace(1280, 800, 58)).toEqual({ phone: false, side: false, film: 188, rows: 1, x: 196, y: 100, w: 1056, h: 594 });
+    expect(slidePlace(1280, 800, 58)).toEqual({ phone: false, side: false, film: 188, rows: 1, x: 196, y: 72, w: 1056, h: 594 });
     // (A small window has a narrower list.)
     expect(slidePlace(800, 600, 8)).toMatchObject({ phone: false, side: false, film: 152 });
     expect(slidePlace(390, 844, 8)).toMatchObject({ phone: true, side: false, film: 0, x: 0, y: 8, w: 390 });

@@ -90,6 +90,9 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 /* (Nothing of a box shows outside the slide's window on a phone, or over the list of slides on a desktop.) */
 .stagewin { overflow: hidden; }
 .shield { position: absolute; inset: 0; display: none; touch-action: manipulation; }
+/* Under the slide, on a desktop: where its notes go, until it has some. */
+.addnotes { position: fixed; pointer-events: auto; border: 0; padding: 0 2px; background: none; font: 13px/20px var(--erga-ui); color: var(--erga-chrome); cursor: text; }
+.addnotes:hover, .addnotes:focus-visible { color: var(--erga-soft); }
 /* On a slide with nothing on it: how to start. */
 .blank { position: absolute; display: grid; place-items: center; padding: 0 8%; text-align: center; font: 500 14px/1.4 var(--erga-ui); opacity: .45; pointer-events: none; }
 .touch .shield.on { display: block; pointer-events: auto; }

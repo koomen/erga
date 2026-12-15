@@ -11,7 +11,7 @@
 // bars or the list larger or moves them, or its key, the wheel or two fingers do not zoom and move the slide alone. A
 // deck's layout makes no slide with its boxes, another layout loses a slide's words, Undo leaves one of them, the bar
 // has a Theme button (an agent sets the theme), an agent's theme does not change the deck's colours, or a deck whose
-// own edits have no layouts has a button for them. An
+// own edits have no layouts has a button for them. A slide's notes cannot be typed under it, or show on stage. An
 // agent's edit of a deck adds no slide, or moves the person's view. An agent that asks what runs off a slide gets no
 // box or another, or not Fit's size and Split's line.
 // The copy, cut and paste keys do not copy a selected box or a slide of the list, or make a box of a paste in a box's
@@ -299,8 +299,32 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
       );
     await press('.thumb[data-i="3"] .pick');
     await expect.poll(builds).toEqual(["visible,visible", "#4", 4]);
+    // Notes: the button under the slide makes the slide's notes, an <aside> in it, with the caret in them. What is
+    // typed is the notes', under the slide and not in the list's small slide. A press in them from a box lets go of
+    // the box; Escape leaves them, and the button stays away. On stage they do not show.
+    const notes = () =>
+      ed.frame<unknown[] | null>(
+        `((s, r) => ((a) => a && [a.textContent, getComputedStyle(a).display, a.getBoundingClientRect().top > s.getBoundingClientRect().bottom, r ? [r.querySelectorAll(".fr.sel").length, r.querySelector(".addnotes").hidden, getComputedStyle(r.querySelector('.thumb[data-i="3"] .mini').shadowRoot.querySelector("aside")).display] : null])(s.querySelector("aside")))(${F}.querySelectorAll("section.slide")[3], ${F}.querySelector("deck-editor")?.shadowRoot)`
+      );
+    const inNotes = () => ed.caretIn("section.slide > aside");
+    await press(".addnotes");
+    await expect.poll(inNotes).toBe(true);
+    await ed.type("Say hi");
+    await expect.poll(notes).toEqual(["Say hi", "block", true, [0, true, "none"]]);
+    expect(await ed.source()).toContain('<aside class="notes"><p>Say hi</p></aside>');
+    const [title, words] = [
+      await ed.rectOf("section.slide:nth-of-type(4) h2"),
+      await ed.rectOf("section.slide:nth-of-type(4) aside p", 0.9),
+    ];
+    await hand(ed, title.x, title.y);
+    await expect.poll(async () => (await notes())?.[3]).toEqual([1, true, "none"]);
+    await hand(ed, words.x, words.y);
+    await expect.poll(async () => [await inNotes(), (await notes())?.[3]]).toEqual([true, [0, true, "none"]]);
+    await ed.press("Escape");
+    await expect.poll(async () => [await inNotes(), (await notes())?.[3]]).toEqual([false, [0, true, "none"]]);
     await press('.deckbar [data-act="present"]');
     await expect.poll(builds).toEqual(["hidden,hidden", "#4", 6]);
+    expect(await notes()).toEqual(["Say hi", "none", false, null]);
     // (The click, once the page has the whole window: the slide moves until then.)
     await expect.poll(() => full(ed.page)).toBe("page");
     const mid = ed.page.viewportSize()!;

@@ -60,6 +60,7 @@ export async function mount(deck) {
 <div class="curtains"></div>
 <nav class="film" aria-label="Slides"><ol></ol></nav>
 <div class="stagewin"><div class="shield"></div><div class="blank" hidden></div><div class="frames"></div><div class="guides"></div><div class="lasso" hidden></div></div>
+<button type="button" class="addnotes" data-act="notes" hidden>Speaker notes</button>
 <div class="boxbar erga-pop bar" role="toolbar" aria-label="Box" hidden></div>
 <div class="deckbar erga-glass bar" role="toolbar" aria-label="Deck"></div>
 <div class="dock erga-glass bar" role="toolbar" aria-label="Deck"></div>
@@ -72,6 +73,7 @@ export async function mount(deck) {
     filmEl = $(".film"),
     filmList = $(".film ol"),
     stagewin = $(".stagewin"),
+    addnotes = $(".addnotes"),
     shield = $(".shield"),
     blank = $(".blank"),
     frames = $(".frames"),
@@ -120,6 +122,13 @@ export async function mount(deck) {
 
   // ------------------------------------------------------------------ the deck's elements
   const slide = () => deck.slides()[deck.at] ?? null;
+  /** The slide's notes: an <aside> in it, which shows under it here, and never on stage. */
+  const notes = () => slide()?.querySelector(":scope > aside") ?? null;
+  const inNotes = () => {
+    const n = document.getSelection()?.focusNode,
+      el = notes();
+    return !!el && el.contains(n) && textFocused(el);
+  };
   /** The boxes of the slide that shows: what a person may move. */
   const boxes = () => [...(slide()?.children ?? [])].filter((el) => el.classList.contains("box"));
   const kOf = (el) => [...el.parentElement.children].indexOf(el) + 1;
@@ -159,6 +168,10 @@ export async function mount(deck) {
     while (frames.children.length > list.length) frames.lastChild.remove();
     while (frames.children.length < list.length) frames.insertAdjacentHTML("beforeend", FRAME);
     const o = stagewin.getBoundingClientRect();
+    // Under the slide, on a desktop: where its notes go, until it has some.
+    const under = v.phone || notes()?.textContent.trim() || inNotes() ? null : slide()?.getBoundingClientRect();
+    addnotes.hidden = !under;
+    if (under) Object.assign(addnotes.style, { left: under.left + "px", top: under.bottom + 10 + "px" });
     // A slide with nothing on it says how to start, to the one who edits it.
     const empty = list.length ? null : slide()?.getBoundingClientRect();
     blank.hidden = !empty;
@@ -403,8 +416,20 @@ export async function mount(deck) {
   }
   /** Puts the caret in a box's text: at its end, over all of it ("all"), or at a point of the window. */
   function textMode(el, where) {
+    if (!putCaret(el, where)) return objectMode(el);
+    setSel({ el, text: true });
+  }
+  /** The caret in the slide's notes: no box is selected. (Erga's editor takes a moment to know new notes as text.) */
+  function typeNotes(where, tries = 10) {
+    const el = notes();
+    if (!el) return;
+    setSel(null);
+    if (!putCaret(el, where) && tries) setTimeout(() => !stopped && typeNotes(where, tries - 1), 30);
+    drawFrames();
+  }
+  function putCaret(el, where) {
     const s = document.getSelection();
-    const ok = store.enterText(el, () => {
+    return store.enterText(el, () => {
       const units = store.erga ? [...el.querySelectorAll("[data-erga-text]")] : [el];
       const first = units[0],
         last = units.at(-1);
@@ -426,8 +451,6 @@ export async function mount(deck) {
       s.selectAllChildren(end);
       s.collapseToEnd();
     });
-    if (!ok) return objectMode(el);
-    setSel({ el, text: true });
   }
   /** After an edit: the focus and the caret go where the selection says (Erga's editor puts its caret in the text). */
   function settle(caret, at) {
@@ -461,6 +484,7 @@ export async function mount(deck) {
     objectMode,
     clearSel,
     textMode,
+    typeNotes,
     settle,
     flush,
     drawFrames,
@@ -618,6 +642,12 @@ export async function mount(deck) {
       closeMenu();
       const t = e.target.nodeType == 1 ? e.target : e.target.parentElement,
         el = t?.closest?.("body > section > .box");
+      // The slide's notes: the caret goes there, and no box is selected.
+      if (t && notes()?.contains(t)) {
+        if (!store.erga) store.enterText(notes(), () => {}), setSel(null);
+        else if (!t.closest("[data-erga-text]")) e.preventDefault(), typeNotes({ x: e.clientX, y: e.clientY });
+        return;
+      }
       if (el && el.parentElement == slide()) {
         // (With Shift the click is the selection's, below; in the text that a person types in, it is the text's.)
         if (e.shiftKey && many && e.pointerType != "touch" && !(sel?.text && sel.el == el)) return void e.preventDefault();
@@ -667,7 +697,13 @@ export async function mount(deck) {
     "mousedown",
     (e) => {
       const t = e.target.nodeType == 1 ? e.target : e.target.parentElement;
-      if (!store.erga || e.button || e.composedPath().includes(host) || t?.closest?.("body > section > .box, erga-steps")) return;
+      if (
+        !store.erga ||
+        e.button ||
+        e.composedPath().includes(host) ||
+        t?.closest?.("body > section > .box, body > section > aside, erga-steps")
+      )
+        return;
       e.preventDefault();
       e.stopPropagation();
     },
@@ -797,13 +833,18 @@ export async function mount(deck) {
   on(window, "pointerdown", () => acted++, true);
   // The caret says which box is typed in (a click in a text, Erga's own caret after an edit or an undo).
   // (Also at a key: one that comes at once after a click is before the browser's word of the new caret.)
+  let noting = false;
   const caretBox = (key) => {
     const n = document.getSelection()?.focusNode,
-      el = (n?.nodeType == 1 ? n : n?.parentElement)?.closest?.("body > section > .box");
+      el = (n?.nodeType == 1 ? n : n?.parentElement)?.closest?.("body > section > .box"),
+      was = noting;
+    noting = inNotes();
     if (el && el.parentElement == slide() && textFocused(el)) {
       if (!(sel?.text && sel.el == el)) (caretCame = { el, was: picked(), t: performance.now() }), setSel({ el, text: true });
       else if (!key) followCaret(false, Date.now() - typedAt > 150), placeBoxbar();
-    }
+    } else if (noting && sel) setSel(null);
+    // (The notes' button shows only while the caret is out of them.)
+    if (noting != was) drawFrames();
   };
   on(document, "selectionchange", () => caretBox());
   on(document, "focusout", (e) => {
@@ -845,6 +886,7 @@ export async function mount(deck) {
     else if (a.startsWith("layout-")) b.dataset.i == null ? act.addSlide(a.slice(7)) : act.setLayout(i, a.slice(7)).then(film.focus);
     else if (a == "add-text") act.addText();
     else if (a == "add-image") photo.click();
+    else if (a == "notes") act.addNotes();
     else if (a == "undo") act.undo();
     else if (a == "redo") act.redo();
     else if (a == "present") setSel(null), deck.present();
@@ -886,6 +928,7 @@ export async function mount(deck) {
     act,
     boxes,
     inText,
+    inNotes,
     setSel,
     objectMode,
     clearSel,
