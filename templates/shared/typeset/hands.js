@@ -48,7 +48,7 @@ export function handsOf(c) {
   completion(root, {
     ref: (ta) => engine()?.ref?.(ta.value, ta.selectionStart),
     names: refs,
-    put: (ta, text, caret) => keys.retext(ta, text, caret),
+    put: keys.retext,
   });
   root.addEventListener("compositionstart", () => composing(true));
   root.addEventListener("compositionend", () => {

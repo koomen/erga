@@ -875,6 +875,7 @@ test("a reference's name as it is typed, and what the list shows for it: the nam
   expect([engine.ref("me@example.com", 14), engine.ref("\\@smi", 5), engine.ref("`@smi", 5)]).toEqual([null, null, null]);
   const names = ["plot", "smith2024", "blacksmith", "Smythe", "smi"];
   expect(matches(names, "smi")).toEqual(["smith2024", "blacksmith"]);
-  expect(matches(names, "", 3)).toEqual(["plot", "smith2024", "blacksmith"]);
+  expect(matches(names, "s")).toEqual(["smith2024", "Smythe", "smi", "blacksmith"]);
+  expect(matches([..."abcdefgh"], "")).toHaveLength(6);
   expect(matches(names, "zz")).toEqual([]);
 });
