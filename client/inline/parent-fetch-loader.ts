@@ -84,7 +84,11 @@ export default function parentFetchLoader(appOrigin: string, localPort = ""): vo
         if (worker.state == "activated") finish(worker);
         else if (worker.state == "redundant") finish(registration.active ?? null);
       };
-      const timer = setTimeout(() => finish(serviceWorker.controller ?? registration.active ?? null), 4000);
+      // (The tests' timescale: shared/browser/timescale.ts, which this page doesn't import, for its size.)
+      const timer = setTimeout(
+        () => finish(serviceWorker.controller ?? registration.active ?? null),
+        4000 * ((window as { __ergaTimescale?: number }).__ergaTimescale ?? 1)
+      );
       worker.onstatechange = checkState;
       checkState();
     });
@@ -104,7 +108,11 @@ export default function parentFetchLoader(appOrigin: string, localPort = ""): vo
         if (!activeWorker) return showError("The service worker was blocked.");
       }
     }
-    if (!activeWorker) return showError("The service worker failed to activate.");
+    // No worker yet (its install is slower than waitActive's wait, or failed): the window loads the frame again (a
+    // `silent` load, client/common/frame-swap.ts), and after its retries shows Erga's recovery UI. The browser's install
+    // goes on meanwhile. This said "The service worker failed to activate" for good (release-check, 2026-12-15: an
+    // install of 4.03 s).
+    if (!activeWorker) return postToParent("erga-pf-retry");
     let portSentTo: ServiceWorker | null = null;
     let reloading = false;
     const PORT_MSG = "erga-pf-port";

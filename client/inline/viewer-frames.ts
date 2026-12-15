@@ -682,6 +682,12 @@ export default function viewerFrames(pages: string): void {
       const el = fromCur ? cur! : old!;
       pfBooted.add(el);
       clearRetry();
+      // (Its worker isn't active in time: parent-fetch-loader.ts. The frame loads again, as after a load that never spoke.)
+      if (e.data.type == "erga-pf-retry") {
+        pfAnswered.add(el);
+        if (fromCur) act({ type: "silent", n: swap.n });
+        return;
+      }
       // A loader that waits for its worker past READY_MS (a fetch of /erga-sw.js that never got an answer): the frame
       // loads again, as after a load that never spoke.
       if (e.data.type == "erga-pf-boot" && fromCur) {
