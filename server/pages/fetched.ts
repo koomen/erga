@@ -13,8 +13,37 @@ import { sha256Hex } from "../../shared/bytes.ts";
 
 const AGAIN_MS = 5 * 60_000,
   WAIT_MS = 90_000;
-const coming = new Map<string, Promise<boolean>>(),
+const coming = new Map<string, Promise<unknown>>(),
   failed = new Map<string, number>();
+
+/**
+ * What `get` brings for `key`, by one `get` at a time: who asks meanwhile waits for that one. A `get` that fails gives
+ * null, and so does every ask of the five minutes after it. One line of the log says how it ended, of `what`. `now`:
+ * the time, for the tests. (Also for a package of Typst's registry: packages.ts.)
+ */
+export function once<A>(key: string, what: string, get: () => Promise<A>, now: () => number = Date.now): Promise<A | null> {
+  if (now() - (failed.get(key) ?? Number.NEGATIVE_INFINITY) < AGAIN_MS) return Promise.resolve(null);
+  let job = coming.get(key) as Promise<A | null> | undefined;
+  if (!job) {
+    job = get()
+      .then(
+        (a) => [a, "kept in the blob store"] as const,
+        (e: unknown) => {
+          // (Anyone can name a package: the list of failures stays short.)
+          if (failed.size >= 1000) failed.delete(failed.keys().next().value!);
+          failed.set(key, now());
+          return [null, `not fetched (${e instanceof Error ? e.message : String(e)}): the next try is in five minutes`] as const;
+        }
+      )
+      .then(([a, said]) => {
+        coming.delete(key);
+        console.log(`erga: ${what}: ${said}`);
+        return a;
+      });
+    coming.set(key, job);
+  }
+  return job;
+}
 
 /** The bytes at `from`: exactly `size` of them, with that sha-256. Fails with the reason. */
 async function bytesAt({ from, size, sha256 }: { from: string; size: number; sha256: string }): Promise<Uint8Array> {
@@ -33,30 +62,10 @@ async function bytesAt({ from, size, sha256 }: { from: string; size: number; sha
  * Brings the typeface `part` of the list into `blobs`, if no fetch of it failed in the last five minutes: whether the
  * store has it now. `now`: the time, for the tests.
  */
-export function bring(
-  part: { sha256: string; size: number; from: string },
-  blobs: BlobStore,
-  now: () => number = Date.now
-): Promise<boolean> {
-  const { sha256 } = part;
-  if (now() - (failed.get(sha256) ?? Number.NEGATIVE_INFINITY) < AGAIN_MS) return Promise.resolve(false);
-  let job = coming.get(sha256);
-  if (!job) {
-    job = bytesAt(part)
-      .then((bytes) => blobs.put(sha256, bytes, part.size))
-      .then(
-        () => [true, "kept in the blob store"] as const,
-        (e: unknown) => {
-          failed.set(sha256, now());
-          return [false, `not fetched (${e instanceof Error ? e.message : String(e)}): the next try is in five minutes`] as const;
-        }
-      )
-      .then(([ok, said]) => {
-        coming.delete(sha256);
-        console.log(`erga: the typeface ${part.from.split("/").pop()} (${part.size} bytes): ${said}`);
-        return ok;
-      });
-    coming.set(sha256, job);
-  }
-  return job;
-}
+export const bring = (part: { sha256: string; size: number; from: string }, blobs: BlobStore, now?: () => number): Promise<boolean> =>
+  once(
+    part.sha256,
+    `the typeface ${part.from.split("/").pop()} (${part.size} bytes)`,
+    () => bytesAt(part).then((bytes) => blobs.put(part.sha256, bytes, part.size).then(() => true)),
+    now
+  ).then(Boolean);

@@ -22,6 +22,7 @@ import { HttpServerResponse } from "effect/http";
 import { call, ctx, type Route } from "../http.ts";
 import { SHARED_PREFIX, type SharedPart } from "../../shared/assets.ts";
 import { FETCHED } from "../../shared/fetched.ts";
+import { packageBytes, packageOf } from "./packages.ts";
 import type { Platform } from "../platform.ts";
 import { assetManifest, libraryOf, serveLibrary } from "./assets.ts";
 
@@ -72,6 +73,16 @@ export const serveShared = (path: string): Route =>
     // (A typeface of the pinned list is no part of the build: its address goes on to its exact build all the same.)
     const part = sharedParts()[path] ?? FETCHED[path];
     const missing = HttpServerResponse.text("Not found", { status: 404, headers: { "Cache-Control": "no-store", ...OPEN } });
+    // A package of Typst's registry is no part of the build either: the server fetches it one time and keeps it.
+    const pack = packageOf(path);
+    if (pack) {
+      const bytes = yield* call(() => packageBytes(platform, pack));
+      if (!bytes) return missing;
+      return HttpServerResponse.uint8Array(bytes, {
+        contentType: "application/gzip",
+        headers: { "Cache-Control": "public, max-age=31536000, immutable", ...OPEN },
+      });
+    }
     if (!part?.sha256) return missing;
     if (part.at)
       return HttpServerResponse.empty({

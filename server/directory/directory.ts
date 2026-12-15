@@ -16,6 +16,7 @@ import { PageLlm } from "./page-llm.ts";
 import { type LinkHeld, Links } from "./links.ts";
 import { Deploys } from "./deploys.ts";
 import { Feedback } from "./feedback.ts";
+import { Packages } from "./packages.ts";
 import { Activity } from "./activity.ts";
 import { Lists } from "./lists.ts";
 import { Requests } from "./requests.ts";
@@ -74,6 +75,8 @@ export class Directory {
   readonly links: Links;
   /** The feedback people sent, and the status of each. */
   readonly feedback: Feedback;
+  /** The packages of Typst's registry that the instance keeps. */
+  readonly packages: Packages;
   /** The instance's deploys and rollbacks, and what it and its deployer tell each other (the Deploy page). */
   readonly deploys: Deploys;
   /** What people did each day: the Analytics page (/admin). */
@@ -145,6 +148,7 @@ export class Directory {
     this.pageLlm = new PageLlm(sql);
     this.links = new Links(sql, opts.credentialSecret);
     this.feedback = new Feedback(sql, this.users);
+    this.packages = new Packages(sql);
     this.deploys = new Deploys(sql, this.users);
     this.activity = new Activity(sql, this.users);
     this.config = new ServerConfig(sql, this.users, {

@@ -7,11 +7,13 @@
 // page's own pencil does not count the pages, or loses an edit. A font file that the paper names gives it no typeface,
 // or stays its typeface when the name is gone; text that will print as boxes, or a font file that is none, has no word.
 // A paper of Latin text asks for a script's typeface, one of Korean or Chinese text asks for none, or the paper waits
-// for a large one with no word of it.
+// for a large one with no word of it. A paper that names a package of Typst's registry is not typeset.
 // (From typst.e2e.ts, T4, when that file passed 48 KB: 1.5 s alone, 2026-12-14; 1.7 s with the typefaces; 3.0 s with
 // the second that the paper waits for a slow typeface before it says so.)
 import { readFileSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import { expect, journey, servers, test } from "../helpers/fixtures";
+import { tar } from "../../helpers/tar";
 import { servedAsItIs } from "./templates";
 
 const s = await servers.main();
@@ -46,7 +48,17 @@ journey("the Typst template served as it is, on a plain server", () => {
     await page.route(/typst\/main\.typ$/, (r) => r.fulfill({ body: wrong ? "= Notes\n\nThe sum is #total.\n" : own }));
     await page.route(/typst\/fonts\/Type\.ttf$/, (r) => r.fulfill({ path: "shared/logo/SpecialElite-Regular.ttf" }));
     await page.route(/typst\/fonts\/No\.ttf$/, (r) => r.fulfill({ body: "no typeface" }));
-    await page.route(/typst\/ch\.typ$/, (r) => r.fulfill({ body: `${HINDI}\n한 ไทย हि` }));
+    // (The chapter has a function of a package of Typst's registry, which has it from another package: each one's
+    // archive comes from beside the engine, where Erga has it, before Typst starts: Typst asks one time, and keeps a "none".)
+    const toml = (name: string) => `[package]\nname = "${name}"\nversion = "0.1.0"\nentrypoint = "lib.typ"\n`;
+    const libs = { mine: '#import "@preview/other:0.1.0": two\n#let twice(x) = two * x\n', other: "#let two = 2\n" };
+    const packages: string[] = [];
+    await page.route(/typst\/packages\/preview\/(mine|other)-0\.1\.0\.tar\.gz$/, (r) => {
+      const name = /(mine|other)-/.exec(r.request().url())![1] as keyof typeof libs;
+      packages.push(name);
+      return r.fulfill({ body: gzipSync(tar({ "typst.toml": toml(name), "lib.typ": libs[name] })) });
+    });
+    await page.route(/typst\/ch\.typ$/, (r) => r.fulfill({ body: `#import "@preview/mine:0.1.0": twice\n${HINDI}\n한 ไทย हि #twice(21)` }));
     const warned: string[] = [],
       named = own.slice(0, own.indexOf("// ")).split("\n").length;
     page.on("console", (m) => m.type() == "warning" && warned.push(m.text().replace(/^.*typst\/|: put .*$/g, "")));
@@ -95,8 +107,9 @@ journey("the Typst template served as it is, on a plain server", () => {
         `main.typ:${named + 1}: file not found (hint: "fonts/Gone.otf" is not in the paper's folder)`,
         `main.typ:${named + 1}: "fonts/No.ttf" is no typeface (hint: Typst reads TTF and OTF files)`,
         `main.typ:${named + 2}: no typeface of this paper has 你 好 (hint: they print as boxes or not at all`,
-        "ch.typ:2: no typeface of this paper has 한 (hint: it prints as a box or not at all",
+        "ch.typ:3: no typeface of this paper has 한 (hint: it prints as a box or not at all",
       ]);
+    expect(packages).toEqual(["mine", "other"]);
     expect([...asked]).toEqual([
       "NotoSerifBengali",
       "NotoSerifThai",

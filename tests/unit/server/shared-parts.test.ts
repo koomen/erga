@@ -19,25 +19,7 @@ import { buildsAt } from "../../../server/pages/shared.ts";
 import { TEMPLATES } from "../../../server/pages/templates.ts";
 import { MANIFEST, mcp, person, server, signedOut } from "../../helpers/app";
 import { MemoryBlobs } from "../../helpers/memory-store";
-
-/** The world's fetch for a test: each address asked, answered by `answer`. */
-async function withFetch<T>(
-  answer: (url: string, init?: RequestInit) => Response | Promise<Response>,
-  run: (asked: string[]) => Promise<T>
-): Promise<T> {
-  const real = globalThis.fetch,
-    asked: string[] = [];
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = typeof input == "string" ? input : input instanceof URL ? input.href : input.url;
-    asked.push(url);
-    return answer(url, init);
-  }) as typeof fetch;
-  try {
-    return await run(asked);
-  } finally {
-    globalThis.fetch = real;
-  }
-}
+import { withFetch } from "../../helpers/world-fetch";
 
 test("a pinned typeface is no part of the build: its address goes on to its exact build, which the server fetches one time from its pinned address; no other address makes it fetch", async () => {
   const { manifest, assets } = await shared();

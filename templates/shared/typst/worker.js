@@ -164,14 +164,53 @@ function folder(root, over) {
     return asked.get(path);
   };
   const missing = new Set();
+  // Typst's packages ("@preview/cetz:0.3.1"). Typst asks for a package in the middle of its work, one time, and keeps
+  // the answer for good, also when the answer is "none". So each package that a source names is here before Typst
+  // starts, and with it those that its own .typ files name: `unpack`. The archive comes from Erga (packages/: the
+  // server fetches a package from Typst's registry one time and keeps it); Typst unpacks it into `packed`.
+  const PACKAGE = /"@(preview)\/([a-z][a-z0-9-]*):(\d+\.\d+\.\d+)"/g;
+  const packs = new Map(),
+    coming = new Map(),
+    packed = new Map();
+  const typ = new TextDecoder();
+  async function archive(at) {
+    const { bytes } = await request(new URL(`packages/${at}.tar.gz`, here));
+    if (!bytes) return;
+    const plain = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+    const tar = new Uint8Array(await new Response(plain).arrayBuffer());
+    const jobs = [];
+    for (let i = 0; i + 512 <= tar.length && tar[i]; ) {
+      const size = parseInt(typ.decode(tar.subarray(i + 124, i + 136)), 8) || 0;
+      if (/\.typ$/.test(typ.decode(tar.subarray(i, i + 100)).replace(/\0.*/, "")))
+        jobs.push(unpack(typ.decode(tar.subarray(i + 512, i + 512 + size)), false));
+      i += 512 + Math.ceil(size / 512) * 512;
+    }
+    await Promise.all(jobs);
+    packs.set(at, new Uint8Array(bytes));
+  }
+  /** Gets the packages that `src` names. `first`: not a package's own file (one that waits for itself never ends). */
+  function unpack(src, first = true) {
+    return Promise.all(
+      [...src.matchAll(PACKAGE)].map(([, space, name, version]) => {
+        const at = `${space}/${name}-${version}`;
+        if (coming.has(at) || coming.size >= 64) return first && coming.get(at);
+        coming.set(
+          at,
+          archive(at).catch(() => {})
+        );
+        return coming.get(at);
+      })
+    );
+  }
   const read = (path) => {
+    if (path.startsWith("/@memory/")) return packed.get(path) ?? null;
     if (!known(path)) missing.add(path);
     const f = files.get(path);
     return f instanceof Uint8Array ? f : null;
   };
   /** Gets the files that `src` names, and those that its .typ files name. Answers the paths of them all. */
   async function prefetch(src, dir = "/", depth = 0, named = new Set()) {
-    const jobs = [];
+    const jobs = [unpack(src)];
     for (const path of namedIn(src, dir)) {
       named.add(path);
       jobs.push(
@@ -209,7 +248,9 @@ function folder(root, over) {
     forget(paths) {
       for (const p of paths) if (files.delete(p)) over(p, null);
     },
+    pack: ({ namespace, name, version }) => packs.get(`${namespace}/${name}-${version}`),
     model: {
+      insertFile: (path, bytes) => packed.set(path, bytes),
       getMTime: (path) => (read(path) ? new Date(0) : undefined),
       isFile: () => true,
       getRealPath: (path) => path,
@@ -238,7 +279,7 @@ async function load(root) {
   T.setRendererInitOptions({ getModule: () => ({ module_or_path: renderer }) });
   // (A typeface's file goes to Typst as a typeface, typefaces: Typst reads it as no file.)
   files = folder(root, (path, bytes) => FACE.test(path) || (bytes ? compiler.mapShadow(path, bytes) : compiler.unmapShadow(path)));
-  T.use(S.disableDefaultFontAssets(), S.withAccessModel(files.model));
+  T.use(S.disableDefaultFontAssets(), S.withAccessModel(files.model), S.fetchPackageBy(files.model, files.pack));
   compiler = await T.getCompiler();
   legend = await compiler.getSemanticTokenLegend();
   bundled = fonts;
