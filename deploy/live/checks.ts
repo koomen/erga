@@ -224,7 +224,8 @@ async function inBrowser(
               5000
             )) ?? (await frame.$eval("h1", (el) => getComputedStyle(el).color).catch(() => ""));
           const css = frameCssResult({ h1Color });
-          if (!css.ok) return fail(css.error);
+          // (With the page's frames: a style sheet or an image that got no answer says so, stall= and unanswered=.)
+          if (!css.ok) return fail(`${css.error}: ${await describeFrames(page)}`);
           const imgOk = await until(
             () =>
               frame.evaluate(() => {
@@ -233,7 +234,7 @@ async function inBrowser(
               }),
             WAIT
           );
-          if (!imgOk) return fail("image dot.svg failed to load in frame");
+          if (!imgOk) return fail(`image dot.svg failed to load in frame: ${await describeFrames(page)}`);
           // The PDF: verify Range 206 + full 200 application/pdf through the frame's SW, and inline serving at the app address.
           const inFrame = await frame.evaluate(async (u: string) => {
             const r206 = await fetch(u, { headers: { Range: "bytes=0-15" } });
