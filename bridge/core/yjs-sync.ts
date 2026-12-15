@@ -115,8 +115,8 @@ export interface YjsSyncOptions {
   pollEveryMs?: number;
   /** Called once a syntax or runtime problem persists past the flicker hold. */
   onCodeProblem?: (notice: string, entry: BridgeProblemEntry) => void;
-  /** Called when index.html changes (remotely or locally) so per-mount disk guides can refresh. */
-  onIndexChanged?: (html: string) => void;
+  /** Called once a text file changes or goes, by its path: the disk guides follow some. */
+  onText?: (rel: string) => void;
 }
 
 /**
@@ -688,6 +688,7 @@ export class YjsDiskSync {
         await this.record.dropText(rel);
         this.remoteBase.delete(rel);
         await rm(abs, { force: true }).catch(() => {});
+        this.opts.onText?.(rel);
         continue;
       }
       if (!(await writeOver(this.opts.dir, abs, there, content))) {
@@ -697,7 +698,7 @@ export class YjsDiskSync {
       }
       await this.record.setText(rel, content);
       await this.stampFile(rel);
-      if (rel == "index.html") this.opts.onIndexChanged?.(content);
+      this.opts.onText?.(rel);
     }
   }
 
@@ -874,7 +875,7 @@ export class YjsDiskSync {
           await this.stampFile(rel);
         }
         await this.problems.onSaved(rel, merged);
-        if (rel == "index.html") this.opts.onIndexChanged?.(merged);
+        this.opts.onText?.(rel);
       } else {
         const hash = assetDigest(bytes);
         // (The page made a file of this name too, and the bridge has synced neither: both stay.)
@@ -918,6 +919,7 @@ export class YjsDiskSync {
           if (textAt(this.doc, rel)) this.doc.transact(() => void dropFile(this.doc, rel), this.LOCAL);
           await this.problems.onSaved(rel, null);
         }
+        this.opts.onText?.(rel);
       } else if (this.record.assets.delete(rel)) {
         this.record.docAssets.delete(rel);
         if (!refused && assetAt(this.doc, rel) != null) this.doc.transact(() => void dropFile(this.doc, rel), this.LOCAL);

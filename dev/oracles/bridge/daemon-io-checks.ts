@@ -489,22 +489,20 @@ export async function runDaemonIoChecks(): Promise<void> {
       const userDocDir = join(home, "docs", "erga.example.com", "ada", "custom");
       mkdirSync(userDocDir, { recursive: true });
       writeFileSync(join(userDocDir, "AGENTS.md"), "# User's own rules\n");
-      writeMountDiskGuides(
-        { title: "Deck", url: "https://erga.example.com/ada/custom", dir: userDocDir, template: "slides" },
-        '<script type="module" src="/erga/deck/slides.js"></script>'
-      );
+      writeFileSync(join(userDocDir, "index.html"), '<script type="module" src="/erga/deck/slides.js"></script>');
+      writeMountDiskGuides({ title: "Deck", url: "https://erga.example.com/ada/custom", dir: userDocDir, template: "slides" });
       assert(
         readFileSync(join(userDocDir, "AGENTS.md"), "utf8") === "# User's own rules\n" &&
-          readFileSync(join(userDocDir, ".erga", "AGENTS.md"), "utf8").includes("# Template: Slides") &&
-          !existsSync(join(userDocDir, ".claude")),
-        "writeMountDiskGuides protects user AGENTS.md and falls back to .erga/AGENTS.md"
+          readFileSync(join(userDocDir, ".claude", "rules", "erga.md"), "utf8").includes("# Template: Slides") &&
+          readFileSync(join(userDocDir, "AGENTS.override.md"), "utf8").endsWith("# User's own rules\n"),
+        "writeMountDiskGuides keeps a person's AGENTS.md and writes the guide beside it"
       );
       removeMountDiskGuides(userDocDir);
       assert(
         readFileSync(join(userDocDir, "AGENTS.md"), "utf8") === "# User's own rules\n" &&
-          !existsSync(join(userDocDir, ".erga")) &&
-          !existsSync(join(userDocDir, ".claude")),
-        "removeMountDiskGuides cleans bridge guides and empty dirs while preserving user AGENTS.md"
+          !existsSync(join(userDocDir, "AGENTS.override.md")) &&
+          !existsSync(join(userDocDir, ".claude", "rules")),
+        "removeMountDiskGuides cleans bridge guides while preserving user AGENTS.md"
       );
 
       const cleanDocDir = join(home, "docs", "erga.example.com", "ada", "clean");
@@ -512,10 +510,8 @@ export async function runDaemonIoChecks(): Promise<void> {
       mkdirSync(cleanDocDir, { recursive: true });
       mkdirSync(cleanBase, { recursive: true });
       writeFileSync(join(cleanDocDir, "index.html"), "<h1>Clean</h1>");
-      writeMountDiskGuides(
-        { title: "Clean", url: "https://erga.example.com/ada/clean", dir: cleanDocDir, template: "page" },
-        "<h1>Clean</h1>"
-      );
+      writeFileSync(join(cleanDocDir, "index.html"), "<h1>Clean</h1>");
+      writeMountDiskGuides({ title: "Clean", url: "https://erga.example.com/ada/clean", dir: cleanDocDir, template: "page" });
       await withSpawnStub(
         (() => ({
           stdout: new ReadableStream({ start: (c) => c.close() }),

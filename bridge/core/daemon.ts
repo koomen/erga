@@ -359,9 +359,10 @@ export class ErgaDaemon {
           pollEveryMs: this.opts.pollEveryMs,
           onProblem: (problem) => void this.syncProblem(origin, meta.id, problem),
           onCodeProblem: (notice) => void this.deliverProblemNotice(origin, meta.id, notice),
-          onIndexChanged: (html) => {
+          onText: (rel) => {
+            if (rel != "index.html" && rel != "AGENTS.md") return;
             const cur = this.mounts.get(key);
-            const next = writeMountDiskGuides({ title: cur?.title ?? meta.title, url, dir, template: storedTemplate }, html);
+            const next = writeMountDiskGuides({ title: cur?.title ?? meta.title, url, dir, template: storedTemplate });
             if (cur) {
               cur.template = next.template;
               cur.textEditor = next.textEditor;

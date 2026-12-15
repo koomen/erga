@@ -1,6 +1,6 @@
 // Deep network, WebSocket, awareness, runtime-problem & epoch re-adopt checks for bridge/core/yjs-sync.ts.
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { stat as statAsync } from "node:fs/promises";
 import { join } from "node:path";
 import * as Y from "yjs";
@@ -881,13 +881,13 @@ export async function runSyncNetworkAndEpochChecks(): Promise<void> {
     );
   });
 
-  // 4. Bridge-generated AGENTS.md never syncs, remote user AGENTS.md overwrites it cleanly without conflict, and local index.html edit fires onIndexChanged
+  // 4. Bridge-generated AGENTS.md never syncs, remote user AGENTS.md overwrites it cleanly without conflict, and both it and a local index.html edit fire onText
   await withTempDir("erga-sync-guides-", async (home) => {
     const dir = join(home, "docs");
     const base = join(home, "base");
     const room = new VirtualYjsRoom("doc-g", "ep-1");
     room.setText("index.html", "<!doctype html><h1>Start</h1>");
-    const indexChanges: string[] = [];
+    let guideInputs = 0;
     const vw = createVirtualWatcher();
     await withControlledTimers(async (timers) => {
       await withFetchStub(
@@ -903,31 +903,47 @@ export async function runSyncNetworkAndEpochChecks(): Promise<void> {
                 base,
                 token: async () => "tok",
                 watch: vw.watch,
-                onIndexChanged: (html) => indexChanges.push(html),
+                onText: (rel) => void (rel == "index.html" || rel == "AGENTS.md" ? guideInputs++ : 0),
               });
               try {
                 await settleTurns(sync.start(), "guides start");
                 await settleTurns(sync.flush(), "guides init flush");
-                writeFileSync(join(dir, "AGENTS.md"), `${BRIDGE_GENERATED_MARKER}\n# Generated\n`);
-                vw.emit("change", "AGENTS.md");
+                for (const name of ["AGENTS.md", "AGENTS.override.md"]) {
+                  writeFileSync(join(dir, name), `${BRIDGE_GENERATED_MARKER}\n# Generated\n`);
+                  vw.emit("change", name);
+                }
                 timers.fireNext();
-                await settleTurns(sync.flush(), "skip bridge-generated AGENTS.md");
-                assert(!("AGENTS.md" in room.snapshotTexts()), "bridge-generated AGENTS.md never syncs");
+                await settleTurns(sync.flush(), "skip bridge-generated guides");
+                const synced = room.snapshotTexts();
+                assert(!("AGENTS.md" in synced) && !("AGENTS.override.md" in synced), "bridge-generated guides never sync");
+                const atStart = guideInputs;
                 room.setText("AGENTS.md", "# Real remote AGENTS\n");
                 await settleTurns(sync.flush(), "remote AGENTS.md overwrite");
                 assert(
                   readFileSync(join(dir, "AGENTS.md"), "utf8") === "# Real remote AGENTS\n" &&
-                    !("AGENTS (agent copy).md" in room.snapshotTexts()),
-                  "remote AGENTS.md overwrites bridge-generated AGENTS.md without conflict"
+                    !("AGENTS (agent copy).md" in room.snapshotTexts()) &&
+                    guideInputs > atStart,
+                  "remote AGENTS.md overwrites bridge-generated AGENTS.md without conflict, and fires onText"
                 );
-                const before = indexChanges.length;
+                const before = guideInputs;
                 writeFileSync(join(dir, "index.html"), "<!doctype html><h1>Local</h1>");
                 vw.emit("change", "index.html");
                 timers.fireNext();
                 await settleTurns(sync.flush(), "local index.html edit");
+                assert(guideInputs > before, "local index.html fires onText");
+                const edited = guideInputs;
+                writeFileSync(join(dir, "AGENTS.md"), "# Real local AGENTS\n");
+                vw.emit("change", "AGENTS.md");
+                timers.fireNext();
+                await settleTurns(sync.flush(), "local AGENTS.md edit");
+                const deleted = guideInputs;
+                rmSync(join(dir, "AGENTS.md"));
+                vw.emit("rename", "AGENTS.md");
+                timers.fireNext();
+                await settleTurns(sync.flush(), "local AGENTS.md delete");
                 assert(
-                  indexChanges.length > before && indexChanges.at(-1) === "<!doctype html><h1>Local</h1>",
-                  "local index.html fires onIndexChanged"
+                  deleted > edited && guideInputs > deleted && !("AGENTS.md" in room.snapshotTexts()),
+                  "a local AGENTS.md edit and its delete each fire onText"
                 );
               } finally {
                 await sync.stop();

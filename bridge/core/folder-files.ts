@@ -38,9 +38,12 @@ export const assetDigest = (bytes: Uint8Array) => createHash("sha1").update(byte
 export const isHashOf = (hash: string | undefined, bytes: Uint8Array) =>
   hash != null && hash == (hash.length == 64 ? createHash("sha256").update(bytes).digest("hex") : assetDigest(bytes));
 
-/** True when `rel` is a bridge-generated root `AGENTS.md` (marked on line 1) that must never sync into the document. */
+/** The root files the bridge may write its guide to (guides.ts), beside a document's own. */
+export const isGuideName = (rel: string) => rel == "AGENTS.md" || rel == "AGENTS.override.md";
+
+/** True when `rel` is a bridge-generated root guide (marked on line 1) that must never sync into the document. */
 export function isBridgeGeneratedFile(root: string, rel: string): boolean {
-  if (rel != "AGENTS.md") return false;
+  if (!isGuideName(rel)) return false;
   try {
     const fd = openSync(join(root, rel), "r");
     try {

@@ -14,7 +14,7 @@ import { writePinnedOrigin } from "../../../bridge/core/updater.ts";
 import { DriverEvents, type AgentDriver, type AgentHandle, type OpenSessionOptions } from "../../../bridge/drivers/stdio.ts";
 import { encodeStart } from "../../../contracts/room/socket.ts";
 import { Decoder, Encoder, readSyncMessage, writeSyncStep1, writeUpdate } from "../../../contracts/room/yjs.ts";
-import { putText, roomInfo, textAt } from "../../../document/model/content.ts";
+import { dropFile, putText, roomInfo, textAt } from "../../../document/model/content.ts";
 import { MCP_GUIDE_TTL_MS } from "../../../server/api.ts";
 import { BRIDGE_GENERATED_MARKER } from "../../../shared/instructions.ts";
 import { pageUsesTextEditor, resolvePageKind } from "../../../shared/page-editor.ts";
@@ -552,6 +552,20 @@ test("bridge ACP delivers first-turn-only notes (and re-delivers on reset for no
     await until(() => !readFileSync(join(cc.dir!, "AGENTS.md"), "utf8").includes("# Erga text editor"));
     expect(readFileSync(join(cc.dir!, "AGENTS.md"), "utf8")).not.toContain("# Template: Slides");
     expect(readFileSync(join(cc.dir!, "AGENTS.md"), "utf8")).not.toContain("data-copy-key");
+
+    // 4. A person's own AGENTS.md comes into the document: it stays as they wrote it, and the guide goes beside it,
+    //    where Claude Code (.claude/rules) and Codex (AGENTS.override.md, then their text) still find it.
+    const sheetYDoc = docs.get("doc-sheet")!.ydoc;
+    const theirs = "# Our team's rules\n\nWrite in British English.\n";
+    sheetYDoc.transact(() => void putText(sheetYDoc, "AGENTS.md", new Y.Text(theirs)));
+    const rules = join(agy.dir!, ".claude", "rules", "erga.md");
+    const override = join(agy.dir!, "AGENTS.override.md");
+    await until(() => existsSync(rules) && existsSync(override));
+    expect(readFileSync(join(agy.dir!, "AGENTS.md"), "utf8")).toBe(theirs);
+    // They take it out again: the guide is the folder's AGENTS.md once more, and nothing stays beside it.
+    sheetYDoc.transact(() => void dropFile(sheetYDoc, "AGENTS.md"));
+    await until(() => readFileSync(join(agy.dir!, "AGENTS.md"), "utf8").includes("# Template: Spreadsheet"));
+    expect([existsSync(rules), existsSync(override)]).toEqual([false, false]);
   } finally {
     await daemon.stop();
     fakeServer.stop(true);

@@ -3,7 +3,7 @@
 // no CLAUDE.md is in the folder or above it: so the bridge writes no CLAUDE.md, and removes the ones it once wrote.
 // Imports templates/**/AGENTS.md directly with `{ type: "text" }` so `bun bridge/core/cli.ts` needs no build step.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import textEditorGuide from "../../templates/AGENTS.md" with { type: "text" };
 import pageGuide from "../../templates/doc/AGENTS.md" with { type: "text" };
@@ -90,21 +90,25 @@ export interface MountGuideTarget {
 }
 
 /**
- * Resolves a mounted document's template & text-editor mode and writes local-only, never-synced
- * per-document instruction file inside `dir`: a sentinel-marked `AGENTS.md` (skipped by sync; never overwrites a
- * user's own `AGENTS.md`, falling back to `.erga/AGENTS.md`).
+ * Resolves a mounted document's template & text-editor mode and writes its local-only, never-synced guide in `dir`,
+ * where an agent started there finds it:
+ * - with no AGENTS.md of a person's: a sentinel-marked `AGENTS.md`, which every agent reads (sync skips it);
+ * - beside a person's own `AGENTS.md` (never touched): `.claude/rules/erga.md` for Claude Code, which reads it with
+ *   AGENTS.md, and a marked `AGENTS.override.md` for Codex, which reads only that one file of a folder, so it holds the
+ *   guide and then the person's text. A person's own AGENTS.override.md stays. Sync calls this again whenever
+ *   index.html or AGENTS.md changes or goes (YjsSyncOptions.onText).
  */
-export function writeMountDiskGuides(target: MountGuideTarget, indexHtml?: string | null): ResolvedPageKind {
-  const html = indexHtml !== undefined ? indexHtml : readIfExists(join(target.dir, "index.html"));
-  const kind = resolvePageKind(target.template, html);
+export function writeMountDiskGuides(target: MountGuideTarget): ResolvedPageKind {
+  const kind = resolvePageKind(target.template, readIfExists(join(target.dir, "index.html")));
   const content = formatMountDiskGuide(target, kind, BRIDGE_GUIDES);
   try {
-    const rootAgents = join(target.dir, "AGENTS.md");
-    const existing = readIfExists(rootAgents);
-    if (existing == null || isBridgeGeneratedText(existing)) {
-      writeIfChanged(rootAgents, content);
+    const own = readIfExists(join(target.dir, "AGENTS.md"));
+    if (own == null || isBridgeGeneratedText(own)) {
+      writeIfChanged(join(target.dir, "AGENTS.md"), content);
+      removeBesideGuides(target.dir);
     } else {
-      writeIfChanged(join(target.dir, ".erga", "AGENTS.md"), content);
+      writeIfOurs(join(target.dir, ".claude", "rules", "erga.md"), content);
+      writeIfOurs(join(target.dir, "AGENTS.override.md"), `${content}\n# This document's own AGENTS.md\n\n${own}`);
     }
   } catch {
     /* best effort */
@@ -112,20 +116,30 @@ export function writeMountDiskGuides(target: MountGuideTarget, indexHtml?: strin
   return kind;
 }
 
-/** Removes bridge-generated local instruction files from a mounted folder (never removes a user's own AGENTS.md). */
+/** Writes `path` unless a person wrote a file there (one without the marker). */
+function writeIfOurs(path: string, content: string): void {
+  const there = readIfExists(path);
+  if (there == null || isBridgeGeneratedText(there)) writeIfChanged(path, content);
+}
+
+/** Removes the guides written beside a person's AGENTS.md, and `.claude/rules/` if that leaves it empty. `.claude/`
+ * itself stays: other tools keep files there. */
+function removeBesideGuides(dir: string): void {
+  removeIfGenerated(join(dir, "AGENTS.override.md"));
+  const rules = join(dir, ".claude", "rules");
+  removeIfGenerated(join(rules, "erga.md"));
+  try {
+    rmdirSync(rules);
+  } catch {
+    /* non-empty, or none */
+  }
+}
+
+/** Removes bridge-generated local instruction files from a mounted folder (never removes a person's own files). */
 export function removeMountDiskGuides(dir: string): void {
   try {
     removeIfGenerated(join(dir, "AGENTS.md"));
-    const ergaDir = join(dir, ".erga");
-    const ergaFile = join(ergaDir, "AGENTS.md");
-    if (existsSync(ergaFile)) {
-      rmSync(ergaFile, { force: true });
-      try {
-        rmdirSync(ergaDir);
-      } catch {
-        /* non-empty */
-      }
-    }
+    removeBesideGuides(dir);
   } catch {
     /* best effort */
   }
