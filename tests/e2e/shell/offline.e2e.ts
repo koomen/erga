@@ -7,7 +7,6 @@
 // word; a kept page with a refused pass stays blank; a page's files are refused while its tab is busy.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Page } from "playwright-core";
 import { cdpOf, DISK_MS, F, openEditor, type Editor } from "../helpers/editor";
 import { expect, goto, journey, servers, test, until, type Tab } from "../helpers/fixtures";
 import { markCard, markOf, marksSeen, marksShown, markThere, watchMark } from "../helpers/save-mark";
@@ -17,6 +16,7 @@ import { act, openCard } from "../documents/tree-rows";
 import { barOpacity } from "../viewer/viewer";
 import { soon } from "./shell";
 import { pressOn } from "../helpers/press";
+import { watchSockets } from "../helpers/sockets";
 
 const s = await servers.main();
 
@@ -41,19 +41,6 @@ const ALL = { copy: true, replicas: true, worker: true };
 const APP = { copy: true, replicas: false, worker: true };
 const NONE = { copy: false, replicas: false, worker: false };
 const SHELL_KEYS = `Object.keys(localStorage).filter((k) => k.startsWith("erga:hello:") || k.startsWith("erga:title:"))`;
-
-/** Every socket a page of the tab opens, in each frame: to close them as a lost connection does. (tests/e2e/look.ts has the same, for its step offline.) */
-const watchSockets = (page: Page) =>
-  page.addInitScript(() => {
-    const sockets: WebSocket[] = ((window as any).__sockets = []);
-    const Native = window.WebSocket;
-    window.WebSocket = class extends Native {
-      constructor(url: string | URL, protocols?: string | string[]) {
-        super(url, protocols);
-        sockets.push(this);
-      }
-    } as typeof WebSocket;
-  });
 
 /** The connection goes: the browser offline, and every open socket closed (in the tab and the page's frame). */
 async function goOffline(ed: Editor) {

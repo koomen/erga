@@ -31,6 +31,7 @@ import { expect, settle, until, type Page, type Server } from "../helpers/fixtur
 import { newToken } from "../helpers/new-token";
 import { runTool, textOf } from "../helpers/tools";
 import { pressOn } from "../helpers/press";
+import { watchSockets } from "../helpers/sockets";
 
 /** A scripted step: an edit of the page's file, exact text to new text. */
 export const edit = (oldText: string, newText: string, path = "index.html") => ({
@@ -406,21 +407,25 @@ export async function readerLoadsAgain(tab: Page, address: string) {
  * button to go back down.
  */
 export async function paneKeepsItsPlace(page: Page) {
-  const sockets: { close(): Promise<void> }[] = [];
-  // (For the tab's life: it passes each message on.)
-  await page.routeWebSocket(/\/api\/agent\/events/, (ws) => (sockets.push(ws), ws.connectToServer()));
+  // The page's agent sockets, as it makes them: the step closes the last one only once it is open. A socket closed
+  // before it opened makes the page ask the server why, with a plain request of its address (client/live/socket.ts),
+  // which the server answers 426, an error in the page: 3 flakes in the gates of 15 December, when this step closed
+  // the socket through a WebSocket route of Playwright's as soon as it was made.
+  await watchSockets(page);
+  const LAST = `(window.__sockets ?? []).filter((s) => s.url.includes("/api/agent/events")).at(-1)`;
   /** The agent's socket closes and opens again: the page reads the conversation again and draws it. */
   const reconnect = async () => {
-    const n = sockets.length;
-    await sockets[n - 1].close();
-    await until(() => sockets.length > n, 10_000, "the agent's socket opens again");
-    await until(() => page.evaluate(() => !!document.querySelector("#agent-log .msg-spacer")), 5000, "the thread is drawn again");
+    await until(() => page.evaluate<boolean>(`${LAST}?.readyState == 1`), 10_000, "the agent's socket is open");
+    // The read that the socket's opening starts (agent-sync.ts), once it is open: the first request of /api/agent from
+    // now on is that read, and its answer drawn (then the page settled) is the conversation drawn again.
+    const read = page.waitForRequest((r) => r.method() == "GET" && new URL(r.url()).pathname == "/api/agent", { timeout: 15_000 });
+    await page.evaluate(`${LAST}.close()`);
+    await (await read).response();
     await settle(page);
   };
   await page.reload();
   await agentOn(page);
   await until(() => page.evaluate(() => !!document.querySelector("#agent-log .msg-spacer")), 5000, "the long thread is loaded");
-  await until(() => sockets.length > 0, 10_000, "the agent's socket opens");
   await settle(page);
   expect((await logPlace(page)).below, "at the end after a reload").toBe(0);
   expect(await jumpShows(page), "no Jump to latest at the end").toBe(false);
