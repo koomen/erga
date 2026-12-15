@@ -170,6 +170,8 @@ test("remote MCP persists template on create/clone, injects notes on inferred op
   const sheetInit = (await rpc(sheetOnly, "initialize")).result.instructions ?? "";
   expect(sheetInit).toContain("# Template: Spreadsheet (`spreadsheet`)");
   expect(sheetInit).not.toContain("# Erga text editor");
+  // The rule for what a person does by hand reaches a document's agent with any editor, in the words of AGENTS.md's rule 10.
+  expect(sheetInit).toContain("Each template is the editor you'd build in the age of AI");
 
   // Wide token: fresh initialize clears seen guides; bare slug + ?edit query resolves via findDocument; second read deduplicates; TTL expiry re-injects.
   let now = Date.now();

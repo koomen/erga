@@ -92,6 +92,14 @@ files' laws. Give it nothing else: a reader told what to expect finds it.
    and organizations deploy their own Erga from it. Commit no
    organization's name, domains, sign-in, IDs or work addresses, not even
    in tests (use example.com). Erga's own hosts are the exception.
+10. **Templates**, in Pete's words: "The human can type (which is the
+   important part!) and manually tweak formatting in basic ways, but
+   everything else, columns, tables, backgrounds, demos, etc. are meant to
+   be done with an agent editing code directly. Each template is the
+   editor you'd build in the age of AI: one that gives the human control
+   over the details that matter and lets them use agents for everything
+   else." A document's agent reads the same words (`DOCUMENT_CORE`,
+   `shared/instructions.ts`).
 
 Tests hold the other rules, and a failed one says what to do: the layers
 (`tests/rules/imports.test.ts`), migrations that only add
