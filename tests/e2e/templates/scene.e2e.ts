@@ -24,7 +24,7 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
   let page: Page;
   let address = "";
   type Told = {
-    objects: { id: string; kind: string; name: string; at: number[]; size?: number[] }[];
+    objects: { id: string; kind: string; name: string; at: number[]; size?: number[]; turn?: number[] }[];
     views: { id: string; name: string; at: number[]; look: number[] }[];
     camera: { at: number[]; look: number[] };
     selected?: string | null;
@@ -149,6 +149,16 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
     await page.keyboard.type("Tower");
     await page.keyboard.press("Enter");
     await expect.poll(name).toBe("Tower");
+    // A drag on the knob of its ring turns it, upright: the knob is at its front, and goes round to its left.
+    const knob = await page.frameLocator("#frame").locator(".scene-hands .knob").boundingBox();
+    await page.mouse.move(knob!.x + 7, knob!.y + 7);
+    await page.mouse.down();
+    await page.mouse.move(knob!.x - 113, knob!.y - 13, { steps: 4 });
+    await page.mouse.up();
+    const turn = async () => (await told())?.objects.find((o) => o.id == "piece")?.turn ?? [];
+    await expect.poll(async () => (await turn())[1]).toBeLessThan(-25);
+    const [x, y, z] = await turn();
+    expect([x, y > -45, z]).toEqual([0, true, 0]);
     // A drag on the selected block slides it: a little way, and it rests on its base still; then off the base, and it
     // rests on the ground. The camera stays.
     const piece = async () => (await told())?.objects.find((o) => o.id == "piece")?.at;

@@ -13,17 +13,17 @@ const unit = (a) => {
   const l = Math.hypot(...a) || 1;
   return [a[0] / l, a[1] / l, a[2] / l];
 };
-/** A point turned about the origin by x, y and z degrees, as three.js turns an object (z first, then y, then x). */
+/** A point turned about the origin by x, y and z degrees, as the scene turns an object (z first, then x, then y). */
 function turned([x, y, z], [rx, ry, rz]) {
   let c = Math.cos(rad(rz)),
     s = Math.sin(rad(rz));
   [x, y] = [x * c - y * s, x * s + y * c];
-  c = Math.cos(rad(ry));
-  s = Math.sin(rad(ry));
-  [x, z] = [x * c + z * s, -x * s + z * c];
   c = Math.cos(rad(rx));
   s = Math.sin(rad(rx));
   [y, z] = [y * c - z * s, y * s + z * c];
+  c = Math.cos(rad(ry));
+  s = Math.sin(rad(ry));
+  [x, z] = [x * c + z * s, -x * s + z * c];
   return [x, y, z];
 }
 /** A box's six faces, each four corners (by their signs), with the way it faces. */

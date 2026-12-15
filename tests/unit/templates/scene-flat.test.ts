@@ -50,3 +50,11 @@ test("a turned box turns its faces; a ball is a circle; a plane shows from below
   expect(faces([plane], cam, 600, 400).shapes).toHaveLength(1);
   expect(faces([box("behind", [0, 0, 9])], cam, 600, 400)).toEqual({ shapes: [], names: [] });
 });
+
+test("a turn's y is where the object faces, about the upright line: x and z tilt it first", () => {
+  // A box 1 wide, 2 high and 4 deep, tipped by a quarter (x) and faced to the side (y): from the front, 2 wide and 4 high.
+  const tipped = box("a", [0, -1, 0], [1, 2, 4], { turn: [90, 90, 0] });
+  const all = faces([tipped], { at: [0, 0, 40], look: [0, 0, 0], fov: 40 }, 600, 400).shapes.flatMap((s) => s.points!);
+  const span = (i: number) => Math.max(...all.map((p) => p[i])) - Math.min(...all.map((p) => p[i]));
+  expect(Math.round((span(1) / span(0)) * 10) / 10).toBe(2);
+});

@@ -86,7 +86,7 @@ const FIELDS = {
   on: { ...ID, description: "In place of `at`: it stands on top of that object, at its centre." },
   beside: { ...ID, description: "In place of `at`: it stands beside that object (at +x), with a gap of 0.2 m, on the same level." },
   size: V3("The box it fills: [width, height, depth] in metres. A plane's height is 0. Not for a light or a view."),
-  turn: V3("How it is turned about its middle: [x, y, z] in degrees."),
+  turn: V3("How it is turned about its middle: [x, y, z] in degrees. y is where it faces, about the upright line; x and z tilt it."),
   color: { type: "string", description: "A shape's colour, as CSS has it (#e9572f, teal). \"\": the page's own." },
   finish: { type: "string", enum: FINISHES, description: "A shape's finish." },
   move: { type: "string", description: 'A motion: spin, float, swing or pulse, with the seconds of one round ("spin 8s"). "": none.' },
