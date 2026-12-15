@@ -428,3 +428,23 @@ export function forgetDrafts(doc?: string): void {
     /* no storage */
   }
 }
+
+/** The agent panel's text size (client/agent/pane-zoom.ts): one for each person, on this browser. */
+const paneZoomKey = (person: string) => `erga:agent-zoom:v1:${person}`;
+/** The person's kept text size: a level of the menu's (server/pages/agent.ts, PANE_ZOOMS), else 1. */
+export function paneZoom(person: string): number {
+  try {
+    const v = Number(localStorage.getItem(paneZoomKey(person)));
+    return v >= 0.8 && v <= 1.5 ? v : 1;
+  } catch {
+    return 1;
+  }
+}
+export function keepPaneZoom(person: string, level: number): void {
+  try {
+    if (level == 1) localStorage.removeItem(paneZoomKey(person));
+    else localStorage.setItem(paneZoomKey(person), String(level));
+  } catch {
+    /* private window */
+  }
+}

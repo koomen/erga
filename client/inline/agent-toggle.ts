@@ -10,6 +10,7 @@ import {
   keepNarrow,
   narrowOpen,
   pageDoc,
+  paneZoom,
   panelVisit,
   restorePanel,
   savePanel,
@@ -104,7 +105,10 @@ export default function agentToggle(): void {
   if (logo) showLogo(logo);
   const name = keptName();
   if (name) showName(name);
-  document.getElementById("agent")!.hidden = false;
+  const agent = document.getElementById("agent")!;
+  // (Its text size, kept for the person: client/agent/pane-zoom.ts.)
+  agent.style.setProperty("--agent-zoom", String(paneZoom(agent.dataset.person ?? "")));
+  agent.hidden = false;
   drawAsLeft(kept.drawn, doc);
   requestAnimationFrame(() => requestAnimationFrame(() => body.classList.remove("no-motion")));
   // Collapsed with the mouse, focus goes back to the circle with no ring (Chrome would draw one, as focus comes from the

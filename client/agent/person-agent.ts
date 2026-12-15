@@ -60,6 +60,7 @@ import {
 import { watchViewport } from "../../shared/browser/viewport";
 import { mountLayout } from "./layout";
 import { mountPicker, type PickerOption } from "./agent-picker";
+import { mountPaneZoom } from "./pane-zoom";
 import { showLogo, showName } from "../common/agent-logo";
 import { createServiceAdapter, openServiceWindow, servicePanel, type ServicePanel } from "./service-panel";
 import { context, feedbackContext, mountDialogs, store, VERBS } from "./panel-parts";
@@ -75,6 +76,7 @@ const DOC = pageDoc();
 // Where the panel sits and how wide: its inner edge is a grip on every page; on a document's page its head docks it
 // at the other side (layout.ts).
 mountLayout($("agent"), !!DOC);
+mountPaneZoom($("agent"));
 /** A path of the agent's API, for this page's thread. */
 const inThread = (path: string) => (DOC ? `${path}${path.includes("?") ? "&" : "?"}doc=${encodeURIComponent(DOC)}` : path);
 /** A request to the agent's API about this page's thread, as whoever this tab is. */

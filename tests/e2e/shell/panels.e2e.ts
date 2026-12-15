@@ -470,6 +470,25 @@ journey("the panels and the bars over a page", () => {
     // Erga's style bar on the page takes its dark look too: the stylesheet came in place (page-files.ts, restyle), with
     // no load and no change to the page's own attributes, which were all that made tone.ts look again.
     await soon(() => ed.controls<boolean>(`!!C.querySelector(".dark")`)).toBe(true);
+    // The pane's text size: its level in the pane's head, in the look of the page's zoom, opens the levels; 125% makes
+    // the conversation and the message box larger, and not the pane. (A reload keeps it: the next step.)
+    const pane = () =>
+      ed.eval<{ level: string; text: number; width: number }>(
+        `({ level: document.getElementById("agent-zoom").textContent, text: parseFloat(getComputedStyle(document.getElementById("agent-input")).fontSize), width: Math.round(document.getElementById("agent").getBoundingClientRect().width) })`
+      );
+    const was = await pane();
+    expect(was.level).toBe("100%");
+    await clickOn("#agent-zoom");
+    await clickOn('#agent-zoom-menu [data-level="1.25"]');
+    await soon(pane).toEqual({ level: "125%", text: was.text * 1.25, width: was.width });
+    // Its menu as a menu: the arrows move in it, and Escape closes it, not the pane.
+    await clickOn("#agent-zoom");
+    await page.keyboard.press("ArrowDown");
+    expect(await ed.eval<string>(`document.activeElement.dataset.level`)).toBe("1.5");
+    await page.keyboard.press("Escape");
+    expect(
+      await ed.eval<boolean[]>(`[document.getElementById("agent-zoom-menu").hidden, document.body.classList.contains("agent-open")]`)
+    ).toEqual([true, true]);
   });
 
   test("a reload at a phone's width keeps the zoom, and on a phone opens the page at 100% and keeps none; the agent starts closed; a page that names erga/text itself gets it once", async () => {
@@ -498,6 +517,11 @@ journey("the panels and the bars over a page", () => {
       )
     ).toBe(true);
     await page.reload();
+    await soon(() => ed.eval<string>(`document.getElementById("agent-zoom").textContent`)).toBe("125%");
+    // (Back to 100%: the composer's height on a phone, below, is at 100%.)
+    await clickOn("#agent-zoom");
+    await clickOn('#agent-zoom-menu [data-level="1"]');
+    await soon(() => ed.eval<string>(`document.getElementById("agent-zoom").textContent`)).toBe("100%");
     await ed.loaded();
     // (Once the page shows, at its place, and knows its zoom.)
     await soon(() =>
@@ -532,6 +556,17 @@ journey("the panels and the bars over a page", () => {
     await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
     expect(await ed.eval("!!window.__zoomed"), "loaded on a phone, the page was drawn at the zoom kept before").toBe(false);
     expect(await ed.eval<boolean>(`document.body.classList.contains("agent-open")`), "loaded again, the agent stays open").toBe(true);
+    // The pane's text at 80% under a finger: the message box stays at 16px (iOS Safari zooms the page for a smaller
+    // field that takes the focus), and the conversation shrinks.
+    await clickOn("#agent-zoom");
+    await clickOn('#agent-zoom-menu [data-level="0.8"]');
+    expect(
+      await ed.eval<[boolean, string, number]>(
+        `[matchMedia("(pointer: coarse)").matches, document.getElementById("agent-zoom").textContent, parseFloat(getComputedStyle(document.getElementById("agent-input")).fontSize)]`
+      )
+    ).toEqual([true, "80%", 16]);
+    await clickOn("#agent-zoom");
+    await clickOn('#agent-zoom-menu [data-level="1"]');
     await clickOn("#agent-close");
     const kept = `localStorage.getItem("erga:zoom:v2:" + document.querySelector('meta[name="erga-doc"]').content + ":" + (document.querySelector('meta[name="erga-page"]')?.content || "index.html"))`;
     await soon(async () => [await scale(), await ed.eval(kept)]).toEqual([1, null]);
