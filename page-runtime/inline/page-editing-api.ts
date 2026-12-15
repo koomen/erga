@@ -8,6 +8,9 @@
 // and `file(path)` for a text file of the document beside the page (main.typ): its live text, to edit key by key
 // (page-runtime/room/file-handle.ts: { text, replace(from, to, insert), subscribe(listener) }). It answers null while the
 // editor is not on the page, or for a file that the document has not as text: ask again at the event erga-editing.
+// `comment(el)` starts a new comment on an element's text (a deck's box, a board's frame, a table's cells), for a
+// control of the page's own (a deck's box bar: templates/shared/deck/editor.js): its card opens as on a selection
+// (window.__ergaComment: page-runtime/room/frame.ts), and "@agent" in it tells the person's agent which thing is meant.
 //
 // `register(options)`: a page with an editor of its own says so, as its script first runs. Erga then keeps the text
 // editor off the page (it is never loaded), and the page has room sync alone: this API. A page that wants both (a deck:
@@ -31,10 +34,12 @@ type CallWindow = Window & {
     call(edit: string, input?: unknown): Promise<unknown>;
     readonly history: { undo: boolean; redo: boolean };
     cleanClone<T extends Element>(el: T): T;
+    comment(el: Element): void;
     file(path: string): Promise<unknown>;
     register(options?: { text?: boolean; scope?: string; opens?: string[] }): void;
   };
   __ergaHistory?: () => { undo: boolean; redo: boolean };
+  __ergaComment?: (el: unknown) => void;
   __ergaFile?: (path: string) => unknown;
   __ergaText?: () => boolean;
   __ergaScope?: () => string | null;
@@ -67,6 +72,7 @@ export default function pageEditingApi(): void {
     get history() {
       return w.__ergaHistory?.() ?? { undo: false, redo: false };
     },
+    comment: (el: Element) => w.__ergaComment?.(el),
     file: (path: string) => Promise.resolve(w.__ergaFile?.(path) ?? null),
     register: (options?: { text?: boolean; scope?: string; opens?: string[] }) => {
       own = true;

@@ -44,6 +44,10 @@ export const icons = {
   trash: svg(
     '<path d="M5 7h14M10 7V5h4v2M7 7l.8 11.2a1.5 1.5 0 0 0 1.5 1.3h5.4a1.5 1.5 0 0 0 1.5-1.3L17 7"/><path d="M10.2 10.5V16M13.8 10.5V16"/>'
   ),
+  // (The text bar's own: ICON.comment, text/ui/controls.ts. The two change together.)
+  comment: svg(
+    '<path d="M5.5 5h13A1.5 1.5 0 0 1 20 6.5v8.5a1.5 1.5 0 0 1-1.5 1.5H10l-4.25 3.25V16.5H5.5A1.5 1.5 0 0 1 4 15V6.5A1.5 1.5 0 0 1 5.5 5Z"/><path d="M12 8.25v5M9.5 10.75h5"/>'
+  ),
   more: dots(1.6, [6, 12], [12, 12], [18, 12]),
   grip: dots(1.5, [9, 6.5], [15, 6.5], [9, 12], [15, 12], [9, 17.5], [15, 17.5]),
   // Arrows: to the last one, to the next one, and down (a menu's button, and the key that puts the keyboard down).

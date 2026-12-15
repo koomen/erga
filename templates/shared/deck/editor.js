@@ -843,6 +843,7 @@ export async function mount(deck) {
     else if (a == "fit" || a == "split") act[a](b.closest(".fr")._el);
     else if (a == "dup-box") act.dupBox();
     else if (a == "del-box") act.delBox();
+    else if (a == "comment-box") window.ergaEditor.comment(sel.el);
     else if (a == "align") act.style({ align: ALIGNS[(ALIGNS.indexOf(alignOf(sel.el)) + 1) % 3] });
     else if (a == "role") {
       if (open) return;

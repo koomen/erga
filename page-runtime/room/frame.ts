@@ -62,6 +62,8 @@ declare global {
   interface Window {
     ergaFrame?: unknown;
     __ergaFile?: (path: string) => FileHandle | null;
+    /** A new comment on an element's text, for the page's own script (page-runtime/inline/page-editing-api.ts, ergaEditor.comment). */
+    __ergaComment?: (el: unknown) => void;
     __ergaTimescale?: number;
     /** Whether the page takes the text editor (page-runtime/inline/page-editing-api.ts): no editor of its own, or one that asks for it. */
     __ergaText?: () => boolean;
@@ -525,6 +527,14 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
     earlyComment = page!.state.selection.main;
     if (!earlyComment.empty) (document.activeElement as HTMLElement | null)?.blur?.();
   };
+  // The page's own control asks for a comment on one of its things (ergaEditor.comment: a deck's box, a board's frame):
+  // the browser's selection goes on the element's text, and the comment is on that, as from ⌘⌥M.
+  window.__ergaComment = (el) => {
+    if (!(el instanceof Element)) return;
+    getSelection()?.selectAllChildren(el);
+    comment();
+  };
+  unwatch.push(() => (window.__ergaComment = undefined));
   const config: PageEditorConfig = {
     win: window,
     source: reader.src,

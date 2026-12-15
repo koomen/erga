@@ -39,6 +39,8 @@ export function bars({ box, text, typing, role, align, undo, redo, layouts }) {
   const tools =
     button({ act: "dup-box", icon: icon.dup, name: `Duplicate  ${MOD}D` }) +
     button({ act: "del-box", icon: icon.trash, name: "Delete  ⌫" });
+  /** A comment on a text box's words, where the page is in Erga (it has ergaEditor.comment: a plain server has not): there a person asks their agent, with "@agent". */
+  const comment = text && globalThis.ergaEditor?.comment ? sep + button({ act: "comment-box", icon: icon.comment, name: "Comment" }) : "";
   /** Beside Slide: the layouts, for a new slide in one. */
   const arrow = layouts ? button({ act: "layouts", name: "New slide in a layout", menu: true, cls: "arrow" }) : "";
   const present = (label) => button({ act: "present", icon: icon.present, label, name: "Present", cls: "primary" });
@@ -53,7 +55,7 @@ export function bars({ box, text, typing, role, align, undo, redo, layouts }) {
       history +
       sep +
       present("Present"),
-    box: `<span class="grip" data-grip title="Move" aria-hidden="true">${icon.grip}</span>` + style + (text ? sep : "") + tools,
+    box: `<span class="grip" data-grip title="Move" aria-hidden="true">${icon.grip}</span>` + style + (text ? sep : "") + tools + comment,
     dock: box
       ? style +
         tools +

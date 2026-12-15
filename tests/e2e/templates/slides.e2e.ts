@@ -196,6 +196,16 @@ journey("the Slides template: a new deck", () => {
     await clickIn(".box.title");
     await page.keyboard.insertText("Launch");
     await expect.poll(() => textOf("h1")).toBe("Launch");
+    // The box's bar has Comment: the new comment is on the box's words, in the window's box (there a person asks their
+    // agent with "@agent"), and Escape leaves it.
+    const commentOn = () => inPage<string>(page, `[...(CSS.highlights.get("erga-comment-on") ?? [])].join("")`);
+    await pressDeck(page, '.boxbar [data-act="comment-box"]');
+    await expect.poll(commentOn).toBe("Launch");
+    await expect
+      .poll(() => page.evaluate(() => document.querySelector("erga-comment-box")?.shadowRoot?.activeElement?.localName))
+      .toBe("textarea");
+    await page.keyboard.press("Escape");
+    await expect.poll(commentOn).toBe("");
     // A new slide after this one, shown, with the caret in its heading.
     await pressDeck(page, '.deckbar [data-act="add-slide"]');
     await atStep(page, 1, 2);

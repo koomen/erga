@@ -186,7 +186,9 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
       );
     expect(await frames()).toEqual(["fr", "fr"]);
     expect(await ed.source()).toBe(before);
-    // A box selected by Tab, deleted, and back: it is selected again, and the arrows move it.
+    // A box selected by Tab (past the first box's bar, Comment its last button), deleted, and back: it is selected
+    // again, and the arrows move it.
+    await ed.press("Tab");
     await ed.press("Tab");
     await ed.press("Tab");
     await ed.press("Tab");
