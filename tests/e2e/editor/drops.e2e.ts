@@ -184,9 +184,14 @@ journey("files dropped and pasted on a page in a folder", () => {
     expected(tab);
   });
 
-  test("images go before or after the paragraph under the pointer, in order, each a paragraph of its own; on an empty line, into it; a name that is taken gets -2; an upload under a second shows no alert", async ({
+  test("images go before or after the paragraph under the pointer, in order, each a paragraph of its own; on an empty line, into it; a name that is taken gets -2; an upload that ends in its quiet second shows no alert", async ({
     tab,
   }) => {
+    // The step before leaves no line: its upload that took over a second says "2 files uploaded" for DONE_MS after it
+    // ends (the gate's runs of 2026-12-15 met that line at this step's last check, in a step of 0.5 s). And the quiet
+    // second, ten times as long: these uploads end in it also on a loaded machine.
+    await expect.poll(async () => (await ed.alerts()).view).toBe("none");
+    await ed.eval(`window.__ergaTimescale = 10`);
     await drop(ed, "p.lede", 4, [onDisk("start.png")], "top");
     await expect.poll(() => ed.source(), UPLOAD).toContain(`${CENTRED("../images/start.png")}\n  <p class="lede">Build`);
     await drop(ed, "p.empty", 0, [onDisk("empty.png")]);
@@ -200,6 +205,7 @@ journey("files dropped and pasted on a page in a folder", () => {
         { src: "../images/two.png", alt: "two.png", size: "200x150", ...LOADED },
       ]);
     expect((await ed.alerts()).view).toBe("none");
+    await ed.eval(`delete window.__ergaTimescale`);
     expect(await ed.source()).toContain(`Launch notes</h1>\n  ${CENTRED("../images/dot-2.png")}\n  ${CENTRED("../images/two.png")}\n  <p`);
     expect(await files()).toEqual(expect.arrayContaining(["images/dot.png", "images/dot-2.png", "images/two.png", "images/empty.png"]));
     expected(tab);
