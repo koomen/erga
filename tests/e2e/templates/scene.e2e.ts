@@ -3,12 +3,13 @@
 // it. A drag on the scene looks around, and the address then holds the view; a view's id in the address brings the
 // camera back to it.
 //
-// T11, budget 5 s (tests/e2e/budget.ts). The risk it covers: a new 3D scene draws nothing (three.js does not load, or
+// T11, budget 6 s (tests/e2e/budget.ts). The risk it covers: a new 3D scene draws nothing (three.js does not load, or
 // the browser gives it no WebGL), or does not open on its first view; Erga's text editor is in the page beside the
 // scene's own; an agent's edit does not show until a reload, a scene's setting does not show, or ergaScene.info() tells
 // an agent another place than the edit's; a drag moves no camera, or the address does not hold the view after it; a
 // view's id in the address moves no camera; a browser with no WebGL (Erga's own, which takes an agent's pictures) shows
-// nothing, or tells an agent nothing.
+// nothing, or tells an agent nothing; the views are no steps (an agent's step looks from no view, or the step it is
+// told is not the view it sees).
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { pointerOnPage } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
@@ -27,7 +28,7 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
   const told = () => inPage<Told | null>(page, "window.ergaScene?.info() ?? null");
   const FRONT = { at: [3, 2, 4], look: [0, 0.8, 0] };
 
-  test("/new?template=scene draws a block on a base from its first view; an agent's add and a scene's setting show; a drag looks around and the address holds the view; #v1 goes back", async ({
+  test("/new?template=scene draws a block on a base from its first view; an agent's add and a scene's setting show; a drag looks around and the address holds the view; #v1 goes back; the views are steps", async ({
     tab,
   }) => {
     page = tab.page;
@@ -82,6 +83,20 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
     // A view's id in the address: the camera goes back to it.
     await inPage(page, `(location.hash = "#v1")`);
     await expect.poll(async () => (await told())?.camera).toEqual(FRONT);
+
+    // The views are the scene's steps, in Erga's own bar: with a second view, an agent's step 2 looks from it, and
+    // the address names it.
+    const detail = { at: [1.2, 1.1, 1.4], look: [0, 0.9, 0] };
+    const view = await runTool(s.root, "call_edit", {
+      document: id,
+      path: "index.html",
+      edit: "add",
+      input: { objects: [{ kind: "view", name: "Detail", ...detail }] },
+    });
+    expect(view.ok, view.error).toBe(true);
+    await expect.poll(() => inPage(page, `window.ergaStepTo?.("2")`)).toMatchObject({ index: 1, number: "2", count: 2, label: "Detail" });
+    await expect.poll(async () => (await told())?.camera).toEqual(detail);
+    expect(await inPage<string>(page, "location.hash")).toBe("#o2");
   });
 
   test("a browser with no WebGL paints a plain picture of the objects' boxes, and says so to an agent", async ({ tab }) => {
@@ -92,10 +107,16 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
         return /webgl/.test(kind) ? null : (get as (...all: unknown[]) => unknown).call(this, kind, ...more);
       } as typeof get;
     });
-    await openTab(tab, address, { width: 1200, height: 800 });
+    // (It opens on the second view, by its id in the address: the plain picture's step is that view too.)
+    await openTab(tab, `${address}#o2`, { width: 1200, height: 800 });
     await expect.poll(async () => (await told())?.error).toMatch(/^This browser can't draw 3D \(no WebGL\)/);
     expect((await told())?.objects.map((o) => o.id)).toEqual(["base", "piece", "sun", "o1"]);
-    // The picture is painted: the middle of the canvas, where the first view looks, is the block's blue.
+    expect(await inPage<unknown[]>(page, `[ergaSteps.count(), ergaSteps.current(), ergaSteps.label(ergaSteps.current())]`)).toEqual([
+      2,
+      1,
+      "Detail",
+    ]);
+    // The picture is painted: the middle of the canvas, where the view looks, is the block's blue.
     await expect
       .poll(() =>
         inPage<number>(

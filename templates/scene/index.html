@@ -6,6 +6,7 @@
 <title>3D scene</title>
 <link rel="stylesheet" href="/erga/erga.css">
 <meta name="erga-api" content="api.js">
+<script type="module" src="/erga/steps.js"></script>
 <script type="module" src="/erga/scene/scene.js"></script>
 <style>
   /* A 3D scene. The scene is the list below (ul.scene), and each object is one li in it, named by its id; the li's
@@ -14,7 +15,8 @@
        kind     the li's first class. A shape: box, ball, cylinder, cone, ring, pill, plane. model: a .glb file of the
                 document (data-src="files/robot.glb"; data-clip names a clip of it that plays). light, with sun or
                 lamp (data-power). view: a saved camera (data-at its place, data-look the point it looks at); the
-                first view is where the scene opens, and the page's address with #v1 opens the view "v1".
+                first view is where the scene opens, and the page's address with #v1 opens the view "v1". The views are
+                the scene's steps (/erga/steps.js): the bar and the arrow keys go from one to the next.
        place    in metres, y up. data-at="x y z" is where the object's bottom centre rests: y = 0 stands on the
                 ground. data-size="w h d" is the box it fills. data-turn="x y z" turns it about its middle, in degrees.
        look     a shape's colour is --color in its style, and its finish its second class: the rules below (matte,

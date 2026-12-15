@@ -7,8 +7,8 @@ import type { StepShown } from "../../shared/view-page";
 
 /**
  * The contract: window.ergaSteps, which a presentation's page defines in its own code, and imports erga/steps (the
- * templates' slides.js and canvas.js: templates/; tests/e2e/fixtures/steps and builds). A step is what people see at one moment: a slide, or one part of
- * a slide that builds up in parts, numbered from 0. The page says when the step or the steps change
+ * templates' slides.js, canvas.js and scene.js: templates/; tests/e2e/fixtures/steps and builds). A step is what
+ * people see at one moment: a slide, or one part of a slide that builds up in parts, numbered from 0. The page says when the step or the steps change
  * (dispatchEvent(new Event("ergastep"))); the bar also checks a few times a second. The bar takes ← and → unless the
  * page calls preventDefault() on them.
  */

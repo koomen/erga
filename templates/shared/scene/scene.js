@@ -3,6 +3,7 @@
 // again when it changes (an agent's edit, another person's). It stores nothing.
 //   look around   drag orbits, right-drag, Shift-drag or two fingers pan, the wheel or a pinch zooms, a double-click
 //                 on an object makes it the orbit's centre
+//   steps         the scene's views are steps: Erga's bar and the arrow keys go from view to view, and Present shows them
 //   the view      the address holds it: #v1 is a view of the scene (an <li class="view" id="v1">), and
 //                 #@x,y,z,tx,ty,tz is a camera's place and the point it looks at, written after a hand moves
 //   for agents    ergaScene.info() (eval_in_page): each object's real box, a model's clips, triangles and own size, a
@@ -55,6 +56,36 @@ function named(views) {
 }
 /** The camera's angle up and down, in degrees, for a window's shape: one narrower than 6 to 5 sees as much to the sides as that one (a phone held upright cuts no view). */
 const lens = (aspect) => (Math.atan(Math.tan((20 * Math.PI) / 180) * Math.max(1, 1.2 / aspect)) * 360) / Math.PI;
+/**
+ * The scene's views are its steps (window.ergaSteps: erga/steps draws the bar and takes the arrow keys, Erga's viewer
+ * presents them, and an agent's view_page looks from one with `step`). `views` gives them now; `show` goes to one;
+ * `away` says whether a hand has left the step's view. A step is in the address by its view's id. Answers what to
+ * call when the address names a view.
+ */
+function steps(views, show, away) {
+  let at = 0;
+  const current = () => Math.min(at, Math.max(0, views().length - 1));
+  window.ergaSteps = {
+    count: () => views().length,
+    current,
+    go(i) {
+      const v = views()[i];
+      if (!v) return;
+      at = i;
+      history.replaceState(history.state, "", `#${v.id}`);
+      show(v);
+      dispatchEvent(new Event("ergastep"));
+    },
+    label: (i) => views()[i]?.name ?? "",
+    away: () => away(views()[current()]),
+  };
+  return (id) => {
+    const i = views().findIndex((v) => v.id == id);
+    if (i < 0 || i == at) return;
+    at = i;
+    dispatchEvent(new Event("ergastep"));
+  };
+}
 /** What an <li> says of its object: its id, kind, name and place, and the size, power or point looked at that it gives. */
 /** Where a scene with no view opens: all of the box from `min` to `max`, from the front, a little above. */
 function front(min, max, fov) {
@@ -364,7 +395,7 @@ if (renderer) {
   /** Where the scene opens: the address's view, else its first view, else all of it from the front, a little above. */
   function open(glides) {
     const v = named(info.views) ?? info.views[0];
-    if (v) return go(v.at, v.look, glides);
+    if (v) return (stepped(v.id), go(v.at, v.look, glides));
     const box = bounds(),
       all = front(box.min.toArray(), box.max.toArray(), camera.fov);
     go(all.at, all.look, glides);
@@ -472,6 +503,12 @@ if (renderer) {
   still.addEventListener("change", draw);
   addEventListener("erga-editing", draw);
 
+  // A step that a person takes (a key, the bar) glides; an agent's goes there at once, for its picture.
+  const stepped = steps(
+    () => info.views,
+    (v) => go(v.at, v.look, !!navigator.userActivation?.isActive),
+    (v) => !!v && !glide && (camera.position.distanceTo(new T.Vector3(...v.at)) > 0.01 || look.distanceTo(new T.Vector3(...v.look)) > 0.01)
+  );
   sync();
   open(false);
   window.ergaScene = {
@@ -499,6 +536,7 @@ if (renderer) {
     view.setAttribute("data-erga-noedit", "");
     note.textContent = "This browser can't draw 3D. A plain picture of where things are:";
     view.append(canvas, note);
+    let stepped;
     const paint = () => {
       if (!list()) return;
       if (!view.isConnected) document.body.append(view);
@@ -528,7 +566,10 @@ if (renderer) {
       if (!corners.length) corners.push([-0.5, 0, -0.5], [0.5, 1, 0.5]);
       const span = (pick) => [0, 1, 2].map((i) => pick(...corners.map((p) => p[i]))),
         fov = lens(w / h);
-      const camera = { ...(named(views) ?? views[0] ?? front(span(Math.min), span(Math.max), fov)), fov };
+      const from = named(views) ?? views[0],
+        camera = { ...(from ?? front(span(Math.min), span(Math.max), fov)), fov };
+      // (The step is the view that the picture is from.)
+      stepped?.(from?.id);
       const { shapes, names } = faces(solids, camera, w, h);
       pen.lineJoin = "round";
       for (const shape of shapes) {
@@ -561,6 +602,11 @@ if (renderer) {
       characterData: true,
     });
     addEventListener("hashchange", soon);
+    stepped = steps(
+      () => read().views,
+      soon,
+      () => false
+    );
     paint();
   }
 }
