@@ -16,7 +16,8 @@
 // size it, or sizes it past the edit's least width, a press off it keeps it selected, or Delete does not take the image
 // out; an agent's shape does not show, an image dropped on an image lands beside it, or Zoom in makes no stop in the stop; the talk's keys pressed in the viewer do not reach it; a stop
 // with more text than it holds says nothing, to a person or to an agent that asks the page, or a split leaves it too
-// full; on a phone the steps' bar lies under the text tools' row
+// full; on a phone, where no text has the caret yet, undo of a stop's move takes the talk to the first stop; there
+// the steps' bar lies under the text tools' row
 // while a finger types, a phone on its side leaves the stop less room than the strip, or one finger on a stop that two
 // brought closer goes to the next stop, a tap at the page's edge does not step, or a phone with no full screen
 // cannot put the talk over Erga's bars, or a talk that loads again as a plain page stays over them; a person who may
@@ -586,7 +587,15 @@ journey("the Canvas Slides template: a talk of five stops", () => {
       await goto(page, `${address}?edit#s3`);
       await editorReady(page);
       await expect.poll(async () => (await rests(2)) && (await talk())!.chips.length).toBe(7);
+      // ‹ moves stop 3 a place earlier, and undo takes that back: the talk stays on the stop (the caret that undo
+      // brings is in stop 1), and the caret comes to it: the next key types where the camera is.
+      const order = await titles();
+      await press("earlier");
+      await expect.poll(async () => (await titles())[1]).toBe(order[2]);
+      await page.keyboard.press("ControlOrMeta+z");
+      await expect.poll(titles).toEqual(order);
       await settle(page);
+      expect(((t) => [t.current, t.caret])((await talk())!)).toEqual([2, "s3 h2"]);
       // A tap on the stop's title: Erga's row of text tools has the window's lower edge. The steps' bar is out of
       // its way (a tap meant for Overview hit Undo there), and the stop rests over the row, under the strip.
       const lay = () =>

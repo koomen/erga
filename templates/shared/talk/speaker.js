@@ -4,9 +4,10 @@
 // two windows keep to the same step, whichever one steps: the window that the audience sees, and this one.
 //
 // In Erga the new window is Erga's viewer, with the talk in its frame: the frame cannot read the window's name. The
-// talk that opens the window (talk.js, in the press) leaves a mark in the page's own storage (localStorage.ergaSpeaker: the time), and the talk
-// that loads within 15 s takes it, and keeps it for its window (sessionStorage.ergaSpeaker): a load after an edit is
-// still the speaker's.
+// talk that opens the window (talk.js, in the press) leaves a mark in the page's own storage (localStorage, under
+// "ergaSpeaker" and the page's path: the time), and the same talk that loads within 15 s takes it, and keeps it for
+// its window (sessionStorage, under the same name): a load after an edit is still the speaker's. The path makes the
+// mark this talk's alone: another talk of the same site that loads in those 15 s is no speaker's window.
 
 const steps = () => window.ergaSteps;
 
@@ -43,9 +44,9 @@ h2 { margin: 0 0 6px; color: #8f8f99; font-size: 12px; font-weight: 600; text-tr
 `;
 
 /** In the speaker's window: the column, and the talk in the room that it leaves. */
-export function speak() {
-  localStorage.removeItem("ergaSpeaker");
-  sessionStorage.ergaSpeaker = 1;
+export function speak(mark) {
+  localStorage.removeItem(mark);
+  sessionStorage[mark] = 1;
   join();
   wire.postMessage("?");
   const host = document.createElement("talk-speaker"),

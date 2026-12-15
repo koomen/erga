@@ -8,7 +8,8 @@
 // before its step, the bar counts it as a stop, the address does not name it, or the editor hides one; the path that
 // the talk has gone stays dotted, a line draws itself on the way back, or the words do not rise; a drag on an
 // image moves nothing in the page's own editor, or a shape takes an image from its layout's place; a skipped stop
-// is a step of a reader's talk, on its path or in sight, or the pill does not bring the stop back.
+// is a step of a reader's talk, on its path or in sight, or the pill does not bring the stop back; a talk's mark for
+// its speaker's window makes one of another talk of the same site.
 import { expect, servers, test } from "../helpers/fixtures";
 import { dragTo, rawKey, servedAsItIs } from "./templates";
 
@@ -217,4 +218,14 @@ test("served as it is, with no viewer: the bar shows the stops; → goes to the 
       .poll(async () => `${(await talk()).hash} ${await built()} ${(await lines()).map((l) => l.split(" ").slice(1, -2).join(" "))}`)
       .toBe(`${hash} ${shows} ${path}`);
   }
+  // The speaker's window is one talk's: the mark that the press leaves (this server gives the new window no page,
+  // so no talk takes it: it is still there) does not make a speaker's window of another talk of the site that loads
+  // just after: here, the file at its folder's address.
+  const speak = () => document.querySelector("erga-steps")!.shadowRoot!.querySelector<HTMLElement>(".speak")!;
+  await page.goto(`${SITE}canvas-slides/index.html`);
+  const [speaker] = await Promise.all([page.waitForEvent("popup"), page.evaluate(`(${speak})().click()`)]);
+  await speaker.close();
+  expect(await page.evaluate(() => Object.keys(localStorage).join())).toContain("ergaSpeaker");
+  await page.goto(`${SITE}canvas-slides/`);
+  await expect.poll(() => page.evaluate(`document.querySelector("talk-speaker") ? "speaker's" : (${speak})().hidden`)).toBe(false);
 });

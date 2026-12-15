@@ -798,7 +798,6 @@ function refresh() {
     boxes = all.map(box),
     now = boxes.map((b) => [b.x, b.y, b.w, b.h, b.r].join()).join("|"),
     changed = now != seen;
-  seen = now;
   drawPath();
   if (own) tools?.arm();
   // (An image's edit moves no stop: it says nothing of a later change.)
@@ -806,6 +805,9 @@ function refresh() {
   const kind = changed ? mine : null,
     hint = changed ? next : null;
   if (changed) mine = next = null;
+  // (A change that no hand of this page made, after the load: an undo, or another's edit.)
+  if (changed && !kind && seen) outside = performance.now();
+  seen = now;
   const was = cur,
     i = hint ?? follow(all);
   // A new stop: the camera goes to it. A stop that this hand placed: the camera stays where the hand has it.
@@ -875,13 +877,14 @@ const steps = () =>
     .filter(given)
     .flatMap((el) => Array.from({ length: built(el) + 1 }, (_, p) => [el, p]));
 const stepAt = (i) => steps()[i] ?? [];
+const MARK = "ergaSpeaker" + location.pathname;
 function openSpeaker() {
   const shell = window.__ergaReader?.config.shell,
     made = window.open(shell ? shell + location.pathname : location.href, "erga-speaker", "popup,width=1180,height=720");
   // (No mark for a window that the browser did not open: a later load of this talk would take it.)
   if (!made) return;
   try {
-    localStorage.ergaSpeaker = Date.now();
+    localStorage[MARK] = Date.now();
   } catch {
     // (With no storage the window is one more viewer.)
   }
@@ -1084,8 +1087,9 @@ async function onMode() {
 addEventListener("erga-editing", () => void onMode());
 // The stop with the caret is the selected one, when a hand put the caret there (a press or a key, just before):
 // the caret that the editor has as the page loads says nothing, and the talk opens where its address says.
-let acted = -1e9;
-for (const type of ["pointerdown", "keydown"]) addEventListener(type, () => (acted = performance.now()), true);
+let acted = -1e9,
+  outside = -1e9;
+for (const type of ["pointerdown", "keydown"]) addEventListener(type, () => ((acted = performance.now()), (outside = -1e9)), true);
 // (Erga keeps a press on its text from the page: the click that follows says where the hand was.)
 addEventListener(
   "click",
@@ -1096,7 +1100,10 @@ addEventListener(
   true
 );
 document.addEventListener("selectionchange", () => {
-  if (!editing() || performance.now() - acted > 1000) return;
+  if (!editing()) return;
+  // (After an undo the talk stays on its stop, and a caret in another comes to it: the next key types there.)
+  if (performance.now() - outside < 1000) return void caretTo(cur);
+  if (performance.now() - acted > 1000) return;
   const n = document.getSelection()?.focusNode,
     i = stops().indexOf((n?.nodeType == 1 ? n : n?.parentElement)?.closest?.(".stop"));
   if (i >= 0) select(i);
@@ -1142,10 +1149,10 @@ fromAddress(false);
 refresh();
 own = !erga && new URLSearchParams(location.search).has("edit");
 if (editing()) void onMode();
-// The speaker's window (speaker.js marks the window that it opens: a talk that loads in it is the speaker's).
+// The speaker's window: a talk that loads with its own mark (MARK) is the speaker's.
 try {
-  speaking = !!sessionStorage.ergaSpeaker || localStorage.ergaSpeaker > Date.now() - 15000;
+  speaking = !!sessionStorage[MARK] || localStorage[MARK] > Date.now() - 15000;
 } catch {
   // (A page with no storage of its own, as an agent's picture of it: no speaker.)
 }
-if (speaking) void import("./speaker.js").then((m) => m.speak());
+if (speaking) void import("./speaker.js").then((m) => m.speak(MARK));
