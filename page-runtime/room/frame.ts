@@ -58,6 +58,9 @@ import { insertPassage, recovery } from "./recovery";
 import { pageTone } from "./tone";
 import { fileHandle, filePathOf, type FileHandle } from "./file-handle";
 import type {} from "../../contracts/page/reader";
+import { watchStalls } from "../../shared/browser/stalls";
+
+watchStalls("editor");
 
 declare global {
   interface Window {

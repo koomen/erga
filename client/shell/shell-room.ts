@@ -32,6 +32,7 @@ import { ms } from "../../shared/browser/timescale";
 import { decodeStart, MERGE_FELL_BACK, PING, PONG } from "../../contracts/room/socket";
 import { SIGNED_OUT, socketStep, type PhaseEffect, type PhaseEvent, type SocketPhase } from "../../shared/socket-phase";
 import { keepWrite } from "../../shared/browser/offline";
+import { noteBytes } from "../../shared/browser/stalls";
 
 /** What the page shows of the socket. */
 export type RoomStatus = "up" | "down" | "gone";
@@ -513,6 +514,7 @@ export class ShellRoom {
   private receive(data: unknown): void {
     this.answered = true;
     if (data instanceof ArrayBuffer) {
+      noteBytes(data.byteLength);
       if (!this.opts.relay) return;
       if (new Uint8Array(data)[0] == MSG_STORED) this.lastStored = data.slice(0);
       if (this.roomPort && this.joined) this.roomPort.postMessage(data, [data]);

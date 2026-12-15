@@ -40,6 +40,9 @@ import { mountPageRequests } from "./page-requests";
 import { awaitHello } from "./opening";
 import { feedbackContext, keyPressed, messageContext } from "./agent-context";
 import { keepOffline, keepParentFetchPage, rememberOrigin } from "../../shared/browser/offline";
+import { watchStalls } from "../../shared/browser/stalls";
+
+watchStalls("shell");
 
 declare global {
   interface Window {

@@ -92,6 +92,7 @@ const statusOf = (p: SocketPhase): RoomStatus => (p.at == "open" ? "up" : p.at =
 import type { Peer } from "../../contracts/page/editor";
 import { agentLabel } from "../../shared/attribution";
 import { ms } from "../../shared/browser/timescale";
+import { noteBytes, noteFiles } from "../../shared/browser/stalls";
 
 /** A text file beside the page, for a caret in it: its path in the document, and its text. */
 export interface CaretFile {
@@ -726,6 +727,7 @@ export class Collab {
       this.opts.onEvent(msg);
       return;
     }
+    noteBytes(data.byteLength);
     const decoder = new Decoder(new Uint8Array(data));
     switch (decoder.readUint()) {
       case MSG_SYNC: {
@@ -819,6 +821,7 @@ export class Collab {
   private filesChanged(tr: Y.Transaction): void {
     if (!this.live) return;
     const others = pathsTouched(this.doc, tr);
+    if (!tr.local) noteFiles(others);
     const was = this.at;
     if (tr.changed.has(textsById(this.doc) as Y.AbstractType<any>) || tr.changed.has(pathsById(this.doc) as Y.AbstractType<any>)) {
       const text = this.text;
