@@ -10,7 +10,9 @@
 // else the selected thing. Under the rows, "+ Text" puts a text in the stage's middle, ready to type in; two clicks on
 // a text change its words (a press elsewhere, or Escape, keeps them; a text with no words goes). A picture that is
 // dropped or pasted is an image on the stage, where it was dropped: Erga keeps the file and asks where it goes
-// (window.ergaDrop). A selected thing that moves shows its path, to look at: a dashed line, with a dot at each key. Every change is one of the page's own edits (api.js), which Erga makes: one step of undo each.
+// (window.ergaDrop). A selected thing that moves shows its path, to look at: a dashed line, with a dot at each key.
+// A thing that is unseen at the playhead's moment (opacity 0) has a dashed outline, so a hand still finds it. In a
+// narrow window (a phone) the timeline is one row, the selected thing's. Every change is one of the page's own edits (api.js), which Erga makes: one step of undo each.
 // Its controls are in a shadow root: no part of the page's text.
 
 import { button, icons, openMenu } from "../controls.js";
@@ -29,6 +31,11 @@ const STYLE = `
   .path polyline { fill: none; stroke: #3b7cf0; stroke-width: 1.5; stroke-dasharray: 5 4; vector-effect: non-scaling-stroke; opacity: 0.75; }
   .path circle { fill: #fff; stroke: #3b7cf0; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
   .probe { position: absolute; visibility: hidden; }
+  .ghost { position: fixed; box-sizing: border-box; border: 1px dashed rgb(59 124 240 / 0.65); border-radius: 2px; }
+  @media (max-width: 639px) {
+    .nm { width: 64px; padding: 0 8px; }
+    .lane { margin: 0 14px; }
+  }
   .badge { position: fixed; margin: 0; padding: 4px 10px; border-radius: 99px; background: #3b7cf0; color: #fff; font-size: 12px; font-weight: 600;
     white-space: nowrap; transform: translate(-50%, -100%); }
   .tl { position: fixed; left: 50%; bottom: calc(74px + env(safe-area-inset-bottom)); transform: translateX(-50%); box-sizing: border-box;
@@ -63,14 +70,16 @@ export default function mount(P) {
   const thing = (id) => (id ? document.getElementById(id) : null);
   let sel = null; // The selected thing's id.
   let selKey = null; // The selected key's time, of that thing.
-  let frame = 0;
+  let frame = 0,
+    beat = 0;
 
   const host = document.createElement("div");
   host.className = "anim-ed";
   host.setAttribute("data-erga-noedit", "");
   const ui = host.attachShadow({ mode: "open" });
-  ui.innerHTML = `<link rel="stylesheet" href="/erga/erga.css"><style>${STYLE}</style><svg class="path" hidden><polyline/><g/></svg><i class="probe"></i><div class="box" hidden><i class="erga-handle" data-handle="se" style="left: 100%; top: 100%"></i><i class="erga-handle turn"></i></div><p class="badge" hidden></p><div class="tl"></div><div class="erga-menu erga-pop" role="menu" aria-label="Ease" hidden></div>`;
-  const [, , path, probe, box, badge, tl, menu] = ui.children;
+  ui.innerHTML = `<link rel="stylesheet" href="/erga/erga.css"><style>${STYLE}</style><svg class="path" hidden><polyline/><g/></svg><i class="probe"></i><div class="ghosts"></div><div class="box" hidden><i class="erga-handle" data-handle="se" style="left: 100%; top: 100%"></i><i class="erga-handle turn"></i></div><p class="badge" hidden></p><div class="tl"></div><div class="erga-menu erga-pop" role="menu" aria-label="Ease" hidden></div>`;
+  const [, , path, probe, ghosts, box, badge, tl, menu] = ui.children;
+  const small = () => innerWidth < 640; // A phone: the timeline is one row.
   let easeOf = null; // The key whose eases the menu shows: { id, t }.
   let typing = null; // The text that is typed in: { id, p, was }.
   const TEXT = `<div class="foot">${button({ icon: icons.plus, label: "Text", act: "text" }).html}</div>`;
@@ -109,9 +118,10 @@ export default function mount(P) {
     if (!host.isConnected) document.body.append(host);
     const len = P.length();
     const pct = (t) => `${(t / len) * 100}%`;
-    const wide = Math.max(1, tl.clientWidth - 152); // A row's line, in px.
+    const wide = Math.max(1, tl.clientWidth - (small() ? 92 : 152)); // A row's line, in px.
     tl.innerHTML = [...(stage()?.querySelectorAll(":scope > .thing") ?? [])]
       .reverse()
+      .filter((el) => !small() || el.id == sel)
       .map((el) => {
         const keys = keysOf(el);
         const bars = keys.map((k, i) => {
@@ -194,6 +204,15 @@ export default function mount(P) {
     if (!path.hidden) {
       const r = stage().getBoundingClientRect();
       Object.assign(path.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+    }
+    // (Now and then: which things are unseen at this moment, each with its outline.)
+    if (++beat % 6 == 0) {
+      const unseen = [...(stage()?.querySelectorAll(":scope > .thing") ?? [])]
+        .filter((t) => t != el && Number(getComputedStyle(t).opacity) < 0.05)
+        .map((t) => t.getBoundingClientRect())
+        .map((r) => `<i class="ghost" style="left: ${r.left}px; top: ${r.top}px; width: ${r.width}px; height: ${r.height}px"></i>`)
+        .join("");
+      if (ghosts.innerHTML != unseen) ghosts.innerHTML = unseen;
     }
     const left = `${(P.now() / P.length()) * 100}%`;
     for (const ph of tl.querySelectorAll(".ph")) if (ph.style.left != left) ph.style.left = left;
@@ -474,6 +493,7 @@ export default function mount(P) {
   addEventListener("pointerdown", press, true);
   addEventListener("keydown", keys);
   addEventListener("dblclick", twice);
+  addEventListener("resize", rows);
   document.addEventListener("paste", paste);
   window.ergaDrop = drop;
   P.hook = rows;
@@ -485,6 +505,7 @@ export default function mount(P) {
       removeEventListener("pointerdown", press, true);
       removeEventListener("keydown", keys);
       removeEventListener("dblclick", twice);
+      removeEventListener("resize", rows);
       document.removeEventListener("paste", paste);
       delete window.ergaDrop;
       typing?.p.blur();

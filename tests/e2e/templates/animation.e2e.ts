@@ -8,7 +8,8 @@
 // editor; a reader cannot pause it or go to a moment; an agent's key does not reach the open page; a person's drag
 // writes no key, or the wrong one; a key cannot be retimed or removed by hand; a move's ease cannot be chosen, or its
 // start cannot be put later; a person cannot add a text and type in it, or a dropped picture is not on the stage;
-// a thing cannot be sized or turned by hand, or its path does not show.
+// a thing cannot be sized or turned by hand, or its path does not show; an unseen thing cannot be found, or a phone's
+// timeline has no room.
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { dragTo as dragFiles, onDisk } from "../helpers/drops";
 import { idOf, runTool } from "../helpers/tools";
@@ -218,7 +219,7 @@ journey("the Animation template by hand: a drag at 0 s places the thing, a drag 
       .toBe(true);
   });
 
-  test("+ Text puts a text in the stage's middle, to type in at once; a dropped picture is an image where it was dropped; two clicks on a text change its words", async ({
+  test("+ Text puts a text in the stage's middle, to type in at once; a dropped picture is an image where it was dropped; an unseen thing has an outline; a phone has one row; two clicks on a text change its words", async ({
     tab,
   }) => {
     const stage = async () => {
@@ -243,6 +244,16 @@ journey("the Animation template by hand: a drag at 0 s places the thing, a drag 
     // (It shows once its bytes are there. The browser says that it asked for them before.)
     await expect.poll(() => inPage<boolean>(page, `document.querySelector("#i1 img")?.naturalWidth > 0`)).toBe(true);
     expected(tab);
+    // An agent makes the picture unseen: its outline shows where it is. In a phone's width the timeline is one row,
+    // the selected text's.
+    const rows = () => inPage<string>(page, `[...${UI}.querySelectorAll(".row")].map((r) => r.dataset.id).join()`);
+    expect(await rows()).toBe("i1,t1");
+    await runTool(s.root, "call_edit", { document: id, path: "index.html", edit: "change", input: { things: [{ id: "i1", opacity: 0 }] } });
+    await expect.poll(() => inPage<number>(page, `${UI}.querySelectorAll(".ghost").length`)).toBe(1);
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ width: 390, height: size.height });
+    await expect.poll(rows).toBe("t1");
+    await page.setViewportSize(size);
     // Two clicks on the text change its words; a text with no words left goes.
     const text = await middle("#t1"),
       f2 = await frameAt(page);
