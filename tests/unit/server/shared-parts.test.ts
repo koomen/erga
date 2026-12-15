@@ -9,6 +9,7 @@ import { expect, test } from "bun:test";
 import { templates } from "../../../client/build";
 import { aboutOf, indexJson, sharedParts } from "../../../client/build-shared";
 import { sharedBuildOf, type AssetManifest } from "../../../shared/assets";
+import { FETCHED } from "../../../shared/fetched";
 import { sha256Hex } from "../../../shared/bytes";
 import { analyzeHtml } from "../../../shared/manuscript";
 import { TEMPLATE_IDS } from "../../../shared/page-editor";
@@ -16,6 +17,29 @@ import guide from "../../../templates/AGENTS.md" with { type: "text" };
 import { buildsAt } from "../../../server/pages/shared.ts";
 import { TEMPLATES } from "../../../server/pages/templates.ts";
 import { MANIFEST, mcp, person, server, signedOut } from "../../helpers/app";
+
+test("a typeface that a deploy fetches is no part of the build: its address goes on to its exact build, which the blob store gives when it has it", async () => {
+  const { manifest, assets } = await shared();
+  const s = server({ manifest, assets });
+  for (const [path, font] of Object.entries(FETCHED)) {
+    expect(manifest.shared?.[path]).toBeUndefined();
+    const to = await s.fetch(`/erga/${path}`, { headers: signedOut() });
+    expect([to.status, to.headers.get("location")]).toEqual([302, font.at]);
+  }
+  // (No deploy has put it in the store: a 404 that nothing keeps, and the paper keeps its warning.)
+  const { at, sha256 } = FETCHED["typst/fonts/NotoSerifSC-Regular.otf"];
+  const before = await s.fetch(at, { headers: signedOut() });
+  expect([before.status, before.headers.get("cache-control")]).toEqual([404, "no-store"]);
+  // (A machine's deploy put it there. Here: other bytes under its name, straight into the test's store.)
+  s.blobs.data.set(sha256, FONT);
+  const got = await s.fetch(at, { headers: signedOut() });
+  expect([got.status, got.headers.get("content-type"), got.headers.get("cache-control")]).toEqual([
+    200,
+    "font/otf",
+    "public, max-age=31536000, immutable",
+  ]);
+  expect(new Uint8Array(await got.arrayBuffer())).toEqual(FONT);
+});
 
 const CSS = "/* The minimal Erga look. */\n:root { --ink: #111; }\n";
 const JS = "// Small controls in Erga's look.\n// More.\nexport const keyRow = () => null;\n";

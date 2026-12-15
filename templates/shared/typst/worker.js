@@ -13,35 +13,44 @@ const FONTS = [
   "DejaVuSansMono.ttf",
 ];
 /**
- * The scripts that those typefaces lack, each with a typeface of its own (fonts/): it comes when the paper first has
- * a character of the script, one time. (Chinese, Japanese, Korean and emoji are too large for the repository.)
+ * The scripts that those typefaces lack, each with a typeface of its own (fonts/): [file, the script's characters,
+ * all]. It comes when the paper first has a character of the script that no typeface of the paper has, one time; with
+ * `all`, at any character of the script (DejaVu Sans Mono has Arabic letters, which are not for a paper's text).
+ * Noto Serif for Korean, Japanese and Chinese is not in the repository (shared/fetched.ts): where the server
+ * has no such file, the paper says that no typeface has the text. In this order: each of them has the kana, and many
+ * of the others' characters, so Japanese takes the Japanese forms and what is left takes the Chinese.
  * Trap: Typst takes the typeface that is most like the paper's own among those that have a text's first character,
  * and no other after it. So one here for Hebrew (Libertinus Serif has its letters) or Devanagari (New Computer
  * Modern Math has its letters) is never used: a paper names such a typeface itself, in `#set text(font: (…))`.
  */
 const SCRIPTS = [
-  ["NotoNaskhArabic-Regular.ttf", /[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufeff]/],
-  ["NotoSerifBengali-Regular.ttf", /[\u0980-\u09ff]/],
-  ["NotoSerifTamil-Regular.ttf", /[\u0b80-\u0bff]/],
-  ["NotoSerifThai-Regular.ttf", /[\u0e00-\u0e7f]/],
+  ["NotoNaskhArabic-Regular.ttf", /[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufeff]/g, true],
+  ["NotoSerifBengali-Regular.ttf", /[\u0980-\u09ff]/g],
+  ["NotoSerifTamil-Regular.ttf", /[\u0b80-\u0bff]/g],
+  ["NotoSerifThai-Regular.ttf", /[\u0e00-\u0e7f]/g],
+  ["NotoSerifKR-Regular.otf", /\p{Script=Hangul}/gu],
+  ["NotoSerifJP-Regular.otf", /[\p{Script=Hiragana}\p{Script=Katakana}]/gu],
+  ["NotoSerifSC-Regular.otf", /\p{Script=Han}/gu],
+  ["NotoSerifTC-Regular.otf", /\p{Script=Han}/gu],
 ];
 const here = new URL(".", import.meta.url);
 
-// Request the bytes through the frame that owns the document. Only this worker loads the engine.
-function request(url, cache = "default") {
+// Request the bytes through the frame that owns the document. Only this worker loads the engine. `ms`: how long the
+// frame waits for them.
+function request(url, cache = "default", ms = 30_000) {
   return new Promise((resolve) => {
     const { port1, port2 } = new MessageChannel();
     port1.onmessage = ({ data }) => {
       port1.close();
       resolve(data);
     };
-    self.postMessage({ url: url.href, cache }, [port2]);
+    self.postMessage({ url: url.href, cache, ms }, [port2]);
   });
 }
 
-async function bytesOf(path) {
+async function bytesOf(path, ms) {
   for (let tries = 0; ; tries++) {
-    const { bytes, status, error } = await request(new URL(path, here));
+    const { bytes, status, error } = await request(new URL(path, here), "default", ms);
     if (bytes) return new Uint8Array(bytes);
     const late = error == "TimeoutError";
     const again = !late && (!status || status >= 500 || status == 429);
@@ -261,16 +270,16 @@ export function hasIn(covers) {
  * The paper's typefaces: Typst's own (FONTS), the document's font files among the files that the source names
  * (`named`: their paths, as prefetch answers them), and after them one for each script of SCRIPTS that the paper's
  * texts have (`src` and the .typ files named). Typst takes them all anew when they change: a file named, come,
- * changed, or named no longer. Answers the problems of the files that gave no typeface (a warning each, at the line
- * of `src`, the paper's own file, that names the file: the paper is typeset without them).
+ * changed, or named no longer. A file of SCRIPTS that is long in coming is said to the page after a second (the
+ * largest is 11.6 MB: it has two minutes). Answers the problems of the files that gave no typeface (a warning each,
+ * at the line of `src`, the paper's own file, that names the file: the paper is typeset without them).
  */
 async function typefaces(named = [], src = "") {
   const paths = [...named].filter((p) => FACE.test(p)).sort(),
     own = paths.map(files.bytes).filter(Boolean),
-    typ = [...named].filter((p) => /\.typ$/i.test(p)).map((p) => new TextDecoder().decode(files.bytes(p) ?? new Uint8Array())),
-    more = SCRIPTS.filter(([f, chars]) => !scripts.has(f) && [src, ...typ].some((t) => chars.test(t)));
-  for (const [f] of more) scripts.set(f, await bytesOf(`fonts/${f}`).catch(() => null));
-  if (!faces || more.length || own.length != faces.length || own.some((b, i) => b != faces[i])) {
+    texts = [src, ...[...named].filter((p) => /\.typ$/i.test(p)).map((p) => new TextDecoder().decode(files.bytes(p) ?? new Uint8Array()))];
+  /** Typst takes the typefaces anew. */
+  const build = async () => {
     const resolver = await T.getFontResolver();
     // Trap: a build uses up typst.ts's builder (its pointer is 0 after). Each build needs a new one.
     if (!resolver.fontBuilder.__wbg_ptr) resolver.fontBuilder = new resolver.fontBuilderJs.TypstFontResolverBuilder();
@@ -288,6 +297,20 @@ async function typefaces(named = [], src = "") {
     await resolver.build(async (built) => compiler.setFonts(built));
     faces = own;
     has = hasIn(covers);
+  };
+  if (!faces || own.length != faces.length || own.some((b, i) => b != faces[i])) await build();
+  const lacks = (text, chars) => {
+    for (const [ch] of text.matchAll(chars)) if (!has(ch.codePointAt(0))) return true;
+    return false;
+  };
+  for (const [file, chars, all] of SCRIPTS) {
+    if (scripts.has(file) || !texts.some((t) => (all ? t.search(chars) >= 0 : lacks(t, chars)))) continue;
+    let told = false;
+    const slow = setTimeout(() => self.postMessage({ progress: (told = "Loading a typeface for this paper's text…") }), 1000);
+    scripts.set(file, await bytesOf(`fonts/${file}`, 120_000).catch(() => null));
+    clearTimeout(slow);
+    if (told) self.postMessage({ progress: "" });
+    if (scripts.get(file)) await build();
   }
   return paths.flatMap((p) => {
     const name = p.slice(1),

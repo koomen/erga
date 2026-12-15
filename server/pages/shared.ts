@@ -21,6 +21,7 @@ import * as Effect from "effect/Effect";
 import { HttpServerResponse } from "effect/http";
 import { call, ctx, type Route } from "../http.ts";
 import { SHARED_PREFIX, type SharedPart } from "../../shared/assets.ts";
+import { FETCHED } from "../../shared/fetched.ts";
 import type { Platform } from "../platform.ts";
 import { assetManifest, libraryOf, serveLibrary } from "./assets.ts";
 
@@ -68,7 +69,8 @@ export const serveShared = (path: string): Route =>
         status: 302,
         headers: { Location: `${SHARED_PREFIX}index.json`, "Cache-Control": "no-cache", ...OPEN },
       });
-    const part = sharedParts()[path];
+    // (A typeface that the deploy fetched is no part of the build: its address goes on to its exact build all the same.)
+    const part = sharedParts()[path] ?? FETCHED[path];
     const missing = HttpServerResponse.text("Not found", { status: 404, headers: { "Cache-Control": "no-store", ...OPEN } });
     if (!part?.sha256) return missing;
     if (part.at)

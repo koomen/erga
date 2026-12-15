@@ -191,6 +191,7 @@ async function mount(host) {
     status = "loading",
     failure = "",
     progress = 0,
+    waits = "",
     store = null,
     hist = versions(),
     loaded = "",
@@ -816,7 +817,8 @@ async function mount(host) {
                   ["Drop them", () => store.forget()],
                 ],
               }
-            : said ||
+            : (waits && { text: waits }) ||
+              said ||
               (status == "loading" && st.editing && !paper.classList.contains("wait")
                 ? { text: `Loading ${engine?.name || "the engine"}… ${Math.round(progress * 100)}%` }
                 : // (A new paper, as its template made it, <main data-new="…">: its two starts.)
@@ -1026,7 +1028,9 @@ async function mount(host) {
     );
     draw();
     await engine.load(new URL(".", url), (p) => {
-      progress = p;
+      // (A number: how much of the engine has come. Words: what the engine waits for now, "" when it has come.)
+      if (typeof p == "string") waits = p;
+      else progress = p;
       news();
     });
   } catch (e) {

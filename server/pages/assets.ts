@@ -12,6 +12,7 @@ import * as Effect from "effect/Effect";
 import { HttpServerResponse } from "effect/http";
 import { call, ctx, fromWeb } from "../http.ts";
 import { ASSET_PREFIX, type AssetManifest, LIBRARIES, SHARED_PREFIX, sharedBuildOf } from "../../shared/assets.ts";
+import { FETCHED } from "../../shared/fetched.ts";
 import { blobPointer, serveBlob } from "../../document/store/blobs.ts";
 import type { Platform } from "../platform.ts";
 import type { ReaderConfig } from "../../shared/page-html.ts";
@@ -150,7 +151,8 @@ export function frameScripts(): NonNullable<ReaderConfig["editor"]> {
  * from there, as one plain file (a Range of it too), through the edge's cache.
  *
  * Trap: the blob store holds people's files too, each under its sha-256. Only a file that this build's own list names
- * as a shared part comes from it here, with the type that the list says: never any blob by its hash.
+ * as a shared part, or a typeface that the deploy fetched (FETCHED), comes from it here, with the type that the list
+ * says: never any blob by its hash.
  */
 export const serveAsset = Effect.gen(function* () {
   const { request, url, platform } = yield* ctx;
@@ -178,7 +180,7 @@ async function largeShared(platform: Platform, request: Request, url: URL): Prom
   if (!hash || !blobs) return null;
   // (The list is not read for a hashed file's path: app.ts. Here it is needed.)
   await loadAssets(platform, url);
-  const part = Object.values(manifest?.shared ?? {}).find((p) => p.at == url.pathname && p.sha256 == hash);
+  const part = [...Object.values(manifest?.shared ?? {}), ...Object.values(FETCHED)].find((p) => p.at == url.pathname && p.sha256 == hash);
   if (!part) return null;
   const answer = await Effect.runPromise(
     Effect.orElseSucceed(serveBlob(blobPointer({ hash, size: part.size, at: 0 }, part.type), request, blobs), () => null)

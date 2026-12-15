@@ -17,9 +17,9 @@
 
 // Trap: only the document frame has Erga's connection to its files and offline cache. A fetch from a
 // dedicated worker waits for a connection it never gets. Return each response on the worker's own reply port.
-async function sendFile(port, { url, cache }) {
+async function sendFile(port, { url, cache, ms }) {
   try {
-    const res = await fetch(url, { cache, signal: AbortSignal.timeout(30_000) });
+    const res = await fetch(url, { cache, signal: AbortSignal.timeout(ms) });
     // Trap: read an answer that is no file to its end too. Unread, its request stays open and the browser keeps no
     // record of the ask: Erga would not say when the file comes (page-runtime/reader/page-files.ts).
     const body = await res.arrayBuffer();
@@ -362,7 +362,10 @@ export const engine = {
   prose: (text) => !/[#$`@<>\\]|\/[/*]/.test(text),
   /** What an empty block says. */
   hint: "Typst, for example  $ a^2 + b^2 = c^2 $",
-  /** load(root, progress): loads the engine one time. */
+  /**
+   * load(root, progress): loads the engine one time. `progress` hears how much of it has come (0 to 1); and after,
+   * in words, what a typeset waits for (a large typeface), "" when it has come.
+   */
   load,
   /** split(src): the source's blocks, [{ from, to, item, one, rule }]. */
   split,

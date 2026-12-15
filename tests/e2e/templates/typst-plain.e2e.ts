@@ -1,12 +1,15 @@
 // The Typst template on a plain server, with no Erga: the page typesets the file beside it, says what it waits for and
 // what went wrong, and has a pencil of its own that keeps an edit in the browser. (In Erga: typst.e2e.ts.)
 //
-// T10, budget 2.5 s (tests/e2e/budget.ts). The risk it covers: The paper does not run on a plain server. Someone who
+// T10, budget 3.5 s (tests/e2e/budget.ts). The risk it covers: The paper does not run on a plain server. Someone who
 // reads has the source's markup for the paper while the engine is slow to come, when it does not come or when the
 // source does not compile, with no word of what the paper waits for, no way to the source or to another try. The
 // page's own pencil does not count the pages, or loses an edit. A font file that the paper names gives it no typeface,
 // or stays its typeface when the name is gone; text that will print as boxes, or a font file that is none, has no word.
-// (From typst.e2e.ts, T4, when that file passed 48 KB: 1.5 s alone, 2026-12-14; 1.7 s with the typefaces.)
+// A paper of Latin text asks for a script's typeface, one of Korean or Chinese text asks for none, or the paper waits
+// for a large one with no word of it.
+// (From typst.e2e.ts, T4, when that file passed 48 KB: 1.5 s alone, 2026-12-14; 1.7 s with the typefaces; 3.0 s with
+// the second that the paper waits for a slow typeface before it says so.)
 import { readFileSync } from "node:fs";
 import { expect, journey, servers, test } from "../helpers/fixtures";
 import { servedAsItIs } from "./templates";
@@ -45,6 +48,20 @@ journey("the Typst template served as it is, on a plain server", () => {
     const warned: string[] = [],
       named = own.slice(0, own.indexOf("// ")).split("\n").length;
     page.on("console", (m) => m.type() == "warning" && warned.push(m.text().replace(/^.*typst\/|: put .*$/g, "")));
+    // (The typefaces that the engine asks for by a script of the paper's text, each one time: the folder has four of
+    // them; those for Korean and Chinese are not in it, and no plain server has them.)
+    const asked = new Set<string>();
+    page.on("request", (r) => {
+      const name = /typst\/fonts\/(Noto\w+)-Regular/.exec(r.url())?.[1];
+      if (name) asked.add(name);
+    });
+    // (The one for Japanese is slow to say that it is not there.)
+    let kana!: () => void;
+    const slowKana = new Promise<void>((done) => (kana = done));
+    await page.route(/typst\/fonts\/NotoSerifJP/, async (r) => {
+      await slowKana;
+      return r.fulfill({ status: 404, body: "" });
+    });
     await page.goto(`${SITE}typst/index.html`);
     const shows = () =>
       paper<[string, boolean, string | null]>(
@@ -60,6 +77,8 @@ journey("the Typst template served as it is, on a plain server", () => {
     await expect.poll(shows).toEqual([NOT, false, "Line 3: Unknown variable: total. Show source"]);
     await page.locator("[data-typeset] .news.say .act").click();
     expect(await shows()).toEqual(["none", true, "Line 3: Unknown variable: total."]);
+    // (A paper of Latin text asks for no typeface but Typst's own: it holds no more than it did.)
+    expect([...asked]).toEqual([]);
     // The paper's own file, which compiles: the paper is typeset.
     wrong = false;
     await page.reload();
@@ -75,8 +94,7 @@ journey("the Typst template served as it is, on a plain server", () => {
         `main.typ:${named + 2}: no typeface of this paper has 你 好 (hint: they print as boxes or not at all`,
         "ch.typ:1: no typeface of this paper has 한 (hint: it prints as a box or not at all",
       ]);
-    // (The file that was not there, and the error that the page said on purpose, are not the test's.)
-    tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/status of 404|main\.typ:3: /.test(e)));
+    expect([...asked]).toEqual(["NotoSerifBengali", "NotoSerifThai", "NotoSerifKR", "NotoSerifSC", "NotoSerifTC"]);
     expect(await paper<string>(`r.querySelector(".bar").textContent`)).toBe("EditPDF");
     await page.locator("[data-typeset] .erga-btn").first().click();
     // (The pencil's bar counts the pages, which nobody asked for while the paper was only read.)
@@ -91,12 +109,23 @@ journey("the Typst template served as it is, on a plain server", () => {
       )
       .toContain("a new section. Kept.\n");
     expect(await paper<string>(`r.querySelector(".news.draft .kept").textContent`)).toBe("Edits are kept in this browser only.");
+    // A script that the paper had not: its typeface is asked for, and while the answer is long in coming the line
+    // over the bar says what the paper waits for, with the page as it was. Then the paper is typeset, with its warning.
+    const says = async () => (await shows())[2];
+    await page.keyboard.type("あ");
+    await expect.poll(says).toBe("Loading a typeface for this paper's text…");
+    kana();
+    await expect.poll(says).not.toBe("Loading a typeface for this paper's text…");
+    await page.keyboard.press("Backspace");
+    expect([...asked].slice(5)).toEqual(["NotoSerifJP"]);
+    // (The files that were not there, and the error that the page said on purpose, are not the test's.)
+    tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/status of 404|main\.typ:3: /.test(e)));
     // The line that names the typeface's file leaves the source: the typeface is the paper's no longer.
     // (Its file is the last of the paper's font files: the others are as they were, and one fewer.)
     await page.locator("[data-typeset] .blk").last().click();
     for (const key of ["Meta+ArrowUp", "Shift+ArrowDown", "Backspace"]) await page.keyboard.press(key);
     await expect
-      .poll(() => warned.slice(4))
+      .poll(() => warned.slice(-4))
       .toEqual([
         `main.typ:${named + 1}: unknown font family: special elite (hint`,
         `main.typ:${named}: file not found (hint: "fonts/Gone.otf" is not in the paper's folder)`,
