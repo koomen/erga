@@ -546,8 +546,9 @@ journey("comments in the editor", () => {
     const word = await ed.charAt("p", TEXT.indexOf("Lisbon") + 2);
     await ed.click(word.x, word.y);
     await clickBox(ed, "Reply");
+    // @agent is the list's first row, also once the people come (a press of ArrowDown would reach @[tester]).
     await ed.type("@");
-    await ed.press("ArrowDown");
+    await expect.poll(() => page.locator("erga-comment-box [role=option]").filter({ hasText: "tester" }).count()).toBe(1);
     await ed.press("Tab");
     expect((await theBox(ed))!.value).toBe("@agent ");
     await page.keyboard.insertText(asked.slice("@agent ".length));
