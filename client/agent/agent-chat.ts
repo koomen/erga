@@ -572,10 +572,11 @@ export function chat(opts: ChatOptions): Chat {
     const wantKeys = new Set<string>();
     for (let i = nextWin.start; i < nextWin.end; i++) wantKeys.add(rows[i].key);
 
-    // Unmount rows leaving the active window, recording their measured height and keeping them in the LRU cache.
-    for (const [key, el] of [...mounted]) {
-      if (wantKeys.has(key)) continue;
-      if (el.isConnected && !el.hidden) heights.set(key, footprint(el));
+    // Unmount rows leaving the active window, recording their measured height and keeping them in the LRU cache:
+    // all the heights first, then the removals, so a window that drops a thousand rows lays the page out once.
+    const leaving = [...mounted].filter(([key]) => !wantKeys.has(key));
+    for (const [key, el] of leaving) if (el.isConnected && !el.hidden) heights.set(key, footprint(el));
+    for (const [key, el] of leaving) {
       const sig = mountedSpec.get(key) ?? "";
       el.remove();
       mounted.delete(key);
@@ -779,7 +780,7 @@ export function chat(opts: ChatOptions): Chat {
   /** Updates a single mounted item in place (used by rAF-throttled streaming deltas and item edits). */
   function updateItem(i: number) {
     const key = `i:${i}`;
-    const el = mounted.get(key);
+    let el = mounted.get(key);
     const item = log.items[i];
     if (!el || !item) return;
     if (item.kind == "assistant") {
@@ -797,9 +798,11 @@ export function chat(opts: ChatOptions): Chat {
         el.replaceWith(fresh);
         mounted.set(key, fresh);
         mountedSpec.set(key, rowSig(rows[rIdx]));
+        el = fresh;
       }
     }
-    if (!el.hidden) heights.set(key, footprint(el));
+    // The row as it is now: the old one, out of the page, has no margins, and its height would be NaN.
+    if (el.isConnected && !el.hidden) heights.set(key, footprint(el));
   }
 
   function drawLater() {

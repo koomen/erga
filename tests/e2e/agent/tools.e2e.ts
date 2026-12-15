@@ -546,7 +546,16 @@ test("the agent reads the person's live page and clicks play: the audio plays, a
     "the console's warnings"
   );
   expect(consoled!.text).toMatch(/\[×1000, [\d:.]+–[\d:.]+\] warn \(page\): The AudioContext was not allowed to start/);
-  // A frame that froze the page (shared/browser/stalls.ts): the console says how long, and whose script.
+  // A frame that froze the page (shared/browser/stalls.ts): the console says how long, and whose script; and the page
+  // is as it was, to the byte.
+  const html = async () =>
+    (
+      await t.ok("eval_in_page", {
+        live: true,
+        expression: "[...document.documentElement.outerHTML].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 0)",
+      })
+    ).text;
+  const was = await html();
   await t.ok("eval_in_page", {
     live: true,
     expression: `(() => { const end = performance.now() + 400; while (performance.now() < end); })()`,
@@ -562,6 +571,7 @@ test("the agent reads the person's live page and clicks play: the audio plays, a
   expect(stalled!.text).toMatch(
     /warn \(page\): Erga stall: [\d.]+ m?s frame in the editor \([\d.]+ m?s blocking.*\) · scripts: [\d.]+ m?s /
   );
+  expect(await html()).toBe(was);
   // The page's media and permissions, without code: its frame may autoplay, and never go full screen.
   const facts = await until(
     async () => {
