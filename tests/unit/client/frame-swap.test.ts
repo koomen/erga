@@ -75,6 +75,20 @@ test("a silent network error during swap retries up to MAX_RETRIES, then aborts 
   expect(step(s, { type: "retry", n: 1 })).toEqual({ state: { at: "one", n: 1, tries: 0 }, effects: ["abort"] });
 });
 
+test("a frame whose loader got no worker (lost) retries as a silent load; after its page showed, it loads again as at boot", () => {
+  const one = { at: "one" as const, n: 3, tries: 0 };
+  const s = { at: "booting" as const, n: 3, tries: 0 };
+  expect(step(s, { type: "lost", n: 3 })).toEqual({ state: s, effects: ["backoff"] });
+  expect(step(one, { type: "lost", n: 3 })).toEqual({ state: s, effects: ["backoff"] });
+  expect(step(one, { type: "lost", n: 2 })).toEqual({ state: one, effects: [] });
+  // (A load that never spoke, after a page showed, is still nothing: a terminal page's late load event.)
+  expect(step(one, { type: "silent", n: 3 })).toEqual({ state: one, effects: [] });
+  expect(step({ ...s, tries: MAX_RETRIES }, { type: "retry", n: 3 })).toEqual({
+    state: { at: "failed", n: 3, tries: 0 },
+    effects: ["fail"],
+  });
+});
+
 test("a silent network error during initial boot retries up to MAX_RETRIES, then fails to Erga recovery UI", () => {
   let s = step(initial, { type: "boot" }).state;
   expect(s).toEqual({ at: "booting", n: 1, tries: 0 });

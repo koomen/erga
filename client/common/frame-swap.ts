@@ -41,6 +41,8 @@ export type SwapEvent =
   | { type: "settled"; n: number }
   /** Load `n`'s frame fired `load` cross-origin without speaking (e.g. browser error page on ERR_CONNECTION_CLOSED). */
   | { type: "silent"; n: number }
+  /** Load `n`'s frame has a loader that got no worker in time (client/inline/viewer-frames.ts): `silent`, and in `one` too. */
+  | { type: "lost"; n: number }
   /** The backoff timer after a silent load elapsed for load `n`. */
   | { type: "retry"; n: number }
   /** WAIT_MS after the page of load `n` was up. */
@@ -103,6 +105,12 @@ export function step(s: Swap, e: SwapEvent): { state: Swap; effects: SwapEffect[
       return s.at == "placing" && e.n == s.n ? { state: { at: "one", n: s.n, tries: 0 }, effects: ["show"] } : none;
     case "silent":
       return (s.at == "loading" || s.at == "booting") && e.n == s.n ? { state: s, effects: ["backoff"] } : none;
+    case "lost":
+      if (e.n != s.n) return none;
+      // (A frame that showed its page and then went to the loader: it loads again as at boot, and after the retries
+      // shows the recovery UI, never a blank frame.)
+      if (s.at == "one") return { state: { at: "booting", n: s.n, tries: 0 }, effects: ["backoff"] };
+      return step(s, { type: "silent", n: e.n });
     case "retry":
       if (e.n != s.n) return none;
       if (s.at == "loading")

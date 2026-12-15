@@ -430,8 +430,17 @@ export default function viewerFrames(pages: string): void {
   const spoke = new WeakSet<HTMLIFrameElement>();
   /** Frames currently running the public parent-fetch loader (alive, so watchLoad doesn't fire `silent`, but not yet `spoke`). */
   const pfBooted = new WeakSet<HTMLIFrameElement>();
-  /** Frames whose loader has its worker, or said it can't have one (`erga-pf-ready`, `erga-pf-error`). */
-  const pfAnswered = new WeakSet<HTMLIFrameElement>();
+  /** Each frame's wait for its loader's worker (READY_MS): from the loader's `erga-pf-boot` to its first answer. */
+  const pfWaits = new WeakMap<HTMLIFrameElement, ReturnType<typeof setTimeout>>();
+  const stopWait = (el: HTMLIFrameElement) => {
+    clearTimeout(pfWaits.get(el));
+    pfWaits.delete(el);
+  };
+  /** The frame's loader got no worker in time. (A frame that showed a page may have another one now: client/viewer/nav.ts.) */
+  const lost = (n: number) => {
+    if (swap.at == "one") lastUrl = window.ergaFrames.src() + location.hash;
+    act({ type: "lost", n });
+  };
   const sameOrigin = (el: HTMLIFrameElement) => {
     const w = el.contentWindow;
     if (!w) return false;
@@ -684,18 +693,24 @@ export default function viewerFrames(pages: string): void {
       clearRetry();
       // (Its worker isn't active in time: parent-fetch-loader.ts. The frame loads again, as after a load that never spoke.)
       if (e.data.type == "erga-pf-retry") {
-        pfAnswered.add(el);
-        if (fromCur) act({ type: "silent", n: swap.n });
+        stopWait(el);
+        if (fromCur) lost(swap.n);
         return;
       }
       // A loader that waits for its worker past READY_MS (a fetch of /erga-sw.js that never got an answer): the frame
-      // loads again, as after a load that never spoke.
-      if (e.data.type == "erga-pf-boot" && fromCur) {
+      // loads again, as after a load that never spoke. (Each boot of a loader in the frame, also after its page showed.)
+      if (e.data.type == "erga-pf-boot") {
+        stopWait(el);
         const n = swap.n;
-        setTimeout(() => {
-          if (!pfAnswered.has(el) && !spoke.has(el) && frame() == el) act({ type: "silent", n });
-        }, ms(READY_MS));
-      } else pfAnswered.add(el);
+        if (fromCur)
+          pfWaits.set(
+            el,
+            setTimeout(() => {
+              pfWaits.delete(el);
+              if (frame() == el) lost(n);
+            }, ms(READY_MS))
+          );
+      } else stopWait(el);
       if (e.data.type == "erga-pf-error") {
         clearPrefetch();
         if (fromCur && !old) act({ type: "settled", n: swap.n });
@@ -758,6 +773,7 @@ export default function viewerFrames(pages: string): void {
     const f = frame()!;
     spoke.add(f);
     pfBooted.delete(f);
+    stopWait(f);
     clearRetry();
     if (e.data?.type == "erga-hello") {
       deep = e.data.deep === true;
