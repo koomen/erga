@@ -38,7 +38,8 @@
 //   _headers           the hashed files' headers, on Cloudflare's static assets (the Worker sets them again: serveAsset; the deploy sends it as the
 //                      Worker's assets config: deploy/hosts/cloudflare/pipeline.ts)
 //   logo.png           Erga's logo (shared/logo/logo.png), public at /logo.png: a square 512 px PNG for
-//                      places that want one (an OAuth client's logo)
+//                      places that want one (an OAuth client's logo, the Home Screen's icon)
+//   manifest.webmanifest  the web app's manifest (shared/logo/web-app.ts), public at /manifest.webmanifest
 //
 // And .build/inline-code.ts, the scripts and styles the server puts in its pages inline (each file of client/inline/;
 // the scripts type-checked as the client is), as text, which server/pages/inline.ts imports. It's no static asset
@@ -55,6 +56,7 @@ import { dirname, join, resolve } from "node:path";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 import { ASSET_PREFIX, beforeTyping, LIBRARIES, namedBy, SHARED_PREFIX, type AssetManifest } from "../shared/assets";
 import { indexJson, LIBRARY_PATHS, sharedParts } from "./build-shared";
+import { MANIFEST_PATH, WEB_APP_MANIFEST } from "../shared/logo/web-app";
 
 const ROOT = resolve(import.meta.dir, "..");
 const OUT = join(ROOT, ".build");
@@ -429,6 +431,7 @@ async function build(): Promise<void> {
     renameSync(t, join(OUT, name));
   };
   place("logo.png", readFileSync(join(ROOT, "shared/logo/logo.png")));
+  place(MANIFEST_PATH.slice(1), WEB_APP_MANIFEST);
   place("_headers", HEADERS);
   const last = (() => {
     try {

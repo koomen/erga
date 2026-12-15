@@ -47,6 +47,7 @@ export const ROUTES = [
   "erga-sw.js",
   "llms.txt",
   "logo.png",
+  "manifest.webmanifest",
   "mcp",
   "new",
   "oauth",

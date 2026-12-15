@@ -8,6 +8,7 @@
 // hears the frame through `ergaFrames` (framesScript).
 
 import { FAVICON_LINK } from "../../shared/logo/logo.ts";
+import { WEB_APP_HEAD } from "../../shared/logo/web-app.ts";
 import { viewerTitle } from "../../document/model/pages.ts";
 import { headUrl, type PageHead } from "../../shared/page-head.ts";
 import type { Session } from "../platform.ts";
@@ -179,7 +180,7 @@ export function viewerPage(o: {
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-${headTags(o.head, o.title, o.titleSet, o.file, o.iconFiles, o.imageFiles)}
+${headTags(o.head, o.title, o.titleSet, o.file, o.iconFiles, o.imageFiles, !!o.session)}
 <link rel="preconnect" href="${esc(o.pages)}">${viewerPreloads}
 <meta name="erga-doc" content="${esc(o.docId)}">
 ${o.meta}<script>${framesScript(o.pages)}${OWN_FILES}</script>${backdrop}${crumbsFont(session, true)}${style}<style>${BAND_STYLE}</style>${editing ? opening : ""}
@@ -226,7 +227,15 @@ ${editing ? "" : opening + editingBody}${VIEW_STYLE}${NEW_DOC_STYLE}${BARS_STYLE
  * and a link's preview see only these. `erga-title` is the document's title, with its override flag
  * (client/viewer/nav.ts follows the page's head as it changes).
  */
-function headTags(head: PageHead, docTitle: string, titleSet: boolean, file: string, iconFiles: string, imageFiles: string): string {
+function headTags(
+  head: PageHead,
+  docTitle: string,
+  titleSet: boolean,
+  file: string,
+  iconFiles: string,
+  imageFiles: string,
+  signedIn: boolean
+): string {
   const title = viewerTitle(file, head, docTitle, titleSet);
   const icon = head.icon ? headUrl(head.icon, file, iconFiles) : null;
   const image = head.image ? headUrl(head.image, file, imageFiles) : null;
@@ -234,6 +243,7 @@ function headTags(head: PageHead, docTitle: string, titleSet: boolean, file: str
     `<title>${esc(title)}</title>`,
     `<meta name="erga-title" content="${esc(docTitle)}" data-set="${titleSet}">`,
     icon ? `<link rel="icon" href="${esc(icon)}">` : FAVICON_LINK,
+    ...(signedIn ? [WEB_APP_HEAD] : []),
     `<meta property="og:title" content="${esc(title)}">`,
     ...(head.description
       ? [

@@ -19,6 +19,7 @@ import { DOMAIN_ERGA } from "../../server/identity/domain-pass.ts";
 import { LIVE_FILES } from "../../server/sites/render.ts";
 import { ASSET_PREFIX, SHARED_PREFIX } from "../../shared/assets.ts";
 import { SYSTEM } from "../../shared/attribution.ts";
+import { MANIFEST_PATH } from "../../shared/logo/web-app.ts";
 import { CLEAR_PATH, WORKER_PATH } from "../../shared/offline.ts";
 import { ADDRESSES, AUTHORS, ERGAS, RESERVED_NAMES, reservedAs, ROUTES, WELL_KNOWN } from "../../shared/reserved-names.ts";
 import { ROOT, routeLists } from "./route-lists.ts";
@@ -53,6 +54,7 @@ function answered(): Map<string, string> {
     HOME_ADDRESS,
     DOMAIN_ERGA,
     DOMAIN_LLM_PATH,
+    MANIFEST_PATH,
   }))
     add(path, name);
   // A path written in a router's file: "/logo.png", `/oauth/token`.

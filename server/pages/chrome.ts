@@ -3,6 +3,7 @@
 
 import { inlineCall, inlineStyle } from "./inline.ts";
 import { FAVICON_LINK } from "../../shared/logo/logo.ts";
+import { WEB_APP_HEAD } from "../../shared/logo/web-app.ts";
 import type { Session } from "../platform.ts";
 import { fontTags, styleTag } from "./assets.ts";
 import { esc, escapeHtmlText } from "../../shared/html.ts";
@@ -49,6 +50,7 @@ export const appPage = (title: string, style: string, body: string, footer = tru
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(title)} · Erga</title>
 ${FAVICON_LINK}
+${WEB_APP_HEAD}
 ${fontTags(true)}
 ${styleTag()}
 <style>${inlineStyle("app")}${style}</style>

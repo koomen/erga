@@ -11,6 +11,7 @@ import type { Platform, Session } from "../../../server/platform.ts";
 import { server } from "../../../tests/helpers/app.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { disposeServer } from "../api/fixtures.ts";
+import { MANIFEST_PATH, WEB_APP_MANIFEST } from "../../../shared/logo/web-app.ts";
 
 const BUILT: Record<string, { body: string; type: string }> = {
   "/_erga/editor-abcd1234.html": {
@@ -19,6 +20,7 @@ const BUILT: Record<string, { body: string; type: string }> = {
   },
   "/_erga/main-aaaa1111.js": { body: "console.log(1);", type: "text/javascript" },
   "/logo.png": { body: "PNGDATA", type: "image/png" },
+  [MANIFEST_PATH]: { body: WEB_APP_MANIFEST, type: "application/manifest+json" },
 };
 /** A page of the site's own, beside them: it does get the corner. */
 const PAGE = "/a-page";
@@ -53,7 +55,7 @@ defineOracle<Asks>({
   law: {
     id: "security-built-files-go-out-as-built",
     statement:
-      "An editor's built file (/_erga/…, /logo.png) is the same bytes for every asker, signed in or not: nothing of a person goes into a file that any cache may keep for everyone.",
+      "An editor's built file (/_erga/…, /logo.png, /manifest.webmanifest) is the same bytes for every asker, signed in or not: nothing of a person goes into a file that any cache may keep for everyone.",
     authority: "server/app.ts",
   },
   arbitrary: Arbitrary.schema(AsksSchema),

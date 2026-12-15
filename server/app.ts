@@ -39,7 +39,8 @@
 //                              Every /admin page has the same layout, and every /admin route is
 //                              for the server's admins only, checked here first (adminGate) and by its own routes.
 //   /_erga/...                 the editor's own files, each named by its content's hash (static assets, client/build.ts:
-//                              on Cloudflare served without the Worker, kept for a year); /logo.png, Erga's logo
+//                              on Cloudflare served without the Worker, kept for a year); /logo.png, Erga's logo;
+//                              /manifest.webmanifest, the Home Screen web app's manifest (shared/logo/web-app.ts)
 //   /erga/<path>               a shared part (templates/shared/<path>: the look, the controls, the engines; pages/shared.ts),
 //                              and a library at its address (/erga/room.js, /erga/text.js, /erga/steps.js), its newest build, which a
 //                              page links or imports (all, and the page's keyed calls, on every document's pages origin
@@ -121,6 +122,7 @@ import { bridgeInstallUrl } from "../shared/bridge-install.ts";
 import { isLocal } from "../shared/http.ts";
 import { PAGES_VARY } from "../shared/offline.ts";
 import { githubRepo } from "../shared/release-run.ts";
+import { MANIFEST_PATH } from "../shared/logo/web-app.ts";
 
 /** The routes that live outside the app (on Cloudflare, or in the dev server): the answer, or null for a path that isn't theirs. */
 export type Outside = (url: URL) => Effect.Effect<HttpServerResponse.HttpServerResponse | null, never, Needs>;
@@ -439,5 +441,5 @@ const route = (url: URL, outside: Outside): Route =>
     return yield* documentRoutes;
   });
 
-/** The editor's own files (hashed, under /_erga/), and Erga's logo (static assets, client/build.ts). */
-const isAsset = (path: string) => isAssetPath(path) || path == "/logo.png";
+/** The editor's own files (hashed, under /_erga/), Erga's logo and the web app's manifest (static assets, client/build.ts). */
+const isAsset = (path: string) => isAssetPath(path) || path == "/logo.png" || path == MANIFEST_PATH;
