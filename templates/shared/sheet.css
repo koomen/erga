@@ -500,40 +500,16 @@ table.sheet th {
 .sg-tip.sg-bad {
   color: var(--sg-err);
 }
-/* An empty sheet's one line, at its second row: quiet, with what the sheet may start from. */
+/* An empty sheet's one line, at its second row: quiet. */
 .sg-empty {
   position: absolute;
   left: 10px;
   top: calc(var(--sg-rh) + 4px);
-  display: flex;
-  align-items: center;
-  gap: 6px;
   width: max-content;
   max-width: calc(100vw - var(--sg-hw) - 20px);
-  flex-wrap: wrap;
   color: var(--sg-faint);
   font-size: 12.5px;
   pointer-events: none;
-}
-.sg-empty button {
-  pointer-events: auto;
-  height: 24px;
-  padding: 0 10px;
-  border: 1px solid var(--sg-line);
-  border-radius: 12px;
-  background: var(--sg-bg);
-  color: var(--sg-soft);
-  font: inherit;
-  cursor: pointer;
-}
-.sg-empty button:hover {
-  color: var(--sg-ink);
-  background: var(--sg-head);
-}
-.sg[data-view="phone"] .sg-empty button {
-  height: 32px;
-  border-radius: 16px;
-  padding: 0 14px;
 }
 .sg-c.sg-over-text {
   background: var(--sg-bg);

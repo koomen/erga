@@ -412,9 +412,8 @@ export function installInput(app) {
         off: ro,
         run: () => app.reshape("delete_columns", { sheet: name, column: colName(b.c1), count: nc }),
       },
-      ...app.tableItems(kind),
-      { label: "Find and replace", hint: MOD + "F", run: () => app.openFind(false) },
-      kind == "col" && { label: "Fit width", off: ro, run: fitWidth },
+      // (A finger has no double click on a column's edge, which fits its width.)
+      kind == "col" && app.touch && { label: "Fit width", off: ro, run: fitWidth },
     ].filter(Boolean);
     app.menu(items, x, y, above);
   }
@@ -480,6 +479,8 @@ export function installInput(app) {
       if (key == "d" && !e.shiftKey) return (app.canEdit() && fillDown(), true);
       // (⌘H is the Mac's own: there ⌘⇧H opens the replace.)
       if (key == "f" || key == "h") return (app.openFind(key == "h"), true);
+      // (The sort and the filter of the active cell's column, without a pointer: the panel of the header's arrow.)
+      if (key == "l" && e.shiftKey) return (app.openFilter(s.c), true);
       // (With Shift, the paste that comes with this key takes the values alone: no formula, no look.)
       if (key == "v") plain = e.shiftKey;
       return false;

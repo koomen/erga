@@ -1,5 +1,5 @@
 // sheet/looks.js: how a sheet's cells look (sheet.js), set by a person: the format row under the formula bar (a
-// number's format and decimals, bold, italic, fill, ink, alignment), and the starters of an empty sheet. In a narrow
+// number's format and decimals, bold, italic, fill, ink, alignment), and the one line of an empty sheet. In a narrow
 // window and on a phone the row is behind one button of the formula bar (Format).
 //
 // A number's format is the cell's data-format, or its column's when whole columns are selected (sheet/api.js,
@@ -21,38 +21,6 @@ const FORMATS = [
   { label: "Time", pattern: "h:mm", hint: "9:30" },
 ];
 const KINDS = { num: "Number", cur: "Money", pct: "Percent", date: "Date", time: "Time" };
-
-/** What a new sheet may start from: each a name and its rows of cells, written at A1. */
-const STARTERS = [
-  {
-    name: "Budget",
-    values: [
-      ["Item", "Planned", "Actual", "Left"],
-      ["Rent", "$1,200.00", "$1,200.00", "=B2-C2"],
-      ["Food", "$400.00", "$362.50", "=B3-C3"],
-      ["Travel", "$150.00", "$89.00", "=B4-C4"],
-      ["Total", "=SUM(B2:B4)", "=SUM(C2:C4)", "=B5-C5"],
-    ],
-  },
-  {
-    name: "Task list",
-    values: [
-      ["Task", "Owner", "Due", "Done"],
-      ["Book the room", "Ana", "2026-12-18", "TRUE"],
-      ["Send the invitations", "Ben", "2026-12-20", "FALSE"],
-      ["Open tasks", "=COUNTIF(D2:D3, FALSE)", "", ""],
-    ],
-  },
-  {
-    name: "Time log",
-    values: [
-      ["Day", "From", "To", "Hours"],
-      ["Mon", "9:00", "17:30", "=C2-B2"],
-      ["Tue", "9:30", "16:45", "=C3-B3"],
-      ["Total", "", "", "=SUM(D2:D3)"],
-    ],
-  },
-];
 
 /** The colour's name in a fill or an ink of a style: "yellow" of "var(--sg-fill-yellow)". */
 const tokenOf = (value) => /^var\(--sg-(?:fill|ink)-([a-z]+)\)$/.exec(value)?.[1] ?? "";
@@ -209,18 +177,7 @@ export function installLooks(app) {
 
   const empty = Object.assign(document.createElement("div"), { className: "sg-empty", hidden: true });
   el.over.append(empty);
-  // (Only its buttons take a press, and the press is theirs: the grid under them selects no cell.)
-  empty.addEventListener("mousedown", (e) => e.preventDefault());
-  empty.addEventListener("pointerdown", (e) => e.stopPropagation());
-  empty.addEventListener("click", (e) => {
-    e.stopPropagation();
-    const start = STARTERS[e.target.closest("button")?.dataset.i];
-    if (!start || !app.canEdit()) return;
-    const cells = start.values.flatMap((line, r) => line.map((value, c) => [r, c, { value }]));
-    app.setCells(cells);
-    app.focusGrid();
-  });
-  /** A sheet with nothing in it says so in one quiet line, with starters for a person who may edit. Not while a text is typed. */
+  /** A sheet with nothing in it says so in one quiet line (a start is an agent's work, not a button). Not while a text is typed. */
   function drawEmpty() {
     const ext = app.calc.extent(app.si),
       show = !ext.nr && !app.sheet().cells.size && !app.edit,
@@ -230,9 +187,7 @@ export function installLooks(app) {
     empty._sig = sig;
     empty.hidden = !show;
     if (!show) return;
-    empty.innerHTML = ro
-      ? "<span>This sheet is empty.</span>"
-      : `<span>Type in a cell, or start from</span>${STARTERS.map((s, i) => `<button type="button" data-i="${i}">${s.name}</button>`).join("")}`;
+    empty.textContent = ro ? "This sheet is empty." : "Type in a cell, or ask an agent for a start.";
   }
 
   app.drawLooks = () => {

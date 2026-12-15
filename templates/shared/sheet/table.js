@@ -1,6 +1,6 @@
 // sheet/table.js: a sheet as a table (sheet.js): its rows and columns that stay in place (freeze), its rows in
-// another order (sort), and the rows that a filter leaves in view. Freeze and sort are edits of sheet/api.js
-// (set_freeze, sort_rows), each one step for undo.
+// another order (sort), and the rows that a filter leaves in view. A person has no control for the freeze: an agent
+// sets it (sheet/api.js, set_freeze). A sort is an edit too (sort_rows), one step for undo.
 //
 // A filter is a view, not an edit: it hides rows for this person alone, and it is kept in the page's address after
 // the selection (";B=Rent,Food": column B shows these texts; ";B!=Rent": all but these), so a link carries it. The
@@ -11,9 +11,9 @@
 // The panel is one box for the filter of a column and for find and replace (find.js): beside its place on a desktop,
 // a sheet at the window's foot on a phone.
 //
-// A sort moves whole rows, never one column's cells: the rows of the block around the active cell (as far as an empty
-// row), or the selected rows when more than one is selected. The frozen rows, or a first row of names over numbers,
-// are the table's header and stay.
+// A sort moves whole rows, never one column's cells: the rows under the table's header, as far as an empty row. The
+// frozen rows, or a first row of names over numbers, are the table's header and stay. Its one place is the panel of
+// a header's arrow.
 
 import { button } from "../controls.js";
 import { esc } from "../local.js";
@@ -206,7 +206,7 @@ export function installTable(app) {
           return;
         }
         if (e.type == "click") {
-          if (is("sg-p-az") || is("sg-p-za")) return (app.closePanel(), app.sortBy(c, is("sg-p-za"), true));
+          if (is("sg-p-az") || is("sg-p-za")) return (app.closePanel(), app.sortBy(c, is("sg-p-za")));
           if (is("sg-p-done")) return app.closePanel();
           if (is("sg-p-clear")) return (app.closePanel(), setFilter(c, null));
           if (!is("sg-p-all") && !is("sg-p-none")) return;
@@ -251,43 +251,27 @@ export function installTable(app) {
     if (note.firstElementChild.textContent != text) note.firstElementChild.textContent = text;
   };
 
-  // ---------------------------------------------------------------- freeze and sort
+  // ---------------------------------------------------------------- sort
 
-  /** How many of the sheet's rows and columns stay in place (null: as it is). */
-  app.setFreeze = (rows, columns) => {
-    const s = app.sheet(),
-      [r, c] = s.freeze;
-    rows ??= r;
-    columns ??= c;
-    if (rows == r && columns == c) return;
-    app.act(["set_freeze", { sheet: s.name, rows, columns }], ["set_freeze", { sheet: s.name, rows: r, columns: c }]);
-  };
-
-  /** The rows that a sort moves, as [first, last]; null if there are not two. `table`: the rows under the header, whatever is selected. */
-  function sortRows(table) {
+  /** The rows that a sort moves, as [first, last]: the rows under the header, as far as an empty row. null if there are not two. */
+  function sortRows() {
     const si = app.si,
       calc = app.calc,
       ext = calc.extent(si),
-      head = app.headRows(),
-      b = table ? { r1: head, r2: head } : app.box();
+      r1 = app.headRows();
     const filled = (r) => {
       for (let c = 0; c < ext.nc; c++) if (calc.show(si, r, c) !== "") return true;
       return false;
     };
-    let r1 = Math.max(b.r1, head),
-      r2 = Math.min(b.r2, ext.nr - 1);
-    if (b.r1 == b.r2) {
-      if (r1 != b.r1 || r1 > r2 || !filled(r1)) return null;
-      while (r1 > head && filled(r1 - 1)) r1--;
-      while (r2 + 1 < ext.nr && filled(r2 + 1)) r2++;
-    }
-    return r2 > r1 ? [r1, r2] : null;
+    let r2 = r1;
+    while (r2 + 1 < ext.nr && filled(r2 + 1)) r2++;
+    return r1 < ext.nr && filled(r1) && r2 > r1 ? [r1, r2] : null;
   }
 
   /** Sorts the table's rows by a column's values: numbers, then texts, then true and false, then errors; empty cells last. */
-  app.sortBy = (c, down, table = false) => {
+  app.sortBy = (c, down) => {
     if (!app.canEdit()) return;
-    const rows = sortRows(table);
+    const rows = sortRows();
     if (!rows) return app.toast("There are no rows to sort here.");
     const [r1, r2] = rows,
       s = app.sheet();
@@ -308,28 +292,5 @@ export function installTable(app) {
     );
     if (step.stop) return app.toast(step.stop);
     app.act(step.forward, step.inverse, { holds: step.holds });
-  };
-
-  /** The table's part of the menu of a cell, a column's head or a row's head. */
-  app.tableItems = (kind) => {
-    const ro = !app.canEdit(true),
-      b = app.box(),
-      [fr, fc] = app.sheet().freeze,
-      c = app.sel.c;
-    return [
-      "-",
-      kind != "row" && { label: "Sort A to Z", off: ro, run: () => app.sortBy(c, false) },
-      kind != "row" && { label: "Sort Z to A", off: ro, run: () => app.sortBy(c, true) },
-      kind != "row" && { label: "Filter", run: () => app.openFilter(c) },
-      kind != "row" && !!app.filterCols() && { label: "Clear the filter", run: app.clearFilter },
-      kind == "row" &&
-        b.r2 < 100 &&
-        b.r2 + 1 != fr && { label: `Freeze up to row ${b.r2 + 1}`, off: ro, run: () => app.setFreeze(b.r2 + 1, null) },
-      kind == "row" && fr > 0 && { label: "Unfreeze rows", off: ro, run: () => app.setFreeze(0, null) },
-      kind == "col" &&
-        b.c2 < 26 &&
-        b.c2 + 1 != fc && { label: `Freeze up to column ${colName(b.c2)}`, off: ro, run: () => app.setFreeze(null, b.c2 + 1) },
-      kind == "col" && fc > 0 && { label: "Unfreeze columns", off: ro, run: () => app.setFreeze(null, 0) },
-    ].filter(Boolean);
   };
 }

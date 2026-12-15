@@ -330,6 +330,7 @@ export function installGrid(app) {
             });
             b.dataset.c = p.c;
             b.setAttribute("aria-label", `Sort or filter column ${colName(p.c)}`);
+            b.title = "Sort or filter (Ctrl+Shift+L, ⌘⇧L)";
             e.append(b);
           }
           if (p.why) e.title = p.why;

@@ -139,11 +139,14 @@ journey("the Spreadsheet template: a grid with formulas", () => {
     expect(format.ok).toBe(true);
     await expect.poll(() => shown("C2")).toEqual(["108.8"]);
     expect(await (await fetch(`${s.root}/d/${id}/doc/index.html`)).text()).toContain(' data-formats="C:0.0"');
-    expect((await agent({ C6: "A text that the next cell cuts", D6: "https://example.com/x" })).ok).toBe(true);
-    // An agent keeps the first row in place (the page's own API): the grid draws that row's head in its frozen layer.
+    // (Column E: the header and the order that the sort below goes by.)
+    const more = { C6: "A text that the next cell cuts", D6: "https://example.com/x", E1: "Order", E2: "0", E3: "2", E4: "1", E5: "3" };
+    expect((await agent(more)).ok).toBe(true);
+    // An agent keeps the first row in place (the page's own API; a person has no control for it): the grid draws
+    // that row in its frozen layer.
     const freeze = await runTool(s.root, "call_edit", { document: id, path: "index.html", edit: "set_freeze", input: { rows: 1 } });
     expect(freeze.ok).toBe(true);
-    await expect.poll(() => inPage<number>(page, `document.querySelectorAll(".sg-fz-rh .sg-rh").length`)).toBe(1);
+    await expect.poll(() => inPage<string>(page, `document.querySelector(".sg-fz-r .sg-c")?.textContent`)).toBe("Order");
     // Erga's find key opens the sheet's own find, which looks in every cell, not only in those in view.
     await goTo("A2");
     await page.keyboard.press("ControlOrMeta+f");
@@ -151,17 +154,10 @@ journey("the Spreadsheet template: a grid with formulas", () => {
       .poll(() => inPage<string>(page, `document.querySelector(".sg-panel").dataset.kind + " " + document.activeElement.className`))
       .toBe("find sg-q-text");
     await page.keyboard.press("Escape");
-    // A sort of the selected rows (the menu's item, by its keys) and its undo before the sort's answer is there (the
-    // editor's answer to the page is held back here, as a slow one is): the undo waits for it, and takes the sort back.
-    const rows34 = async () => (await file()).slice(2, 4).flat();
-    const pick = async () => {
-      await goTo("A3");
-      await page.keyboard.press("Shift+ArrowDown");
-      await page.keyboard.press("Shift+F10");
-      for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowUp");
-      expect(await inPage<string>(page, `document.activeElement.textContent`)).toBe("Sort A to Z");
-    };
-    await pick();
+    // A sort of the table's rows (the panel of the header's arrow, the sort's one place, here by its key) and its undo before the sort's
+    // answer is there (the editor's answer to the page is held back here, as a slow one is): the undo waits for it,
+    // and takes the sort back.
+    const rows34 = async () => (await file()).slice(2, 4).map((row) => row[0]);
     const unsorted = await rows34();
     await inPage(
       page,
@@ -174,6 +170,9 @@ journey("the Spreadsheet template: a grid with formulas", () => {
         };
       })()`
     );
+    await goTo("E3");
+    await page.keyboard.press("ControlOrMeta+Shift+l");
+    expect(await inPage<string>(page, `document.activeElement.textContent`)).toBe("Sort A to Z");
     await page.keyboard.press("Enter");
     await expect.poll(rows34).toEqual(["3", "theirs"]);
     await page.keyboard.press("ControlOrMeta+z");
@@ -238,7 +237,7 @@ journey("the Spreadsheet template: a grid with formulas", () => {
 journey("the Spreadsheet template served as it is, on a plain server", () => {
   const SITE = "https://site.example/";
 
-  test("the grid shows and works out a formula from real keys; the change is in the page's table, and a line says it is not saved; a starter, the format row and its undo; at a phone's width the formula bar is under the grid", async ({
+  test("the grid shows and works out a formula from real keys; the change is in the page's table, and a line says it is not saved; an empty sheet's line, the format row and its undo; at a phone's width the formula bar is under the grid", async ({
     tab,
   }) => {
     const page = tab.page;
@@ -346,14 +345,18 @@ journey("the Spreadsheet template served as it is, on a plain server", () => {
     await pressOn(page, ".sg-tab");
     expect(await top()).toBe(place);
     await page.keyboard.press("Escape");
-    // A new sheet is empty: it says so in one line with starters, which are no part of the page's table. A starter
-    // writes its rows; the row of names over its numbers is drawn as a header.
+    // A new sheet is empty: it says so in one line with no button, which is no part of the page's table (a start is
+    // an agent's work). A pasted table's row of names over its numbers is drawn as a header.
     const sheet2 = () => page.evaluate(() => document.querySelectorAll("table.sheet")[1].textContent!.trim());
     expect([await page.evaluate(() => document.querySelector(".sg-empty")!.textContent), await sheet2()]).toEqual([
-      "Type in a cell, or start fromBudgetTask listTime log",
+      "Type in a cell, or ask an agent for a start.",
       "",
     ]);
-    await pressOn(page, ".sg-empty button");
+    const budget = ["Item\tPlanned\tActual\tLeft", "Rent\t$1,200.00\t$1,200.00\t=B2-C2", "Food\t$400.00\t$362.50\t=B3-C3"];
+    budget.push("Travel\t$150.00\t$89.00\t=B4-C4", "Total\t=SUM(B2:B4)\t=SUM(C2:C4)\t=B5-C5");
+    await page.evaluate((text) => navigator.clipboard.writeText(text), budget.join("\n"));
+    await paste(null, "A1");
+    await goTo("A1");
     const looks = (...refs: string[]) =>
       page.evaluate(
         (refs) => ({
@@ -461,27 +464,27 @@ journey("the Spreadsheet template served as it is, on a plain server", () => {
     await page.goto(`${url}#Sheet2!A1;A=Food`);
     await expect.poll(heads).toEqual([1, 3, 6, 7]);
     await pressOn(page, ".sg-fnote button");
-    // A row's menu keeps the rows down to it in place: the table has that, the row shows wherever the grid scrolls,
-    // and undo takes it off.
-    const frozen = () =>
-      page.evaluate(() => [
-        (document.querySelectorAll("table.sheet")[1] as HTMLElement).dataset.freeze ?? null,
-        [...document.querySelectorAll(".sg-fz-r .sg-c")].map((c) => c.textContent).join(" "),
-      ]);
-    await page.locator(".sg-rh", { hasText: /^1$/ }).click({ button: "right" });
-    await item("Freeze up to row 1");
-    await goTo("A200");
-    await expect.poll(frozen).toEqual(["1 0", "Item Planned Actual Left"]);
-    expect(await page.evaluate(() => document.querySelector(".sg-fz-r .sg-c")!.getBoundingClientRect().top)).toBeLessThan(120);
-    // A column's menu does the same for the columns: the corner's cell is in a layer of its own.
+    // A column's menu holds the acts on the column alone: the freeze is an agent's (set_freeze), and a double click
+    // on the column's edge fits its width.
     await page.locator(".sg-ch", { hasText: /^A$/ }).click({ button: "right" });
-    await item("Freeze up to column A");
-    await expect
-      .poll(async () => [(await frozen())[0], await page.evaluate(() => document.querySelector(".sg-fz-x .sg-c")?.textContent)])
-      .toEqual(["1 1", "Item"]);
-    await page.keyboard.press("ControlOrMeta+z");
-    await page.keyboard.press("ControlOrMeta+z");
-    await expect.poll(frozen).toEqual([null, ""]);
+    expect(
+      await page.evaluate(() => [...document.querySelectorAll(".sg-menu [role=menuitem]")].map((e) => e.firstChild!.textContent))
+    ).toEqual(["Cut", "Copy", "Paste", "Fill down", "Clear", "Bold", "Insert column left", "Insert column right", "Delete column"]);
+    await page.keyboard.press("Escape");
+    // A freeze (the page's own edit, as an agent calls it) keeps its rows and columns in place wherever the grid
+    // scrolls: the row in a layer, the corner's cell in a layer of its own.
+    const freeze = (n: number) =>
+      page.evaluate((n) => (window as any).sheet.edit("set_freeze", { sheet: "Sheet2", rows: n, columns: n }), n);
+    const frozen = () =>
+      page.evaluate(() =>
+        [".sg-fz-r", ".sg-fz-x"].map((layer) => [...document.querySelectorAll(layer + " .sg-c")].map((c) => c.textContent).join(" "))
+      );
+    await freeze(1);
+    await goTo("A200");
+    await expect.poll(frozen).toEqual(["Planned Actual Left", "Item"]);
+    expect(await page.evaluate(() => document.querySelector(".sg-fz-r .sg-c")!.getBoundingClientRect().top)).toBeLessThan(120);
+    await freeze(0);
+    await expect.poll(frozen).toEqual(["", ""]);
     // Find counts the cells with a text in every sheet; "Replace all" says how many it changes, and is one step.
     await page.keyboard.press("ControlOrMeta+f");
     await page.keyboard.type("tra");
