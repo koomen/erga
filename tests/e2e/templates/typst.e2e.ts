@@ -203,7 +203,9 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     const late = await hold(page, { url: /\/api\/blobs\//, method: "PUT" });
     await paste("late.png", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMQUDD4DwACBAFgjby7cQAAAABJRU5ErkJggg==");
     await expect.poll(file).toContain("images/late.png");
-    await pressOn(page, "#alerts .alerts-pill");
+    // (The line of what runs is a button. The line that says for a moment that the image before it is uploaded is
+    // none, and a press on it opened no card: a flaky "a press on … cancel didn't hold" at a gate of 2026-12-15.)
+    await pressOn(page, "#alerts button.alerts-pill");
     await pressOn(page, '#alerts [data-action="cancel"]');
     await expect.poll(file).not.toContain("late.png");
     await late.end();
