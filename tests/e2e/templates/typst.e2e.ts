@@ -23,7 +23,7 @@
 // a link in a sheet goes nowhere, or print from Pages has the sheets; the
 // bar's count of pages and words is wrong, or is not there when the pencil is taken up. An image dropped on the paper
 // or pasted into it is no figure in its source, lands after another block than the one under the pointer, shows only
-// when its upload ends, or stays after Undo or its upload's cancel. A click in Erga's file tree on a chapter of the paper opens a tab of the raw file and not the paper's
+// when its upload ends, or stays after Undo or its upload's cancel. A click in Erga's file tree on a chapter of the paper or its bibliography opens a tab of the raw file and not the paper's
 // editor, a key there is no edit of the chapter's file, or the paper beside it does not show it.
 // (13.5 s until the journey on a plain server, 1.5 s, went to a file of its own, T10, as this file passed 48 KB, and
 // the steps for a paper's files came, about 1 s, with the step for a click on the bar on its way over Erga's card,
@@ -541,18 +541,32 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     const [id, short] = [await idOf(address), await file()];
     const chapter = async () => (await fetch(`${s.root}/d/${id}/doc/ch.typ`)).text();
     const has = (path: string, content: string) => runTool(s.root, "write", { document: id, path, content });
-    expect([(await has("ch.typ", "Chapter one.\n")).ok, (await has("main.typ", `${short}\n#include "ch.typ"\n`)).ok]).toEqual([true, true]);
+    const BIB = "@book{lee,\n  title = {Tides},\n}\n";
+    // (Its bibliography's file opens there too, as plain text: an `@` in it is no reference of Typst's.)
+    const made = [has("ch.typ", "Chapter one.\n"), has("refs.bib", BIB), has("main.typ", `${short}\n#include "ch.typ"\n`)];
+    expect((await Promise.all(made)).map((r) => r.ok)).toEqual([true, true, true]);
     const editor = () =>
       paper<string>(
         `[r.querySelector(".fname").textContent, r.querySelector(".panes").dataset.mode, [...r.querySelectorAll(".piece .words")].map((e) => e.textContent).filter((t) => /Chapter/.test(t)) + ""].join("|")`
       );
     for (const [path, shows] of [
+      ["refs.bib", "refs.bib|side|Chapter one."],
       ["ch.typ", "ch.typ|side|Chapter one."],
       ["main.typ", "main.typ|side|Chapter two."],
     ]) {
       await openCard(page);
       await pressOn(page, `#pages .et-row[data-path="${path}"] .et-name`);
       await expect.poll(editor).toBe(shows);
+      if (path == "refs.bib") {
+        // (The paper beside it is typeset: the editor's text has its colours by now, if it has any.)
+        expect(await paper<string>(`r.querySelector(".code.full .hl .sb").innerHTML.replace(/<i [^>]*><.i>/g, "")`)).toBe(BIB.trimEnd());
+        // (And Typst's keys are not its keys: a dollar sign brings no second one.)
+        await clickDrawn(".code.full .ta");
+        await page.keyboard.press("ControlOrMeta+ArrowDown");
+        await page.keyboard.type("$");
+        await expect.poll(() => paper<string>(`r.querySelector(".code.full .ta").value`)).toBe(`${BIB}$`);
+        continue;
+      }
       if (path != "ch.typ") break;
       await clickDrawn(".code.full .ta");
       await page.keyboard.press("ControlOrMeta+a");

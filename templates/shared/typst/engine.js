@@ -346,8 +346,8 @@ export const engine = {
   sample,
   /** The files that it typesets. */
   files: /\.typ$/i,
-  /** The endings of the folder's other files that its editor takes: a chapter (`#include "chapter.typ"`). */
-  sources: [".typ"],
+  /** The endings of the folder's other files that its editor takes: a chapter (`#include "chapter.typ"`), a bibliography. */
+  sources: [".typ", ".bib"],
   /** The characters for the row above a phone's keyboard. */
   keys: [..."$#_*()[]=^"],
   /** Typst's own pairs, beside brackets and quotes: the dollar signs of math. */

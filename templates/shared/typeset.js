@@ -26,6 +26,7 @@
 // The engine is a plug. Its script puts it in the list window.ergaEngines and sends the event erga-engine on the
 // window (typst/engine.js is one, and says what each part does):
 //   files, name, hint, keys, pairs      which files it typesets, and what the editor shows for it
+//   sources                             the folder's other files that its editor takes; plain text if not in `files`
 //   load(root, progress)                loads it one time
 //   split(src), next(text)              the source's blocks, and what Enter does at a block's end
 //   typeset(src, blocks, { w, ink })    the page for a screen: { svg, map, marked, problems, words }, or { problems }
@@ -208,6 +209,8 @@ async function mount(host) {
     blocksOf = null;
   /** The source that is typeset: the paper's own file. */
   const paperSrc = () => (other ? ownText : st.src);
+  /** The engine for the editor's text: none for a file that it does not typeset (a .bib file), which is plain text. */
+  const forText = () => (engine?.files.test(path) ? engine : null);
   const parse = () => {
     if (blocksOf != st.src) (blocks = engine ? engine.split(st.src) : paragraphs(st.src)), (blocksOf = st.src);
     return blocks;
@@ -272,7 +275,7 @@ async function mount(host) {
     }
     try {
       if (tokensOf != j.text) {
-        tokens = await engine.colours(j.text);
+        tokens = (await forText()?.colours(j.text)) ?? [];
         tokensOf = j.text;
       }
     } catch {}
@@ -898,7 +901,7 @@ async function mount(host) {
   const keys = handsOf({
     ...{ root, shadow, master, blocksEl, fullTa, coarse, docPath, st, mode, parse, other },
     ...{ draw, news, keepInView, focusCaret, activeTa, close, go, commit, undo, redo, glide },
-    engine: () => engine,
+    engine: forText,
     refs: () => refs,
     layout: () => layout,
     shown: () => shown,
