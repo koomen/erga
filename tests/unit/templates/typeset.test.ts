@@ -555,6 +555,18 @@ test("Tab moves the selection's lines in and out by two spaces", () => {
   expect(text.indent("ab", 1, 1, false)).toEqual({ src: "a  b", from: 3, to: 3 });
 });
 
+test("⌘B and ⌘I: the selection goes between two marks, and comes out of the two that are around it", () => {
+  expect(text.wrap("a word", 2, 6, "*")).toEqual({ src: "a *word*", from: 3, to: 7 });
+  expect(text.wrap("a *word*", 3, 7, "*")).toEqual({ src: "a word", from: 2, to: 6 });
+  expect(text.wrap("a *word*", 2, 8, "*")).toEqual({ src: "a word", from: 2, to: 6 });
+  expect(text.wrap("ab", 1, 1, "_")).toEqual({ src: "a__b", from: 2, to: 2 });
+  // Typst has no marks in math and in raw text, where a star and an underscore are something else.
+  expect(engine.marks("a $x$ b", 6)).toEqual({ b: "*", i: "_" });
+  expect(engine.marks("a $x$ b", 3)).toBeNull();
+  expect(engine.marks("a `$` b $x", 9)).toBeNull();
+  expect(engine.marks("a `x", 3)).toBeNull();
+});
+
 test("undo: keys that follow each other are one step; a pause, another place or a change that is no key starts a new one", () => {
   const h = text.versions();
   h.push("", "a", 1, true, 1000);

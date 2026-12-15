@@ -1,17 +1,19 @@
 // keys.js: what the keys do in a source box of typeset.js, beyond what the browser does itself: a bracket comes with
-// its other half, Tab moves the lines in and out, and undo and redo are the file's. And in the open block's box:
+// its other half, Tab moves the lines in and out, ⌘B and ⌘I put the selection in the engine's marks, and undo and
+// redo are the file's. And in the open block's box:
 // Enter, Backspace and the arrows go from block to block.
 
-import { inEmptyPair, indent, indentAt, paired, typeChar } from "./text.js";
+import { inEmptyPair, indent, indentAt, paired, typeChar, wrap } from "./text.js";
 
 /**
  * Hears the keys of the source boxes (textarea.ta) under `root`. `pairs(ta)` gives the pairs that typing keeps in a
- * box, and `undo` and `redo` are the file's own. Answers:
+ * box, `marks(ta)` the engine's marks of bold and italic there ({ b, i }), and `undo` and `redo` are the file's own.
+ * Answers:
  *   put1(ta, ch)                  one character into a box, as a key types it (a phone's row of keys)
  *   retext(ta, text, from, to)    a box's text after a key that a script handles itself
  *   own                           whether the change now is such a script's: a step of its own for undo
  */
-export function boxKeys(root, { pairs, undo, redo }) {
+export function boxKeys(root, { pairs, marks, undo, redo }) {
   const keys = { own: false, put1, retext };
   function put1(ta, ch) {
     const a = ta.selectionStart,
@@ -56,6 +58,12 @@ export function boxKeys(root, { pairs, undo, redo }) {
       if (e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() == "y") {
         e.preventDefault();
         return redo();
+      }
+      const mark = mod && !e.altKey && !e.shiftKey && marks(ta)?.[e.key.toLowerCase()];
+      if (mark) {
+        e.preventDefault();
+        const r = wrap(ta.value, a, z, mark);
+        return retext(ta, r.src, r.from, r.to);
       }
       // Backspace between the two halves of an empty pair takes both.
       if (e.key == "Backspace" && !mod && a == z && inEmptyPair(ta.value, a, pairs(ta))) {

@@ -39,8 +39,8 @@ export function handsOf(c) {
 
   /** The pairs that typing keeps in a box: brackets and quotes, and the engine's own where its text is not literal. */
   const pairs = (ta) => (engine()?.literal?.(ta.value, ta.selectionStart) ? PAIRS : { ...PAIRS, ...engine()?.pairs });
-  /** The keys of the source boxes: pairs, Tab, undo and redo (typeset/keys.js). */
-  const keys = boxKeys(root, { pairs, undo, redo });
+  /** The keys of the source boxes: pairs, Tab, ⌘B and ⌘I, undo and redo (typeset/keys.js). */
+  const keys = boxKeys(root, { pairs, marks: (ta) => engine()?.marks(ta.value, ta.selectionStart), undo, redo });
   root.addEventListener("compositionstart", () => composing(true));
   root.addEventListener("compositionend", () => {
     composing(false);

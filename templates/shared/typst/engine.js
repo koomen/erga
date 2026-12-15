@@ -219,6 +219,19 @@ function literal(text, at) {
   return open > 0;
 }
 
+/**
+ * What ⌘B and ⌘I put around a selection that starts at `at` of `text`: nothing in raw text and in math, where a star
+ * and an underscore are something else.
+ */
+function marks(text, at) {
+  let math = false;
+  for (let i = 0; i < at; i++) {
+    if (text[i] == "\\") i++;
+    else if (text[i] == "$" && !literal(text, i)) math = !math;
+  }
+  return math || literal(text, at) ? null : { b: "*", i: "_" };
+}
+
 /** The paper's title, from its source: what #set document(title: …) says, or its first heading; "" with neither. */
 function title(src) {
   const set = /#set\s+document\([^)]*\btitle:\s*(?:"([^"]*)"|\[([^\]]*)\])/.exec(src);
@@ -284,6 +297,8 @@ export const engine = {
   keys: [..."$#_*()[]=^"],
   /** Typst's own pairs, beside brackets and quotes: the dollar signs of math. */
   pairs: { $: "$" },
+  /** marks(text, at): what ⌘B and ⌘I put around a selection that starts there. */
+  marks,
   /** literal(text, at): whether that place is in raw text, where the engine's pairs are not kept. */
   literal,
   /** What an empty block says. */

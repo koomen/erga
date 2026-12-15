@@ -59,6 +59,20 @@ export function indent(src, from, to, back) {
 }
 
 /**
+ * ⌘B or ⌘I in a source box: { src, from, to } with the selection between two of `mark` (Typst: a star, an
+ * underscore), or without the two that are around it or at its ends already. With no selection, the caret is
+ * between the two.
+ */
+export function wrap(src, from, to, mark) {
+  const n = mark.length;
+  if (to - from >= 2 * n && src.slice(from, from + n) == mark && src.slice(to - n, to) == mark)
+    return { src: src.slice(0, from) + src.slice(from + n, to - n) + src.slice(to), from, to: to - 2 * n };
+  if (src.slice(from - n, from) == mark && src.slice(to, to + n) == mark)
+    return { src: src.slice(0, from - n) + src.slice(from, to) + src.slice(to + n), from: from - n, to: to - n };
+  return { src: src.slice(0, from) + mark + src.slice(from, to) + mark + src.slice(to), from: from + n, to: to + n };
+}
+
+/**
  * The classes of each character of `src`, from the engine's colours ([[from, to, classes], …]) of `of`: the text one
  * key ago still fits the part before the change and the part after it, so the colours stay while the engine reads
  * the new text.

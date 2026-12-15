@@ -119,13 +119,16 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     await page.keyboard.type("Two");
     await page.keyboard.press("Shift+Enter");
     await page.keyboard.type("b");
-    for (let i = 0; i < 5; i++) await page.keyboard.press("ArrowLeft");
+    // ⌘B puts the selection between two stars.
+    await page.keyboard.press("Shift+ArrowLeft");
+    await page.keyboard.press("ControlOrMeta+b");
+    for (let i = 0; i < 6; i++) await page.keyboard.press("ArrowLeft");
     await page.keyboard.press("Backspace");
-    await expect.poll(file).toContain("$x^2$Two\nb\n");
+    await expect.poll(file).toContain("$x^2$Two\n*b*\n");
     // An agent's edit of the file shows in the open paper, with no reload. (It also takes the joined lines out again.)
     const edits = [
       { oldText: "Draft", newText: "Thesis" },
-      { oldText: "$Two\nb", newText: "$" },
+      { oldText: "$Two\n*b*", newText: "$" },
     ];
     expect((await runTool(s.root, "edit", { document: id, path: "main.typ", edits })).ok).toBe(true);
     await expect.poll(() => paper<string>(`r.querySelector(".blk .plainb").textContent`)).toBe("= Thesis");
