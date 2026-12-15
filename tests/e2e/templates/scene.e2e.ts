@@ -10,9 +10,9 @@
 // view's id in the address moves no camera; a browser with no WebGL (Erga's own, which takes an agent's pictures) shows
 // nothing, or tells an agent nothing; the views are no steps (an agent's step looks from no view, or the step it is
 // told is not the view it sees); in the editor a click selects nothing, or ⌘D and Delete do not copy and remove the
-// selected object, or a drag on it turns the camera and does not slide it.
+// selected object, or a drag on it turns the camera and does not slide it, or a name typed on it is not kept.
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
-import { pointerOnPage } from "../helpers/press";
+import { clickInPage, pointerOnPage } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
 import { editorReady, ergaScripts, frameAt, inPage, newDoc, openTab } from "./templates";
 
@@ -22,7 +22,7 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
   let page: Page;
   let address = "";
   type Told = {
-    objects: { id: string; kind: string; at: number[]; size?: number[] }[];
+    objects: { id: string; kind: string; name: string; at: number[]; size?: number[] }[];
     camera: { at: number[]; look: number[] };
     selected?: string | null;
     error?: string;
@@ -108,7 +108,7 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
     await page.mouse.click(f.x + 600, f.y + 380);
     await expect.poll(async () => (await told())?.selected).toBe("piece");
     await expect
-      .poll(() => inPage<string | null>(page, `document.querySelector(".scene-hands:not([hidden]) .name")?.textContent ?? null`))
+      .poll(() => inPage<string | null>(page, `document.querySelector(".scene-hands:not([hidden]) .name")?.value ?? null`))
       .toBe("Piece");
     await page.keyboard.press("ControlOrMeta+d");
     await expect.poll(async () => (await told())?.selected).toBe("o3");
@@ -117,9 +117,25 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
     // A click on the ground lets go of the selection.
     await page.mouse.click(f.x + 600, f.y + 380);
     await expect.poll(async () => (await told())?.selected).toBe("piece");
+    // Its name is typed on it. Enter starts, and Escape keeps the old name; a click on the name starts too, and Enter
+    // keeps what is typed.
+    const name = async () => (await told())?.objects.find((o) => o.id == "piece")?.name;
+    const shown = () => inPage<string>(page, `document.querySelector(".scene-hands .name").value`);
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("x");
+    expect(await shown()).toBe("x");
+    await page.keyboard.press("Escape");
+    await expect.poll(shown).toBe("Piece");
+    expect(await name()).toBe("Piece");
+    await clickInPage(page, page.frameLocator("#frame").locator(".scene-hands .name"));
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("Tower");
+    await page.keyboard.press("Enter");
+    await expect.poll(name).toBe("Tower");
     // A drag on the selected block slides it: a little way, and it rests on its base still; then off the base, and it
     // rests on the ground. The camera stays.
     const piece = async () => (await told())?.objects.find((o) => o.id == "piece")?.at;
+    await page.mouse.move(f.x + 600, f.y + 380);
     await page.mouse.down();
     await page.mouse.move(f.x + 720, f.y + 400, { steps: 4 });
     await page.mouse.up();

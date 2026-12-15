@@ -39,7 +39,8 @@
   .scene-hands svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
   .scene-hands path { fill: none; stroke: var(--erga-caret, #2f6fed); stroke-width: 2; stroke-linecap: round; }
   .scene-hands .name { position: absolute; left: 0; top: 0; margin: 0; padding: 2px 8px; border-radius: 6px; white-space: nowrap;
-    background: var(--erga-caret, #2f6fed); color: #fff; }
+    background: var(--erga-caret, #2f6fed); color: #fff; border: 0; font: inherit; text-align: center; pointer-events: auto; cursor: text; }
+  .scene-hands .name:focus { outline: 2px solid var(--erga-caret, #2f6fed); background: var(--bg); color: var(--ink); }
   .scene-hands .bar { position: absolute; left: 0; top: 0; display: none; gap: 6px; pointer-events: auto; }
   @media (pointer: coarse) { .scene-hands .bar { display: flex; } }
   .scene-hands button { min-width: 44px; height: 44px; padding: 0 14px; border: 1px solid var(--line); border-radius: 12px;

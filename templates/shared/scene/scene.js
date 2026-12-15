@@ -4,8 +4,9 @@
 //   look around   drag orbits, right-drag, Shift-drag or two fingers pan, the wheel or a pinch zooms, a double-click
 //                 on an object makes it the orbit's centre
 //   in the editor a click or a tap selects an object (its outline and name show); a drag on the selected object slides
-//                 it over the ground, and it rests on what is under it; ⌘D copies it, Delete removes it, Escape or a
-//                 click on the ground lets go; a finger has the two as buttons under the selection
+//                 it over the ground, and it rests on what is under it; its name is typed on it (a click on the
+//                 name, or Enter); ⌘D copies it, Delete removes it, Escape or a click on the ground lets go; a
+//                 finger has the two as buttons under the selection
 //   steps         the scene's views are steps: Erga's bar and the arrow keys go from view to view, and Present shows them
 //   the view      the address holds it: #v1 is a view of the scene (an <li class="view" id="v1">), and
 //                 #@x,y,z,tx,ty,tz is a camera's place and the point it looks at, written after a hand moves
@@ -427,7 +428,7 @@ if (renderer) {
   const hands = document.createElement("div");
   hands.className = "scene-hands";
   hands.hidden = true;
-  hands.innerHTML = `<svg aria-hidden="true"><path/></svg><p class="name"></p><div class="bar"><button type="button" data-do="duplicate">Duplicate</button><button type="button" data-do="delete">Delete</button></div>`;
+  hands.innerHTML = `<svg aria-hidden="true"><path/></svg><input class="name" aria-label="Name" spellcheck="false"><div class="bar"><button type="button" data-do="duplicate">Duplicate</button><button type="button" data-do="delete">Delete</button></div>`;
   view.append(hands);
   const [edges, label, bar] = [hands.querySelector("path"), hands.querySelector(".name"), hands.querySelector(".bar")];
   /** The line from the camera through a pointer. */
@@ -471,7 +472,7 @@ if (renderer) {
     const xs = at.map((p) => p[0]),
       ys = at.map((p) => p[1]),
       mid = (Math.min(...xs) + Math.max(...xs)) / 2;
-    label.textContent = d.told.name;
+    if (document.activeElement != label) (label.value = d.told.name), (label.size = Math.max(1, label.value.length));
     label.style.transform = `translate(${mid}px, ${Math.min(...ys) - 12}px) translate(-50%, -100%)`;
     bar.style.transform = `translate(${mid}px, ${Math.min(h - 64, Math.max(...ys) + 12)}px) translate(-50%, 0)`;
   }
@@ -513,6 +514,23 @@ if (renderer) {
     if (!done?.ok) copied = null;
   }
   bar.addEventListener("click", (e) => act(e.target.closest("button")?.dataset.do));
+  // The name is typed on the selection: a click on it, or Enter, starts; Enter or a click away keeps what is typed,
+  // Escape does not.
+  label.addEventListener("input", () => (label.size = Math.max(1, label.value.length)));
+  label.addEventListener("keydown", (e) => {
+    if (e.key != "Enter" && e.key != "Escape") return;
+    if (e.key == "Escape") label.value = drawn.get(chosen)?.told.name ?? "";
+    e.preventDefault();
+    label.blur();
+    draw();
+  });
+  label.addEventListener("change", () => {
+    const name = label.value.trim(),
+      d = drawn.get(chosen);
+    // (A name that is empty, or refused, does not stay on the page: the next frame writes the object's own.)
+    if (d && name && name != d.told.name) void window.ergaEditor.call("change", { id: chosen, name }).then(draw);
+    else draw();
+  });
   addEventListener("keydown", (e) => {
     // (Not in a field, and not in a part of Erga's on the page: a comment's box, the steps' bar.)
     const path = e.composedPath();
@@ -530,10 +548,14 @@ if (renderer) {
           ? "duplicate"
           : e.key == "Escape"
             ? "none"
-            : null;
+            : e.key == "Enter"
+              ? "name"
+              : null;
     if (!what) return;
     e.preventDefault();
-    if (what == "none") select(null);
+    // (The selection is on the page before its first frame: a key right after the click finds the name.)
+    if (what == "name") outline(), label.focus(), label.select();
+    else if (what == "none") select(null);
     else act(what);
   });
   addEventListener("erga-editing", () => editing() || select(null));
