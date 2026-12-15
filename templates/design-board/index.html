@@ -25,7 +25,8 @@
        boxes      div.card, div.cols (side by side), div.cards (a grid), div.split with an aside.side, div.sheet (a
                   sheet over the mock's end; the rest goes dim)
        pictures   div.art (a picture's place: also .sea, .dusk, .leaf; .band: a band 380 px high), img, svg (an
-                  icon, drawn with the text's colour: viewBox="0 0 24 24")
+                  icon, drawn with the text's colour: viewBox="0 0 24 24"); img.shot alone in a mock: a screenshot,
+                  from edge to edge
      class="last" puts a block, and those after it, at the mock's end. A mock with class="screen dark" is dark.
      The board's theme is in the rule of .board below: --tint (buttons and marks), --round (the corners: 0 square,
      1, 2 round) and --font. One mock's own: style="--tint: #2563eb" on its div.screen.
@@ -127,6 +128,8 @@
   .screen svg { flex: none; width: 24px; height: 24px; vertical-align: -6px; fill: none; stroke: currentColor; stroke-width: 2;
     stroke-linecap: round; stroke-linejoin: round; }
   .screen img { max-width: 100%; border-radius: calc(12px * var(--round)); }
+  .screen:has(> img.shot) { padding: 0; }
+  .screen > img.shot { flex: none; width: 100%; height: auto; border-radius: 0; }
   .screen table { width: 100%; border-collapse: collapse; }
   .screen :is(th, td) { padding: 12px 12px 12px 2px; text-align: left; border-bottom: 1px solid var(--hair); }
   .screen th { color: var(--quiet); font-size: 14px; font-weight: 600; }

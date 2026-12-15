@@ -223,6 +223,10 @@ export default {
             type: "string",
             description: "The mock, in place of the one it has: the HTML in its div.screen, in the page's mock kit (index.html).",
           },
+          file: {
+            type: "object",
+            description: "An image of the document's as the whole mock (a dropped screenshot): { src, name, width, height }.",
+          },
         },
         required: ["frame"],
       },
@@ -396,8 +400,15 @@ export default {
         s = sizeOf(i.size, i.width, i.height, own.size);
       if (s.refused) return s;
       const resized = i.size != null || i.width != null || i.height != null;
-      if (!resized && i.dark == null && i.html == null) return { refused: "Give what changes: size, width and height, dark, or html." };
-      const shaded = i.dark == null && i.html == null ? [] : remock(f, i.dark, i.html);
+      if (i.file != null && (typeof i.file?.src != "string" || !i.file.src))
+        return { refused: "file.src is the image's address from the page." };
+      if (i.file != null && i.html != null) return { refused: "Give file or html, not both: each is the whole mock." };
+      // (A dropped screenshot: the mock is that image alone, as wide as its frame.)
+      const { src, name = "", width, height } = i.file ?? {},
+        box = width > 0 && height > 0 ? ` width="${Math.round(width)}" height="${Math.round(height)}"` : "",
+        html = i.file ? `<img class="shot" src="${esc(src)}" alt="${esc(String(name).replace(/\.\w+$/, ""))}"${box}>` : i.html;
+      if (!resized && i.dark == null && html == null) return { refused: "Give what changes: size, width and height, dark, or html." };
+      const shaded = i.dark == null && html == null ? [] : remock(f, i.dark, html);
       if (shaded.refused) return shaded;
       if (!resized) return shaded;
       // (A width alone keeps the frame's height: a phone made 500 px wide stays 844 px high. A size named gives that

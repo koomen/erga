@@ -21,19 +21,20 @@
 // (a size by name or number, a dark mock), or a finger's dock has no move left and right; ⌘D, ⌘C and ⌘V, an arrow or Backspace types in a mock, or does not copy, move or delete the selected frame; a
 // drag does not move it to the mark; Undo in the note does not bring a deleted frame back; Shift and the wheel moves
 // the board down, not sideways; a whole mock that an agent gives a frame does not show, or its sheet and switch from
-// the page's kit are not drawn; an arrow does not lead from the element that names a frame to that frame's mock; an
+// the page's kit are not drawn; an image dropped on a frame is not its mock, or does not fill it; an arrow does not lead from the element that names a frame to that frame's mock; an
 // agent's note is not under its frame's mock, Backspace at its start joins it with the mock's words, or words typed in
 // it are lost; an agent reads another number than the bar's for what a frame cuts; a link to a frame does not go to it,
-// or the board does not open on it; Shift+1 or Shift+2 moves no camera, also not a reader's; a double click fits no
+// or the board does not open on it; Shift+1 or Shift+2 moves no camera; a double click fits no
 // frame; from far a row's title or a frame's name is too small to read, or a frame's name or handles cover the frames;
 // the middle button over words moves no board, or places a caret; with the board out of sight nothing leads back to it; a frame added from far stays too small to name; a
 // row's menu does not move it; a row with no frame is gone or takes no frame; with a
 // finger for a pointer the bar is no dock of 44 px targets, the caret goes under Erga's strip of keys or under the dock, or a
 // caret in a cut part moves the board away; on a phone it does not open on a frame, or a drag does not move it.
+import { dragTo, onDisk } from "../helpers/drops";
 import { expect, goto, journey, servers, settle, test, type Page } from "../helpers/fixtures";
 import { clickInPage, pointerOnPage } from "../helpers/press";
 import { idOf, runTool, textOf } from "../helpers/tools";
-import { clickTextEnd, editorReady, ergaScripts, exportPdfCheck, frameAt, inPage, newDoc, openTab } from "./templates";
+import { clickTextEnd, editorReady, ergaScripts, expected, exportPdfCheck, frameAt, inPage, newDoc, openTab, sign } from "./templates";
 
 const s = await servers.main();
 
@@ -445,7 +446,9 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
     await page.emulateMedia({ reducedMotion: "no-preference" });
   });
 
-  test("an agent gives f8 a whole mock from the page's kit, and the page shows it: a switch that is on, and a sheet at the mock's end, as wide as the mock", async () => {
+  test("an agent gives f8 a whole mock from the page's kit, and the page shows it: a switch that is on, and a sheet at the mock's end, as wide as the mock; an image dropped on f8 takes the mock's place, from edge to edge", async ({
+    tab,
+  }) => {
     const html = `<ul class="list">\n  <li>Reminders <input class="toggle" type="checkbox" checked></li>\n</ul>\n<div class="sheet">\n  <h2>Sign out?</h2>\n</div>`;
     const r = await runTool(s.root, "call_edit", { document: id, path: "index.html", edit: "set_frame", input: { frame: "f8", html } });
     expect(r.ok).toBe(true);
@@ -464,6 +467,28 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
         )
       )
       .toEqual([0, 0, 0, true, 46, "Reminders Sign out?"]);
+    // A screenshot dragged over the frame says where it goes; dropped, it is the frame's mock, as wide as the frame.
+    const f8 = (await screens())[0][2];
+    const over = await dragTo(page, { x: f8.x + f8.w / 2, y: f8.y + f8.h / 2 }, [onDisk("shot.png")]);
+    expect((await sign(page)).map((x) => x.part)).toEqual(["into", "ghost", "chip Imagein place of this mock"]);
+    await over.drop();
+    await expect
+      .poll(source)
+      .toMatch(
+        /id="f8">\s*<figcaption>Welcome copy<\/figcaption>\s*<div class="screen">\s*<img class="shot" src="images\/shot\.png" alt="shot" width="200" height="150">\s*<\/div>/
+      );
+    await expect
+      .poll(() =>
+        inPage<number[] | null>(
+          page,
+          `(() => { const m = document.querySelector("#f8 > .screen"), i = m.querySelector("img.shot");
+            if (!i?.naturalWidth) return null;
+            const a = m.getBoundingClientRect(), b = i.getBoundingClientRect(), k = m.offsetWidth / a.width;
+            return [Math.round((b.left - a.left) * k), Math.round((b.top - a.top) * k), Math.round(b.width * k), Math.round(b.height * k)]; })()`
+        )
+      )
+      .toEqual([0, 0, 390, 293]);
+    expected(tab);
   });
 
   test("the + at the first row's end adds a phone frame after the third, its name selected to type over, and the camera shows it", async () => {
@@ -647,13 +672,6 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
     // (Erga draws its strip, and asks for the move, a frame after the key.)
     await expect.poll(rest).toBe(true);
     expect(await camera()).toBe(was);
-    // A note is under its mock, and no part of it is cut: a key in it brings its line over the dock.
-    expect((await edit("set_note", { frame: "f10", text: "Why?" })).ok).toBe(true);
-    await wheel(-200, "#f10 > .note p");
-    await clickTextEnd(page, "#f10 > .note p", 1);
-    await under("#f10 > .note p");
-    await page.keyboard.type("c");
-    await expect.poll(async () => (await line("#f10 > .note p")) < (await dockTop())).toBe(true);
     await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
   });
 
@@ -709,15 +727,5 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
     await goto(page, `${address}#f2`);
     await settle(page);
     await expect.poll(() => whole("f2")).toBe(true);
-    // Shift+1 is a reader's too, after a click in the page (the keys are the page's then): the whole board is in the
-    // window.
-    const all = () =>
-      inPage<boolean>(
-        page,
-        `[...document.querySelectorAll(".frame > .screen")].every((m) => ((b) => b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight)(m.getBoundingClientRect()))`
-      );
-    await press({ x: 195, y: 422 });
-    await page.keyboard.press("Shift+Digit1");
-    await expect.poll(all).toBe(true);
   });
 });

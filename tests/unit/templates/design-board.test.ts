@@ -92,6 +92,20 @@ test("add_frame refuses a mock that closes the frame's own tags, and one with an
   ).toHaveLength(5);
 });
 
+test("set_frame: a dropped image (file) is the frame's whole mock, named by its file; not beside html, and not without a src", () => {
+  const file = { src: "images/home.png", name: "home.png", width: 1170, height: 2532 };
+  const shot = made(page, "set_frame", { frame: "f1", file });
+  expect(shot.slice(shot.indexOf('id="f1"'), shot.indexOf('id="f2"'))).toMatch(
+    /<figcaption>Welcome<\/figcaption>\s*<div class="screen">\s*<img class="shot" src="images\/home\.png" alt="home" width="1170" height="2532">\s*<\/div>\s*<\/figure>/
+  );
+  expect(made(page, "set_frame", { frame: "f1", file, html: "<p>Hi</p>" })).toBe(
+    "REFUSED: Give file or html, not both: each is the whole mock."
+  );
+  expect(made(page, "set_frame", { frame: "f1", file: { name: "home.png" } })).toBe(
+    "REFUSED: file.src is the image's address from the page."
+  );
+});
+
 test("set_frame: a size's class, a height of its own, or a free size in the style; the frame's other classes and its words stay", () => {
   expect(board(made(page, "set_frame", { frame: "f1", size: "tablet" }))[0][1]).toBe("f1 tablet Welcome");
   expect(board(made(page, "set_frame", { frame: "f6", size: "laptop" }))[1][3]).toBe("f6 laptop Invite card");

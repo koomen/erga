@@ -21,7 +21,8 @@
 // ground: those are an agent's edits (set_frame), which a person asks for in a comment. A handle sizes the frame
 // (Shift keeps its shape, Escape leaves it), a drag of the selected frame's ground with a mouse moves it to the mark between two
 // frames, a mock that is longer than its frame says how much is cut and fits the frame's height to it, a + at the end
-// of each row adds a frame, a row's ⋯ moves, copies or deletes it, and + Row adds a row. Each is one of the board's
+// of each row adds a frame, a row's ⋯ moves, copies or deletes it, and + Row adds a row. An image file dropped on a
+// frame becomes its mock. Each is one of the board's
 // own edits (the page's api.js), which agents call too. The tools are in an element of their own beside the page's
 // <body>, fixed over the window and cut at its edges (they give the page nothing to scroll), never in the page's
 // source. On a plain server the board shows, with no tools.
@@ -727,6 +728,21 @@ addEventListener(
   },
   true
 );
+// An image dropped on a frame is that frame's mock, whole (set_frame's file): Erga asks here where a drop goes, keeps
+// the file with the document, and makes the edit. Any other drop: Erga's own rule.
+window.ergaDrop = ({ x, y, files }) => {
+  const f = files.length == 1 && files[0].kind == "image" ? frameOf(document.elementFromPoint(x, y)) : null;
+  if (!f) return null;
+  const r = screenOf(f).getBoundingClientRect();
+  return {
+    box: { x: r.x, y: r.y, width: r.width, height: r.height },
+    into: screenOf(f),
+    label: "in place of this mock",
+    edit: "set_frame",
+    input: { frame: f.id },
+  };
+};
+
 // Finding the way (find.js): the way back to the board, a double click on a frame, the names' sizes. (After the click that selects: the fit
 // moves the frames from under the pointer.)
 find({ st, root, tools, board, box, frameOf, all, words, dragged });
