@@ -628,10 +628,11 @@ test("opening a document, being in its room and moving a caret don't count as ed
   for (const t of [ada, bo, other]) t.leave();
 });
 
-test("the last editor leaving cuts a version at once, without waiting for the pause", async () => {
+test("the last editor leaving cuts a version at once, without waiting for the pause, and logs each step's time", async () => {
   const world = setup();
   // The pause that cuts a version is a minute: within this test, never.
   world.deps.timing = { idleMs: 60_000, maxMs: 60_000, writeDelay: 10 };
+  world.deps.background = (work) => void work.catch(() => {});
   const { doc } = await madeOf("leave123", { "index.html": "<h1>Garden</h1>" }, world);
   expect((await doc.versionsState())!.total).toBe(1);
   const ada = await tab(doc, "ada");
@@ -640,6 +641,9 @@ test("the last editor leaving cuts a version at once, without waiting for the pa
   ada.leave();
   await until(async () => (await doc.versionsState())!.total == 2);
   expect(await doc.versionFile("v2", "index.html")).toEqual(new TextEncoder().encode("<h1>Garden leaving</h1>"));
+  // Each step logs its time (a cut on erga.dev took 15–20 s and nothing said where).
+  for (const step of ["noted", "read", "stored", "settled", "durable", "described v2"])
+    await until(() => world.log.some((l) => new RegExp(`^  cut leave123: ${step} \\d+ ms$`).test(l)));
 });
 
 /** A tool of the document's, as the server runs it for an agent with one of Ada's tokens (POST /api/tools/<name>): its text, or the error. */

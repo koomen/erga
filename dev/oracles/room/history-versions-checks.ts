@@ -544,7 +544,7 @@ export async function checkHistoryBoundaries(): Promise<void> {
       const fullClean = await Effect.runPromise(h.history.restore(1, { login: "bo", grant: "g-full" }));
       check(fullClean.ok && fullClean.current.grantIds?.join(",") === "g-full", "full restore with grant preserves grantIds");
       check(h.writeCalls.length === 1, "full restore with no collisions skips colliding write pass");
-      check(h.logs.length === 0, "full restore with no refusals emits 0 refusal logs");
+      check(h.logs.filter((l) => !l.startsWith("  cut ")).length === 0, "full restore with no refusals emits 0 refusal logs");
 
       // Closed doc MUST return null for version(1), versionFile(1, ...), and currentFiles() even when v1 already exists in storage!
       isOpened = false;

@@ -189,27 +189,46 @@ export class History {
       const opened = self.host.opened();
       const info = yield* io(() => self.host.info());
       if (!opened || !info) return null;
+      // Each step's time, one line each: a cut that takes seconds shows where (Workers Observability).
+      let at = Date.now();
+      const lap = (step: string) => {
+        const now = Date.now();
+        self.host.deps.log(`  cut ${info.id}: ${step} ${now - at} ms`);
+        at = now;
+      };
       yield* Effect.promise(() => self.step({ on: "cut" }));
+      lap("noted");
       const c = self.cuts as Extract<Cuts, { is: "cutting" }>;
       const authors = as?.authors ?? [...(c.taken ?? [])];
       const grantIds = as?.grantIds ?? [...(c.takenGrants ?? [])];
       // Its edits stay pending until the version is stored: a cut that fails gives them back.
       const r = yield* Effect.gen(function* () {
         const read = yield* io(() => opened.forVersion());
+        lap("read");
         const first = (yield* self.versions.head) == 0;
         const description = as?.description ?? (first ? "First version" : null);
         const cut = yield* self.versions.cut(read.files, info.index, authors, description, opened.folders(), grantIds, opened.ids());
         // Cut, or the same as the latest: that version holds these files now.
         const holds = cut?.version ?? (yield* self.versions.latest);
         if (holds) read.stored(holds.files);
+        lap("stored");
         return cut;
       }).pipe(Effect.onExit((exit) => Effect.promise(() => self.step({ on: "cut-ended", ok: Exit.isSuccess(exit) }))));
       // At a version, a long log becomes a snapshot: the next open reads less.
       yield* opened.settle();
+      lap("settled");
       if (!r) return null;
       self.host.tell({ type: "versions" });
       self.countEdits(authors);
       if (r.previous && !as) self.host.deps.background(Effect.runPromise(self.describe(r.version, r.previous, info)));
+      // Measured only: how long until what the cut wrote is durable (the object holds its answers and messages till then).
+      const wrote = Date.now();
+      self.host.deps.background(
+        self.host.deps.storage.sync().then(
+          () => self.host.deps.log(`  cut ${info.id}: durable ${Date.now() - wrote} ms`),
+          (e) => self.host.deps.log(`  cut ${info.id}: not durable: ${e}`)
+        )
+      );
       return r.version;
     }).pipe(Effect.withSpan("History.cutVersion"));
   }
@@ -226,6 +245,7 @@ export class History {
   private describe(version: StoredVersion, previous: StoredVersion, info: DocumentInfo): Effect.Effect<void> {
     const self = this;
     return Effect.gen(function* () {
+      const started = Date.now();
       const changes = yield* self.versions.changes(previous, version);
       // The agent's key, as it is now (an admin may have stored one since the document opened).
       const key = yield* io(() => self.host.deps.descriptionKey()).pipe(Effect.orElseSucceed(() => ""));
@@ -236,6 +256,7 @@ export class History {
         );
       const text = (key ? yield* describeChange(key, changes, used) : null) ?? fallbackDescription(changes);
       yield* self.versions.describe(version.n, text);
+      self.host.deps.log(`  cut ${info.id}: described v${version.n} ${Date.now() - started} ms`);
       self.host.tell({ type: "versions" });
     }).pipe(
       Effect.catchCause((cause) => Effect.sync(() => self.host.deps.log(`couldn't describe version ${version.n}: ${Cause.pretty(cause)}`)))
