@@ -16,6 +16,15 @@ export const CARET = `(() => {
 })()`;
 export type Caret = { shown: boolean; width: number; height: number; off: number; x: number; y: number };
 
+/** The drawn caret's centre and bottom less the image's left (or right) edge and bottom; null while it doesn't show. */
+export const besideImage = (ed: Editor, side: "left" | "right") =>
+  ed.frame<{ dx: number; dy: number } | null>(`(() => {
+    const e = ${F}.querySelector("erga-caret");
+    if (getComputedStyle(e).display == "none") return null;
+    const c = e.getBoundingClientRect(), i = ${F}.querySelector("img").getBoundingClientRect();
+    return { dx: Math.round(c.left + c.width / 2 - i.${side}), dy: Math.round(c.bottom - i.bottom) };
+  })()`);
+
 /** The drawn caret, once it shows at the selection's place (and, with `where`, once that holds too). */
 export async function drawn(ed: Editor, where: (c: Caret) => boolean = () => true): Promise<Caret> {
   let c: Caret | null = null;

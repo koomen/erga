@@ -253,6 +253,20 @@ function attach(doc: Document, win: Window & typeof globalThis, zoomOf: () => nu
       const b = child.getBoundingClientRect();
       if (b.height > 0) return { left: b.left, top: b.top, height: b.height };
     }
+    // Beside an inline image (or another inline box with no text): at its edge, a line tall on its bottom, where
+    // typed text goes. Pete's bug: the empty block's place below drew it in the middle of a centred image.
+    const kids = c.nodeType == 1 ? c.childNodes : null,
+      leftward = win.getComputedStyle(el).direction == "rtl";
+    for (const [box, after] of [
+      [kids?.[range.startOffset - 1], true],
+      [kids?.[range.startOffset], false],
+    ] as const) {
+      if (!(box instanceof win.Element) || box.textContent?.trim() || !win.getComputedStyle(box).display.startsWith("inline")) continue;
+      const b = box.getBoundingClientRect();
+      if (!b.width || !b.height) continue;
+      const height = Math.min(parseFloat(win.getComputedStyle(el).fontSize) * scale * 1.2, b.height);
+      return { left: after != leftward ? b.right : b.left, top: b.bottom - height, height };
+    }
     // An empty block: at its content's start, on its first line.
     const block = el;
     const b = block.getBoundingClientRect();

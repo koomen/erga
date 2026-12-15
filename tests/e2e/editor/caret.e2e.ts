@@ -11,6 +11,7 @@ import { F, openEditor, type Editor } from "../helpers/editor";
 import { pointerOnPage } from "../helpers/press";
 import { looksAsItsFile } from "./keys-helpers";
 import {
+  besideImage,
   board,
   CARET,
   type Caret,
@@ -281,6 +282,34 @@ journey("a selection by mouse across blocks", () => {
       ▣
     `);
     expect(await ed.source()).toContain(`<p>X</p>\n  <p style="text-align: center"><img `);
+  });
+
+  // Pete's bug: ArrowLeft from the line under an image drew the caret in the image's middle, near its top.
+  test("beside an image the caret is drawn at the image's edge, on its bottom line: ArrowRight to it, and ArrowLeft from the line under it", async () => {
+    const at = (side: "left" | "right") => expect.poll(() => besideImage(ed, side)).toEqual({ dx: 0, dy: 0 });
+    await ed.press("ArrowRight");
+    await at("left");
+    await ed.press("End");
+    await ed.press("Enter");
+    await ed.type("Y");
+    await ed.press("Home");
+    await ed.press("ArrowLeft");
+    await ed.shows(`
+      ## Under the hood (draft text for the diagram)
+
+      D1 (database): Documents, people and versions.
+
+      R2 (storage):
+
+      ### Lines
+
+      X
+
+      ▣|
+
+      Y
+    `);
+    await at("right");
   });
 });
 
