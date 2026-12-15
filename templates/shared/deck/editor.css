@@ -26,7 +26,6 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 .dock .grow { flex: 1; }
 .dock .erga-btn { height: 40px; min-width: 42px; }
 .dock .erga-btn::after { inset: -2px -1px; }
-.dock [data-act="theme"] .chev { display: none; }
 /* (Edit text and Done: their words in the row, their signs in the column. Slide keeps its word where the row has room.) */
 .grid .dock :is([data-act="edit-text"], [data-act="done"]) svg { display: none; }
 .grid .dock :is([data-act="edit-text"], [data-act="done"]) span { padding: 0 2.5px; }
@@ -188,6 +187,3 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 .lay.section b.body { background: repeating-linear-gradient(var(--p) 0 22%, transparent 22% 50%); opacity: .75; }
 .lay.quote b.heading { height: 22%; background: repeating-linear-gradient(var(--k) 0 36%, transparent 36% 62%); }
 .lay.on { box-shadow: 0 0 0 2px var(--erga-caret); }
-/* The menu of themes: each one's paper, a letter in its ink and display face, and its accent. */
-.sw { position: relative; display: grid; place-items: center; flex: none; width: 30px; height: 20px; border-radius: 4px; box-shadow: 0 0 0 1px rgba(128, 128, 128, .35); font-style: normal; font-size: 12px; font-weight: 600; line-height: 1; overflow: hidden; }
-.sw b { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; }

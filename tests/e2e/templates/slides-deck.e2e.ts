@@ -1,5 +1,5 @@
 // A deck in its editor (tests/e2e/fixtures/slides, the slides template with a text of its own): the editor's buttons
-// and menus, the keys, the list of slides, the deck's Undo and Redo, layouts and themes, and an agent's edits of the
+// and menus, the keys, the list of slides, the deck's Undo and Redo, layouts, and an agent's edits of the
 // deck. A journey of its own, so that the agents' tools (tests/e2e/agent/tools.e2e.ts) keep their time.
 //
 // T9, budget 5 s (tests/e2e/budget.ts). The risk it covers: In a deck's editor, Undo of a moved slide shows another
@@ -9,8 +9,9 @@
 // not at full height beside a column of tools. Typing there by touch, the deck's tools lie with Erga's row of keys, or
 // the slide goes under that row; the link bar ends the typing or brings the deck's tools back. Erga's zoom makes the
 // bars or the list larger or moves them, or its key, the wheel or two fingers do not zoom and move the slide alone. A
-// deck's layout makes no slide with its boxes, another layout loses a slide's words, a theme does not change the deck's
-// colours, Undo leaves one of them, or a deck whose own edits have no layouts or themes has a button for them. An
+// deck's layout makes no slide with its boxes, another layout loses a slide's words, Undo leaves one of them, the bar
+// has a Theme button (an agent sets the theme), an agent's theme does not change the deck's colours, or a deck whose
+// own edits have no layouts has a button for them. An
 // agent's edit of a deck adds no slide, or moves the person's view. An agent that asks what runs off a slide gets no
 // box or another, or not Fit's size and Split's line.
 // The copy, cut and paste keys do not copy a selected box or a slide of the list, or make a box of a paste in a box's
@@ -228,7 +229,7 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
   test("a key stays in its box; the box under a title that grows goes down with it; text over the slide's edge is marked, and Split moves its end to a new slide; a run of arrows is one undo; Undo is off when no step is left", () =>
     runDeckKeysChecks(ed));
 
-  test("a layout from the deck bar is a new slide with its boxes; a slide that gets another keeps its words; a theme is the deck's colours; Undo takes each back", () =>
+  test("a layout from the deck bar is a new slide with its boxes; a slide that gets another keeps its words; Undo takes each back; the bar has no Theme button", () =>
     runDeckLooksChecks(ed));
 
   test("a phone's window: the slide, one row of tools, the small slides two wide to the window's end; on its side the slide at full height between the list and a column of tools; typing by touch, Erga's row is the one bar and the slide ends over it", () =>
@@ -237,7 +238,7 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
   test("Erga's zoom key, the wheel and two fingers zoom and move the slide alone, around the pointer: the bars and the list keep their size and place; ⌘0 shows the whole slide", () =>
     runZoomChecks(ed));
 
-  test("an agent's add_slide (call_edit) adds a slide to the deck; document_api lists the deck's own edits and erga/text's; a deck without set_layout and set_theme has no button for them, and one without several no marquee", async () => {
+  test("an agent's add_slide (call_edit) adds a slide to the deck; document_api lists the deck's own edits and erga/text's; an agent's set_theme is the deck's colours; a deck without set_layout has no button for it, and one without several no marquee", async () => {
     // (The tools with a token of the dev server's own person, "tester", who owns the fixtures' documents.)
     const t = (await (await person(s, "tester")).tools()).on(await idOf(ed.address));
     const apis = await apisOf(t);
@@ -280,6 +281,11 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
     );
     expect(none).toMatch(/no slide 9: the deck has slides 1 to 4/);
     expect(wrong).toBe("move_slide's input is wrong: to is required. document_api lists its input's schema.");
+    // A theme is an agent's edit (the editor has no button for it): the open deck is drawn in its colours.
+    await t.ok("call_edit", { edit: "set_theme", input: { theme: "studio" } });
+    await expect
+      .poll(() => ed.frame<string>(`getComputedStyle(${F}.querySelector("section.slide")).backgroundColor`))
+      .toBe("rgb(23, 24, 28)");
     // Builds: an agent writes data-step on two paragraphs of slide 4 (no control sets it). In the editor both show,
     // and the slide is one step. On stage they wait: a click shows the one with a number (the second paragraph)
     // before the one with none, and that is the slide's second part, 4.2. Back in the editor the slide starts over.
@@ -513,15 +519,16 @@ async function runDeckKeysChecks(ed: Editor): Promise<void> {
   expect((await ed.source()).match(/<h1>/g)).toHaveLength(1);
 }
 
-/** The deck's looks: a layout for a new slide, another for a slide that has words, a theme; Undo takes each back. */
+/** The deck's looks: a layout for a new slide, another for a slide that has words; Undo takes each back. No Theme button. */
 async function runDeckLooksChecks(ed: Editor): Promise<void> {
   const press = (selector: string) => deckPress(ed, selector);
-  const paper = () => ed.frame<string>(`getComputedStyle(${F}.querySelector("section.slide")).backgroundColor`);
-  /** The open menu's rows of a kind ("layout", "theme") that have a mark: the slide's layout, the deck's theme. */
-  const marks = (kind: string, mark: string) =>
+  /** The open menu's layouts that have the mark: the slide's own. */
+  const marks = () =>
     ed.frame<string[]>(
-      `[...${F}.querySelector("deck-editor").shadowRoot.querySelectorAll('.menu [data-act^="${kind}-"]')].filter((b) => b.querySelector("${mark}")).map((b) => b.dataset.act.slice(${kind.length + 1}))`
+      `[...${F}.querySelector("deck-editor").shadowRoot.querySelectorAll('.menu [data-act^="layout-"]')].filter((b) => b.querySelector(".lay.on")).map((b) => b.dataset.act.slice(7))`
     );
+  // The deck's bar: no Theme button (a theme is an agent's edit, set_theme).
+  expect(await acts(ed, ".deckbar")).toEqual(["add-slide", "layouts", "add-text", "undo", "redo", "present"]);
   // A slide with nothing on it says how to start, over the slide, to the one who edits; with a box on it, it says nothing.
   const hint = () =>
     ed.frame<string | null>(
@@ -545,23 +552,14 @@ async function runDeckLooksChecks(ed: Editor): Promise<void> {
   // The slide's own menu, Layout…, with a mark on the slide's layout: Big statement keeps the words, as its one title, and the empty boxes go.
   await press('.thumb[data-i="1"] .more');
   await press('.menu [data-act="slide-layout"]');
-  await expect.poll(() => marks("layout", ".lay.on")).toEqual(["two"]);
+  await expect.poll(marks).toEqual(["two"]);
   await press('.menu [data-act="layout-statement"]');
   await expect
     .poll(() => ed.source())
     .toMatch(
       /<section class="slide" data-layout="statement" id="slide-\w+">\s*<div class="box title"[^>]*text-align: center"><h1>Both<\/h1><\/div>\s*<\/section>/
     );
-  // A theme (the menu has a check on the deck's): the page's <style id="theme"> has its six properties, and the slides are drawn in them.
-  await press('.deckbar [data-act="theme"]');
-  await expect.poll(() => marks("theme", "svg")).toEqual(["erga"]);
-  await press('.menu [data-act="theme-studio"]');
-  await expect
-    .poll(async () => [/--paper: #17181c; --ink: #f1f0ec;/.test(await ed.source()), await paper()])
-    .toEqual([true, "rgb(23, 24, 28)"]);
-  // Undo: the theme first, then the layout, the word and the slide.
-  await press('.deckbar [data-act="undo"]');
-  await expect.poll(async () => [await paper(), /data-layout="statement"/.test(await ed.source())]).toEqual(["rgb(253, 252, 249)", true]);
+  // Undo: the layout, the word and the slide.
   for (let i = 0; i < 6 && (await ed.count("section.slide")) > 2; i++) {
     const was = await ed.source();
     await press('.deckbar [data-act="undo"]');
@@ -705,25 +703,27 @@ async function runPhoneChecks(ed: Editor): Promise<void> {
   await expect.poll(() => places(".deckbar")).toHaveLength(1);
 }
 
+/** The buttons that show in a part of the deck's editor (".deckbar", ".menu"), by their acts. */
+const acts = (ed: Editor, where: string) =>
+  ed.frame<string[]>(
+    `[...${F}.querySelector("deck-editor").shadowRoot.querySelectorAll('${where} [data-act]')].filter((b) => b.getClientRects().length).map((b) => b.dataset.act)`
+  );
+
 /**
- * A deck whose own edits have no set_layout and no set_theme, as one made before them: its bar has no arrow of
- * layouts and no Theme, and a slide's menu no Layout…. (`write`: an agent's edit of the deck's api.js.)
+ * A deck whose own edits have no set_layout, as one made before it: its bar has no arrow of layouts, and a slide's
+ * menu no Layout…. (`write`: an agent's edit of the deck's api.js.)
  */
 async function runOldDeckChecks(ed: Editor, write: (oldText: string, newText: string) => Promise<unknown>): Promise<void> {
   await write(
     "export default deck;",
-    "export default { ...deck, edits: deck.edits.filter((e) => !/^(set_(layout|theme)|several)$/.test(e.name)) };"
+    "export default { ...deck, edits: deck.edits.filter((e) => !/^(set_layout|several)$/.test(e.name)) };"
   );
   await ed.page.reload();
   await ed.loaded();
-  const acts = (where: string) =>
-    ed.frame<string[]>(
-      `[...${F}.querySelector("deck-editor").shadowRoot.querySelectorAll('${where} [data-act]')].filter((b) => b.getClientRects().length).map((b) => b.dataset.act)`
-    );
-  await expect.poll(() => acts(".deckbar")).toEqual(["add-slide", "add-text", "undo", "redo", "present"]);
+  await expect.poll(() => acts(ed, ".deckbar")).toEqual(["add-slide", "add-text", "undo", "redo", "present"]);
   await deckPress(ed, ".thumb.cur .more");
-  await expect.poll(() => acts(".menu")).toContain("slide-dup");
-  expect(await acts(".menu")).not.toContain("slide-layout");
+  await expect.poll(() => acts(ed, ".menu")).toContain("slide-dup");
+  expect(await acts(ed, ".menu")).not.toContain("slide-layout");
   // Without the edit `several`, boxes are selected one at a time: a marquee over the slide selects none.
   const f = await pageAt(ed),
     r = await ed.frame<number[]>(

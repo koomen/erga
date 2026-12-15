@@ -26,9 +26,9 @@ export const MOD = mac ? "⌘" : "Ctrl+";
 /**
  * The bars' HTML. `box`: one is selected; `text`: it is a text box (then `role` and `align` are its style);
  * `typing`: the caret is in it; `undo` and `redo`: whether there is a step to take back, or to make again;
- * `layouts` and `theme`: the deck has those edits (one made before them has not, and gets no button for them).
+ * `layouts`: the deck has the edit set_layout (one made before it has not, and gets no button for it).
  */
-export function bars({ box, text, typing, role, align, undo, redo, layouts, theme }) {
+export function bars({ box, text, typing, role, align, undo, redo, layouts }) {
   const history =
     button({ act: "undo", icon: icon.undo, name: `Undo  ${MOD}Z`, disabled: !undo }) +
     button({ act: "redo", icon: icon.redo, name: `Redo  ${mac ? "⇧⌘Z" : "Ctrl+Y"}`, disabled: !redo });
@@ -49,7 +49,6 @@ export function bars({ box, text, typing, role, align, undo, redo, layouts, them
       arrow +
       `</span>` +
       button({ act: "add-text", icon: icon.text, label: "Text box", name: "New text box" }) +
-      (theme ? button({ act: "theme", icon: icon.theme, label: "Theme", name: "The deck's theme", menu: true }) : "") +
       sep +
       history +
       sep +
@@ -72,7 +71,6 @@ export function bars({ box, text, typing, role, align, undo, redo, layouts, them
         arrow +
         `</span>` +
         button({ act: "add-text", icon: icon.text, name: "New text box" }) +
-        (theme ? button({ act: "theme", icon: icon.theme, name: "Theme", menu: true }) : "") +
         sep +
         history +
         '<span class="grow"></span>' +

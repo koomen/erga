@@ -1,15 +1,9 @@
-// deck/looks.js: the deck editor's menus of layouts and of themes (deck/editor.js), as items of a menu
-// (controls.js, openMenu). Each item has a small drawing: a layout's boxes in the deck's own colours, a theme's paper,
-// ink and accent. The layouts and the themes are the deck's edits' own (api.js: LAYOUTS, THEMES).
+// deck/looks.js: the deck editor's menu of layouts (deck/editor.js), as items of a menu (controls.js, openMenu).
+// Each item has a small drawing: a layout's boxes in the deck's own colours. The layouts are the deck's edits' own
+// (api.js: LAYOUTS). The deck's theme has no menu: an agent sets it (set_theme).
 
 import { esc } from "../local.js";
-import { LAYOUTS, THEMES, themeStyle } from "./api.js";
-
-/** The deck's theme now, by name; null: a look of its own. */
-const themeNow = () => {
-  const text = document.getElementById("theme")?.outerHTML;
-  return Object.keys(THEMES).find((k) => themeStyle(THEMES[k]) == text) ?? null;
-};
+import { LAYOUTS } from "./api.js";
 
 /**
  * A layout drawn small: its boxes as bars (a title's thick, a text's as lines), in the colours `c` (a slide's computed
@@ -44,17 +38,3 @@ export const layoutItems = (i, slide, colours = slide ? getComputedStyle(slide) 
     data: i == null ? {} : { i },
     html: drawing(k, colours, i != null && slide?.dataset.layout == k),
   }));
-
-/** The menu of themes: the deck's own has the check. */
-export const themeItems = () => {
-  const now = themeNow();
-  return Object.keys(THEMES).map((k) => {
-    const t = THEMES[k];
-    return {
-      label: t.name,
-      act: "theme-" + k,
-      on: k == now,
-      html: `<i class="sw" style="background:${t.paper};color:${t.ink};font-family:${t.display.replace(/"/g, "'")}">A<b style="background:${t.accent}"></b></i>`,
-    };
-  });
-};

@@ -55,8 +55,6 @@ export const icons = {
   left: svg('<path d="M5 6.5h14M5 10.5h8M5 14.5h14M5 18.5h8"/>'),
   center: svg('<path d="M5 6.5h14M8 10.5h8M5 14.5h14M8 18.5h8"/>'),
   right: svg('<path d="M5 6.5h14M11 10.5h8M5 14.5h14M11 18.5h8"/>'),
-  // A look: light and dark halves of one circle.
-  theme: svg('<circle cx="12" cy="12" r="7.25"/><path d="M12 4.75a7.25 7.25 0 0 1 0 14.5z" fill="currentColor"/>'),
   // A presentation: start it, and leave it.
   present: svg('<path d="M8.5 6v12l9.5-6z" fill="currentColor"/>'),
   exit: svg(

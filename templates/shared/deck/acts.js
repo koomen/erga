@@ -5,7 +5,7 @@
 // `h` is the editor: its deck and store, its selection (h.sel, and h.picked(): every box selected) and what follows
 // it, and what it says. What is done to several boxes is one step (the deck's edit `several`).
 
-import { LAYOUTS, THEMES } from "./api.js";
+import { LAYOUTS } from "./api.js";
 import { alignOf, isText, roleOf } from "./bars.js";
 import { clamp, endsOn, fitSize, freeSpot, linesOf, moveAll, r1, touches } from "./hands.js";
 import { countAt } from "./store.js";
@@ -102,12 +102,6 @@ export function makeActs(h) {
       if (deck.at != i) deck.show(i);
       if (await edit("set_layout", { slide: i + 1, layout })) say(`Layout: ${LAYOUTS[layout].name}`);
       settle();
-    },
-    /** Another theme for the deck. */
-    async setTheme(theme) {
-      const caret = caretNow();
-      if (await edit("set_theme", { theme })) say(`Theme: ${THEMES[theme].name}`);
-      settle(caret);
     },
     /** A new text box: at a point of the slide (percent), or in its middle, lower if one is there. */
     async addText(at) {

@@ -35,7 +35,7 @@ import { alignOf, bars, hintLook, isText, ROLE, roleOf, slideItems } from "./bar
 import { makeFilm } from "./film.js";
 import { makeClip } from "./clip.js";
 import { onKey } from "./keys.js";
-import { layoutItems, themeItems } from "./looks.js";
+import { layoutItems } from "./looks.js";
 import { makeStore, pointAt } from "./store.js";
 import { makeView } from "./view.js";
 
@@ -221,8 +221,6 @@ export async function mount(deck) {
     shield.classList.toggle("on", v.touch && !sel?.text);
     placeBoxbar();
   }
-  /** The Theme button: for a deck that has the edit and the style that it writes. */
-  const canTheme = () => store.has("set_theme") && document.getElementById("theme")?.localName == "style";
   let barKey = "";
   function drawBars() {
     const el = sel?.el,
@@ -239,7 +237,6 @@ export async function mount(deck) {
       store.canUndo(),
       store.canRedo(),
       deck.slides().length,
-      canTheme(),
     ].join("|");
     if (key != barKey) {
       barKey = key;
@@ -255,7 +252,6 @@ export async function mount(deck) {
         undo: store.canUndo(),
         redo: store.canRedo(),
         layouts: store.has("set_layout"),
-        theme: canTheme(),
       });
       deckbar.innerHTML = html.deck;
       boxbar.innerHTML = html.box;
@@ -838,8 +834,6 @@ export async function mount(deck) {
     else if (a == "slide-layout")
       pop(root.querySelector(`.thumb[data-i="${i}"] .more`) ?? deckbar, layoutItems(i, deck.slides()[i]), keyed, true);
     else if (a.startsWith("layout-")) b.dataset.i == null ? act.addSlide(a.slice(7)) : act.setLayout(i, a.slice(7)).then(film.focus);
-    else if (a == "theme") open || pop(b, themeItems(), keyed);
-    else if (a.startsWith("theme-")) act.setTheme(a.slice(6));
     else if (a == "add-text") act.addText();
     else if (a == "undo") act.undo();
     else if (a == "redo") act.redo();
