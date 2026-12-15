@@ -11,6 +11,7 @@ import slidesGuide from "../../templates/slides/AGENTS.md" with { type: "text" }
 import canvasSlidesGuide from "../../templates/canvas-slides/AGENTS.md" with { type: "text" };
 import designBoardGuide from "../../templates/design-board/AGENTS.md" with { type: "text" };
 import canvasGuide from "../../templates/canvas/AGENTS.md" with { type: "text" };
+import animationGuide from "../../templates/animation/AGENTS.md" with { type: "text" };
 import spreadsheetGuide from "../../templates/spreadsheet/AGENTS.md" with { type: "text" };
 import typstGuide from "../../templates/typst/AGENTS.md" with { type: "text" };
 import { formatMountDiskGuide, formatParentDiskGuide, isBridgeGeneratedText, type GuideBundle } from "../../shared/instructions.ts";
@@ -23,6 +24,7 @@ const TEMPLATE_GUIDE_MAP: Readonly<Record<TemplateId, string>> = {
   "canvas-slides": canvasSlidesGuide.trim(),
   "design-board": designBoardGuide.trim(),
   canvas: canvasGuide.trim(),
+  animation: animationGuide.trim(),
   spreadsheet: spreadsheetGuide.trim(),
   typst: typstGuide.trim(),
 };

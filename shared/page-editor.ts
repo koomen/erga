@@ -1,19 +1,29 @@
 // Pure page-editor and template detection, shared across document/, server/, agents/, and bridge/.
 // Erga's text editor is opt-out: every HTML page loads it unless a script suppresses it via
 // ergaEditor.register() (without { text: true }) or imports one of the opt-out shared engines
-// (/erga/canvas/canvas.js, /erga/sheet.js, /erga/typeset.js).
+// (/erga/canvas/canvas.js, /erga/animation/player.js, /erga/sheet.js, /erga/typeset.js).
 
-export const TEMPLATE_IDS = ["page", "project", "slides", "canvas-slides", "design-board", "canvas", "spreadsheet", "typst"] as const;
+export const TEMPLATE_IDS = [
+  "page",
+  "project",
+  "slides",
+  "canvas-slides",
+  "design-board",
+  "canvas",
+  "animation",
+  "spreadsheet",
+  "typst",
+] as const;
 
 export type TemplateId = (typeof TEMPLATE_IDS)[number];
 
 const KNOWN_TEMPLATES = new Set<string>(TEMPLATE_IDS);
 
 /** Templates whose shared engine calls ergaEditor.register() to suppress Erga's text editor. */
-const NON_TEXT_TEMPLATES = new Set<TemplateId>(["canvas", "spreadsheet", "typst"]);
+const NON_TEXT_TEMPLATES = new Set<TemplateId>(["canvas", "animation", "spreadsheet", "typst"]);
 
 /** Script-backed templates whose signature in index.html must remain present to keep their template guide. */
-const SCRIPT_TEMPLATES = new Set<TemplateId>(["slides", "canvas-slides", "design-board", "canvas", "spreadsheet", "typst"]);
+const SCRIPT_TEMPLATES = new Set<TemplateId>(["slides", "canvas-slides", "design-board", "canvas", "animation", "spreadsheet", "typst"]);
 
 const knownTemplateId = (id: string | null | undefined): TemplateId | null => (id && KNOWN_TEMPLATES.has(id) ? (id as TemplateId) : null);
 
@@ -76,6 +86,7 @@ export function pageUsesTextEditor(html: string): boolean {
   if (
     hasScript(srcs, "/erga/deck/slides.js") ||
     hasScript(srcs, "/erga/canvas/canvas.js") ||
+    hasScript(srcs, "/erga/animation/player.js") ||
     hasScript(srcs, "/erga/sheet.js") ||
     hasScript(srcs, "/erga/typeset.js")
   ) {
@@ -103,6 +114,7 @@ function fingerprintTemplate(html: string): TemplateId | null {
   if (hasScript(srcs, "/erga/talk/talk.js")) return "canvas-slides";
   if (hasScript(srcs, "/erga/board/board.js")) return "design-board";
   if (hasScript(srcs, "/erga/canvas/canvas.js")) return "canvas";
+  if (hasScript(srcs, "/erga/animation/player.js")) return "animation";
   if (hasScript(srcs, "/erga/sheet.js")) return "spreadsheet";
   if (hasScript(srcs, "/erga/typeset.js") || /\bdata-typeset\s*=/i.test(clean)) return "typst";
   if (/<main\b[^>]*\bclass\s*=\s*(?:"[^"]*\berga-prose\b[^"]*"|'[^']*\berga-prose\b[^']*')/i.test(clean)) return "page";

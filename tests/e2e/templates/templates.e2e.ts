@@ -46,7 +46,7 @@ journey("a new document from the picker", () => {
   const askedGoogle: string[] = [];
   // The picker's root: the page's own document, or the homepage's controls' shadow root when it is served directly.
   const ROOT_OF = `(document.querySelector("erga-controls")?.shadowRoot ?? document)`;
-  const ROWS = ["Document", "Slides", "Canvas Slides", "Canvas", "Design Board", "Site", "Spreadsheet", "Typst"];
+  const ROWS = ["Document", "Slides", "Canvas Slides", "Canvas", "Design Board", "Animation", "Site", "Spreadsheet", "Typst"];
   /**
    * New's dialog: whether it is open over the page, the standard templates, the person's own under the line (each its
    * name and its line), whether the line shows, how many are in a row, and whether any has an icon.

@@ -1,0 +1,187 @@
+// player.js: plays an animation page (templates/animation). Import it from the page:
+//
+//   <script type="module" src="/erga/animation/player.js"></script>
+//
+// Every Erga server gives this file out at that address. The page's stage (the element with the class "stage") holds
+// the things, and each thing its keys (index.html of the template says how they are written). This script makes one
+// Web Animation for each property of a thing that has a key (motion.js), fits the stage in the window, and shows the
+// controls: play and pause (Space too, and a reader's click on the stage), the playhead to drag, the time, and loop. It plays when the page opens; it
+// opens paused for a reader who asked for less motion, and at a moment that the address names (#t=1.2). When the
+// page changes (an agent's edit), it makes the animations again and stays at its moment.
+// window.ergaAnimation.time is its moment, in seconds.
+// The page uses no text editor: its things change through its own edits (api.js).
+
+import { PROPS, tracks } from "./motion.js";
+
+window.ergaEditor?.register();
+
+const html = document.documentElement;
+const ICON = {
+  play: '<path d="M8 5l12 7-12 7z" fill="currentColor" stroke="none"/>',
+  pause: '<path d="M7 5h4v14H7zM13 5h4v14h-4z" fill="currentColor" stroke="none"/>',
+  loop: '<path d="M17 3l3 3-3 3M4 11V9a3 3 0 013-3h13M7 21l-3-3 3-3M20 13v2a3 3 0 01-3 3H4"/>',
+};
+const svg = (name) =>
+  `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[name]}</svg>`;
+
+const style = document.createElement("style");
+style.textContent = `
+  .anim-ctl { position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 5;
+    display: flex; align-items: center; gap: 10px; width: min(520px, calc(100vw - 24px)); box-sizing: border-box; padding: 6px 10px;
+    border-radius: 16px; font: 500 14px/1 var(--erga-ui, system-ui, sans-serif); color: var(--ink); cursor: default; touch-action: manipulation; }
+  .anim-ctl input { flex: 1; min-width: 0; height: 28px; margin: 0; accent-color: var(--ink); cursor: pointer; }
+  .anim-ctl output { min-width: 5.2em; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+`;
+document.head.append(style);
+
+const ctl = document.createElement("div");
+ctl.className = "anim-ctl erga-glass";
+ctl.setAttribute("data-erga-noedit", "");
+ctl.innerHTML = `<button type="button" class="erga-btn"></button><input type="range" min="0" step="0.01" value="0" aria-label="Time"><output></output><button type="button" class="erga-btn" aria-label="Loop">${svg("loop")}</button>`;
+const [playBtn, range, out, loopBtn] = ctl.children;
+
+let all = []; // The clock first, then one animation for each property of a thing that has a key.
+let length = 3;
+let loops = false;
+let looped = null; // A reader's own choice of loop, which the page does not keep.
+const clock = () => all[0];
+const now = () => (clock()?.effect.getComputedTiming().progress ?? 0) * length;
+const playing = () => clock()?.playState == "running";
+
+/** Reads the page, and makes its animations again at `time` seconds, playing or not. */
+function build(time, play) {
+  for (const a of all) a.cancel();
+  all = [];
+  const stage = document.querySelector(".stage");
+  if (!stage) return;
+  length = Number.parseFloat(stage.dataset.duration) > 0 ? Number.parseFloat(stage.dataset.duration) : 3;
+  loops = looped ?? stage.hasAttribute("data-loop");
+  const timing = { duration: length * 1000, iterations: loops ? Infinity : 1, fill: "both" };
+  all.push(stage.animate(null, timing));
+  for (const el of stage.querySelectorAll(":scope > .thing")) {
+    const s = el.style;
+    const base = {
+      x: Number.parseFloat(s.left) || 0,
+      y: Number.parseFloat(s.top) || 0,
+      scale: s.scale == "" ? 1 : Number(s.scale),
+      rotate: Number.parseFloat(s.rotate) || 0,
+      opacity: s.opacity == "" ? 1 : Number(s.opacity),
+    };
+    const keys = [...el.querySelectorAll(":scope > .key")].map((k) => {
+      const key = { t: Number(k.dataset.t), ease: k.dataset.ease };
+      for (const p of PROPS) if (k.dataset[p] != null) key[p] = Number(k.dataset[p]);
+      return key;
+    });
+    for (const frames of Object.values(tracks(base, keys, length))) all.push(el.animate(frames, timing));
+  }
+  for (const a of all) {
+    a.currentTime = Math.min(time, length) * 1000;
+    if (!play) a.pause();
+  }
+  clock().onfinish = show;
+  range.max = String(length);
+  show();
+}
+function show() {
+  const t = now();
+  const label = playing() ? "Pause" : "Play";
+  if (playBtn.getAttribute("aria-label") != label) {
+    playBtn.innerHTML = svg(label.toLowerCase());
+    playBtn.setAttribute("aria-label", label);
+  }
+  loopBtn.setAttribute("aria-pressed", String(loops));
+  range.value = String(t);
+  out.textContent = `${t.toFixed(2)} s / ${length.toFixed(2)} s`;
+}
+function tick() {
+  if (playing()) show();
+  requestAnimationFrame(tick);
+}
+const seek = (t) => {
+  for (const a of all) a.currentTime = Math.max(0, Math.min(t, length)) * 1000;
+  show();
+};
+const pause = () => {
+  for (const a of all) a.pause();
+  show();
+};
+const play = () => {
+  // (At its end, it starts again from 0 s.)
+  if (clock()?.playState == "finished") for (const a of all) a.currentTime = 0;
+  for (const a of all) a.play();
+  show();
+};
+const toggle = () => (playing() ? pause() : play());
+
+/** The stage as large as the window has room for, between Erga's bar and the controls. */
+function fit() {
+  const stage = document.querySelector(".stage");
+  if (!stage) return;
+  const cs = getComputedStyle(stage);
+  const w = Number.parseFloat(cs.getPropertyValue("--w")) || 1280,
+    h = Number.parseFloat(cs.getPropertyValue("--h")) || 720;
+  html.style.setProperty("--fit", String(Math.min((innerWidth - 32) / w, (innerHeight - 176) / h)));
+}
+
+playBtn.onclick = toggle;
+range.oninput = () => {
+  const t = Number(range.value); // (Read first: a pause shows the old moment in the line.)
+  pause();
+  seek(t);
+};
+loopBtn.onclick = () => {
+  if (window.ergaEditor?.editing) return void window.ergaEditor.call("set_stage", { loop: !loops });
+  looped = !loops;
+  build(now(), playing());
+};
+addEventListener("keydown", (e) => {
+  // (Not a Space typed in a field, of the page or of Erga: a comment's box is in a shadow root, so the path says.)
+  const path = e.composedPath();
+  const typing = path[0]?.closest?.("input, textarea, button, [contenteditable]") || path.some((n) => n.localName?.startsWith("erga-"));
+  if (e.key != " " || e.metaKey || e.ctrlKey || e.altKey || typing) return;
+  e.preventDefault();
+  toggle();
+});
+// (A reader's click or tap on the stage plays or pauses. In the editor the stage is for the hands.)
+addEventListener("click", (e) => {
+  if (!window.ergaEditor?.editing && e.target.closest?.(".stage")) toggle();
+});
+addEventListener("resize", fit);
+
+function start() {
+  document.body.append(ctl);
+  fit();
+  const at = /^#t=(\d+(?:\.\d+)?)$/.exec(location.hash);
+  build(at ? Number(at[1]) : 0, !at && !matchMedia("(prefers-reduced-motion: reduce)").matches);
+  // An edit of the page (Erga's, an agent's) changes the stage: the animations are made again, at the same moment.
+  // (Only the stage is watched, and the body for a new stage: the controls change with each frame.)
+  let again = false;
+  const changed = new MutationObserver(() => {
+    if (again) return;
+    again = true;
+    queueMicrotask(() => {
+      again = false;
+      looped = null;
+      watch();
+      fit();
+      build(now(), playing());
+    });
+  });
+  const watch = () => {
+    changed.disconnect();
+    if (!ctl.isConnected) document.body.append(ctl); // (An edit may write the body again: the controls go back in.)
+    changed.observe(html, { childList: true });
+    changed.observe(document.body, { childList: true });
+    const stage = document.querySelector(".stage");
+    if (stage) changed.observe(stage, { subtree: true, childList: true, attributes: true });
+  };
+  watch();
+  requestAnimationFrame(tick);
+}
+window.ergaAnimation = {
+  get time() {
+    return now();
+  },
+};
+if (document.readyState == "loading") addEventListener("DOMContentLoaded", start);
+else start();

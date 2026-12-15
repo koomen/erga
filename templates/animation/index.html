@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Animation</title>
+<link rel="stylesheet" href="/erga/erga.css">
+<meta name="erga-api" content="api.js">
+<script type="module" src="/erga/animation/player.js"></script>
+<style>
+  /* An animation: things on a stage, which move between keys.
+     The stage is main.stage: its size is --w and --h in its style, its length data-duration in seconds, and
+     data-loop makes it start again at its end.
+     A thing is a child of the stage, with an id that is a word. Its style is the thing at 0 s, and left and top
+     place its centre:
+       A shape:   div class="thing" id="card" style="left: 640px; top: 360px; width: 240px; height: 160px; background: #3b7cf0"
+                  (class="thing round": an ellipse).
+       A text:    div class="thing text" id="title" style="left: 640px; top: 200px", with its words in a p.
+       An image:  div class="thing image" id="moon" style="left: 1040px; top: 140px; width: 180px", with an img.
+     A key is a span class="key" in its thing: data-t is its time in seconds, and it holds only what is different
+     there: data-x and data-y (the centre), data-scale, data-rotate (degrees), data-opacity. Each of the five goes
+     between its own keys, from the thing's style at 0 s. data-ease on a key is the feel of the move that arrives at
+     it: linear, in, out (when it has none), in-out, spring, hold, or a CSS easing. A key that repeats a value is a
+     pin: the thing waits there. Later in the page is in front.
+     /erga/animation/player.js plays it and shows the controls. api.js has the page's own edits (set_stage, add,
+     change, keys, animate, delete), which agents use. */
+  html { height: 100%; overflow: hidden; background: color-mix(in srgb, var(--ink) 6%, var(--bg)); }
+  body { position: fixed; inset: 0; margin: 0; overflow: hidden; overflow: clip; user-select: none; -webkit-user-select: none; }
+  .stage { position: absolute; left: 50%; top: calc(50% - 20px); width: var(--w); height: var(--h); overflow: hidden; overflow: clip;
+    transform: translate(-50%, -50%) scale(var(--fit, 1)); background: #fff; color: #16181d;
+    font: 600 48px/1.2 var(--display); box-shadow: 0 0 0 1px rgb(0 0 0 / .06), 0 14px 34px -14px rgb(0 0 0 / .28); }
+  .thing { position: absolute; box-sizing: border-box; margin: 0; translate: -50% -50%; }
+  .thing.round { border-radius: 50%; }
+  .thing.text { white-space: pre; text-align: center; }
+  .thing.text p { margin: 0; }
+  .thing.image img { display: block; width: 100%; height: auto; -webkit-user-drag: none; }
+  .key { display: none; }
+</style>
+</head>
+<body>
+<main class="stage" style="--w: 1280px; --h: 720px" data-duration="3" data-loop>
+  <div class="thing round" id="dot" style="left: 160px; top: 360px; width: 72px; height: 72px; background: #ea5630">
+    <span class="key" data-t="0.8" data-x="960"></span>
+  </div>
+</main>
+</body>
+</html>

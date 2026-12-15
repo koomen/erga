@@ -23,7 +23,7 @@ Each journey file says its id, its budget and the risk it covers in its opening 
 2026-12-14 are in this file's history: `git log -p tests/e2e/COVERAGE.md`): a branch that changes a journey changes
 no file that every branch changes (this file's table of them all was edited by nearly every branch, and each such
 edit made the next merge's gate run again). tests/unit/dev/suite.test.ts holds every file to a budget, and their sum
-to the suite's whole budget (TOTAL_S, tests/e2e/budget.ts; 412.5 s on 2026-12-14).
+to the suite's whole budget (TOTAL_S, tests/e2e/budget.ts; 415 s on 2026-12-15).
 
 Measured (2026-11-10, 10 runs with no failure): 436 browser tests in 28 files, 186 s of test time, 35 to 36 s for the
 whole run with the 1,100 unit tests beside them. Before: 861 browser tests in 282 files, 5 to 11 minutes.
