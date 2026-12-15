@@ -18,8 +18,8 @@
 //     reads what a listener or showDropSign returns.
 //   - `files.length || draggedFiles(e)` (1): differs only for a drag with no items, 0 for 1, and every label asks
 //     only whether the count is above 1.
-//   - `"input.drop"` (1): the name only keeps the window from scrolling to the caret (change.ts), which needs a drawn
-//     page; the histories' pages are not drawn.
+//   - `"input.drop"` (1): the name only keeps the window from scrolling to the caret and holds the page's scroll
+//     (change.ts), which need a drawn page; the histories' pages are not drawn.
 
 import { EditorState } from "@codemirror/state";
 import { Arbitrary } from "effect";

@@ -211,6 +211,28 @@ journey("files dropped and pasted on a page in a folder", () => {
     expected(tab);
   });
 
+  // Pete's bug: a drop on the top half of the first block in view put the image before it, and the browser kept that
+  // block in its place: the page moved up by the image's height, and the image went out of sight above.
+  test("an image dropped on the first block in view goes in where the pointer is, and the page does not scroll", async ({ tab }) => {
+    await tab.page.setViewportSize({ width: 1100, height: 400 });
+    /** The page's scroll, and where the lede and the image named top.png are in the window. */
+    const view = () =>
+      ed.frame<{ y: number; lede: number; image?: number }>(
+        `({ y: Math.round(scrollY), lede: Math.round(${F}.querySelector("p.lede").getBoundingClientRect().top), image: ${F}.querySelector('img[alt="top.png"]')?.getBoundingClientRect().top })`
+      );
+    await ed.frame(`${F}.querySelector("p.lede").scrollIntoView({ block: "start" }), true`);
+    const was = await view();
+    expect(was.y).toBeGreaterThan(0);
+    await takesDrop(ed);
+    await (await dragTo(ed.page, { x: 300, y: was.lede + 3 }, [onDisk("top.png")])).drop();
+    // (Before the fix: the page scrolled down by the image's height, and the image was above the window.)
+    await expect
+      .poll(async () => view().then((v) => ({ y: v.y, image: Math.round(v.image ?? 0) })), UPLOAD)
+      .toEqual({ y: was.y, image: was.lede });
+    await tab.page.setViewportSize({ width: 1100, height: 800 });
+    expected(tab);
+  });
+
   test("a pasted screenshot goes in at the caret, no wider than the text", async ({ tab }) => {
     const at = await ed.charAt("p.lede", 3);
     await ed.click(at.x, at.y);
@@ -368,7 +390,7 @@ journey("files dropped and pasted on a page in a folder", () => {
     // (The shell makes the page afresh for a stylesheet or a script that changes, not for a file.)
     expect(await ed.frame<number>(`performance.timeOrigin`)).toBe(loaded);
     const before = await images(ed);
-    expect(before.length).toBe(9);
+    expect(before.length).toBe(10);
     await ed.page.reload(); // page load 3
     await ed.loaded();
     await expect.poll(() => images(ed), UPLOAD).toEqual(before);

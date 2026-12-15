@@ -23,7 +23,7 @@ import {
   type EditorCore,
 } from "./core";
 import { mapMarks, paintMarks, queuePaint } from "./marks";
-import { applyChanges, changed, isStale, requestReload } from "./render";
+import { anchorOff, applyChanges, changed, isStale, requestReload } from "./render";
 
 /**
  * The selection an edit applies to: the DOM's, which is ahead of the model until selectionchange fires. Recording it
@@ -76,6 +76,10 @@ export function dispatch(ed: EditorCore, spec: TransactionSpec | Transaction, un
   const keep = !ed.headless && (history || tr.isUserEvent("input.format")) ? ed.text?.holdLine() : undefined;
   const oldUnits = ed.units,
     oldSrc = src(ed);
+  // (Dropped files go in where the pointer was: the page stays where the person looks. The browser keeps the first
+  // block in view in its place (scroll anchoring): an image that went in before it moved the page by its height, and
+  // out of sight. Pete's bug. Off for the drop's layout, as keepView (render.ts) does.)
+  const anchored = tr.docChanged && tr.isUserEvent("input.drop") && !ed.headless ? anchorOff(ed.doc?.documentElement) : null;
   carrySrc(ed, tr.changes, tr.startState.doc, tr.newDoc);
   ed.state = tr.state;
   if (tr.docChanged) {
@@ -96,7 +100,11 @@ export function dispatch(ed: EditorCore, spec: TransactionSpec | Transaction, un
   if (tr.docChanged) {
     const playing = ed.typing.length > 0;
     mapMarks(ed, tr.changes);
-    applyChanges(ed, tr, oldUnits, oldSrc);
+    try {
+      applyChanges(ed, tr, oldUnits, oldSrc);
+    } finally {
+      anchored?.();
+    }
     // A change the page can't show in place (a script or a style changed): the page is made afresh.
     if (ed.unshown) requestReload(ed, "unshown");
     // Keep an agent's still-hidden words hidden. Otherwise measure peer selections once
@@ -108,7 +116,6 @@ export function dispatch(ed: EditorCore, spec: TransactionSpec | Transaction, un
   const phrase = ed.doc?.activeElement?.hasAttribute("data-erga-phrase");
   if (!phrase) syncDOMSelection(ed, true);
   if (tr.docChanged) changed(ed);
-  // (Dropped files go in where the pointer was, away from the caret: the page stays where the person looks.)
   if (!phrase && ((tr.docChanged && !tr.isUserEvent("input.drop")) || tr.scrollIntoView)) scrollCaretIntoView(ed);
   if (keep) {
     const was = M.unitAt(oldUnits, tr.startState.selection.main.head);

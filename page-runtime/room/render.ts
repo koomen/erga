@@ -716,9 +716,7 @@ export function keepView(ed: EditorCore, change: () => void, changes: ChangeSet,
     change();
     return;
   }
-  const styled = root.hasAttribute("style"),
-    before = root.style.overflowAnchor;
-  root.style.overflowAnchor = "none";
+  const anchored = anchorOff(root)!;
   ed.viewBefore = text ? { ...text, changes } : null;
   try {
     change();
@@ -731,9 +729,21 @@ export function keepView(ed: EditorCore, change: () => void, changes: ChangeSet,
     const d = top != null ? top - text!.top : keep ? keep.el.getBoundingClientRect().top - keep.top : 0;
     if (Math.abs(d) >= 0.5) win.scrollBy({ top: d, behavior: "instant" });
     ed.heldText = !writing && pos != null && top != null ? { pos, top: text!.top, scrollY: win.scrollY } : null;
+    anchored();
+  }
+}
+
+/** The browser's scroll anchoring off on the page until the function it gives back lays the page out without it. */
+export function anchorOff(root: HTMLElement | undefined): (() => void) | null {
+  if (!root?.style) return null;
+  const styled = root.hasAttribute("style"),
+    before = root.style.overflowAnchor;
+  root.style.overflowAnchor = "none";
+  return () => {
+    void root.offsetHeight;
     root.style.overflowAnchor = before;
     if (!styled && !root.getAttribute("style")) root.removeAttribute("style");
-  }
+  };
 }
 
 /** The character keepView held last, if the window hasn't moved since and it is still where it was held. */
