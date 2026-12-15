@@ -94,6 +94,18 @@ const FIELDS = {
   power: { type: "number", description: "A light's power (0 to 20; a sun's default is 3)." },
   look: V3("A view: the point the camera looks at."),
 };
+
+// A model's file is one of the document's: its path as the browser reads it (%2e%2e is ".." there) has no step up,
+// no leading / and no backslash.
+const ownGlb = (src) => {
+  try {
+    const path = decodeURIComponent(src);
+    return /^[\w./%()!~*'-]+\.glb$/i.test(src) && !/^\/|\\/.test(path) && !path.split("/").includes("..");
+  } catch {
+    return false;
+  }
+};
+
 const OBJECT = {
   type: "object",
   properties: {
@@ -265,7 +277,7 @@ export default {
       const made = [];
       for (const f of list) {
         const kind = f.kind ?? "box";
-        if (edit == "add_model" && !/^(?!\/)(?!.*\.\.)[\w./-]+\.glb$/i.test(f.src ?? ""))
+        if (edit == "add_model" && !ownGlb(f.src ?? ""))
           return { refused: "src is the path of a .glb file of the document, from the page: files/robot.glb." };
         const bad = wrong(f, kind, f.id ?? old?.id ?? f.name ?? kind);
         if (bad) return { refused: bad };

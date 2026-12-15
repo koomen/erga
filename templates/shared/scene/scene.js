@@ -8,12 +8,13 @@
 //                 name, or Enter); a drag on the knob of the ring round it turns it, upright; a drag on a square
 //                 at a top corner sizes it, and its foot stays where it stands; ⌘D copies it, Delete removes it,
 //                 Escape or a click on the ground lets go; a finger has the two as buttons under it
-//                 Save this view keeps the camera's place as a view, with the name that is typed
+//                 Save this view keeps the camera's place as a view, with the name that is typed; a .glb file
+//                 dropped on the scene is a model, standing on the ground where it is let go
 //   buttons       Pause holds the motion for a reader; Copy view copies the address of where the camera is now
 //   steps         the scene's views are steps: Erga's bar and the arrow keys go from view to view, and Present shows them
 //   the view      the address holds it: #v1 is a view of the scene (an <li class="view" id="v1">), and
 //                 #@x,y,z,tx,ty,tz is a camera's place and the point it looks at, written after a hand moves
-//   for agents    ergaScene.info() (eval_in_page): each object's real box and turn, a model's clips, triangles and
+//   for agents    ergaScene.info() (eval_in_page): each object's real box and turn, a model's file, clips, triangles and
 //                 own size, a model that did not load, the views and the camera
 // It draws a frame only while something moves. Without WebGL it paints a plain picture of the objects' boxes
 // (./flat.js); with no canvas at all the list shows, with each object's name.
@@ -107,6 +108,7 @@ function said(li) {
   if (kind == "view") told.look = nums(li.dataset.look, [0, 0.5, 0]);
   else if (kind == "sun" || kind == "lamp") told.power = Number(li.dataset.power ?? 3);
   else (told.size = nums(li.dataset.size, kind == "model" ? null : [1, 1, 1])), (told.turn = nums(li.dataset.turn, [0, 0, 0]));
+  if (kind == "model") told.src = li.dataset.src ?? "";
   return told;
 }
 
@@ -228,15 +230,20 @@ if (renderer) {
     });
   }
 
+  /** A dropped model's file, by its address, until it is in the document (window.ergaDrop). */
+  const held = new Map();
   /** A model, put into `inner` when its file is here: fitted inside the box given, else to 1 m at its longest side. */
   function model(li, inner, told, size) {
-    const src = li.dataset.src ?? "",
-      name = src.split("/").pop();
+    const name = told.src.split("/").pop();
     // (Its <li> changed or went while the file came: this group is drawn no more.)
     const here = () => drawn.get(li.id)?.group == inner.parent;
     told.loading = true;
-    fetch(new URL(src, location.href))
-      .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`${name} is not in the document.`))))
+    (
+      held.get(told.src)?.arrayBuffer() ??
+      fetch(new URL(told.src, location.href)).then((r) =>
+        r.ok ? r.arrayBuffer() : Promise.reject(new Error(`${name} is not in the document.`))
+      )
+    )
       .then((bytes) => {
         if (bytes.byteLength > MOST) throw new Error(`${name} is ${Math.round(bytes.byteLength / 1e6)} MB. A model can be up to 8 MB.`);
         const unread = () => new Error(`${name} is not a .glb file that the page can read.`);
@@ -644,6 +651,44 @@ if (renderer) {
     else act(what);
   });
   addEventListener("erga-editing", () => (tooled(), editing() || select(null)));
+  // A .glb file dropped on the scene is a model, standing on the ground where it is let go. Erga asks here where a
+  // drop goes, and keeps the file with the document; the scene takes the file itself (its own edit, add_model), and
+  // draws the model from the file's bytes at once: they reach the document after. Before the drop the browser tells
+  // no name: a file of no known type may be one.
+  window.ergaDrop = ({ x, y, files, final }) => {
+    const [f] = files,
+      { origin, direction } = aim({ clientX: x, clientY: y }).ray,
+      t = -origin.y / direction.y;
+    if (
+      !editing() ||
+      files.length != 1 ||
+      !(final ? /\.glb$/i.test(f.name) : f.kind == "file" && /^(model\/.*)?$/.test(f.type)) ||
+      !(t > 0)
+    )
+      return null;
+    return {
+      box: { x: x - 40, y: y - 40, width: 80, height: 80 },
+      label: "A model, standing here",
+      take({ src, name }, bytes) {
+        held.set(src, bytes);
+        const at = [cm(origin.x + direction.x * t), 0, cm(origin.z + direction.z * t)];
+        void window.ergaEditor.call("add_model", { at, src, name: name.replace(/\.\w+$/, "") });
+      },
+    };
+  };
+  // A model's file that came or changed (one that an agent wrote after add_model; another person's drop): the model
+  // is drawn again. A dropped file whose upload was cancelled (Erga says which): its model goes.
+  addEventListener("erga-files-changed", (e) => {
+    const of = (paths = []) =>
+      [...drawn.values()].filter(
+        (d) => d.told.kind == "model" && paths.some((p) => new URL(d.told.src, location.href).pathname.endsWith(`/${encodeURI(p)}`))
+      );
+    const gone = of(e.detail?.cancelled);
+    if (gone.length) void window.ergaEditor?.call("delete", { ids: gone.map((d) => d.told.id) });
+    // (This page's own drop is drawn from its bytes already.)
+    for (const d of of(e.detail?.paths)) held.delete(d.told.src) || (d.key = "");
+    sync();
+  });
 
   // --- The scene's buttons, at its lower right. Pause holds the motion where it is, for a reader (in the editor it
   // rests). Copy view copies the address of where the camera is now, and saves nothing. In the editor, Save this view

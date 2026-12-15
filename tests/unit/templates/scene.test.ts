@@ -131,7 +131,20 @@ test("add_model: a .glb of the document, with its own shape unless a size is giv
   expect(made(page, "add_model", { src: "../other/robot.glb" })).toBe(
     "REFUSED: src is the path of a .glb file of the document, from the page: files/robot.glb."
   );
-  expect(made(page, "add_model", { src: "files/robot.gltf" })).toMatch(/^REFUSED: src is the path of a \.glb file/);
+  // A step up written with %, which a browser reads as "..", a path from the site's top, a backslash, a broken %.
+  for (const src of [
+    "files/%2e%2e/%2E%2e/other/x.glb",
+    "files/..%2fx.glb",
+    "%2fother/x.glb",
+    "files/%5cx.glb",
+    "files/%zz.glb",
+    "files/robot.gltf",
+  ])
+    expect(made(page, "add_model", { src })).toMatch(/^REFUSED: src is the path of a \.glb file/);
+  // A file that a person dropped has its address as Erga gives it: a space in its name, two dots in it.
+  expect(objects(made(page, "add_model", { at: [1, 0, 2], src: "files/My%20chair..v2.glb", name: "My chair" })).at(-1)).toBe(
+    `<li id="o1" class="model" data-at="1 0 2" data-src="files/My%20chair..v2.glb">My chair</li>`
+  );
   expect(made(page, "add_model", { src: "files/robot.glb", color: "red" })).toBe(`REFUSED: color is for a shape: "model" is a model.`);
   const set = made(page, "set_scene", { light: "night", ground: "grid", background: "#15171c" });
   expect(scene(set)).toBe(`<ul class="scene" data-light="night" data-ground="grid" data-background="#15171c">`);

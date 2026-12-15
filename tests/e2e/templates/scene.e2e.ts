@@ -3,7 +3,7 @@
 // it. A drag on the scene looks around, and the address then holds the view; a view's id in the address brings the
 // camera back to it.
 //
-// T11, budget 8 s (tests/e2e/budget.ts). The risk it covers: a new 3D scene draws nothing (three.js does not load, or
+// T11, budget 10 s (tests/e2e/budget.ts). The risk it covers: a new 3D scene draws nothing (three.js does not load, or
 // the browser gives it no WebGL), or does not open on its first view; Erga's text editor is in the page beside the
 // scene's own; an agent's edit does not show until a reload, a scene's setting does not show, or ergaScene.info() tells
 // an agent another place than the edit's; a drag moves no camera, or the address does not hold the view after it; a
@@ -12,19 +12,48 @@
 // told is not the view it sees); in the editor a click selects nothing, or ⌘D and Delete do not copy and remove the
 // selected object, or a drag on it turns the camera and does not slide it, or a name typed on it is not kept; Save this
 // view keeps no view of the camera's place; a reader can't hold the motion, or Copy view copies no address of the
-// camera's place.
+// camera's place; the ring's knob does not turn the selected object, or a corner's square does not size it; a .glb file
+// dropped on the scene is no model there, or its model stays when its upload is cancelled.
+import { writeFileSync } from "node:fs";
+import { dragTo as dragFiles, onDisk } from "../helpers/drops";
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
-import { clickInPage, pointerOnPage } from "../helpers/press";
+import { hold } from "../helpers/hold";
+import { clickInPage, pointerOnPage, pressOn } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
-import { editorReady, ergaScripts, frameAt, inPage, newDoc, openTab } from "./templates";
+import { editorReady, ergaScripts, frameAt, inPage, newDoc, openTab, sign } from "./templates";
 
 const s = await servers.main();
+
+/** A model's file: one triangle, 1 m wide, 2 m high and 0.5 m deep. (`by` makes its bytes its own: Erga sends no bytes it keeps already.) */
+function glb(by: string) {
+  const json = JSON.stringify({
+    asset: { version: "2.0", generator: by },
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0 }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+    accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: "VEC3", min: [0, 0, 0], max: [1, 2, 0.5] }],
+    bufferViews: [{ buffer: 0, byteLength: 36 }],
+    buffers: [{ byteLength: 36 }],
+  });
+  const text = Buffer.from(json.padEnd(Math.ceil(json.length / 4) * 4)),
+    points = Buffer.from(new Float32Array([0, 0, 0, 1, 0, 0, 0, 2, 0.5]).buffer);
+  const head = (...n: number[]) => Buffer.from(new Uint32Array(n).buffer);
+  // (The file's sign "glTF", its version and length; then the text and the points, each after its length and kind.)
+  return Buffer.concat([
+    head(0x46546c67, 2, 28 + text.length + points.length),
+    head(text.length, 0x4e4f534a),
+    text,
+    head(points.length, 0x004e4942),
+    points,
+  ]);
+}
 
 journey("the 3D Scene template: a list of objects, drawn, to look around", () => {
   let page: Page;
   let address = "";
   type Told = {
-    objects: { id: string; kind: string; name: string; at: number[]; size?: number[]; turn?: number[] }[];
+    objects: { id: string; kind: string; name: string; at: number[]; size?: number[]; turn?: number[]; triangles?: number }[];
     views: { id: string; name: string; at: number[]; look: number[] }[];
     camera: { at: number[]; look: number[] };
     selected?: string | null;
@@ -188,6 +217,30 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
     expect((await told())?.camera).toEqual(FRONT);
     await page.mouse.click(f.x + 150, f.y + 300);
     await expect.poll(async () => (await told())?.selected).toBe(null);
+    // A .glb file dragged from the computer onto the scene is a model, standing on the ground where it is let go.
+    const drop = async (name: string, y: number) => {
+      const file = onDisk(name);
+      writeFileSync(file, glb(name));
+      const over = await dragFiles(page, { x: 250, y }, [file]);
+      expect((await sign(page)).at(-1)?.part).toBe("chip FileA model, standing here");
+      await over.drop();
+    };
+    const model = async (name: string) => (await told())?.objects.find((o) => o.name == name) ?? null;
+    await drop("chair.glb", 560);
+    await expect.poll(async () => (await model("chair"))?.triangles, { timeout: 10_000 }).toBe(1);
+    // (To the left of the base, on the ground: where the pointer was.)
+    const stands = (await model("chair"))!.at;
+    expect([stands[0] < -0.5, stands[1]]).toEqual([true, 0]);
+    // Another, whose upload waits: the model is there at once, from the file's bytes. Its upload cancelled on Erga's
+    // card, the model goes. (The first one's file is in the document by then: the card has one upload to cancel.)
+    await expect.poll(async () => (await fetch(`${s.root}/d/${id}/doc/files/chair.glb`)).status).toBe(200);
+    const late = await hold(page, { url: /\/api\/blobs\//, method: "PUT" });
+    await drop("stool.glb", 640);
+    await expect.poll(async () => (await model("stool"))?.triangles).toBe(1);
+    await pressOn(page, "#alerts .alerts-pill");
+    await pressOn(page, '#alerts [data-action="cancel"]');
+    await expect.poll(() => model("stool")).toBe(null);
+    await late.end();
   });
 
   test("a reader pauses the motion, and copies the address of where the camera is", async ({ tab }) => {
@@ -221,7 +274,7 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
     await openTab(tab, `${address}#o2`, { width: 1200, height: 800 });
     await page.reload(); // (Only the part after the # is new, so the tab kept its page.)
     await expect.poll(async () => (await told())?.error).toMatch(/^This browser can't draw 3D \(no WebGL\)/);
-    expect((await told())?.objects.map((o) => o.id)).toEqual(["base", "piece", "sun", "o1"]);
+    expect((await told())?.objects.map((o) => o.id)).toEqual(["base", "piece", "sun", "o1", "o5"]);
     expect(await inPage<unknown[]>(page, `[ergaSteps.count(), ergaSteps.current(), ergaSteps.label(ergaSteps.current())]`)).toEqual([
       3,
       1,
