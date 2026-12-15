@@ -829,8 +829,8 @@ async function mount(host) {
       newsEl.textContent = item?.text || "";
       for (const [label, on] of item?.acts || []) {
         const b = Object.assign(document.createElement("button"), { type: "button", className: "act", textContent: label });
-        // (The press leaves the caret in its box: on a phone the line would move from under the finger.)
-        b.addEventListener("mousedown", (e) => e.preventDefault());
+        // (The press leaves a caret in its box: on a phone the line would move from under the finger.)
+        b.addEventListener("mousedown", (e) => activeTa() && e.preventDefault());
         b.addEventListener("click", (e) => {
           // (The click ends here: the button goes with its line, and is no click beside the open block.)
           e.stopPropagation();
