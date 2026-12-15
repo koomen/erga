@@ -109,7 +109,13 @@ svg { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: 
 export const ICON = {
   check: '<path d="m5.5 12.5 4 4 9-9.5"/>',
   up: '<path d="M12 19V6M6.5 11.5 12 6l5.5 5.5"/>',
+  x: '<path d="M7.5 7.5l9 9M16.5 7.5l-9 9"/>',
   comment: '<path d="M5 6.5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-5.5L7.5 19v-3.5H7a2 2 0 0 1-2-2z"/>',
   pen: '<path d="M4.75 19.25l1-4L15.6 5.4a1.4 1.4 0 0 1 2 0l1 1a1.4 1.4 0 0 1 0 2L8.75 18.25zM13.75 7.25l3 3"/>',
 };
 export const svg = (d: string) => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+/** What the box's row ends with, as the card draws it (the window's buttons are over these): an edit's Cancel and Save, else the x and the send button. */
+export const PRESSES = {
+  edit: '<div class="acts"><span class="act" data-l="Cancel"></span><span class="act save" data-l="Save"></span></div>',
+  send: `<span class="x">${svg(ICON.x)}</span><span class="go">${svg(ICON.up)}</span>`,
+};

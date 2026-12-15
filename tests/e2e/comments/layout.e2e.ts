@@ -13,6 +13,7 @@
 import { expect, journey, servers, test, until } from "../helpers/fixtures";
 import { decodePng } from "../../../dev/demos/png-diff";
 import { cdpOf, openEditor, type Editor } from "../helpers/editor";
+import { pressOn } from "../helpers/press";
 import { runTool } from "../helpers/tools";
 import { boxFocused, cards, clickBox, conversation, phoneKeyboard, theBox, threadsOf } from "./comments";
 
@@ -56,6 +57,9 @@ const layout = async (ed: Editor) =>
 
 /** The question over a box with words that are not sent, as its card shows it; null with none. */
 const question = (ed: Editor) => ed.comments<string | null>(`C.querySelector(".ask span")?.textContent ?? null`);
+
+/** A click on the box's x: the window's, beside its send button. */
+const clickX = (ed: Editor) => pressOn(ed.page, "erga-comment-box >> .x");
 
 /** How far the window's send button is from the one that the page draws under it (px, across and down). */
 async function sendButtons(ed: Editor) {
@@ -194,7 +198,7 @@ journey("where the comments' cards stand, and what closes one", () => {
     expect(box.top + box.height).toBeLessThanOrEqual(at.tall);
     // The others stand over it, in their order.
     apart([...ids.map((t) => at.cards.find((c) => c.id == t)!), mine]);
-    // Its last character deleted: the box is open as before, with the keys. Esc closes it, with no question.
+    // Its last character deleted: the box is open as before, with the keys. Its x closes it, as Esc does, with no question.
     await ed.type("x");
     await ed.press("Backspace");
     await expect.poll(async () => (await theBox(ed))?.value).toBe("");
@@ -202,7 +206,7 @@ journey("where the comments' cards stand, and what closes one", () => {
     // (Beside a card in the rail, the agent's circle stays: it goes only from under a sheet's box.)
     expect(await ed.eval<unknown[]>(CIRCLE)).toEqual(["visible", false]);
     expect((await layout(ed)).cards.some((c) => c.id == "")).toBe(true);
-    await ed.press("Escape");
+    await clickX(ed);
     await expect.poll(async () => (await cards(ed))?.length).toBe(4);
     expect(await theBox(ed)).toBeNull();
   });
@@ -218,16 +222,17 @@ journey("where the comments' cards stand, and what closes one", () => {
     await ed.press("Escape");
     await expect.poll(() => question(ed)).toBeNull();
     expect(await held()).toEqual(["Comment", "Keep me"]);
-    // A click on another thread's card asks too. Keep: the box has the keys again, with its words.
-    // (Its last comment's words: the card's first line is under the window's bar, over the new comment's card.)
-    const delta = `.card.th[data-thread="${ids[3]}"] .msg:last-child`;
-    await ed.clickIn("erga-comments", delta);
+    // The box's x does as Esc: it asks too. Keep: the box has the keys again, with its words.
+    await clickX(ed);
     await expect.poll(() => question(ed)).toBe("Discard what you wrote?");
     await ed.clickIn("erga-comments", "[data-act=keep]");
     await expect.poll(() => question(ed)).toBeNull();
     await boxFocused(ed, "Comment");
     expect(await held()).toEqual(["Comment", "Keep me"]);
-    // Discard: the click is done. That thread is open, at its text, whole in the window; nothing was sent.
+    // A click on another thread's card asks too. Discard: the click is done. That thread is open, at its text, whole
+    // in the window; nothing was sent.
+    // (Its last comment's words: the card's first line is under the window's bar, over the new comment's card.)
+    const delta = `.card.th[data-thread="${ids[3]}"] .msg:last-child`;
     await ed.clickIn("erga-comments", delta);
     await expect.poll(() => question(ed)).toBe("Discard what you wrote?");
     await ed.clickIn("erga-comments", "[data-act=discard]");
@@ -251,7 +256,7 @@ journey("where the comments' cards stand, and what closes one", () => {
     await toEnd();
     await expect.poll(async () => (await layout(ed)).cards.find((c) => c.open)!.bottom).toBeLessThanOrEqual(at.tall);
     expect(await held()).toEqual(["Reply", WRAPS]);
-    await ed.press("Escape");
+    await clickX(ed);
     await expect.poll(() => question(ed)).toBe("Discard what you wrote?");
     await ed.clickIn("erga-comments", "[data-act=discard]");
     await expect.poll(async () => (await layout(ed)).cards.some((c) => c.open)).toBe(false);

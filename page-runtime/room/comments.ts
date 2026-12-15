@@ -60,7 +60,7 @@ import { TAG_HINT } from "../../shared/agent-tag";
 import { tagOut, typedTag } from "./agent-tag";
 import { dispatch } from "./change";
 import { commentPictures } from "./comments-pics";
-import { ICON, RAIL, STYLE, svg, UNDER } from "./comments-look";
+import { ICON, PRESSES, RAIL, STYLE, svg, UNDER } from "./comments-look";
 import { EDGE, place } from "./comments-place";
 import { acceptAt, suggestHTML } from "./comments-suggest";
 import { src, type EditorCore } from "./core";
@@ -780,11 +780,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     const ask = state.asking
       ? `<p class="ask${edit}" role="alert"><span>Discard what you wrote?</span><button type="button" data-act="keep">Keep</button><button type="button" data-act="discard">Discard</button></p>`
       : "";
-    return `${error ? `<p class="err${edit}" role="alert">${esc(error)}</p>` : ""}${ask}<div class="slot${edit}"><div class="reply${edit && `${edit} was`}" aria-hidden="true"><div class="draft"><div class="text" data-ph="${label}"${text == null ? "" : ` data-text="${esc(text)}"`}></div></div>${
-      edit
-        ? '<div class="acts"><span class="act" data-l="Cancel"></span><span class="act save" data-l="Save"></span></div>'
-        : `<span class="go">${svg(ICON.up)}</span>`
-    }</div></div>${edit ? "" : hint()}`;
+    return `${error ? `<p class="err${edit}" role="alert">${esc(error)}</p>` : ""}${ask}<div class="slot${edit}"><div class="reply${edit && `${edit} was`}" aria-hidden="true"><div class="draft"><div class="text" data-ph="${label}"${text == null ? "" : ` data-text="${esc(text)}"`}></div></div>${PRESSES[edit ? "edit" : "send"]}</div></div>${edit ? "" : hint()}`;
   };
   /** The comment a card sent, on its way: as it will show, with its ✎ (and its thread's ✓, on a new comment). */
   const sentHTML = (card: string, resolve: boolean) =>
