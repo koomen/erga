@@ -241,11 +241,15 @@ async function pointerAt(page: Page, point: () => Promise<{ x: number; y: number
  * The element's place is asked for again at each try. Was a flaky failure too: a paper's bar on its way up over Erga's
  * card of problems, its place taken two frames into the way; the card then covered that place, the viewer heard every
  * move, and the click waited 10 s for the page there (tests/e2e/templates/typst.e2e.ts holds the bar under the card).
+ *
+ * It waits for the element to show. Was a flaky failure as well: a comment's Undo, clicked as soon as the server had the
+ * resolve, before the page's next frame drew it ("the element is not on the page", typst-review.ts, 2026-12-15).
  */
 export async function clickInPage(page: Page, el: Locator, how?: Parameters<Locator["click"]>[0]) {
   await pointerAt(page, async () => {
+    await el.waitFor({ state: "visible" });
     const b = await el.boundingBox();
-    if (!b) throw new Error("clickInPage: the element is not on the page");
+    if (!b) throw new Error(`clickInPage: the element is not on the page: ${el}`);
     return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
   });
   await el.click(how);

@@ -501,7 +501,11 @@ journey("a reader opens a document with several pages", () => {
     ]).toEqual([200, "application/pdf", "inline", "default-src 'none'; frame-ancestors 'self'"]);
     await inDoc(page, `location.assign("no-such-page.html")`);
     await expect.poll(() => inDoc<string>(page, `document.body?.innerText ?? ""`)).toContain("This document has no page here.");
-    await clickInPage(page, page.frameLocator("#frame").getByRole("link", { name: "Open index.html" }));
+    // (A link that shows a moment later: the click waits for it, as for a comment's Undo that the page draws a frame
+    // after the server has the resolve.)
+    const open = page.frameLocator("#frame").locator("a", { hasText: "Open index.html" });
+    await open.evaluate((a: HTMLElement) => ((a.style.display = "none"), setTimeout(() => (a.style.display = ""), 200)));
+    await clickInPage(page, open);
     await expect.poll(async () => (await styled(page))?.h1).toBe("Field guide");
 
     // Copied link opened without auth: raw fetch gets 403, a pages-origin tab gets only the public loader (zero cookies,
