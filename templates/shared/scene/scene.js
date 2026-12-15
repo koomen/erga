@@ -7,6 +7,7 @@
 //                 it over the ground, and it rests on what is under it; its name is typed on it (a click on the
 //                 name, or Enter); ⌘D copies it, Delete removes it, Escape or a click on the ground lets go; a
 //                 finger has the two as buttons under the selection
+//                 Save this view keeps the camera's place as a view, with the name that is typed
 //   steps         the scene's views are steps: Erga's bar and the arrow keys go from view to view, and Present shows them
 //   the view      the address holds it: #v1 is a view of the scene (an <li class="view" id="v1">), and
 //                 #@x,y,z,tx,ty,tz is a camera's place and the point it looks at, written after a hand moves
@@ -419,6 +420,9 @@ if (renderer) {
     }, 250);
   }
 
+  /** Where the camera is, and the point it looks at. */
+  const place = () => ({ at: camera.position.toArray().map(round), look: look.toArray().map(round) });
+
   // --- In the editor, a hand selects an object: its outline and name, drawn over the scene, outside the source. ⌘D
   // copies it and Delete removes it (the page's own edits, so Erga's undo takes them back); a finger has two buttons.
   const editing = () => !!window.ergaEditor?.editing;
@@ -558,7 +562,34 @@ if (renderer) {
     else if (what == "none") select(null);
     else act(what);
   });
-  addEventListener("erga-editing", () => editing() || select(null));
+  addEventListener("erga-editing", () => ((tools.hidden = !editing()), editing() || select(null)));
+
+  // --- In the editor, Save this view keeps where the camera is, as a view with the name that is typed: the scene's
+  // next step. (The scene's own edit, add.) Enter keeps it; Escape, or a click away, does not.
+  const tools = document.createElement("div");
+  tools.className = "scene-tools";
+  tools.innerHTML = `<button type="button">Save this view</button><input aria-label="The view's name" spellcheck="false" hidden>`;
+  view.append(tools);
+  const [save, naming] = tools.children;
+  const asks = (on) => ((naming.hidden = !on), (save.hidden = on));
+  save.addEventListener("click", () => {
+    asks(true);
+    naming.value = `View ${info.views.length + 1}`;
+    naming.focus();
+    naming.select();
+  });
+  naming.addEventListener("blur", () => asks(false));
+  naming.addEventListener("keydown", (e) => {
+    if (e.key != "Enter" && e.key != "Escape") return;
+    e.preventDefault();
+    const name = e.key == "Enter" ? naming.value.trim() : "";
+    asks(false);
+    if (name)
+      void window.ergaEditor.call("add", {
+        objects: [{ kind: "view", name, ...place() }],
+      });
+  });
+  tools.hidden = !editing();
 
   // A hand looks around.
   const el = renderer.domElement,
@@ -673,7 +704,7 @@ if (renderer) {
   open(false);
   window.ergaScene = {
     /** What the scene holds, as it is drawn: for an agent that can't see it. */
-    info: () => ({ ...info, camera: { at: camera.position.toArray().map(round), look: look.toArray().map(round) }, selected: chosen }),
+    info: () => ({ ...info, camera: place(), selected: chosen }),
   };
 } else {
   // With no WebGL (Erga's own browser, which takes an agent's pictures, has none): a plain picture of the objects'

@@ -10,7 +10,8 @@
 // view's id in the address moves no camera; a browser with no WebGL (Erga's own, which takes an agent's pictures) shows
 // nothing, or tells an agent nothing; the views are no steps (an agent's step looks from no view, or the step it is
 // told is not the view it sees); in the editor a click selects nothing, or ⌘D and Delete do not copy and remove the
-// selected object, or a drag on it turns the camera and does not slide it, or a name typed on it is not kept.
+// selected object, or a drag on it turns the camera and does not slide it, or a name typed on it is not kept; Save this
+// view keeps no view of the camera's place.
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { clickInPage, pointerOnPage } from "../helpers/press";
 import { idOf, runTool } from "../helpers/tools";
@@ -23,6 +24,7 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
   let address = "";
   type Told = {
     objects: { id: string; kind: string; name: string; at: number[]; size?: number[] }[];
+    views: { id: string; name: string; at: number[]; look: number[] }[];
     camera: { at: number[]; look: number[] };
     selected?: string | null;
     error?: string;
@@ -100,6 +102,20 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
     await expect.poll(async () => (await told())?.camera).toEqual(detail);
     expect(await inPage<string>(page, "location.hash")).toBe("#o2");
 
+    // Save this view keeps where the camera is, with the name typed: the scene's third step.
+    const save = page.frameLocator("#frame").locator(".scene-tools button");
+    await clickInPage(page, save);
+    await page.keyboard.type("Back");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => inPage<unknown[]>(page, `[ergaSteps.count(), ergaSteps.label(2)]`)).toEqual([3, "Back"]);
+    expect((await told())?.views.find((v) => v.name == "Back")).toMatchObject(detail);
+    // (Escape keeps none.)
+    await clickInPage(page, save);
+    await page.keyboard.type("None");
+    await page.keyboard.press("Escape");
+    await expect.poll(() => inPage<boolean>(page, `document.querySelector(".scene-tools button").hidden`)).toBe(false);
+    expect(await inPage<number>(page, `ergaSteps.count()`)).toBe(3);
+
     // In the editor a click on the block selects it (the page says which, with its name), and the keys are the
     // scene's: ⌘D makes a copy beside it, which is selected then, and Delete removes that one. A click on the ground lets go.
     await inPage(page, `(location.hash = "#v1")`);
@@ -111,9 +127,9 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
       .poll(() => inPage<string | null>(page, `document.querySelector(".scene-hands:not([hidden]) .name")?.value ?? null`))
       .toBe("Piece");
     await page.keyboard.press("ControlOrMeta+d");
-    await expect.poll(async () => (await told())?.selected).toBe("o3");
+    await expect.poll(async () => (await told())?.selected).toBe("o4");
     await page.keyboard.press("Delete");
-    await expect.poll(async () => [(await told())?.selected, (await told())?.objects.some((o) => o.id == "o3")]).toEqual([null, false]);
+    await expect.poll(async () => [(await told())?.selected, (await told())?.objects.some((o) => o.id == "o4")]).toEqual([null, false]);
     // A click on the ground lets go of the selection.
     await page.mouse.click(f.x + 600, f.y + 380);
     await expect.poll(async () => (await told())?.selected).toBe("piece");
@@ -164,7 +180,7 @@ journey("the 3D Scene template: a list of objects, drawn, to look around", () =>
     await expect.poll(async () => (await told())?.error).toMatch(/^This browser can't draw 3D \(no WebGL\)/);
     expect((await told())?.objects.map((o) => o.id)).toEqual(["base", "piece", "sun", "o1"]);
     expect(await inPage<unknown[]>(page, `[ergaSteps.count(), ergaSteps.current(), ergaSteps.label(ergaSteps.current())]`)).toEqual([
-      2,
+      3,
       1,
       "Detail",
     ]);
