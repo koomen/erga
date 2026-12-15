@@ -219,7 +219,7 @@ journey("the Animation template by hand: a drag at 0 s places the thing, a drag 
       .toBe(true);
   });
 
-  test("+ Text puts a text in the stage's middle, to type in at once; a dropped picture is an image where it was dropped; an unseen thing has an outline; a phone has one row; two clicks on a text change its words", async ({
+  test("+ Text puts a text in the stage's middle, to type in at once; a dropped picture is an image where it was dropped; an unseen thing has an outline; a phone has one row; two clicks on a text change its words; a page past a limit says so", async ({
     tab,
   }) => {
     const stage = async () => {
@@ -262,5 +262,9 @@ journey("the Animation template by hand: a drag at 0 s places the thing, a drag 
     await page.keyboard.press("Backspace");
     await page.keyboard.press("Escape");
     await expect.poll(stage).not.toContain('id="t1"');
+    // An agent writes the page past a limit, in its source: the timeline says so.
+    const edits = [{ oldText: 'data-duration="3"', newText: 'data-duration="90"' }];
+    expect((await runTool(s.root, "edit", { document: id, path: "index.html", edits })).ok).toBe(true);
+    await expect.poll(() => inPage<string>(page, `${UI}.querySelector(".warn")?.textContent ?? ""`)).toContain("90 s");
   });
 });

@@ -7,6 +7,18 @@ export const PROPS = ["x", "y", "scale", "rotate", "opacity"];
 /** The CSS property that each one animates, and its unit. x and y are the thing's centre: left and top. */
 const CSS_OF = { x: ["left", "px"], y: ["top", "px"], scale: ["scale", ""], rotate: ["rotate", "deg"], opacity: ["opacity", ""] };
 
+/**
+ * What of a page is over an animation's limits, in words. (The page's edits refuse to go past them, templates/animation/
+ * api.js with the same numbers; a page that was written past them plays as it is, and its editor says this.)
+ */
+export const over = ({ width, height, duration, things, keys }) =>
+  [
+    (width > 1920 || height > 1080) && `a stage of ${width} by ${height} px, of 1920 by 1080`,
+    duration > 60 && `${duration} s, of 60`,
+    things > 200 && `${things} things, of 200`,
+    keys > 2000 && `${keys} keys, of 2000`,
+  ].filter(Boolean);
+
 /** A thing at 0 s, from its own style: what its first move starts from. */
 export const baseOf = (s) => ({
   x: Number.parseFloat(s.left) || 0,

@@ -14,6 +14,9 @@ const PRESETS = ["fade", "slide-up", "slide-down", "slide-left", "slide-right", 
   const [name, way] = p.split("-");
   return ["in", "out"].map((io) => [name, io, way].filter(Boolean).join("-"));
 });
+// An animation's limits: an edit past one is refused, and nothing is dropped. (A page may be written past them: then
+// the editor says so, templates/shared/animation/motion.js, with the same numbers.)
+const MOST = { width: 1920, height: 1080, duration: 60, things: 200, keys: 2000 };
 const SLIDE = { up: [0, 80], down: [0, -80], left: [80, 0], right: [-80, 0] };
 const VOID = /^(area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/i;
 const NAME = /^[A-Za-z][\w-]*$/;
@@ -295,14 +298,25 @@ export default {
     const thing = (id) =>
       page.things.find((t) => t.id == id) ??
       no(`The stage has no thing "${id}": it has ${page.things.map((t) => t.id).join(", ") || "none"}.`);
-    try {
+    const made = () => {
       if (edit == "set_stage") return setStage(page, input, no);
       if (edit == "add") return add(page, input.file ? { things: [dropped(page, input)] } : input, no);
       if (edit == "change") return (input.things ?? []).flatMap((c) => change(thing(c.id), c, no));
       if (edit == "keys") return keys(input, thing, no);
       if (edit == "animate") return animate(input, thing, no);
       if (edit == "delete") return (input.ids ?? []).map((id) => ({ op: "remove", el: sel(thing(id).id) }));
-      return { refused: `The animation has no edit "${edit}": it has ${this.edits.map((e) => e.name).join(", ")}.` };
+      return no(`The animation has no edit "${edit}": it has ${this.edits.map((e) => e.name).join(", ")}.`);
+    };
+    try {
+      const ops = made();
+      // (What the edit would add, by the class of each new element; less the keys that it takes away.)
+      const more = (cls) => ops.reduce((n, o) => n + (o.op == "insert" ? o.html.split(`class="${cls}`).length - 1 : 0), 0);
+      const gone = ops.filter((o) => o.op == "remove" && o.el.includes("[data-t=")).length;
+      const things = page.things.length + more("thing"),
+        all = page.things.reduce((n, t) => n + t.keys.length, 0) + more("key") - gone;
+      if (more("thing") && things > MOST.things) no(`A stage holds ${MOST.things} things at most: this would make ${things}.`);
+      if (more("key") && all > MOST.keys) no(`An animation holds ${MOST.keys} keys at most: this would make ${all}.`);
+      return ops;
     } catch (e) {
       return { refused: e.message };
     }
@@ -318,6 +332,8 @@ function setStage(page, input, no) {
   ])
     if (name in input) set[prop] = input[name] > 0 ? `${fmt(input[name])}px` : no(`${name} is a number of px over 0.`);
   if ("background" in input) set.background = input.background || null;
+  if (input.width > MOST.width || input.height > MOST.height) no(`A stage is ${MOST.width} by ${MOST.height} px at most.`);
+  if (input.duration > MOST.duration) no(`An animation is ${MOST.duration} s long at most.`);
   if (Object.keys(set).length) ops.push({ op: "attr", el: ".stage", name: "style", value: styled(attrOf(page.stage, "style"), set) });
   if ("duration" in input)
     ops.push({

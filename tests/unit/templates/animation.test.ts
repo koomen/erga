@@ -8,7 +8,7 @@ import { applyChanges, changesOf } from "../../../contracts/page/ops";
 const ROOT = join(import.meta.dir, "../../..");
 type Api = { apply(html: string, edit: string, input: unknown): unknown };
 const api: Api = (await import(`${ROOT}/templates/animation/api.js`)).default;
-const { tracks, easing } = await import(`${ROOT}/templates/shared/animation/motion.js`);
+const { tracks, easing, over } = await import(`${ROOT}/templates/shared/animation/motion.js`);
 const START = readFileSync(join(ROOT, "templates/animation/index.html"), "utf8");
 const DOT = `<div class="thing round" id="dot" style="left: 160px; top: 360px; width: 72px; height: 72px; background: #ea5630">`;
 
@@ -166,6 +166,15 @@ describe("the animation template's edits", () => {
       `<main class="stage" style="--w: 1080px; --h: 1080px; background: url(&quot;data:image/png;base64,AA&quot;)" data-duration="4">`
     );
     a.run("set_stage", { background: "#eef", duration: 5 });
+    // Past a limit an edit is refused: nothing is dropped.
+    expect(a.run("set_stage", { width: 1921 })).toBe("REFUSED: A stage is 1920 by 1080 px at most.");
+    expect(a.run("set_stage", { duration: 61 })).toBe("REFUSED: An animation is 60 s long at most.");
+    const many = (n: number) => Array.from({ length: n }, (_, i) => ({ kind: "rect", x: i, y: 1 }));
+    expect(a.run("add", { things: many(199) })).toBe("REFUSED: A stage holds 200 things at most: this would make 201.");
+    const keys = Array.from({ length: 2000 }, (_, i) => ({ id: "dot", t: 1 + i / 50, x: i }));
+    expect(a.run("keys", { set: keys })).toBe("REFUSED: An animation holds 2000 keys at most: this would make 2001.");
+    // (A key that the same edit removes does not count.)
+    expect(a.run("keys", { set: keys, remove: [{ id: "dot", t: 0.8 }] })).not.toContain("REFUSED");
     expect(a.run("delete", { ids: ["dot"] })).toStartWith(
       '<main class="stage" style="--w: 1080px; --h: 1080px; background: #eef" data-duration="5">\n  <div class="thing text" id="title"'
     );
@@ -194,5 +203,15 @@ describe("an animation's keyframes", () => {
       ],
     });
     expect(easing("cubic-bezier(0.3, 0, 0, 1)")).toBe("cubic-bezier(0.3, 0, 0, 1)");
+  });
+
+  test("a page over a limit is said in words, at the numbers that the edits refuse; one at the limits says nothing", () => {
+    expect(over({ width: 1920, height: 1080, duration: 60, things: 200, keys: 2000 })).toEqual([]);
+    expect(over({ width: 1921, height: 720, duration: 61, things: 201, keys: 2001 })).toEqual([
+      "a stage of 1921 by 720 px, of 1920 by 1080",
+      "61 s, of 60",
+      "201 things, of 200",
+      "2001 keys, of 2000",
+    ]);
   });
 });

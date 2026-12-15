@@ -12,12 +12,13 @@
 // dropped or pasted is an image on the stage, where it was dropped: Erga keeps the file and asks where it goes
 // (window.ergaDrop). A selected thing that moves shows its path, to look at: a dashed line, with a dot at each key.
 // A thing that is unseen at the playhead's moment (opacity 0) has a dashed outline, so a hand still finds it. In a
-// narrow window (a phone) the timeline is one row, the selected thing's. Every change is one of the page's own edits (api.js), which Erga makes: one step of undo each.
+// narrow window (a phone) the timeline is one row, the selected thing's.
+// A page that is over one of an animation's limits (motion.js, over) says so under the rows. Every change is one of the page's own edits (api.js), which Erga makes: one step of undo each.
 // Its controls are in a shadow root: no part of the page's text.
 
 import { button, icons, openMenu } from "../controls.js";
 import { dropFiles } from "../local.js";
-import { baseOf, PROPS, tracks } from "./motion.js";
+import { baseOf, over, PROPS, tracks } from "./motion.js";
 
 const round = (n, to = 1) => Math.round(n / to) * to;
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
@@ -57,6 +58,7 @@ const STYLE = `
   .erga-menu { position: fixed; pointer-events: auto; }
   .foot { position: sticky; bottom: 0; display: flex; padding: 3px 6px; background: inherit; }
   .foot .erga-btn { height: 28px; font-size: 13px; }
+  .warn { align-self: center; margin-left: 10px; color: #b45309; font-size: 12px; }
   .k { width: 11px; height: 11px; margin: -5.5px 0 0 -5.5px; box-sizing: border-box; transform: rotate(45deg); border-radius: 2px;
     background: var(--ink, #3f3f46); cursor: ew-resize; }
   .k::after { content: ""; position: absolute; inset: -8px; }
@@ -82,7 +84,21 @@ export default function mount(P) {
   const small = () => innerWidth < 640; // A phone: the timeline is one row.
   let easeOf = null; // The key whose eases the menu shows: { id, t }.
   let typing = null; // The text that is typed in: { id, p, was }.
-  const TEXT = `<div class="foot">${button({ icon: icons.plus, label: "Text", act: "text" }).html}</div>`;
+  const TEXT = button({ icon: icons.plus, label: "Text", act: "text" }).html;
+  /** Under the rows: "+ Text", and what of the page is over a limit. */
+  function foot() {
+    const st = stage();
+    const said = !st
+      ? []
+      : over({
+          width: st.offsetWidth,
+          height: st.offsetHeight,
+          duration: P.length(),
+          things: st.querySelectorAll(":scope > .thing").length,
+          keys: st.querySelectorAll(":scope > .thing > .key").length,
+        });
+    return `<div class="foot">${TEXT}${said.length ? `<span class="warn" role="status">Over a limit: ${said.join("; ")}.</span>` : ""}</div>`;
+  }
 
   const call = async (edit, input) => {
     const r = await window.ergaEditor.call(edit, input);
@@ -139,7 +155,7 @@ export default function mount(P) {
         return `<div class="row${el.id == sel ? " on" : ""}" data-id="${el.id}"><span class="nm">${el.id}</span><div class="lane">${bars.join("")}${marks.join("")}<b class="ph"></b></div></div>`;
       })
       .join("")
-      .concat(TEXT);
+      .concat(foot());
     trace();
     if (sel && !thing(sel)) select(null);
     if (easeOf && !(thing(easeOf.id) && keysOf(thing(easeOf.id)).some((k) => k.t == easeOf.t))) closeMenu();
