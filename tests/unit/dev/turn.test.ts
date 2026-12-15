@@ -121,6 +121,18 @@ test("two test runs at once on the machine: a third waits, says how many are ahe
   expect(third).toBe(true);
 });
 
+test("the run that holds tests.lock takes a gate slot at once, while stopped runs hold both", async () => {
+  const d = dir();
+  const gate = (what: string, first?: boolean) =>
+    takeSlot({ dir: d, kind: "gate", limit: GATE_RUNS, what, first, log: () => {}, pollMs: 5, parents: [], giveUpMs: 1000 });
+  await gate("run 1");
+  await gate("run 2");
+  const t = await gate("the gate's run", true);
+  expect(activeSlots(d, "gate").map((h) => h.command)).toEqual(["run 1", "run 2", "the gate's run"]);
+  t.free();
+  expect(await gate("run 3").catch((e) => e)).toBeInstanceOf(SlotWaitTooLong);
+});
+
 test("takeSlot caps concurrent heavy jobs in FIFO order and reaps dead processes", async () => {
   const d = dir();
   const folder = join(d, "jobs", "gaps.slots");

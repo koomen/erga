@@ -232,6 +232,10 @@ export async function takeSlot(o: {
   /** Its own queue: gaps.ts gives its worktree, so a branch's run never waits for another branch's (2026-12-13: a
    * branch's fault runs waited 87 to 177 min behind other branches' runs). */
   lane?: string;
+  /** It takes a slot at once, past the limit and the queue: the run that holds tests.lock, whose gate has stopped the
+   * other runs (2026-12-15: a gate stopped the two runs that held both slots, its own run waited for one, and every
+   * gate and merge stood still 16 min). */
+  first?: boolean;
   isAlive?: (pid: number, start: unknown) => boolean;
 }): Promise<Turn> {
   if (process.env.ERGA_NO_LOAD_WAIT == "1") return { waitedMs: 0, free() {}, setActive() {} };
@@ -314,6 +318,11 @@ export async function takeSlot(o: {
     }
     return n;
   };
+  if (o.first) {
+    held = active = true;
+    writeState(true);
+    return { waitedMs: 0, free, setActive, progress: setProgress };
+  }
   let said = -1;
   try {
     for (;;) {

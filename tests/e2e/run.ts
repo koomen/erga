@@ -187,7 +187,15 @@ const erga = (() => {
 })();
 if (erga) turn = await takeTurn({ dir: erga, what: `bun run test in ${ROOT}`, log: console.log });
 // At most GATE_RUNS test runs at once on the machine, from every worktree, the browser tests alone too (dev/turn.ts).
-slot = await takeSlot({ dir: scratchRoot(), kind: "gate", limit: GATE_RUNS, what: `bun run test in ${ROOT}`, log: console.log });
+// The run that holds tests.lock goes at once: its gate stops the others, also the ones that hold the slots.
+slot = await takeSlot({
+  dir: scratchRoot(),
+  kind: "gate",
+  limit: GATE_RUNS,
+  first: erga != null,
+  what: `bun run test in ${ROOT}`,
+  log: console.log,
+});
 if (erga && !turn.inherited) heavyGuard = pauseHeavyJobs({ dir: erga, log: console.log, what: "bun run test:e2e" });
 // Measure load once the run actually starts (after any wait for the turn), and scale the per-test limits by it (1 on a
 // quiet 16-core machine); the whole-suite limit (120 s quiet: tests/e2e/helpers/cores.ts) takes the larger of it and the factor at the end.
