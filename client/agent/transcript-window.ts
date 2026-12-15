@@ -211,7 +211,8 @@ export type FollowEvent =
     }
   | { readonly t: "set"; readonly on: boolean; readonly scrollTop: number };
 
-export type FollowEffect = "pin" | "hide-jump";
+/** The log's "Jump to latest" shows whenever it is read back from its end (agent-chat.ts, showJump): no effect of its own. */
+export type FollowEffect = "pin";
 
 export function initialFollow(following: boolean, scrollTop = 0): FollowState {
   return { mode: following ? "following" : "reading", lastTop: scrollTop, leaving: false };
@@ -223,11 +224,11 @@ export function followStep(state: FollowState, ev: FollowEvent): { readonly stat
       return { state: { ...state, mode: "reading", leaving: true }, effects: [] };
     case "intent-down":
       if (state.mode == "reading" && ev.atBottom && ev.atTail) {
-        return { state: { ...state, mode: "following", leaving: false }, effects: ["hide-jump"] };
+        return { state: { ...state, mode: "following", leaving: false }, effects: [] };
       }
       return { state: { ...state, leaving: false }, effects: [] };
     case "set":
-      if (ev.on) return { state: { mode: "following", lastTop: ev.scrollTop, leaving: false }, effects: ["hide-jump", "pin"] };
+      if (ev.on) return { state: { mode: "following", lastTop: ev.scrollTop, leaving: false }, effects: ["pin"] };
       return { state: { mode: "reading", lastTop: ev.scrollTop, leaving: false }, effects: [] };
     case "scroll": {
       if (ev.programmatic) return { state: { ...state, lastTop: ev.scrollTop }, effects: [] };
@@ -240,10 +241,7 @@ export function followStep(state: FollowState, ev: FollowEvent): { readonly stat
       }
       if (movedDown) {
         if (ev.atBottom && ev.atTail) {
-          return {
-            state: { mode: "following", lastTop: ev.scrollTop, leaving: false },
-            effects: state.mode == "reading" ? ["hide-jump"] : [],
-          };
+          return { state: { mode: "following", lastTop: ev.scrollTop, leaving: false }, effects: [] };
         }
         return { state: { ...state, lastTop: ev.scrollTop, leaving: false }, effects: [] };
       }

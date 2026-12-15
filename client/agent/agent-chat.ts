@@ -330,6 +330,7 @@ export function chat(opts: ChatOptions): Chat {
     if (!row) return false;
     setScrollTop(logEl.scrollTop + row.getBoundingClientRect().top - logEl.getBoundingClientRect().top + at.off);
     seen = at;
+    showJump();
     return true;
   }
 
@@ -369,10 +370,15 @@ export function chat(opts: ChatOptions): Chat {
   function dispatchFollow(ev: FollowEvent) {
     const next = followStep(followState, ev);
     followState = next.state;
-    for (const fx of next.effects) {
-      if (fx == "hide-jump") jump.hidden = true;
-      else if (fx == "pin") pin();
-    }
+    if (next.effects.includes("pin")) pin();
+    else showJump();
+  }
+  /**
+   * "Jump to latest" shows whenever the log is read back from its end, and only then: as the person scrolls up, not
+   * only when more comes below (Pete, 15 December: at the top of a long thread, with no way back down but the scroll).
+   */
+  function showJump() {
+    jump.hidden = isFollowing() || (atBottom() && atTail());
   }
 
   function pin() {
@@ -380,7 +386,8 @@ export function chat(opts: ChatOptions): Chat {
       if (win.virtualized && win.end < rows.length) reconcile();
       const maxTop = Math.max(0, logEl.scrollHeight - logEl.clientHeight);
       if (Math.abs(maxTop - logEl.scrollTop) >= 1) setScrollTop(logEl.scrollHeight);
-    } else if (!atBottom()) jump.hidden = false;
+    }
+    showJump();
   }
   function follow(on: boolean) {
     if (on && win.virtualized && win.end < rows.length) {

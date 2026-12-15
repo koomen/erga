@@ -44,6 +44,8 @@ function drawAsLeft(kept: Drawn | null, doc: string | null) {
     // as the copy's rows may yet wrap otherwise): else the agent's script follows the output.
     if (kept.bottom) log.removeAttribute("data-back");
     else log.dataset.back = JSON.stringify({ row: kept.row, off: kept.off });
+    // Read back, "Jump to latest" shows from the first frame too.
+    document.getElementById("agent-jump")!.hidden = kept.bottom;
     // (A copy that has no such row: at the end, the latest.)
     const place = () => {
       const row = kept.bottom || kept.row == null ? null : log.querySelector(`[data-row="${kept.row}"]`);

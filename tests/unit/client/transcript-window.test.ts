@@ -174,16 +174,16 @@ describe("followStep", () => {
     st = res.state;
     expect(st.mode).toBe("reading");
 
-    // Reaches bottom at tail: re-pins and hides jump without emitting a mid-gesture `pin` write.
+    // Reaches bottom at tail: re-pins without emitting a mid-gesture `pin` write.
     res = followStep(st, { t: "scroll", scrollTop: 5000, dist: 0, atBottom: true, atTail: true, programmatic: false });
     st = res.state;
     expect(st).toEqual({ mode: "following", lastTop: 5000, leaving: false });
-    expect(res.effects).toEqual(["hide-jump"]);
+    expect(res.effects).toEqual([]);
 
-    // Explicit `set` (Jump to latest / sending message) emits both hide-jump and pin.
+    // Explicit `set` (Jump to latest / sending message) pins.
     const explicit = followStep(initialFollow(false, 1200), { t: "set", on: true, scrollTop: 1200 });
     expect(explicit.state.mode).toBe("following");
-    expect(explicit.effects).toEqual(["hide-jump", "pin"]);
+    expect(explicit.effects).toEqual(["pin"]);
   });
 
   test("intent-down at bottom re-pins immediately without yanking scrollTop, and stays reading when above bottom", () => {
@@ -193,6 +193,6 @@ describe("followStep", () => {
 
     const bottom = followStep({ mode: "reading", lastTop: 5000, leaving: true }, { t: "intent-down", atBottom: true, atTail: true });
     expect(bottom.state).toEqual({ mode: "following", lastTop: 5000, leaving: false });
-    expect(bottom.effects).toEqual(["hide-jump"]);
+    expect(bottom.effects).toEqual([]);
   });
 });

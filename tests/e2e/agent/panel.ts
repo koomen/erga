@@ -14,7 +14,8 @@
 // is not there in a second tab of its own. A reader's page loaded again shows the pane at its thread's first line, not
 // at its end or where the person read back to; a long thread (a connected agent's too) comes back after a reload, or
 // after its bridge comes back, near its top or at its end, not at the row read back to; scrolled to its end, the log sets
-// its own scrollTop in the person's scroll. A connected local agent bridge
+// its own scrollTop in the person's scroll. The editor's pane loses its place when its conversation is read again (its
+// socket opens again); read back, it shows no "Jump to latest", or that button does not take it to the end. A connected local agent bridge
 // fails to enable the panel, route prompts and approvals, or sync edits. The panel's menu cannot disconnect a connected
 // agent, or the agent comes back by itself; Connect an agent does not open from the panel, or stays open when the agent
 // connects. An agent service that can't be reached leaves the pane with no way to try again but a reload; a person it
@@ -297,6 +298,9 @@ export async function atPlace(page: Page, place: { row: string; above: number | 
   expect(Math.abs((now.above ?? NaN) - (place.above ?? NaN)), `${why}: ${JSON.stringify(now)}`).toBeLessThanOrEqual(1);
 }
 
+/** Whether the log's "Jump to latest" button shows. */
+const jumpShows = (page: Page) => page.evaluate(() => !document.getElementById("agent-jump")!.hidden);
+
 /**
  * A step of turn.e2e.ts: the document at `address` as someone reads it, its pane open, its thread long, loaded again:
  * the pane shows the thread's end; read back, that place, the same row as high.
@@ -313,7 +317,8 @@ export async function readerLoadsAgain(tab: Page, address: string) {
   const page = await tab.context().newPage();
   // The stylesheet and the agent's script wait for the test (routes for the tab's life: tests/e2e/helpers/hold.ts).
   let sheet: Promise<void> | null = null,
-    agent: Promise<void> | null = null;
+    agent: Promise<void> | null = null,
+    early = false;
   await page.route(/\/_erga\/style-[^/]*\.css/, async (route) => (await sheet, route.continue()));
   await page.route(/\/_erga\/person-agent-[^/]*\.js/, async (route) => (await agent, route.continue()));
   /** The page loaded again: the pane drawn as it was left, then the stylesheet, then the agent's script. */
@@ -328,6 +333,8 @@ export async function readerLoadsAgain(tab: Page, address: string) {
     await until(() => has(`window.ergaAgent`), 5000, "the pane is drawn");
     styled();
     await until(() => has(`getComputedStyle(document.getElementById("agent-log")).overflowY == "auto"`), 5000, "the stylesheet is in");
+    // "Jump to latest" as the tab's copy is drawn, before the agent's script: read back, it shows.
+    early = await jumpShows(page);
     run();
     await agentOn(page);
     // The thread loaded: the log has the rows near the view, and the room for the others (transcript-window.ts).
@@ -370,6 +377,7 @@ export async function readerLoadsAgain(tab: Page, address: string) {
   expect(await page.evaluate(() => (window as unknown as { __writes: number[] }).__writes), "scrollTop set by the page").toEqual([]);
   await again();
   await expect.poll(() => logPlace(page)).toEqual(end);
+  expect([early, await jumpShows(page)], "no Jump to latest at the end").toEqual([false, false]);
 
   // Read back, a little and far: that place stays.
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -386,8 +394,63 @@ export async function readerLoadsAgain(tab: Page, address: string) {
     const back = await logPlace(page);
     await again();
     await atPlace(page, back, "where it was read back to, after a reload");
+    expect([early, await jumpShows(page)], "Jump to latest, read back, from the first frame").toEqual([true, true]);
   }
   await page.close();
+}
+
+/**
+ * A step of turn.e2e.ts: the editor's pane on a long thread (readerLoadsAgain's) keeps its place when the agent's socket
+ * closes and opens again (the conversation is read and drawn again), at its end or read back; read back, "Jump to latest"
+ * shows, and takes the log to its end. Pete's, 15 December: after the tab locked up, the pane stood at its top, with no
+ * button to go back down.
+ */
+export async function paneKeepsItsPlace(page: Page) {
+  const sockets: { close(): Promise<void> }[] = [];
+  // (For the tab's life: it passes each message on.)
+  await page.routeWebSocket(/\/api\/agent\/events/, (ws) => (sockets.push(ws), ws.connectToServer()));
+  /** The agent's socket closes and opens again: the page reads the conversation again and draws it. */
+  const reconnect = async () => {
+    const n = sockets.length;
+    await sockets[n - 1].close();
+    await until(() => sockets.length > n, 10_000, "the agent's socket opens again");
+    await until(() => page.evaluate(() => !!document.querySelector("#agent-log .msg-spacer")), 5000, "the thread is drawn again");
+    await settle(page);
+  };
+  await page.reload();
+  await agentOn(page);
+  await until(() => page.evaluate(() => !!document.querySelector("#agent-log .msg-spacer")), 5000, "the long thread is loaded");
+  await until(() => sockets.length > 0, 10_000, "the agent's socket opens");
+  await settle(page);
+  expect((await logPlace(page)).below, "at the end after a reload").toBe(0);
+  expect(await jumpShows(page), "no Jump to latest at the end").toBe(false);
+  await reconnect();
+  expect((await logPlace(page)).below, "at the end after a reconnect").toBe(0);
+  expect(await jumpShows(page)).toBe(false);
+
+  // Read back: the button shows, and the place stays through a reconnect.
+  const box = (await page.locator("#agent-log").boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  for (let i = 0; i < 4; i++) await page.mouse.wheel(0, -400);
+  await until(
+    async () => (await logPlace(page)).below > 1200,
+    3000,
+    "the wheel scrolls the log up",
+    () => logPlace(page)
+  );
+  await settle(page);
+  await expect.poll(() => jumpShows(page), { message: "Jump to latest shows, read back" }).toBe(true);
+  const back = await logPlace(page);
+  await reconnect();
+  await atPlace(page, back, "where it was read back to, after a reconnect");
+  expect(await jumpShows(page)).toBe(true);
+
+  await page.locator("#agent-jump").click();
+  await expect.poll(async () => (await logPlace(page)).below, { message: "Jump to latest reaches the end" }).toBe(0);
+  expect(await page.evaluate(() => [...document.querySelectorAll("#agent-log .msg-assistant")].at(-1)?.textContent)).toBe(
+    "All of it done."
+  );
+  await expect.poll(() => jumpShows(page)).toBe(false);
 }
 
 /** The turn's line as the panel shows it: its text and its buttons; null while it is hidden. */
