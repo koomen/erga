@@ -1,5 +1,5 @@
 // A presentation's steps, in its own page: the bar under the page (the list, back, the step it's at, forward, and the
-// overview and the speaker's window where the page has one), and the list of the steps that opens over its right side, with each step drawn small
+// overview, the speaker's window and Present where the page has one), and the list of the steps that opens over its right side, with each step drawn small
 // where the page draws them. The arrow keys step too, except in text. A press on the bar keeps the focus on the page. A page with window.ergaSteps imports erga/steps (library.ts). It draws in a shadow root of
 // its own on the page's <html> (an erga- element: the editor's walks and the steps' pictures pass it by), in Erga's
 // viewer (window.__ergaReader) and in a page served as it is alike. It shows the step the agent asks for
@@ -34,6 +34,9 @@ const STYLE = `
 :is(.bar button, .step):focus-visible { outline: 2px solid #3b7cf0; outline-offset: -2px; }
 .bar button[aria-expanded="true"] { color: #3b7cf0; }
 .bar button[aria-pressed="true"] { color: #3b7cf0; background: var(--hover); }
+/* (Present says its word: the page's main thing to do.) */
+.bar .present { display: flex; align-items: center; gap: 2px; width: auto; padding: 0 9px 0 5px; font: inherit; }
+.bar .present svg { fill: currentColor; }
 .bar svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .at { min-width: 54px; padding: 0 2px; text-align: center; font-variant-numeric: tabular-nums; }
 .panel { top: calc(12px + var(--erga-inset-top, 0px) + var(--top, 0px)); right: calc(12px + var(--erga-inset-right, 0px)); display: flex; flex-direction: column; width: min(208px, 55vw);
@@ -57,7 +60,7 @@ ol { flex: 1 1 auto; min-height: 0; margin: 0; padding: 6px; list-style: none; o
 .plain .step[aria-current="step"] b { color: inherit; }
 /* Full screen: no list, but a way out; gone while the pointer is still. */
 .bar.full { transition: opacity 400ms ease; }
-.full :is(.toggle, .enter, .speak), .bar:not(.full) .exit { display: none; }
+.full :is(.toggle, .enter, .speak, .present), .bar:not(.full) .exit { display: none; }
 /* (A second window is a desk's: a phone has none to give the speaker.) */
 @media (pointer: coarse) { .bar .speak { display: none; } }
 .full.still { opacity: 0; cursor: none; }
@@ -97,6 +100,7 @@ export function mountSteps(): void {
 <button type="button" class="next" aria-label="Forward">${svg("M9.5 6.5L15 12l-5.5 5.5")}</button>
 <button type="button" class="over" aria-label="Overview" title="Overview" aria-pressed="false" hidden>${svg("M4.75 6.25h14.5v11.5H4.75zM9.5 10h5v4h-5z")}</button>
 <button type="button" class="speak" aria-label="Speaker's view" title="Speaker's view: the notes and the next step, in a window of your own" hidden>${svg("M4.75 5.75h14.5v9.5H4.75zM12 15.25v4M8.5 19.25h7")}</button>
+<button type="button" class="present" hidden>${svg("M8.5 6v12l9.5-6z")}Present</button>
 <button type="button" class="enter" aria-label="Full screen" title="Full screen" hidden>${svg(
     "M4.75 9.25v-3.5a1 1 0 0 1 1-1h3.5M14.75 4.75h3.5a1 1 0 0 1 1 1v3.5M19.25 14.75v3.5a1 1 0 0 1-1 1h-3.5M9.25 19.25h-3.5a1 1 0 0 1-1-1v-3.5"
   )}</button>
@@ -125,7 +129,10 @@ export function mountSteps(): void {
     next = $<HTMLButtonElement>(".next"),
     over = $<HTMLButtonElement>(".over"),
     speak = $<HTMLButtonElement>(".speak"),
+    present = $<HTMLButtonElement>(".present"),
     enter = $<HTMLButtonElement>(".enter");
+  // A page served as it is: the bar offers the browser's full screen itself (in Erga it is the viewer's).
+  const browserFull = !shell && document.fullscreenEnabled;
   /** One of the page's optional words, answered; null if the page has none, or it threw. */
   const word = <T>(ask: (p: Steps) => T): T | null => {
     try {
@@ -305,6 +312,9 @@ export function mountSteps(): void {
       off = away();
     over.hidden = all == null;
     speak.hidden = !word((p) => typeof p.speaker == "function");
+    // (A page that presents itself has the one button: its Present takes the window.)
+    present.hidden = !word((p) => typeof p.present == "function");
+    enter.hidden = !browserFull || !present.hidden;
     over.setAttribute("aria-pressed", String(!!all));
     back.disabled = steps.current == 0 && !off;
     next.disabled = steps.current == steps.count - 1 && !off;
@@ -400,9 +410,8 @@ export function mountSteps(): void {
     update();
   });
   speak.addEventListener("click", () => void word((p) => p.speaker?.()));
-  // A page served as it is: the bar offers the browser's full screen itself (in Erga it is the viewer's).
-  if (!shell && document.fullscreenEnabled) {
-    enter.hidden = false;
+  present.addEventListener("click", () => void word((p) => p.present?.()));
+  if (browserFull) {
     enter.addEventListener("click", () => void document.documentElement.requestFullscreen().catch(() => {}));
     document.addEventListener("fullscreenchange", () => full(!!document.fullscreenElement));
   }

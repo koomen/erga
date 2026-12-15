@@ -268,6 +268,10 @@ window.ergaSteps = {
   get slide() {
     return steps().length > slides().length ? (n) => stepOf(n).i : undefined;
   },
+  // A reader's Present, on the steps' bar. (The editor's own bar has one.)
+  get present() {
+    return editing() ? undefined : () => present(true);
+  },
 };
 
 // Where a dropped image lands (Erga asks while files are dragged over the deck, and at the drop): centred on the
@@ -347,7 +351,7 @@ const top = root.querySelector(".top"),
   pres = root.querySelector(".pres"),
   presbar = root.querySelector(".presbar");
 
-/** A plain server's bar: the pencil, Present, and what to do with the changes this browser holds. */
+/** A plain server's bar: the pencil, and what to do with the changes this browser holds. (Present is on the steps' bar.) */
 let asked = 0;
 function drawTop() {
   if (inErga) return;
@@ -371,15 +375,12 @@ function drawTop() {
           icon: icon.download,
           name: "Download the changed page (index.html): put it in the deck's folder, in place of the old one",
         })
-      : "") +
-    (editor ? "" : button({ act: "present", icon: icon.present, label: "Present", name: "Present" })) +
-    button({ act: "edit", icon: icon.pencil, name: localEdit ? "Stop editing" : "Edit", pressed: localEdit });
+      : "") + button({ act: "edit", icon: icon.pencil, name: localEdit ? "Stop editing" : "Edit", pressed: localEdit });
 }
 top.addEventListener("mousedown", (e) => e.preventDefault());
 top.addEventListener("click", (e) => {
   const a = e.target.closest("[data-act]")?.dataset.act;
   if (a == "edit") setEditing(!localEdit);
-  else if (a == "present") present(true);
   else if (a == "save") download();
   else if (a == "reset") {
     if (Date.now() < asked) return draft.reset();

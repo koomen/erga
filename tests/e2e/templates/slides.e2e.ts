@@ -6,7 +6,8 @@
 // in; a slide cannot be added; the editor that the pencil turns on does not take Erga's zoom for the slide; Present
 // does not take the window, does not come back, or leaves the zoom with the editor that is away; the list of slides
 // shows old words; an image dropped on a slide lands away from the pointer, or its corner does not size it in its
-// shape; the deck does not get Erga's text editor beside its own; a phone has no way to add a picture.
+// shape; the deck does not get Erga's text editor beside its own; a phone has no way to add a picture; a reader has
+// no Present.
 import { dragTo, onDisk } from "../helpers/drops";
 import { expect, journey, servers, test, type Page } from "../helpers/fixtures";
 import { idOf } from "../helpers/tools";
@@ -17,6 +18,7 @@ import {
   clickAway,
   clickOn,
   clickTextEnd,
+  controlShown,
   dragTo as dragBy,
   editorReady,
   ergaScripts,
@@ -31,6 +33,7 @@ import {
   openTab,
   near,
   pictures,
+  pressControl,
   pressDeck,
   rawKey,
   sign,
@@ -107,6 +110,25 @@ journey("the Slides template: a new deck", () => {
     await clickOn(page, ".toggle");
     await expect.poll(async () => (await bar(page)).items.map((i) => i.drawn > 0 && i.drawn == i.wide)).toEqual([true]);
     await clickOn(page, ".toggle");
+    // A reader presents from the bar under the slide: Present shows the slide alone over all of the window, with the
+    // deck's own bar; Escape comes back to the steps' bar, with the page where it was.
+    const place = () =>
+      page.evaluate(() =>
+        (({ left, top, width, height }) => [left, top, width, height])(document.getElementById("frame")!.getBoundingClientRect())
+      );
+    const was = await place();
+    await pressControl(page, ".present");
+    await expect.poll(() => full(page)).toBe("page");
+    expect([
+      await fills(page),
+      await inPage<string | null>(
+        page,
+        `document.querySelector("deck-view").shadowRoot.querySelector(".pres:not([hidden]) .at")?.textContent ?? null`
+      ),
+    ]).toEqual([true, "1 / 1"]);
+    await escape(page);
+    // (The page is back in its place under Erga's bars: the next test measures from it.)
+    await expect.poll(async () => [await full(page), (await bar(page)).shown, await place()]).toEqual(["", true, was]);
   });
 
   test("viewing, ⌘+ draws the slide larger in the same window; on a side where the slide is smaller than its window it stays in the middle, and where it is larger the wheel moves it to the slide's edge and no further; each time the input stops, nothing on the screen changes; ⌘0 puts it back", async () => {
@@ -199,7 +221,7 @@ journey("the Slides template: a new deck", () => {
     // The box's bar has Comment: the new comment is on the box's words, in the window's box (there a person asks their
     // agent with "@agent"), and Escape leaves it.
     const commentOn = () => inPage<string>(page, `[...(CSS.highlights.get("erga-comment-on") ?? [])].join("")`);
-    await pressDeck(page, '.boxbar [data-act="comment-box"]');
+    await pressDeck(page, '.boxbar [data-act="comment-box"]', false);
     await expect.poll(commentOn).toBe("Launch");
     await expect
       .poll(() => page.evaluate(() => document.querySelector("erga-comment-box")?.shadowRoot?.activeElement?.localName))
@@ -207,7 +229,7 @@ journey("the Slides template: a new deck", () => {
     await page.keyboard.press("Escape");
     await expect.poll(commentOn).toBe("");
     // A new slide after this one, shown, with the caret in its heading.
-    await pressDeck(page, '.deckbar [data-act="add-slide"]');
+    await pressDeck(page, '.deckbar [data-act="add-slide"]', false);
     await atStep(page, 1, 2);
     await page.keyboard.insertText("Second");
     await expect.poll(() => textOf("section:nth-of-type(2) h2")).toBe("Second");
@@ -238,7 +260,9 @@ journey("the Slides template: a new deck", () => {
         page,
         `document.querySelector("deck-view").shadowRoot.querySelector(".pres:not([hidden]) .at")?.textContent ?? null`
       );
-    await pressDeck(page, '.deckbar [data-act="present"]');
+    // (While editing, Present is on the editor's own bar: the steps' bar has none.)
+    await expect.poll(() => controlShown(page, ".present")).toBe(false);
+    await pressDeck(page, '.deckbar [data-act="present"]', false);
     await expect.poll(presenting).toBe("2 / 2");
     expect(await inPage<string>(page, "String(getSelection())")).toBe("");
     // (The page asks the viewer for its full screen: the frame is over Erga's bars and the agent.)
@@ -260,7 +284,7 @@ journey("the Slides template: a new deck", () => {
       `(() => { const r = [...document.querySelectorAll("body > section")].find((s) => s.getClientRects().length).getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`
     );
     const on = (part: number) => ({ x: r.x + r.w * part, y: r.y + r.h / 2 });
-    await clickAway(page, on(0.1).x, on(0.1).y);
+    await clickAway(page, on(0.1).x, on(0.1).y, 1, false);
     await expect.poll(presenting).toBe("2 / 2");
     await touch(page, [on(0.1)]);
     await expect.poll(presenting).toBe("1 / 2");
@@ -390,7 +414,7 @@ journey("the Slides template: a new deck", () => {
     // (Escape ends the typing, and Escape again lets go of the box: the row has the deck's tools.)
     await page.keyboard.press("Escape");
     await page.keyboard.press("Escape");
-    const [picker] = await Promise.all([page.waitForEvent("filechooser"), pressDeck(page, '.dock [data-act="add-image"]')]);
+    const [picker] = await Promise.all([page.waitForEvent("filechooser"), pressDeck(page, '.dock [data-act="add-image"]', false)]);
     await picker.setFiles(onDisk("photo.png"));
     await expect
       .poll(async () => (await pictures(page)).map((i) => [i.src, i.in, i.loaded]).at(-1), { timeout: 10_000 })

@@ -861,6 +861,21 @@ journey("a presentation served as it is, with no viewer", () => {
     // The pencil off: a reader's page, and the deck's editor is gone.
     await page.locator('deck-view [data-act="edit"]').click();
     await expect.poll(() => page.evaluate(() => !document.querySelector("deck-editor"))).toBe(true);
+    // The reader's bar has Present, and no full screen button beside it: the deck presents itself, with its own bar
+    // on stage; Escape comes back.
+    const onStage = () =>
+      page.evaluate(() => document.querySelector("deck-view")!.shadowRoot!.querySelector(".pres:not([hidden]) .at")?.textContent ?? null);
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          [".present", ".enter"].map((c) => document.querySelector("erga-steps")!.shadowRoot!.querySelector(c)!.getClientRects().length > 0)
+        )
+      )
+      .toEqual([true, false]);
+    await control(".present");
+    await expect.poll(onStage).toBe("2 / 2");
+    await page.keyboard.press("Escape");
+    await expect.poll(onStage).toBeNull();
     await page.mouse.click(5, 5);
     await rawKey(page, "ArrowLeft");
     await expect.poll(async () => (await stepBar()).at).toBe("1 / 2");

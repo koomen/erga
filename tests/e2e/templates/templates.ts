@@ -139,6 +139,15 @@ export async function controlAt(page: Page, selector: string) {
   return { x: f.x + r.x, y: f.y + r.y };
 }
 
+/**
+ * Presses one of the step controls with the mouse: a person's press, which lets the browser give full screen. It does
+ * not wait for the page after it.
+ */
+export async function pressControl(page: Page, selector: string) {
+  const at = await controlAt(page, selector);
+  await dragTo(page, at, at, true, 1);
+}
+
 /** Waits until the controls say step n + 1 of `of`, and the page says step n. */
 export const atStep = (page: Page, n: number, of: number, what = `step ${n + 1} of ${of}`) =>
   until(
@@ -198,22 +207,28 @@ export async function dragTo(page: Page, from: { x: number; y: number }, to: { x
   await page.mouse.up();
 }
 
-/** A click in the page away from its text, and nothing selected: the page has the keys. (`count`: 2 a double click.) */
-export async function clickAway(page: Page, x: number, y: number, count = 1) {
+/**
+ * A click in the page away from its text, and nothing selected: the page has the keys. (`count`: 2 a double click.)
+ * `drawn`: and waits until the tab has drawn what the click did (not needed before a line that polls for it).
+ */
+export async function clickAway(page: Page, x: number, y: number, count = 1, drawn = true) {
   const f = await frameAt(page);
   await pointerOnPage(page, f.x + x, f.y + y);
   await page.mouse.click(f.x + x, f.y + y, { clickCount: count });
-  await settle(page);
+  if (drawn) await settle(page);
 }
 
 /** The deck editor's controls in the page (templates/shared/deck: <deck-editor>'s shadow root), as an expression in the page. */
 const DECK = `document.querySelector("deck-editor")?.shadowRoot`;
-/** Presses one of the deck editor's controls (the first that shows and matches `selector`) with the mouse. (Its bars stay where they are.) */
-export async function pressDeck(page: Page, selector: string) {
+/**
+ * Presses one of the deck editor's controls (the first that shows and matches `selector`) with the mouse. (Its bars
+ * stay where they are.) `drawn`: as clickAway's.
+ */
+export async function pressDeck(page: Page, selector: string, drawn = true) {
   const at = `(() => { const e = [...(${DECK}?.querySelectorAll(${JSON.stringify(selector)}) ?? [])].find((e) => e.getClientRects().length); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`;
   await until(async () => !!(await inPage(page, at)), 5000, `the deck editor shows ${selector}`);
   const r = await inPage<{ x: number; y: number }>(page, at);
-  await clickAway(page, r.x, r.y);
+  await clickAway(page, r.x, r.y, 1, drawn);
 }
 /** "page" while the page is full screen, the frame over all of it. */
 export const full = (page: Page) =>

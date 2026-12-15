@@ -37,6 +37,8 @@ export type Steps = {
   away?(): unknown;
   /** Opens a window for the speaker alone (a talk's notes). The bar has a button for it. */
   speaker?(): void;
+  /** Presents: the page alone over all of the window, with its own way out (a deck). The bar has a button for it. */
+  present?(): void;
   /** The shape of the steps' pictures, width / height. Without it, the window's shape. */
   shape?(): unknown;
   /** How many px of the window's top the page's own controls cover, under Erga's bars: the list opens under them. */
