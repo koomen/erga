@@ -315,8 +315,11 @@ export async function site(server: Server) {
   return { dir, address, id, path };
 }
 
+/** How quiet each bar is: its contents' opacity (the glass itself stays whole: client/inline/viewer.css). */
 export const barOpacity = (page: Page) =>
-  page.evaluate(() => [...document.querySelectorAll(".erga-bar")].map((b) => getComputedStyle(b).opacity));
+  page.evaluate(() =>
+    [...document.querySelectorAll(".erga-bar")].map((b) => getComputedStyle(b.querySelector(":scope > :not(.people)")!).opacity)
+  );
 
 /** The same bars, first with a mouse, then on a phone. Each assertion waits for the glass and buttons to arrive. */
 export async function headerJourney(page: Page, url: string, server: Server) {

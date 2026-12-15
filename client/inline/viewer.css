@@ -61,6 +61,7 @@ body.erga-editing.erga-editor-ready:not(.erga-closing) .edit-group-inner { scale
 /* The save mark (client/inline/bars.css) is the editor's: between the others and the bar, only while someone edits. It
    comes with no fade (the trap at the top of client/inline/bars.css). */
 body:not(.erga-editing.erga-editor-ready) .erga-view-buttons .save-state, body.erga-closing .erga-view-buttons .save-state { display: none; }
+:where(body[data-translucent] .erga-view-buttons:not(:has(.save-state[data-at=error]))) .people { opacity: .55; }
 body:not(.erga-editing) .erga-view-buttons .people, body.erga-closing .erga-view-buttons .people, body:not(.erga-editor-ready) .erga-view-buttons .people { opacity: 0; pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { #erga-editor, .edit-group, .edit-group-inner, .erga-view-buttons :is(.people, .icon-btn, .erga-view-button) { transition: none; } }
 body:not(.erga-editing.erga-editor-ready) #me, body.erga-editing.erga-editor-ready .erga-view-buttons .me-slot:not(#me) { display: none; }
@@ -272,10 +273,16 @@ html body[data-header] .erga-bar-r.folding::before {
 }
 body[data-header] .erga-bar-r .quick {
   display: flex; align-items: center; justify-content: flex-end; gap: 2px; transform-origin: right center;
-  transition: transform var(--fold), opacity 210ms ease;
+  transition: transform var(--fold), var(--fade);
 }
 body[data-header] .quick-inner > * { flex-shrink: 0; }
-html body[data-translucent] :is(.erga-bar-l,.erga-bar-r):not(:has(.save-state[data-at=error])) { opacity: .55; }
+/* Scrolled down or typing, the bars' contents go quiet (slowly while you write: --fade); their glass stays, so the
+   page's text never reads through them. (Pete's iPhone, 2026-12-15: with the whole bar at .55, the document's lines
+   showed over the title.) The save mark takes no transition (the trap in client/inline/bars.css); the others' faces
+   (.people) go quiet by a rule of their own (above), as their opacity also hides them. */
+html body[data-header] :is(.erga-bar-l,.erga-bar-r) > :not(.people, .quick) { transition: var(--fade); }
+html body[data-header] :is(.erga-bar-l,.erga-bar-r) > .save-state { transition: none; }
+html body[data-translucent] :is(.erga-bar-l,.erga-bar-r):not(:has(.save-state[data-at=error])) > :not(.people) { opacity: .55; }
 html body:is([data-header=minimized],[data-header=revealed]) .erga-bar-l, body[data-header=minimized] .quick {
   transform: scale(.04,.45); opacity: 0; pointer-events: none;
 }
