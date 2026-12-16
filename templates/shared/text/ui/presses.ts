@@ -75,3 +75,54 @@ export function lastWord(ts: TextState, e: MouseEvent): void {
   const r = dom.rangeCount ? dom.getRangeAt(0) : null;
   if (r && !r.collapsed) dom.setBaseAndExtent(r.startContainer, r.startOffset, r.endContainer, r.endOffset);
 }
+
+/**
+ * Where a press beside a line of a list item puts the caret: at that line's end to its right, at its start to its left,
+ * for each line of the item. Null for a press on the text, or away from any item's line. (Chromium put the caret at the
+ * item's start beside its first line when a list was in it; Firefox didn't move it for a press left of an item's text.)
+ */
+export function besideItem(ts: TextState, e: MouseEvent): number | null {
+  const h = ts.host,
+    t = e.target as Element;
+  if (!t.closest?.("li, ul, ol")) return null;
+  // (In a list's own box, beside its bullets: the items at the press's height.)
+  const near = (li: Element) => ((r) => e.clientY >= r.top && e.clientY <= r.bottom)(li.getBoundingClientRect());
+  const items = t.matches("ul, ol") ? [...t.children].filter(near) : [t];
+  return besideLine(
+    ts,
+    items.map((li) => h.unitOf(li)),
+    e.clientX,
+    e.clientY
+  );
+}
+
+/** The end or start of the line of the items' own text nearest the point (x, y), whichever is beside it; null on the text. */
+export function besideLine(ts: TextState, units: (M.Unit | null)[], x: number, y: number): number | null {
+  const h = ts.host;
+  if (!h.doc) return null;
+  const r = h.doc.createRange();
+  let best: { d: number; at: number | null } | null = null;
+  for (const u of units) {
+    const el = u && h.verify(u) ? h.elOf(u) : null;
+    if (!el?.closest("li") || el.classList.contains("erga-locked")) continue;
+    // The item's own letters (not a list's in it), and the line nearest the point: the boxes nearest it up and down.
+    const boxes: { t: Text; i: number; b: DOMRect; dy: number }[] = [];
+    for (const n of h.textNodes(el))
+      for (let i = 0; i < n.length; i++) {
+        r.setStart(n, i), r.setEnd(n, i + 1);
+        const b = r.getBoundingClientRect();
+        if (b.width) boxes.push({ t: n, i, b, dy: Math.max(b.top - y, y - b.bottom, 0) });
+      }
+    const dy = Math.min(...boxes.map((b) => b.dy));
+    const line = boxes.filter((b) => b.dy <= dy + 1);
+    if (!line.length || dy > line[0].b.height) continue;
+    const first = line.reduce((a, b) => (b.b.left < a.b.left ? b : a));
+    // (A space where the line wraps is the next line's start: the caret goes before it, to show on this line.)
+    const words = line.filter((b) => !/[ \t\n\r]/.test(b.t.data[b.i]));
+    const last = (words.length ? words : line).reduce((a, b) => (b.b.right > a.b.right ? b : a));
+    const d = x < first.b.left ? first.b.left - x : x > last.b.right ? x - last.b.right : 0;
+    const at = !d ? null : x < first.b.left ? h.posFromDOM(first.t, first.i) : h.posFromDOM(last.t, last.i + 1);
+    if (!best || dy * 1e4 + d < best.d) best = { d: dy * 1e4 + d, at };
+  }
+  return best?.at ?? null;
+}

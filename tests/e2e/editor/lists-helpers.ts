@@ -43,3 +43,41 @@ export const lastList = async (ed: Editor) => {
 
 /** Whether the page's checkbox `n` is ticked. */
 export const checked = (ed: Editor, n: number) => ed.frame<boolean>(`${F}.querySelectorAll("input[type=checkbox]")[${n}].checked`);
+
+/** A line of an item's own text (not a list's in it): where it shows in the tab, and its start and end in the source. */
+export interface ItemLine {
+  id: string;
+  text: string;
+  left: number;
+  right: number;
+  y: number;
+  start: number;
+  /** The end, and the end before a space where the line wraps (the caret shows at the line's end either way). */
+  ends: number[];
+}
+
+/** Each line of each item that has an id, in the order the page shows them. */
+export async function itemLines(ed: Editor): Promise<ItemLine[]> {
+  const f = await ed.frameAt();
+  const lines = await ed.frame<ItemLine[]>(`(() => {
+    const out = [], pos = (t, i) => ergaFrame.page.posFromDOM(t, i);
+    for (const li of ${F}.querySelectorAll("li[id]")) {
+      const w = ${F}.createTreeWalker(li, 4), r = ${F}.createRange(), mine = [];
+      for (let t; (t = w.nextNode()); ) {
+        if (t.parentElement.closest("li") != li) continue;
+        for (let i = 0; i < t.length; i++) {
+          r.setStart(t, i), r.setEnd(t, i + 1);
+          const b = r.getBoundingClientRect(), last = mine[mine.length - 1];
+          if (!b.width) continue;
+          if (!last || b.top > last.top + 4) mine.push({ id: li.id, text: "", top: b.top, bottom: b.bottom, left: b.left, right: b.right, start: pos(t, i), ends: [] });
+          const l = mine[mine.length - 1];
+          l.text += t.data[i], l.right = Math.max(l.right, b.right), l.bottom = Math.max(l.bottom, b.bottom);
+          l.ends = /\\s/.test(t.data[i]) ? [l.ends[0], pos(t, i + 1)] : [pos(t, i + 1)];
+        }
+      }
+      out.push(...mine.map((l) => ({ ...l, y: (l.top + l.bottom) / 2 })));
+    }
+    return out;
+  })()`);
+  return lines.map((l) => ({ ...l, left: l.left + f.x, right: l.right + f.x, y: l.y + f.y, ends: l.ends.filter((n) => n != null) }));
+}

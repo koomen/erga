@@ -16,7 +16,7 @@ import { deleteChar, enter, indentItem, insertText, page, replaceRange, selectAl
 import { blockType, clearStyles, setBlockType, styleKey } from "./format";
 import { tableRow } from "./markdown";
 import { copy, cut, paste } from "./clipboard";
-import { findPresses, lastWord, movePresses, press, rangeAtPoint } from "./presses";
+import { besideItem, besideLine, findPresses, lastWord, movePresses, press, rangeAtPoint } from "./presses";
 
 /** The selection moves a held arrow, Home or End key makes, if the editor doesn't take the key itself. */
 const MOVES: Record<string, [string, string]> = {
@@ -377,7 +377,7 @@ function mousedown(ts: TextState, e: MouseEvent): true | void {
       showGap(ts, gap);
       return;
     }
-    if (!e.defaultPrevented && !e.shiftKey && e.detail <= 1 && !ours(ts, e)) {
+    if (!e.defaultPrevented && !e.shiftKey && e.detail <= 1 && !h.readOnly) {
       if (below) {
         e.preventDefault();
         h.leftText = false;
@@ -385,7 +385,7 @@ function mousedown(ts: TextState, e: MouseEvent): true | void {
         if (!h.hasFocus()) h.focus();
         return;
       }
-      const beside = caretBeside(ts, e);
+      const beside = (inIsland(ts, e.target as Element) ? null : besideItem(ts, e)) ?? (ours(ts, e) ? null : caretBeside(ts, e));
       if (beside != null) {
         e.preventDefault();
         h.leftText = false;
@@ -430,6 +430,7 @@ function caretBeside(ts: TextState, e: MouseEvent): number | null {
   const { r } = best;
   if (e.clientY < r.top) return M.textStart(u);
   if (e.clientY > r.bottom) return M.textEnd(u);
+  if (best.el.closest("li")) return besideLine(ts, [u], e.clientX, e.clientY) ?? (e.clientX < r.left ? M.textStart(u) : M.textEnd(u));
   const x = Math.min(Math.max(e.clientX, r.left + 1), r.right - 1);
   const hit = rangeAtPoint(h.doc, x, e.clientY);
   const pos = hit && best.el.contains(hit.startContainer) ? h.posFromDOM(hit.startContainer, hit.startOffset) : null;

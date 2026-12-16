@@ -1,13 +1,15 @@
 // Lists from real keys: "- " and "1. " make a list, Enter, Shift+Enter, Tab, Shift+Tab and Backspace change it, and
 // the focus never leaves the editor. Two journeys, each on one page: lists made on an empty page, with keys only and
-// checked by what the page shows; Tab in a page that has lists already (tests/e2e/fixtures/list-tab). Then one test with a
-// page of its own: Tab in a long page.
+// checked by what the page shows; Tab in a page that has lists already (tests/e2e/fixtures/list-tab). Then two tests with a
+// page of their own: Tab in a long page, and clicks beside the lines of every shape of item.
 //
-// E2, budget 5 s (tests/e2e/budget.ts). The risk it covers: A list breaks under Enter, Tab, Shift+Tab or Backspace; the
-// focus leaves the editor on Tab. On a phone, which has no Tab and no ⌘Z, an item cannot be nested or an edit undone.
+// E2, budget 6.5 s (tests/e2e/budget.ts). The risk it covers: A list breaks under Enter, Tab, Shift+Tab or Backspace; the
+// focus leaves the editor on Tab. On a phone, which has no Tab and no ⌘Z, an item cannot be nested or an edit undone. A
+// click beside an item's line puts the caret somewhere else than that line's end or start (2026-12-16: budget 5 s to
+// 6.5 s for that test's page and its 39 clicks, 1.8 s here).
 import { expect, journey, servers, test } from "../helpers/fixtures";
 import { openEditor, openEmpty, type Editor } from "../helpers/editor";
-import { caret, checked, extension, focused, lastList, lines, nested, textNow } from "./lists-helpers";
+import { caret, checked, extension, focused, itemLines, lastList, lines, nested, textNow } from "./lists-helpers";
 
 const s = await servers.main();
 
@@ -407,4 +409,24 @@ test("Tab and undo in a long page change only the list: no block outside it is t
   await ed.idle();
   expect(await ed.frame<string>(`JSON.stringify({ same: window.__same, outside: window.__outside })`)).toBe(`{"same":true,"outside":0}`);
   expect(await focused(ed)).toBe(true);
+});
+
+// Pete's bug (Dec 15): a click to the right of an item that has a list in it put the caret at the item's start. Each
+// shape of item (tests/e2e/fixtures/list-click), each of its lines: 40 px to the right of the line's end puts the caret
+// at that end, 8 px to the left of its start (between the bullet and the text) at that start.
+test("a click beside any line of an item puts the caret at that line's end, or its start", async ({ tab }) => {
+  const ed = await openEditor(tab, s, "list-click");
+  const lines = await itemLines(ed);
+  expect(lines.filter((l) => l.id == "wraps" || l.id == "wrap-parent").length).toBeGreaterThan(3);
+  const wrong: string[] = [];
+  const click = async (x: number, y: number) => (await ed.click(x, y), (await ed.selection()).head);
+  for (const l of lines) {
+    const end = await click(l.right + 40, l.y);
+    if (!l.ends.includes(end)) wrong.push(`${l.id} "${l.text.trim()}": right of it at ${end}, not ${l.ends.join(" or ")}`);
+    // (Left of the to-do's text is its checkbox, which a click ticks.)
+    if (l.id == "todo") continue;
+    const start = await click(l.left - 8, l.y);
+    if (start != l.start) wrong.push(`${l.id} "${l.text.trim()}": left of it at ${start}, not ${l.start}`);
+  }
+  expect(wrong).toEqual([]);
 });
