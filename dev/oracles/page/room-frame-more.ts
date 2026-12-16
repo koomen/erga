@@ -85,7 +85,7 @@ export const MORE_EXPECTED: Record<MoreMode, Record<string, unknown>> = {
   },
   "text-a-page-takes-an-editor-of-its-own": {
     asText: [
-      ["erga-undo-status", "erga-controls", "erga-slash", "erga-comments", "erga-caret"],
+      ["erga-caret", "erga-comments", "erga-controls", "erga-slash", "erga-undo-status"],
       [["https://pages.example.com/erga/fonts.css", true]],
       "true",
     ],
@@ -139,10 +139,12 @@ async function play(mode: MoreMode, timers: Timers): Promise<Record<string, unkn
     const at = (text: string, of = h().shown()!) => of.indexOf(text);
     /** The element of the page that shows the text at a place. */
     const elementAt = (pos: number) => h().frame()!.page!.domAtPos(pos)!.node.parentElement!;
+    /** The editor's parts on the page, in any order: the "/" menu's and the comments' scripts come in their own time. */
     const parts = () =>
       h()
         .html.children.map((c) => c.localName)
-        .filter((n) => n.startsWith("erga-") && n !== "erga-note");
+        .filter((n) => n.startsWith("erga-") && n !== "erga-note")
+        .sort();
     const inText = () => [h().doc.body.getAttribute("contenteditable"), h().doc.getSelection().rangeCount];
     /** Whether the page is at its port to the room, a while on. */
     const atPort = async (port: FakePort) => {

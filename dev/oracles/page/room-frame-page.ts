@@ -23,7 +23,7 @@ import { roomInfo, putText, textAt } from "../../../document/model/content.ts";
 import type { Author } from "../../../shared/author.ts";
 import { sourceDigest } from "../../../shared/page-html.ts";
 // (Loaded here, ahead of the page: frame.ts imports the text editor's half as the page starts, and waits for it.)
-import "../../../templates/shared/text/ui/text.ts";
+import { menus } from "../../../templates/shared/text/ui/text.ts";
 import { flushMicrotasks, type withFakeTimers } from "./room-timers.ts";
 import { browserInput, SimDocument, type SimElement, type SimEvent, type SimNode, type SimWindow } from "./input-sim.ts";
 
@@ -493,6 +493,9 @@ export async function makeStage(timers: Timers, pageHtml: string, o: { text?: bo
       answer(port, room, epoch);
       await flushMicrotasks(40);
       harness.flushRafs();
+      // The "/" menu's script comes after the editor's (TextRuntime.menus): it is in once its load is, and the frame
+      // has mounted the menu a few turns later.
+      if (harness.win.__ergaText()) await menus().then(() => flushMicrotasks(40));
       return port;
     },
     /** What the page sent goes to the room; the port's words are returned. */

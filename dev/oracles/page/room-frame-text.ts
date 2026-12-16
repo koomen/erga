@@ -186,9 +186,6 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
       const A = TEXT_HTML.replace("Title", "OhTitle");
       const heldKeys = [h().shown() === A, textOf(room) === A, h().held.length, h().letGo];
       // The editor's own parts are on the page, over the viewer's alerts and clear of its button; the text has the focus.
-      // (The "/" menu's once its script is in, just after the editor's: templates/shared/text/ui/text.ts.)
-      for (let i = 0; i < 50 && !h().html.children.some((c) => c.localName === "erga-slash"); i++)
-        await new Promise((r) => setImmediate(r));
       const fonts = h().doc.head.children.find((c) => c.localName === "link") as unknown as { rel: string; href: string } | undefined;
       const parts = [
         h()
