@@ -3,13 +3,16 @@
 // the bar, the clear key, Markdown blocks, the slash menu, the shortcuts' dialog. Then the same page as a reader has it:
 // where its links open. And a page with a demo before a heading: a click in the gap between them types a plain
 // paragraph there, and ⌘⌥0 makes a block text (2026-12-15: budget 9.5 s to 11 s for that page's load and its steps).
+// And a long page with demos: "## ", "### " and ⌘⌥0-3 keep the caret on its line, every frame, and the demos after it
+// in the page (2026-12-16: budget 11 s to 14.5 s, that page's load and its 5 half-second watches: 3.2 s measured).
 //
-// E5, budget 11 s (tests/e2e/budget.ts). The risk it covers: The format bar, the link bar, a Markdown shortcut or the
+// E5, budget 14.5 s (tests/e2e/budget.ts). The risk it covers: The format bar, the link bar, a Markdown shortcut or the
 // slash menu changes the wrong text.
 import { expect, journey, servers, test } from "../helpers/fixtures";
 import { F, openEditor, openEmpty, type Editor } from "../helpers/editor";
 import { clickOn, pointerOnPage } from "../helpers/press";
 import { play } from "../viewer/frames";
+import { watchFrames } from "../helpers/frames";
 import { boxFocused, theBox } from "../comments/comments";
 
 const s = await servers.main();
@@ -694,5 +697,91 @@ journey("a paragraph in the gap after a demo, and the key for text", () => {
     await expect.poll(() => ed.source()).toContain(`<p id="next">Next section</p>`);
     await ed.press("ControlOrMeta+Alt+2");
     await expect.poll(() => ed.source()).toContain(`<h2 id="next">Next section</h2>`);
+  });
+});
+
+// Pete's bug (2026-12-15): "## " or "### " made the caret jump on a page with demos. The paragraph's new tag left its old
+// node in place while the page put the new one in, and each block after it, every demo too, was taken out of the page
+// and put back (mirror.ts, place): a demo lost its own scroll, and a page's script that watches its nodes heard each
+// one go. Now only the line changes, and the page scrolls by what its new margin adds: the caret stays on its line.
+journey("a heading made by Markdown or a key keeps the caret's line and the demos after it", () => {
+  /** The drawn caret's middle, on every frame from the key until 500 ms after; and each block taken out and put back. */
+  const watch = async (ed: Editor, key: string) => {
+    await ed.frame(`(() => {
+      const moved = (window.__moved = []);
+      window.__mo?.disconnect();
+      // (A node taken out and put back is in the page again when this hears of it.)
+      window.__mo = new MutationObserver((ms) => ms.forEach((m) => m.removedNodes.forEach((n) => n.isConnected && n.id && moved.push(n.id))));
+      window.__mo.observe(${F}.querySelector("main"), { childList: true });
+    })()`);
+    await ed.frame(
+      watchFrames(
+        `${F}.documentElement`,
+        `(({ top, height }) => ({ y: height ? top + height / 2 : null }))(${F}.querySelector("erga-caret").getBoundingClientRect())`
+      )
+    );
+    await ed.press(key);
+    return ed.frame<{ ys: number[]; moved: string[] }>(`new Promise((done) => {
+      const t0 = performance.now(), frame = () => {
+        if (performance.now() - t0 < 500) return requestAnimationFrame(frame);
+        window.__mo.disconnect();
+        done({ ys: window.__frames().map((f) => f.y).filter((y) => y != null), moved: window.__moved });
+      };
+      requestAnimationFrame(frame);
+    })`);
+  };
+  /** The caret on `sel`'s line (at its start, or on a new empty line after it), that line `at` of the way down the window. */
+  const lineAt = async (ed: Editor, sel: string, at: number, empty: boolean) => {
+    await ed.clickEnd(sel);
+    await ed.press(empty ? "Enter" : "Home");
+    await ed.frame(`scrollBy(0, ${F}.querySelector("erga-caret").getBoundingClientRect().top - innerHeight * ${at})`);
+    await drawnAt(ed, at);
+  };
+  const drawnAt = (ed: Editor, at: number) =>
+    expect
+      .poll(() => ed.frame<number>(`Math.abs(${F}.querySelector("erga-caret").getBoundingClientRect().top / innerHeight - ${at})`))
+      .toBeLessThan(0.1);
+
+  test("near the top, in the middle and near the bottom, on a line with text and an empty one: the caret moves under 2 px on every frame", async ({
+    tab,
+  }) => {
+    const ed = await openEditor(tab, s, "heading-demo");
+    for (const [sel, at, empty, steps] of [
+      [
+        "#p11",
+        0.15,
+        false,
+        [
+          ["##", "Space", "h2"],
+          ["", "ControlOrMeta+Alt+Digit0", "p"],
+        ],
+      ],
+      [
+        "#p18",
+        0.5,
+        true,
+        [
+          ["###", "Space", "h3"],
+          ["", "ControlOrMeta+Alt+Digit2", "h2"],
+        ],
+      ],
+      ["#p30", 0.85, false, [["##", "Space", "h2"]]],
+    ] as const) {
+      await lineAt(ed, sel, at, empty);
+      for (const [typed, key, tag] of steps) {
+        await keys(ed, typed);
+        const seen = await watch(ed, key);
+        const where = `${key} on ${empty ? "an empty line after " : ""}${sel}, ${at * 100}% down`;
+        expect(
+          await ed.frame<string>(
+            `(({ focusNode: n }) => (n.nodeType == 1 ? n : n.parentElement).closest("h2, h3, p").localName)(${F}.getSelection())`
+          ),
+          where
+        ).toBe(tag);
+        expect(seen.ys.length, `${where}: frames with the caret`).toBeGreaterThan(0);
+        expect(Math.max(...seen.ys) - Math.min(...seen.ys), `${where}: the caret's most movement, px`).toBeLessThanOrEqual(2);
+        expect(seen.moved, `${where}: blocks taken out and put back`).toEqual([]);
+      }
+    }
   });
 });

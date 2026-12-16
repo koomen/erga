@@ -2,6 +2,7 @@
 // that the window around the page draws, the document's comment table as a person reads it, a person's agent's
 // conversation, and a selection made with the mouse.
 import { readFileSync } from "node:fs";
+import { watchFrames as watch } from "../helpers/frames";
 import { join } from "node:path";
 import type { Editor } from "../helpers/editor";
 import { ROOT } from "../helpers/env";
@@ -110,35 +111,10 @@ export interface CardFrame {
 
 /**
  * Every frame that the page paints of the first thread's card, and every frame that
- * the window around it paints of its box, from now until `stop`: each read after the frame's scripts and its layout,
- * just before its paint (where a ResizeObserver's call comes: an element that changes its width in each frame calls
- * it). A frame like the one before it is left out. The first one is the picture as this starts, the last one the
- * picture as it stops. `up`: when the page first heard, since the start, that the window's box is over an edit's place.
+ * the window around it paints of its box, from now until `stop` (watchFrames). The first one is the picture as this
+ * starts, the last one the picture as it stops. `up`: when the page first heard, since the start, that the window's box is over an edit's place.
  */
 export async function frames(ed: Editor) {
-  const watch = (root: string, read: string) => `(() => {
-    const seen = [], tick = document.createElement("i");
-    tick.style.cssText = "position:fixed;left:-9px;top:0;height:1px;width:1px;visibility:hidden";
-    let last = "", at = 0, n = 0, on = true, first;
-    const look = () => {
-      const now = JSON.stringify(${read});
-      if (now != last) seen.push({ at, ...JSON.parse((last = now)) });
-      first();
-    };
-    const ro = new ResizeObserver(look);
-    const frame = (t) => {
-      if (!on) return;
-      at = performance.timeOrigin + t;
-      tick.style.width = (++n % 2) + 1 + "px";
-      requestAnimationFrame(frame);
-    };
-    (${root}).append(tick);
-    ro.observe(tick);
-    requestAnimationFrame(frame);
-    window.__frames = () => { look(); on = false; ro.disconnect(); tick.remove(); return seen; };
-    // (Back once it has its first frame: the picture before what comes next.)
-    return new Promise((r) => (first = r));
-  })()`;
   await ed.comments(`(() => {
     window.__up = 0;
     if (window.__heard) return;

@@ -485,6 +485,11 @@ export class Mirror {
     let cur = parent.firstChild;
     for (const k of kids) {
       while (cur && cur != k && !want.has(cur) && !this.live.has(cur) && !this.wasOurs(cur)) cur = cur.nextSibling;
+      // Already further on, past only nodes that go and others' nodes: it stays where it is. (Pete's bug: a paragraph
+      // made a heading left its old node at `cur`, and every block after it was taken out and put back, each demo too.)
+      let n = cur;
+      while (n && n != k && !want.has(n)) n = n.nextSibling;
+      if (n == k) cur = n;
       if (cur == k) {
         cur = cur.nextSibling;
         continue;
