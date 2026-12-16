@@ -17,6 +17,7 @@
   <p>Presses: <span id="presses">0</span></p>
   <div class="press">Press</div>
 </div>
+<div class="mount" id="m1" data-erga-noedit style="margin:4px auto"></div>
 <script type="application/json" data-copy>{ "join" : "Join the hike", "other": "Join the hike" }</script>
 <button data-copy-key="join"></button> <button id="redraw">Run the script again</button>
 <script src="hike.js"></script>
@@ -27,8 +28,10 @@
   <p>This paragraph ends with the wrong tag.</h2>
 </div>
 <p id="linked">See <a href="https://example.com">the docs</a>.</p>
+<div class="mount" id="m2" data-erga-noedit style="margin:4px auto"></div>
 <p id="last">Last paragraph.</p>
 <script>document.querySelector(".press").addEventListener("click", () => document.getElementById("presses").textContent++);</script>
+<script>for (const m of document.querySelectorAll(".mount")) m.attachShadow({ mode: "open" }).innerHTML = `<p>Demo ${m.id}</p>`;</script>
 <script>document.getElementById("now").textContent = "Sunny, 21 degrees";</script>
 </body>
 </html>

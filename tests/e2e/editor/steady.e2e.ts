@@ -152,6 +152,22 @@ journey("a page with parts of its own: keys go where the caret is", () => {
     expect(await ed.count("[id=target]")).toBe(1);
   });
 
+  // An agent changed only the style of the demos that the page's script mounts on load (a shadow root in a no-edit
+  // div), each in its own place: the open editor put new, empty divs in their place, and the demos were gone until a
+  // reload (2026-12-15).
+  test("an agent's edit to the style of two mounted demos shows in place: what the script mounted stays", async () => {
+    const shows = () =>
+      ed.frame<string[]>(`[...${F}.querySelectorAll(".mount")].map((m) => m.style.marginTop + " " + m.shadowRoot?.textContent)`);
+    expect(await shows()).toEqual(["4px Demo m1", "4px Demo m2"]);
+    const edits = ["m1", "m2"].map((id) => {
+      const open = `<div class="mount" id="${id}" data-erga-noedit style="margin:4px auto">`;
+      return { oldText: open, newText: open.replace("4px", "20px") };
+    });
+    const done = await runTool(s.root, "edit", { document: new URL(ed.address).pathname, path: "index.html", edits });
+    expect(done.ok, done.error).toBe(true);
+    await expect.poll(shows).toEqual(["20px Demo m1", "20px Demo m2"]);
+  });
+
   // A page's script drew the caret's block again (a row of a list that it keeps). The caret then was in a node that
   // is no longer on the page: each key raised "WrongDocumentError: Failed to execute 'comparePoint' on 'Range'", and
   // was lost.

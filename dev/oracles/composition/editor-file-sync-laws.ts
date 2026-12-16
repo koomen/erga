@@ -17,7 +17,8 @@
 //       either saved to the file or refused visibly (never falling through to native browser undo, and never mutating the
 //       file silently after `keepAsIs()` when a reload is refused).
 //   (3) No flash: reconciling optimistic edits, undos, redos, and settled updates reuses live DOM elements whose open tag
-//       was untouched (zero needless element replacements, preserving script-toggled `.hidden` state).
+//       was untouched (zero needless element replacements, preserving script-toggled `.hidden` state), and those whose
+//       content was untouched while their open tag changed (their attributes set in place: a script-mounted demo stays).
 //
 // Law (`editor-clipboard-carries-text-and-basic-formatting`, driver in editor-clipboard.ts):
 //   A copy out of the editor, of a page with fonts, colours, classes, data and quotes, puts on the clipboard HTML with
@@ -29,6 +30,12 @@
 // Law (`editor-key-at-the-caret-after-a-change-from-elsewhere`, in editor-change-from-elsewhere.ts):
 //   A change from elsewhere that the page can't show in place (a <head> put into a page that has none) leaves a page
 //   that says it lacks the change, and a key typed at a paragraph's end goes there in the file.
+//
+// Survivors: 17 of the 21 faults that gaps.ts plants in mirror.ts's lines for attributes set in place are caught.
+//   - An element the mirror never bound kept as the same node (1): the driver's page binds every element.
+//   - The same content not checked (1): in the driver's histories, an element at the place of an old one's content
+//     with its tag has its content. tests/unit/templates/history-moves-mirror.test.ts deletes one demo and restyles the next.
+//   - An attribute set to the value it has (1), and the plan's kind as "" (1): a fresh render shows the same.
 
 import { Arbitrary } from "effect";
 import { defineOracle, differs, type Observation, pass, violation } from "../index.ts";
@@ -62,7 +69,7 @@ defineOracle<SyncHistory, SyncHistory, null>({
   law: {
     id: "editor-rendered-state-matches-file",
     statement:
-      "After any sequence of edits, undos, redos, script-toggled hidden attributes, browser native/cross-island inputs, and outside whole-file saves, each accepted change updates the rendered DOM immediately without replacing untouched or open-tag-untouched nodes, settles to match an independent fresh render of the saved file bytes, and every undo or redo is either saved or refused visibly. Redoing a deletion removes only the original text left after an outside edit. If none remains, Redo explains why.",
+      "After any sequence of edits, undos, redos, script-toggled hidden attributes, browser native/cross-island inputs, and outside whole-file saves, each accepted change updates the rendered DOM immediately without replacing untouched, open-tag-untouched or content-untouched nodes (attributes alone set in place), settles to match an independent fresh render of the saved file bytes, and every undo or redo is either saved or refused visibly. Redoing a deletion removes only the original text left after an outside edit. If none remains, Redo explains why.",
     authority:
       "page-runtime/room/mirror.ts, page-runtime/room/core.ts, page-runtime/room/page.ts, page-runtime/room/render.ts, page-runtime/room/history.ts, page-runtime/room/change.ts, templates/shared/text/ui/input.ts, templates/shared/text/api/rules.ts",
   },
@@ -75,6 +82,7 @@ defineOracle<SyncHistory, SyncHistory, null>({
     "redo-saved",
     "external-body-save",
     "external-overwrite",
+    "external-attrs-save",
     "script-reloaded",
     "reload-stop-locked",
     "undo-refused-visibly",
@@ -109,6 +117,7 @@ defineOracle<SyncHistory, SyncHistory, null>({
           "immediate-type",
           "external-body-save",
           "external-overwrite",
+          "external-attrs-save",
           "undo-replaced-notified",
           "script-reloaded",
           "reload-stop-locked",
@@ -121,6 +130,7 @@ defineOracle<SyncHistory, SyncHistory, null>({
             { kind: "type", target: "named", text: "!" },
             { kind: "externalBodySave", target: "notes", token: "agentA" },
             { kind: "externalBodySave", target: "named-overwrite", token: "agentB" },
+            { kind: "externalAttrsSave" },
             { kind: "crossIslandDelete" },
             { kind: "rejectedNativeMutation" },
             { kind: "externalScriptSave", mode: "reload" },

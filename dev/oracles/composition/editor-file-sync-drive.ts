@@ -63,6 +63,7 @@ const SyncActionSchema = Schema.Union([
     token: Schema.Literals(["agentA", "agentB"]),
   }),
   Schema.Struct({ kind: Schema.Literal("externalScriptSave"), mode: Schema.Literals(["reload", "reload-stopped"]) }),
+  Schema.Struct({ kind: Schema.Literal("externalAttrsSave") }),
   Schema.Struct({ kind: Schema.Literal("crossIslandDelete") }),
   Schema.Struct({ kind: Schema.Literal("rejectedNativeMutation") }),
   Schema.Struct({ kind: Schema.Literal("emptyBlockSync") }),
@@ -490,6 +491,28 @@ export function driveEditorFileSync(plan: SyncHistory, observe: (cp: string, val
             }
           }
         }
+        break;
+      }
+      case "externalAttrsSave": {
+        // One outside change to the attributes alone of two elements apart (an agent's restyle of two demos that the
+        // page's script mounted in them): each stays the same live node, with all that is in it.
+        const base = yText.toString();
+        const restyle = (open: string) =>
+          open.includes(" data-v=") ? open.replace(/ data-v="\d+"/, "") : open.replace(">", ` data-v="${i}">`);
+        const incoming = base
+          .replace(/<section id="stat-box"[^>]*>/, restyle)
+          .replace(/<div class="e-share-row" id="m-link-row"[^>]*>/, restyle);
+        const before = ["#stat-box", "#m-link-row"].map((sel) => sim.doc.querySelector(sel));
+        const { changes } = rebaseWithDrops(base, yText.toString(), incoming);
+        if (!changes.empty) yDoc.transact(() => applyYjs(yText, changes), REMOTE);
+        const after = ["#stat-box", "#m-link-row"].map((sel) => sim.doc.querySelector(sel));
+        if (before.some((el, k) => el && el !== after[k]))
+          failures.push({
+            step: i,
+            action: "externalAttrsSave",
+            reason: "a change to attributes alone replaced the live element (lost what the page's script mounted)",
+          });
+        observe("reach", "external-attrs-save");
         break;
       }
       case "externalScriptSave": {

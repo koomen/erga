@@ -587,6 +587,29 @@ describe("Mirror.wasOurs and canReconcile", () => {
     expect(foreignInP.nodeValue).toBe(" (ext)");
   });
 
+  // A demo that the page's script mounted is in its live node: a change to its attributes alone keeps that node, also
+  // in a change with more in it; a deleted demo's node goes into no other place.
+  test("one change that deletes one empty demo and restyles the next keeps the next one's live node, and only it", () => {
+    const oldSrc = '<html><body><div id="a" style="x"></div>\n<div id="b" style="x"></div></body></html>';
+    const doc = new FakeDocument(oldSrc);
+    const mirror = Mirror.bind(doc as unknown as Document, M.parseHtml(oldSrc), oldSrc)!;
+    const [, b] = doc.body.children;
+    const a0 = oldSrc.indexOf('<div id="a"'),
+      bx = oldSrc.indexOf('x"', oldSrc.indexOf('id="b"'));
+    const changes = ChangeSet.of(
+      [
+        { from: a0, to: oldSrc.indexOf('<div id="b"') },
+        { from: bx, to: bx + 1, insert: "y" },
+      ],
+      oldSrc.length
+    );
+    const newSrc = changes.apply(Text.of([oldSrc])).toString();
+    expect(mirror.reconcile(changes, oldSrc, newSrc, M.basicDecoder)).not.toBeNull();
+    expect(doc.body.children).toEqual([b]);
+    expect(b.getAttribute("id")).toBe("b");
+    expect(b.getAttribute("style")).toBe("y");
+  });
+
   test("canReconcile rejects detached target elements without mutating the DOM", () => {
     const oldSrc = "<html><body><p>One</p><p>Two</p></body></html>";
     const doc = new FakeDocument(oldSrc);

@@ -9,8 +9,9 @@
 //
 // A node is the same node after a change when its start is untouched and maps to the new node's start: an element by
 // its open tag (its content can change), a text node by its first character. A node the same in all of its range is
-// kept whole, with its subtree, its state, and what the page's script did to it. Nodes of others in the page (an
-// extension's element, the editor's layers) are not bound, and stay where they are.
+// kept whole, with its subtree, its state, and what the page's script did to it. An element whose open tag changed and
+// whose content did not (an agent's new style on a demo that the page's script mounted) is the same node, its attributes
+// set. Nodes of others in the page (an extension's element, the editor's layers) are not bound, and stay where they are.
 
 import { ChangeSet } from "@codemirror/state";
 import * as M from "../../shared/manuscript";
@@ -37,7 +38,14 @@ type ReconcilePlan =
       old: M.SourceNode[];
       keep: Map<number, M.SourceNode[]>;
       wholeOld: Map<M.SourceNode, { from: number; to: number }>;
+      same: Same;
     };
+/**
+ * Old elements whose open tag a change touched, by where their content starts now, with their open tag and content:
+ * a new element there of the same tag and content is the same live node with new attributes (a demo that the page's
+ * script mounted in it, a shadow root, stays).
+ */
+type Same = Map<number, { node: M.ElementNode; open: string; content: string }>;
 
 export class Mirror {
   /** Source node to live node. */
@@ -110,7 +118,7 @@ export class Mirror {
     };
     unbind(s);
     (el as Element).replaceChildren();
-    s.children = this.build(s.children, s, el, src, new Map(), new Map(), decode, new Set());
+    s.children = this.build(s.children, s, el, src, new Map(), new Map(), new Map(), decode, new Set());
     for (const k of s.children) if (k.kind == "element") k.parent = s;
   }
 
@@ -195,8 +203,7 @@ export class Mirror {
     if (planned.kind == "attrs") {
       const { target, live, was, now } = planned;
       mapTree(this.root, changes);
-      for (const [name] of was) if (!now.has(name)) live.removeAttribute(name);
-      for (const [name, value] of now) if (was.get(name) !== value) live.setAttribute(name, value);
+      setAttrs(live, was, now);
       return target;
     }
     if (planned.kind == "text") {
@@ -211,13 +218,13 @@ export class Mirror {
       live.textContent = target.tag == "title" ? M.decodeText(newSrc, target.openTo, target.closeFrom, false, decode).text : text;
       return target;
     }
-    const { target: e, live: liveE, fresh, old, keep, wholeOld } = planned;
+    const { target: e, live: liveE, fresh, old, keep, wholeOld, same } = planned;
     // The tree's positions, outside the region and in what is kept whole, move through the change.
     mapTree(this.root, changes);
     // Keep old live bindings available during `build` so elements and text nodes whose open tag / start wasn't
     // touched are reused in place (preserving script state like `.hidden` and avoiding needless DOM replacements).
     const keptWhole = new Set<M.SourceNode>();
-    const kids = this.build(fresh.children, e, liveE, newSrc, keep, wholeOld, decode, keptWhole);
+    const kids = this.build(fresh.children, e, liveE, newSrc, keep, wholeOld, same, decode, keptWhole);
     for (const n of old) {
       if (keptWhole.has(n)) continue;
       const l = this.dom.get(n);
@@ -314,6 +321,7 @@ export class Mirror {
 
     // The old nodes in the region that can be kept, by where their start is now.
     const keep = new Map<number, M.SourceNode[]>();
+    const same: Same = new Map();
     const old: M.SourceNode[] = [];
     let runs = false;
     const collect = (n: M.ElementNode) => {
@@ -326,6 +334,12 @@ export class Mirror {
         const whole = !touches(c.from, c.to);
         if (RUN.has(c.tag) && !whole) runs = true;
         if (this.dom.has(c) && !touches(c.from, c.openTo)) add(keep, changes.mapPos(c.from, 1), c);
+        else if (this.dom.has(c))
+          same.set(changes.mapPos(c.openTo, 1), {
+            node: c,
+            open: oldSrc.slice(c.from, c.openTo),
+            content: oldSrc.slice(c.openTo, c.closeFrom),
+          });
         collect(c);
       }
     };
@@ -346,7 +360,7 @@ export class Mirror {
     const checkFresh = (n: M.ElementNode): boolean =>
       n.children.every((c) => c.kind == "text" || (RUN.has(c.tag) || TOP.test(c.tag) ? isKept(c) : isKept(c) || checkFresh(c)));
     if (!checkFresh(fresh)) return null;
-    return { kind: "region", target: e, live: liveE, fresh, old, keep, wholeOld };
+    return { kind: "region", target: e, live: liveE, fresh, old, keep, wholeOld, same };
   }
 
   /** An open tag's attributes, as the browser reads them; null if it is not an open tag of `tag`. */
@@ -367,6 +381,7 @@ export class Mirror {
     src: string,
     keep: Map<number, M.SourceNode[]>,
     wholeOld: Map<M.SourceNode, { from: number; to: number }>,
+    same: Same,
     decode: M.EntityDecoder,
     keptWhole: Set<M.SourceNode>
   ): M.SourceNode[] {
@@ -399,6 +414,22 @@ export class Mirror {
       }
       if (n.tag == "#comment" || n.tag.startsWith("!")) {
         out.push(n);
+        continue;
+      }
+      // Its open tag changed, and its content did not: the same live node, its attributes set, and all in it kept.
+      const was = same.get(n.openTo);
+      if (was?.node.tag == n.tag && was.content == src.slice(n.openTo, n.closeFrom)) {
+        const el = this.dom.get(was.node) as Element;
+        const forget = (x: M.SourceNode) => {
+          this.dom.delete(x);
+          if (x.kind == "element") x.children.forEach(forget);
+        };
+        forget(was.node);
+        setAttrs(el, this.attrsOf(was.open, n.tag)!, this.attrsOf(src.slice(n.from, n.openTo), n.tag)!);
+        this.set(n, el);
+        this.bindChildren(n, el, src);
+        out.push(n);
+        liveKids.push(el);
         continue;
       }
       const w = o && wholeOld.get(o);
@@ -437,7 +468,7 @@ export class Mirror {
       }
       this.set(n, l);
       if (!VOID.test(n.tag)) {
-        const kids = this.build(n.children, n, l, src, keep, wholeOld, decode, keptWhole);
+        const kids = this.build(n.children, n, l, src, keep, wholeOld, same, decode, keptWhole);
         n.children = kids;
         for (const k of kids) if (k.kind == "element") k.parent = n;
       }
@@ -507,6 +538,12 @@ export function wholeTags(changes: ChangeSet, old: string): ChangeSet {
     out.push({ from, to, insert });
   });
   return moved ? ChangeSet.of(out, changes.length) : changes;
+}
+
+/** Brings a live element's attributes from those of its old open tag (`was`) to its new one's: others' attributes stay. */
+function setAttrs(live: Element, was: Map<string, string>, now: Map<string, string>): void {
+  for (const [name] of was) if (!now.has(name)) live.removeAttribute(name);
+  for (const [name, value] of now) if (was.get(name) !== value) live.setAttribute(name, value);
 }
 
 /** Every live element the mirror ever bound (a WeakSet: a node unbound by a change is still ours to remove). */
