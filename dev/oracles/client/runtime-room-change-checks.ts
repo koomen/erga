@@ -299,12 +299,13 @@ export async function checkChangeBoundaries(): Promise<string | null> {
   dispatch(edLive, { changes: { from: nhP + 5, to: nhP + 5, insert: "!" }, userEvent: "input.drop" });
   if (scrollByCalls.length !== 0) return fail("input.drop must not scrollCaretIntoView");
 
-  // Regular text docChanged (not input.drop) DOES call scrollCaretIntoView, and stays shown (no unshown reload)!
+  // Regular text docChanged at the caret (typing; not input.drop) DOES call scrollCaretIntoView, and stays shown (no
+  // unshown reload)! (An edit elsewhere that leaves the caret where it was, a to-do's tick, does not: change.ts.)
   edLive.rendering = false;
   edLive.unshown = false;
   scrollByCalls.length = 0;
   reloadReasons.length = 0;
-  dispatch(edLive, { changes: { from: nhP + 6, to: nhP + 6, insert: "?" }, userEvent: "input.type" });
+  dispatch(edLive, { changes: { from: nhP + 3, to: nhP + 3, insert: "?" }, userEvent: "input.type" });
   if (scrollByCalls.length !== 1 || edLive.rendering || reloadReasons.length !== 0)
     return fail(`docChanged text scroll: scroll=${scrollByCalls.length} reload=${JSON.stringify(reloadReasons)}`);
 

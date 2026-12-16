@@ -1,8 +1,9 @@
 // Two people on one document at the same time: each sees all that the other types, with the other's caret, the text
 // is stored one time, and ⌘Z takes back only one's own text. One journey on two pages (Ada's and Bo's, on a long page),
-// with a third person who has no browser: typing at once, a list that arrives above the line you type in, a
-// paragraph that the other person joins or indents under your caret, and who is here on a phone. Then two tests with
-// no page: random edits from four people, and people who join in the middle of a burst.
+// with a third person who has no browser: typing at once, a list that arrives above the line you type in, a tick on
+// the third person's to-do line that leaves the page where it was (not at your caret), a paragraph that the other
+// person joins or indents under your caret, and who is here on a phone. Then two tests with no page: random edits
+// from four people, and people who join in the middle of a burst.
 //
 // Y1, budget 10 s (tests/e2e/budget.ts). The risk it covers: Two people lose or double text; they end with different
 // documents; undo takes the other person's text. A block that someone else adds before another one shows wrong in an
@@ -266,6 +267,28 @@ journey("two people on one page", () => {
     await a.press("w");
     expect(await a.textOf("#p21")).toMatch(/^South Came.*Mine and more日本zéw$/);
     await agree(a, b, (t) => t.includes("South Came") && t.includes(" Mine and more日本zéw</p>"), "both edits kept");
+  });
+
+  test("the third person's to-do list under your view: a click on the box of Cy's line ticks it, and the page stays where it was, your caret above it", async () => {
+    // (Pete, Dec 15: "when i click on e.g. Cy's line, the scroll position of my tab jumps up such that this line is
+    // near the bottom of my view". The tick scrolled the page to the caret.)
+    const todo = `<ul id="todo"><li style="list-style: none"><input type="checkbox"> Cy: walk the plots</li><li style="list-style: none"><input type="checkbox"> Bo: write it down</li></ul>\n    `;
+    cy.insertBefore('<p id="p28">', todo);
+    await until(async () => (await a.count("#todo input")) == 2, 5000, "the to-do list shows");
+    const box = `${F}.querySelector("#todo input")`;
+    await a.frame(`${W}.scrollBy(0, ${box}.getBoundingClientRect().top - 400)`);
+    expect(await a.frame<number>(wordTop("p21", "Mine")), "the caret's line is above the window").toBeLessThan(0);
+    const reading = await watchView(a, `(${box}?.getBoundingClientRect().top ?? null)`);
+    const at = await a.frame<{ x: number; y: number }>(
+      `(() => { const r = ${box}.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`
+    );
+    const f = await a.frameAt();
+    await a.click(f.x + at.x, f.y + at.y);
+    await until(() => cy.str().includes('<input type="checkbox" checked> Cy:'), 5000, "the tick reaches the third person");
+    still(await reading(), false);
+    const from = cy.str().indexOf('<ul id="todo">');
+    cy.delete(from, cy.str().indexOf("</ul>\n    ", from) + "</ul>\n    ".length - from);
+    await until(async () => (await a.count("#todo")) == 0, 5000, "the to-do list goes");
   });
 
   test("edits on disk above and below the view, to the text, the structure and the styles: the view does not move, and the page does not load again", async () => {

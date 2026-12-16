@@ -116,7 +116,14 @@ export function dispatch(ed: EditorCore, spec: TransactionSpec | Transaction, un
   const phrase = ed.doc?.activeElement?.hasAttribute("data-erga-phrase");
   if (!phrase) syncDOMSelection(ed, true);
   if (tr.docChanged) changed(ed);
-  if (!phrase && ((tr.docChanged && !tr.isUserEvent("input.drop")) || tr.scrollIntoView)) scrollCaretIntoView(ed);
+  // The caret into sight after an edit at it (typing) or one that put it somewhere; not after an edit elsewhere that
+  // left it where it was: a click on a to-do's box, a page's own control. (Pete, Dec 15: ticking Cy's line scrolled
+  // the page up to the caret, the line near the bottom.)
+  // (The caret as the edit left it: caretInText may have moved it since, into the text nearby.)
+  const head = tr.newSelection.main.head;
+  let atCaret = !!tr.selection;
+  tr.changes.iterChangedRanges((_fa, _ta, from, to) => (atCaret ||= from <= head && head <= to));
+  if (!phrase && ((tr.docChanged && atCaret && !tr.isUserEvent("input.drop")) || tr.scrollIntoView)) scrollCaretIntoView(ed);
   if (keep) {
     const was = M.unitAt(oldUnits, tr.startState.selection.main.head);
     const now = M.unitAt(ed.units, ed.state.selection.main.head);
