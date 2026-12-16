@@ -190,7 +190,9 @@ export async function runCommentsDeepChecks(): Promise<void> {
         ...s.platform.docs,
         comments: async (_d: unknown, call: CommentCall): Promise<CommentAnswer> => {
           seenCalls.push(call);
-          if (nextCommentAnswer) return nextCommentAnswer(call);
+          // (An answer of one thread is a change's: a list (a non-editor's change asks for one first) has the threads.)
+          const next = nextCommentAnswer?.(call);
+          if (next && !(call.op === "list" && "thread" in next)) return next;
           if (call.op === "list") return { ok: true, threads: [makeThread([])] };
           return {
             ok: true,

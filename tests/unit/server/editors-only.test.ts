@@ -57,6 +57,29 @@ test("a file for editors only: an editor reads it at every address; a viewer and
   expect((await viewer.get(`/d/${id}/doc/index.html`)).status).toBe(200);
 });
 
+test("the folder's own address, with its index or not, and a file named editors-only: one not-found for a reader", async () => {
+  const { s, id, owner, viewer } = await world();
+  const answer = async (at: string) => {
+    const r = await viewer.get(at);
+    return [r.status, r.headers.get("content-type"), r.headers.get("cache-control"), await r.text()];
+  };
+  const none = await answer(`/d/${id}/doc/editors-only/notes.json`);
+  expect(none[0]).toBe(404);
+  const folder = async () => [await answer(`/d/${id}/doc/editors-only`), await answer(`/d/${id}/doc/editors-only/`)];
+  expect(await folder()).toEqual([none, none]);
+  expect((await owner.get(`/d/${id}/api/stored/editors-only/index.html`, { method: "PUT", body: `<h1>${SECRET}</h1>` })).ok).toBe(true);
+  expect(await folder()).toEqual([none, none]);
+  // A file at the top named so: as in the room and the tools, it is for editors only.
+  const made = await runTool<{ id: string }>(s, "create_document", {
+    title: "File",
+    files: { "index.html": page, "editors-only": SECRET },
+  });
+  const file = made.result!.id;
+  await owner.share(file, viewer.login, "viewer");
+  expect(await answer(`/d/${file}/doc/editors-only`)).toEqual(none);
+  expect(await (await owner.get(`/d/${file}/doc/editors-only`)).text()).toBe(SECRET);
+});
+
 test("the tools: ls, read and grep show a viewer no file for editors only; an editor's show it", async () => {
   const { id, viewer, editor } = await world();
   const ls = (p: typeof viewer) => p.tool("ls", { document: id });

@@ -25,6 +25,8 @@ async function world() {
   // (di may comment and not edit; eve has no part in the document.)
   await Effect.runPromise(dir.share({ login: "ada" }, "doc12345", "di", "commenter"));
   const tables = new CommentTables(objectSql());
+  /** What the tables answer a list with, in place of theirs (a defect's answer), while set. */
+  const listing: { answer: unknown } = { answer: null };
   // The room's pages, as the document's object has them: an add with a quote finds its place there.
   const room = new Y.Doc();
   const page = new Y.Text("<p>We go to Lisbon in May. Lisbon is warm.</p>");
@@ -50,6 +52,7 @@ async function world() {
     docs: {
       paths: async () => ["index.html", "notes.html", "main.typ", "editors-only/plan.html"],
       comments: async (_d: unknown, call: Parameters<CommentTables["run"]>[0]) => {
+        if (call.op == "list" && listing.answer) return listing.answer;
         const placed = placeQuote(call, textAt(room, call.op == "add" ? call.page : "") ?? null);
         return "ok" in placed ? placed : tables.run(placed, fileNames(room));
       },
@@ -74,7 +77,7 @@ async function world() {
       return JSON.parse((out.content[0] as { text: string }).text);
     };
   };
-  return { as, asked, page, person, blobs };
+  return { as, asked, page, person, blobs, listing };
 }
 
 const anchor = { start: btoa("start-pos"), end: btoa("end-pos"), quote: "Lisbon in May" };
@@ -322,4 +325,23 @@ test("an agent sees a comment's picture (read op comment_image), and one that as
     return (await tool.execute("call", { op: "comment_image", document: "doc12345", id: p.id })).content;
   };
   expect(await read("ada")).toEqual([{ type: "image", data, mimeType: "image/png" }]);
+});
+
+test("a picture whose thread isn't in the list (or no list came) is no commenter's", async () => {
+  const { as, person, listing } = await world();
+  const di = await as("di", true);
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7, 7, 7]);
+  const { thread } = await di("comment", {
+    action: "add",
+    page: "index.html",
+    text: "",
+    images: [{ base64: btoa(String.fromCharCode(...png)) }],
+  });
+  const image = (login: string) => Effect.runPromise(commentImage(person(login), "doc12345", thread.comments[0].images[0].id));
+  expect((await image("di")).type).toBe("image/png");
+  for (const answer of [{ ok: true, threads: [] }, { ok: true }]) {
+    listing.answer = answer;
+    await expect(image("di")).rejects.toThrow(/No comment/);
+  }
+  expect((await image("ada")).type).toBe("image/png");
 });

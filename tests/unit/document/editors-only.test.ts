@@ -8,7 +8,7 @@ import * as Y from "yjs";
 import { Encoder } from "../../../contracts/room/yjs";
 import { filePaths, movePath, putText, textAt } from "../../../document/model/content";
 import { applyStart, decodeStart } from "../../../contracts/room/socket";
-import { editorsOnly, readersEvent } from "../../../document/model/editors-only";
+import { editorsOnly, readersEvent, readersUpdate, watchEditorsOnly } from "../../../document/model/editors-only";
 import { Directory } from "../../../server/directory/index.ts";
 import { memory } from "../../helpers/memory-sql";
 import { type FakeTab, World } from "../../helpers/room-world";
@@ -127,4 +127,11 @@ test("what a reader hears names no file for editors only, however it is spelled:
     false,
     false,
   ]);
+});
+
+test("a room that opens with a file for editors only is filtered from its first update", () => {
+  const opened = new Y.Doc();
+  opened.transact(() => putText(opened, "editors-only/n.txt", new Y.Text(SECRET)));
+  watchEditorsOnly(opened);
+  expect(new TextDecoder().decode(readersUpdate(opened, Y.encodeStateAsUpdate(opened)))).not.toContain(SECRET);
 });

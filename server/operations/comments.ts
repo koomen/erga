@@ -240,7 +240,8 @@ export const commentImage = Effect.fnUntraced(function* (
 const seenBy = Effect.fnUntraced(function* (caller: Caller, doc: DocRow, has: (t: Thread) => boolean) {
   if (yield* Effect.promise(() => caller.dir.may(caller.who, "edit", doc))) return true;
   const r = yield* ask(caller, doc, { op: "list", page: null, all: true });
-  return !("threads" in r) || !r.threads.some((t) => has(t) && editorsOnly(t.page));
+  // (Not in the list, or no list: not seen.)
+  return "threads" in r && r.threads.some((t) => has(t) && !editorsOnly(t.page));
 });
 
 /** An anchor as given: its positions must be base64. */
@@ -314,9 +315,6 @@ export const COMMENT_OPERATIONS = byContract([
       const by = caller.who.login.toLowerCase(),
         via = caller.who.via ?? null;
       const edits = yield* Effect.promise(() => caller.dir.may(caller.who, "edit", doc));
-      const named = (t: Thread) => t.id == args.thread || t.comments.some((c) => c.id == args.comment);
-      if (action != "add" && !(yield* seenBy(caller, doc, named)))
-        return yield* new OperationError({ message: "There's no such thread here.", status: 404 });
       let call: CommentCall;
       if (action == "add") {
         const page = pageOf(yield* need(args, "page", action));
@@ -363,6 +361,9 @@ export const COMMENT_OPERATIONS = byContract([
         call = { op: "edit", comment: yield* need(args, "comment", action), text: yield* textOf(args, action), by };
       else if (action == "delete") call = { op: "delete", comment: yield* need(args, "comment", action), by };
       else return yield* new OperationError({ message: `action: ${COMMENT_ACTIONS.join(", ")}.`, status: 400 });
+      const named = (t: Thread) => t.id == args.thread || t.comments.some((c) => c.id == args.comment);
+      if (call.op != "add" && !(yield* seenBy(caller, doc, named)))
+        return yield* new OperationError({ message: "There's no such thread here.", status: 404 });
       const r = yield* ask(caller, doc, call);
       if (!("thread" in r)) return yield* Effect.die(new Error(`comment: the tables' answer to ${call.op} has no thread.`));
       const answer = { note: DATA, thread: r.thread };

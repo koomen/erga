@@ -107,7 +107,7 @@ import { parentOf } from "../model/pages";
 import { NOTHING, nextWrites, retryIn, type Commit as Planned, type WriteEvent, type Writes } from "./writes";
 import type { Act } from "../../shared/attribution.ts";
 import { awarenessMessage, storedMessage, syncUpdate } from "./messages.ts";
-import { crossed, readersMessage } from "../model/editors-only";
+import { crossed, readersMessage, watchEditorsOnly } from "../model/editors-only";
 import { connectTab } from "./connect.ts";
 import { looseLeft, tookTag, type Taken } from "./loose.ts";
 import { Stored } from "./stored.ts";
@@ -224,6 +224,7 @@ export class Room {
       const saved = yield* state.load;
       const doc = saved && saved.updates.length ? docOf(saved.updates, log) : null;
       const room = new Room(doc ?? new Y.Doc(), store, state, log, writeDelay, Math.max(writeDelay, opts.fileDelay ?? 2000));
+      watchEditorsOnly(room.doc);
       // Every change from here on goes to the journal with the next write.
       room.doc.on("update", (update: Uint8Array) => {
         room.unsaved.push(update);

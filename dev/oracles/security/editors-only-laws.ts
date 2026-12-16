@@ -7,21 +7,31 @@
 // that is not under editors-only/, with its text. The real code is the reader's replica: it takes each update as the
 // room sends it to a reader (readersUpdate), and loads again from the room's whole state (readersUpdate of it) when a
 // change crosses the folder's edge (crossed), as the room closes its tab then. Each step, its files and texts are the
-// model's, its state vector is the room's (it stays in step), and no byte that it was sent names a file or folder under
-// editors-only/ ("x/editors-only/c.txt" and "editors-only.html" are everyone's: the rule is the top folder's).
+// model's, its state vector is the room's (it stays in step), no step sends a piece of a hidden file's text, and no
+// byte that it was sent names a file or folder under editors-only/ ("x/editors-only/c.txt" and "editors-only.html" are
+// everyone's: the rule is the top folder's).
 //
-// Survivors (86% killed): `hidden`'s guards for an item outside a root map, and `return false` for a root not keyed
-// by a file's id (room, authors, moves) or a piece not deleted, as `undefined` (as false); the `changed` flag and the
-// same-bytes shortcuts (`if (!changed)`, `shown === update`), which give equal bytes either way; the non-Item, GC and
-// ContentDeleted checks (each re-encoded gives the same struct); `crossed`'s `?? 0` and `?? assets` (a history makes no
-// binary file, and no client's state starts at 0 there); `readersMessage`'s kind and type checks (step 1 and query
+// Survivors (81% killed), each giving the same bytes or a filter that only does more: the cursor's moves and fall-back
+// search; the cache of a text's hiddenness; the watch's second-call guard, its scan of a room as it opens (the
+// history's room opens empty: tests/unit/document/editors-only.test.ts holds it; a doc never watched is filtered) and each way it marks a room more
+// often (a folder there for a moment: no history makes one); `named`'s checks; `hidden`'s guards for an item outside a
+// root map, and `return false` for a root not keyed by a file's id, as `undefined`; the `changed` flag and the
+// same-bytes shortcuts; the non-Item, GC and ContentDeleted checks (each re-encoded gives the same struct); `crossed`'s
+// `?? 0` and `?? assets` (a history makes no binary file); `readersMessage`'s kind and type checks (step 1 and query
 // messages carry no file bytes); `readersEvent`'s keys "broken" and "recentExternalSaves", which no event of a history
-// carries (tests/unit/document/editors-only.test.ts holds them).
+// carries (the unit test holds them).
 
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
 import { dropFile, filePaths, movePath, putText, textAt, texts } from "../../../document/model/content.ts";
-import { crossed, readersEvent, readersFiles, readersMessage, readersPresence } from "../../../document/model/editors-only.ts";
+import {
+  crossed,
+  readersEvent,
+  readersFiles,
+  readersMessage,
+  readersPresence,
+  watchEditorsOnly,
+} from "../../../document/model/editors-only.ts";
 import { Decoder, MSG_AWARENESS, MSG_SYNC, mapAwarenessUpdate, roomMessage, SYNC_UPDATE } from "../../../contracts/room/yjs.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 
@@ -34,7 +44,7 @@ const PATHS = [
   "editors-only",
 ] as const;
 const StepSchema = Schema.Struct({
-  act: Schema.Literals(["make", "split", "type", "move", "drop", "folder", "title"]),
+  act: Schema.Literals(["make", "split", "flash", "type", "move", "drop", "folder", "title"]),
   path: Schema.Literals(PATHS),
   to: Schema.Literals(PATHS),
 });
@@ -116,13 +126,17 @@ function act(doc: Y.Doc, s: History[number], n: number): void {
   if (s.act == "split") {
     // A file whose text comes in one update and its path in the next (a tab's, off the network).
     if (filePaths(doc).includes(s.path)) return;
-    doc.transact(() => doc.getMap<Y.Text>("files").set(`split${n}`, new Y.Text(`split ${n}`)));
+    doc.transact(() => doc.getMap<Y.Text>("files").set(`split${n}`, new Y.Text(`<split ${n}>`)));
     doc.transact(() => doc.getMap<string>("paths").set(`split${n}`, s.path));
     return;
   }
   doc.transact(() => {
-    if (s.act == "make") putText(doc, s.path, new Y.Text(`text ${n}`));
-    else if (s.act == "type") textAt(doc, s.path)?.insert(0, `typed ${n} `);
+    if (s.act == "make") putText(doc, s.path, new Y.Text(`<text ${n}>`));
+    // A file made at one path and moved to another in the same transaction: the reader hears only of the second.
+    else if (s.act == "flash" && !filePaths(doc).some((p) => p == s.path || p == s.to)) {
+      putText(doc, s.path, new Y.Text(`<text ${n}>`));
+      if (s.to != s.path) movePath(doc, s.path, s.to);
+    } else if (s.act == "type") textAt(doc, s.path)?.insert(0, `<typed ${n}>`);
     else if (s.act == "move" && !filePaths(doc).includes(s.to)) movePath(doc, s.path, s.to);
     else if (s.act == "drop") dropFile(doc, s.path);
     else if (s.act == "folder") doc.getMap<boolean>("folders").set(s.to.replace(/\/?[^/]*$/, "") || "top", true);
@@ -165,6 +179,8 @@ defineOracle<History, History, Record<string, unknown>[]>({
   },
   model: (h) => {
     const doc = new Y.Doc();
+    // Whether a file or folder for editors only was ever in the room, if only inside one transaction (a flash).
+    let touched = false;
     return h.map((s, n) => {
       const before = filePaths(doc);
       act(doc, s, n);
@@ -173,10 +189,14 @@ defineOracle<History, History, Record<string, unknown>[]>({
       const moved = s.act == "move" && before.includes(s.path) && !before.includes(s.to);
       const named = s.act == "split" && !before.includes(s.path);
       const reload = (moved && hides(s.path) && !hides(s.to)) || (named && !hides(s.path));
+      const flashed = s.act == "flash" && !before.includes(s.path) && !before.includes(s.to) && hides(s.path);
+      touched ||= flashed || filePaths(doc).some(hides) || [...doc.getMap("folders").keys()].some(hides);
       const paths = [...new Set([...filePaths(doc), s.path, s.to])];
       return {
         ...shown(doc),
         reload,
+        // Until then, each update goes to a reader as it is (but a text that has no path yet): no filter to pay for.
+        plain: !touched && !named,
         heard: heard(paths, s),
         caret: [hides(s.path) ? null : s.path, null, null],
         listed: paths.filter((p) => !hides(p)),
@@ -190,17 +210,17 @@ defineOracle<History, History, Record<string, unknown>[]>({
       drive: (h, observe) => {
         // (Its deleted pieces kept, as each participant's undo keeps them: document/room/participants.ts.)
         const room = new Y.Doc({ gc: false });
+        watchEditorsOnly(room);
         let reader = new Y.Doc();
-        let stale = false;
+        let stale = false,
+          asIs = true;
         const sent: Uint8Array[] = [];
         // Each update as the room sends it to a reader: a sync message, the reader's (readersMessage).
         const take = (u: Uint8Array) => {
-          const m = new Decoder(
-            readersMessage(
-              room,
-              roomMessage(MSG_SYNC, (e) => (e.writeUint(SYNC_UPDATE), e.writeBytes(u)))
-            )
-          );
+          const raw = roomMessage(MSG_SYNC, (e) => (e.writeUint(SYNC_UPDATE), e.writeBytes(u)));
+          const out = readersMessage(room, raw);
+          asIs &&= out === raw;
+          const m = new Decoder(out);
           m.readUint();
           m.readUint();
           const shown = m.readBytes();
@@ -212,6 +232,8 @@ defineOracle<History, History, Record<string, unknown>[]>({
           if (!stale) take(u);
         });
         h.forEach((s, n) => {
+          const from = sent.length;
+          asIs = true;
           act(room, s, n);
           const reload = stale;
           if (stale) {
@@ -228,9 +250,20 @@ defineOracle<History, History, Record<string, unknown>[]>({
               caret: carets(room, s.path),
               listed: Object.keys(readersFiles(Object.fromEntries(paths.map((p) => [p, 1])))),
             },
+            asIs,
             hidden: filePaths(reader).filter(hides),
             inStep: Y.encodeStateVector(reader).join() == Y.encodeStateVector(room).join(),
             named: sent.some((u) => HIDDEN.some((name) => new TextDecoder().decode(u).includes(name))),
+            // What this step sent holds no piece of a hidden file's text (each piece is marked: "<typed 3>").
+            typed: filePaths(room)
+              .filter(hides)
+              .flatMap(
+                (p) =>
+                  textAt(room, p)
+                    ?.toString()
+                    .match(/<[a-z]+ \d+>/g) ?? []
+              )
+              .filter((piece) => sent.slice(from).some((u) => new TextDecoder().decode(u).includes(piece))),
           });
         });
       },
@@ -239,12 +272,17 @@ defineOracle<History, History, Record<string, unknown>[]>({
   check: (_h, trace, model) => {
     const law = "security-a-reader-holds-no-file-for-editors-only";
     for (let i = 0; i < model.length; i++) {
-      const got = trace[i]?.value as { shown: unknown; hidden: string[]; inStep: boolean; named: boolean } | undefined;
+      const got = trace[i]?.value as
+        | { shown: unknown; asIs: boolean; hidden: string[]; inStep: boolean; named: boolean; typed: string[] }
+        | undefined;
+      const { plain, ...want } = model[i];
       const no =
-        differs(law, `shown ${i}`, got?.shown, model[i]) ??
+        differs(law, `shown ${i}`, got?.shown, want) ??
+        (plain ? differs(law, `as it is ${i}`, got?.asIs, true) : undefined) ??
         differs(law, `hidden ${i}`, got?.hidden, []) ??
         differs(law, `in step ${i}`, got?.inStep, true) ??
-        differs(law, `named ${i}`, got?.named, false);
+        differs(law, `named ${i}`, got?.named, false) ??
+        differs(law, `typed ${i}`, got?.typed, []);
       if (no) return no;
     }
     return pass;

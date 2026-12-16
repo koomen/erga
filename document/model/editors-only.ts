@@ -17,7 +17,7 @@ import { Decoder, Encoder, MSG_AWARENESS, MSG_SYNC, SYNC_STEP2, SYNC_UPDATE, map
 import { cleanPath } from "./pages.ts";
 
 /** The folder, at the top of the document. */
-export const EDITORS_ONLY = "editors-only";
+const EDITORS_ONLY = "editors-only";
 
 /** Whether a file or folder at `path` is for editors only, however it is spelled ("./editors-only/a", "/editors-only\\a"). */
 export const editorsOnly = (path: string): boolean => {
@@ -49,14 +49,60 @@ function hidden(doc: Y.Doc, item: Y.Item): boolean {
   return path == null || editorsOnly(path);
 }
 
-/** Whether all of `s` is deleted in `doc` (which may hold it as more than one piece). */
-function deleted(doc: Y.Doc, s: Y.Item): boolean {
-  for (let clock = s.id.clock; clock < s.id.clock + s.length; ) {
-    const piece = Y.getItem(doc.store, Y.createID(s.id.client, clock));
-    if (!piece.deleted) return false;
-    clock = piece.id.clock + piece.length;
-  }
+const watched = new WeakSet<Y.Doc>();
+const touched = new WeakSet<Y.Doc>();
+
+/**
+ * Watches `doc` from now on (document/room/room.ts, as it opens): whether a file or folder for editors only was in it
+ * since. Until one was, and while every file has its path, a reader's sync is the editors' as it is: nothing in it, nor
+ * a deleted piece that undo keeps, was ever hidden. (Its deleted pieces from before it opened were collected as it
+ * loaded.) Re-encoding a large doc for readers costs: 0.25 s for 770,000 pieces.
+ */
+export function watchEditorsOnly(doc: Y.Doc): void {
+  if (watched.has(doc)) return;
+  watched.add(doc);
+  const paths = doc.getMap<string>("paths"),
+    folders = doc.getMap<boolean>("folders");
+  const mark = (yes: boolean) => yes && touched.add(doc);
+  mark([...paths.values()].some(editorsOnly) || [...folders.keys()].some(editorsOnly));
+  // Each path or folder that a transaction made, also one that it took away again (its old value, which undo keeps).
+  const secret = (s: Y.Item) =>
+    (s.parent === paths && s.content.getContent().some((v) => typeof v == "string" && editorsOnly(v))) ||
+    (s.parent === folders && editorsOnly(s.parentSub ?? ""));
+  const keys = (map: object, tr: Y.Transaction) =>
+    [...(tr.changed.get(map as unknown as Y.AbstractType<Y.YEvent<any>>) ?? [])].filter((k) => k != null);
+  doc.on("afterTransaction", (tr: Y.Transaction) => {
+    if (touched.has(doc)) return;
+    mark(keys(paths, tr).some((id) => editorsOnly(paths.get(id) ?? "")) || keys(folders, tr).some(editorsOnly));
+    Y.iterateDeletedStructs(tr, tr.deleteSet, (s) => mark(s instanceof Y.Item && secret(s)));
+  });
+}
+
+/** Whether every file of `doc` has its path (a file's text may come before it). */
+const named = (doc: Y.Doc) => {
+  const paths = doc.getMap<string>("paths");
+  for (const map of ["files", "assets"]) for (const id of doc.getMap(map).keys()) if (!paths.has(id)) return false;
   return true;
+};
+
+/**
+ * A finder of `doc`'s pieces by id, for ids in clock order by client (an update's structs come so): a cursor that moves
+ * on, not a search for each (a doc of 770,000 pieces: 0.26 s less). Null for an id that it doesn't hold.
+ */
+function piecesOf(doc: Y.Doc) {
+  let client = -1,
+    list: Y.Item[] = [],
+    i = 0;
+  return (id: Y.ID): Y.Item | Y.GC | null => {
+    if (id.client != client) (client = id.client), (list = (doc.store.clients.get(client) ?? []) as Y.Item[]), (i = -1);
+    try {
+      if (!(list[i]?.id.clock <= id.clock)) i = Y.findIndexSS(list, id.clock);
+      while (list[i].id.clock + list[i].length <= id.clock) i++;
+      return list[i];
+    } catch {
+      return null;
+    }
+  };
 }
 
 /**
@@ -66,19 +112,36 @@ function deleted(doc: Y.Doc, s: Y.Item): boolean {
  * after it took it). The same bytes when nothing in it is hidden or deleted.
  */
 export function readersUpdate(doc: Y.Doc, update: Uint8Array): Uint8Array {
+  // (A doc nobody watched from its start may have had a name here: filtered.)
+  if (watched.has(doc) && !touched.has(doc) && named(doc)) return update;
   const { structs, ds } = Y.decodeUpdate(update);
+  const piece = piecesOf(doc);
+  // Whether each text is hidden, asked once for all its pieces (a doc of 770,000 pieces: 0.6 s less).
+  const texts = new Map<Y.AbstractType<unknown>, boolean>();
+  const hides = (item: Y.Item) => {
+    const text = item.parent instanceof Y.AbstractType && item.parent._item ? item.parent : null;
+    if (!text) return hidden(doc, item);
+    if (!texts.has(text)) texts.set(text, hidden(doc, item));
+    return texts.get(text)!;
+  };
+  /** Whether all of `s` is deleted (the doc may hold it as more than one piece). */
+  const deleted = (s: Y.Item) => {
+    for (let clock = s.id.clock; clock < s.id.clock + s.length; ) {
+      const p = piece(Y.createID(s.id.client, clock));
+      if (!p?.deleted) return false;
+      clock = p.id.clock + p.length;
+    }
+    return true;
+  };
   let changed = false;
   const kept = structs.map((s) => {
     if (!(s instanceof Y.Item)) return s;
-    let mine: Y.Item | Y.GC | null = null;
-    try {
-      mine = Y.getItem(doc.store, s.id) as Y.Item | Y.GC;
-    } catch {}
-    if (!(mine instanceof Y.Item) || hidden(doc, mine)) {
+    const mine = piece(s.id);
+    if (!(mine instanceof Y.Item) || hides(mine)) {
       changed = true;
       return new Y.GC(s.id, s.length);
     }
-    if (s.content instanceof Y.ContentDeleted || !deleted(doc, s)) return s;
+    if (s.content instanceof Y.ContentDeleted || !deleted(s)) return s;
     // Deleted, its content is kept (each participant's undo keeps it: document/room/participants.ts), from a time when
     // it may have been hidden: a file's text or a name it had under editors-only/. A reader has it as Yjs collects it.
     changed = true;

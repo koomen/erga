@@ -26,8 +26,8 @@ import { Document, type DocumentDeps, type DocumentInfo, type FileData, type Ope
 import { personOf, viaOf, type Asker, type Person, type Role } from "../model/access.ts";
 import { filePaths, textAt } from "../model/content.ts";
 import { namingFor, type Naming } from "../model/names.ts";
-import { cleanPath, cleanRel, pageCandidates, resolvePage, documentTitle } from "../model/pages.ts";
-import { EDITORS_ONLY, editorsOnly } from "../model/editors-only.ts";
+import { cleanRel, pageCandidates, resolvePage, documentTitle } from "../model/pages.ts";
+import { editorsOnly } from "../model/editors-only.ts";
 import { openRoom, type Opened } from "../room/open.ts";
 import { Participants, type Sockets, type TabSocket } from "../room/participants.ts";
 import { blobPointer, isBlobRef, type BlobRef } from "../store/blobs.ts";
@@ -614,7 +614,7 @@ function hiddenAt(url: URL): boolean {
     } catch {
       return false;
     }
-    return (cleanPath(once) != EDITORS_ONLY && editorsOnly(once)) || (once != raw && hides(once));
+    return editorsOnly(once) || (once != raw && hides(once));
   };
   return !!m && hides(m[1]);
 }
