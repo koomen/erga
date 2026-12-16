@@ -109,8 +109,11 @@ export interface DocumentOperation extends DocumentToolSpec {
 }
 
 const text = (s: string): ToolContent[] => [{ type: "text", text: s }];
-/** Runs a workspace operation; its failure becomes the operation's error, which the caller reads. */
-const run = <T>(op: Effect.Effect<T, WorkspaceError>): T => Effect.runSync(op);
+/**
+ * Runs a workspace operation; its failure becomes the operation's error, which the caller reads. Trap: not runSync: a
+ * text the room doesn't hold loads from storage (document/room/lazy.ts), so the operation is asynchronous.
+ */
+const run = <T>(op: Effect.Effect<T, WorkspaceError>): Promise<T> => Effect.runPromise(op);
 
 /**
  * A page's own API (its module, <meta name="erga-api">, described in the sandbox), if it has one. Every page has
@@ -118,9 +121,9 @@ const run = <T>(op: Effect.Effect<T, WorkspaceError>): T => Effect.runSync(op);
  */
 async function apisOf(c: Reach, path: string): Promise<{ html: string; own: PageEdits | null; code: string | null }> {
   if (!/\.html?$/i.test(path)) throw new Error(`${path} isn't a page: its edits are the source's (edit, write).`);
-  const html = run(c.ws.peek(path));
+  const html = await run(c.ws.peek(path));
   const module = apiPathOf(path, html);
-  const code = module && c.ws.paths().includes(module) ? run(c.ws.peek(module)) : null;
+  const code = module && c.ws.paths().includes(module) ? await run(c.ws.peek(module)) : null;
   if (module && code == null)
     throw new Error(`${path} names ${module} as its API (<meta name="erga-api">), but the document has no such file.`);
   const own = code == null ? null : await describePageApi(c.sandbox, code);
@@ -176,7 +179,7 @@ async function oldFile(c: Reach, version: string, path: string): Promise<Uint8Ar
 }
 /** write's bytes: a file kept whole (or text, if they are text), as the participant. */
 async function writeBytes(c: Reach, raw: string, b64: string): Promise<string> {
-  const path = run(modelPath(raw));
+  const path = await run(modelPath(raw));
   if (!c.canEdit()) throw new Error("Your user can only view this document, so you can't change it.");
   const clean = b64.replace(/\s+/g, "");
   if ((clean.length * 3) / 4 > WRITE_BYTES_MAX) throw new Error(`That's more than ${WRITE_BYTES_MAX / 1e6} MB: too much for one call.`);
@@ -188,17 +191,17 @@ async function writeBytes(c: Reach, raw: string, b64: string): Promise<string> {
   return `${r.replaced ? "Replaced" : "Wrote"} ${path} (${readableSize(bytes.length)}, ${r.kind == "text" ? "as text" : "a file kept whole"}).`;
 }
 /** read with a glob: each text file it matches, whole, after a line with its path, as far as MAX_BYTES goes. */
-function readMany(c: Reach, glob: string): string {
+async function readMany(c: Reach, glob: string): Promise<string> {
   const only = globToRegExp(glob.replace(/^\.?\//, ""));
   const paths = c.ws.paths().filter((f) => only.test(f) && c.ws.isText(f));
   if (!paths.length) throw new Error(`No text file matches ${glob}.`);
   let out = "",
     i = 0;
   for (; i < paths.length; i++) {
-    const part = `==> ${paths[i]} <==\n${run(c.ws.peek(paths[i]))}\n`;
+    const part = `==> ${paths[i]} <==\n${await run(c.ws.peek(paths[i]))}\n`;
     if (out.length + part.length > MAX_BYTES) break;
     // (Only a file in the answer is one that the participant has seen.)
-    run(c.ws.read(paths[i]));
+    await run(c.ws.read(paths[i]));
     out += part;
   }
   return i < paths.length
@@ -214,7 +217,7 @@ async function editMany(c: Reach, glob: string, edits: readonly TextEdit[]): Pro
   const done: string[] = [];
   for (const f of c.ws.paths()) {
     if (!only.test(f) || !c.ws.isText(f)) continue;
-    const here = run(c.ws.peek(f));
+    const here = await run(c.ws.peek(f));
     const mine = edits.filter((e) => here.includes(e.oldText!)).map((e) => ({ ...e, replaceAll: true }));
     if (!mine.length) continue;
     const r = await Effect.runPromise(c.ws.edit(f, mine));
@@ -229,8 +232,8 @@ const FILE_OPERATIONS: DocumentOperation[] = [
   {
     ...DOCUMENT_HOST_TOOL_SPECS.read,
     run: async (c, p: { path: string; offset?: number; limit?: number; selector?: string; css_rule?: string; version?: string }) => {
-      if (/[*?{]/.test(p.path) && p.version == null) return text(readMany(c, p.path));
-      const path = run(modelPath(p.path));
+      if (/[*?{]/.test(p.path) && p.version == null) return text(await readMany(c, p.path));
+      const path = await run(modelPath(p.path));
       let all: string;
       if (p.version != null) {
         const bytes = await oldFile(c, String(p.version), path);
@@ -244,25 +247,28 @@ const FILE_OPERATIONS: DocumentOperation[] = [
         const bytes = await c.readAsset(path);
         if (!bytes) throw new Error(`${path} doesn't exist`);
         return readFile(c, path, bytes);
-      } else all = run(c.ws.peek(path));
+      } else all = await run(c.ws.peek(path));
       // Of the file as it is now, the participant has seen the lines that the answer shows whole, and no other.
-      const saw = (from: number, to: number) => {
+      const saw = async (from: number, to: number) => {
         if (p.version != null) return;
-        if (c.ws.seenAt(path) == null || (from == 1 && to == all.split("\n").length)) run(c.ws.read(path));
+        if (c.ws.seenAt(path) == null || (from == 1 && to == all.split("\n").length)) await run(c.ws.read(path));
         else c.ws.shown(path, (n) => n >= from && n <= to);
       };
       if (p.selector != null || p.css_rule != null) {
         const found = findInSource(all, path, { selector: p.selector, cssRule: p.css_rule });
         if (typeof found == "string") throw new Error(found);
         const [a, b] = found.lines;
-        saw(a + (found.from > 0 && all[found.from - 1] != "\n" ? 1 : 0), b - (found.to < all.length && all[found.to] != "\n" ? 1 : 0));
+        await saw(
+          a + (found.from > 0 && all[found.from - 1] != "\n" ? 1 : 0),
+          b - (found.to < all.length && all[found.to] != "\n" ? 1 : 0)
+        );
         return text(
           `[${path}, ${a == b ? `line ${a}` : `lines ${a}-${b}`}: the ${p.selector != null ? `element "${p.selector}"` : `CSS rule "${p.css_rule}"`}]\n${all.slice(found.from, found.to)}`
         );
       }
       const lines = all.split("\n").length;
       if ((p.offset ?? 1) > lines && lines > 1) throw new Error(`Offset ${p.offset} is beyond the end of the file (${lines} lines)`);
-      saw(...linesRead(all.split("\n"), p.offset ?? 1, p.limit ?? MAX_LINES, MAX_BYTES));
+      await saw(...linesRead(all.split("\n"), p.offset ?? 1, p.limit ?? MAX_LINES, MAX_BYTES));
       return text(readLines(all, p.offset ?? 1, p.limit ?? MAX_LINES, MAX_BYTES));
     },
   },
@@ -272,7 +278,7 @@ const FILE_OPERATIONS: DocumentOperation[] = [
       if (/[*?{]/.test(p.path)) return text(await editMany(c, p.path, p.edits));
       const r = await Effect.runPromise(Effect.match(c.ws.edit(p.path, p.edits), { onFailure: (e) => e, onSuccess: (r) => r }));
       if (r instanceof WorkspaceError)
-        throw new Error(r.reason == "changed" ? await changedSince(c, r.message, run(modelPath(p.path))) : r.message);
+        throw new Error(r.reason == "changed" ? await changedSince(c, r.message, await run(modelPath(p.path))) : r.message);
       c.edited(r.path, r.at);
       return text(r.summary);
     },
@@ -280,7 +286,7 @@ const FILE_OPERATIONS: DocumentOperation[] = [
   {
     ...DOCUMENT_HOST_TOOL_SPECS.document_api,
     run: async (c, p: { path?: string }) => {
-      const { html, own } = await apisOf(c, run(modelPath(p.path ?? "index.html")));
+      const { html, own } = await apisOf(c, await run(modelPath(p.path ?? "index.html")));
       const hasText = pageUsesTextEditor(html);
       const apis = [
         own && { api: own.name, description: own.description, edits: own.edits },
@@ -292,7 +298,7 @@ const FILE_OPERATIONS: DocumentOperation[] = [
   {
     ...DOCUMENT_HOST_TOOL_SPECS.call_edit,
     run: async (c, p: { path?: string; edit: string; input: Record<string, unknown> }) => {
-      const path = run(modelPath(p.path ?? "index.html"));
+      const path = await run(modelPath(p.path ?? "index.html"));
       const { html, own, code } = await apisOf(c, path);
       const hasText = pageUsesTextEditor(html);
       const schema = (own?.edits.find((e) => e.name == p.edit) ?? (hasText ? textApi.edits.find((e) => e.name == p.edit) : undefined))
@@ -302,7 +308,7 @@ const FILE_OPERATIONS: DocumentOperation[] = [
       if (own?.edits.some((e) => e.name == p.edit)) {
         const r = await applyPageEdit(c.sandbox, code!, html, p.edit, p.input);
         if ("refused" in r) throw new Error(r.refused);
-        const done = run(c.ws.change(path, html, r.changes));
+        const done = await run(c.ws.change(path, html, r.changes));
         c.edited(done.path, done.at);
         return text(`Made ${own.name}'s ${p.edit}. ${done.summary}`);
       }
@@ -321,7 +327,7 @@ const FILE_OPERATIONS: DocumentOperation[] = [
       const r = textApi.apply(html, path, p.edit, p.input);
       if ("refused" in r) throw new Error(r.refused);
       if (!r.changes.length) return text(r.done);
-      const done = run(c.ws.change(path, html, r.changes));
+      const done = await run(c.ws.change(path, html, r.changes));
       c.edited(done.path, done.at);
       return text(`${r.done} ${done.summary}`);
     },
@@ -354,13 +360,11 @@ const FILE_OPERATIONS: DocumentOperation[] = [
         if ((only && !only.test(f)) || !c.ws.isText(f)) continue;
         // A line that the answer shows whole is one that the participant has seen (and no other line of the file).
         const whole = new Set<number>();
-        run(c.ws.peek(f))
-          .split("\n")
-          .forEach((line, i) => {
-            if (out.length >= 100 || !re.test(line)) return;
-            out.push(`${f}:${i + 1}:${cut(line)}`);
-            if (line.length <= 300) whole.add(i + 1);
-          });
+        (await run(c.ws.peek(f))).split("\n").forEach((line, i) => {
+          if (out.length >= 100 || !re.test(line)) return;
+          out.push(`${f}:${i + 1}:${cut(line)}`);
+          if (line.length <= 300) whole.add(i + 1);
+        });
         if (whole.size) c.ws.shown(f, (n) => whole.has(n));
       }
       return text(out.length ? out.join("\n") + (out.length == 100 ? "\n[First 100 matches.]" : "") : "No matches.");

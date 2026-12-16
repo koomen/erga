@@ -16,6 +16,8 @@ import {
 } from "../../../contracts/room/yjs";
 import * as Y from "yjs";
 import { Room } from "../../../document/room/room";
+import { Workspace } from "../../../document/room/workspace";
+import { runOperation, type Reach } from "../../../document/api/operations";
 import { COMPACT, FileStore, fileStoreOf, KEYS, StateStore, stateStoreOf, textPrefix } from "../../../document/store/storage";
 import { loadAll, MemoryStorage } from "../../helpers/memory-store";
 import { objectSql } from "../../helpers/memory-sql";
@@ -442,4 +444,37 @@ test("a write to the journal of a text the room never loaded goes after its hist
   const again = new Y.Doc();
   for (const u of await Effect.runPromise(stateStoreOf(s, { split: true, limits: COMPACT }).loadText("t1"))) Y.applyUpdate(again, u);
   expect(again.getText("t").toString()).toBe("one two three");
+});
+
+// Each operation on a text the room doesn't hold: it loads, and the operation answers (it gave "An asynchronous Effect
+// was executed with Effect.runSync" for every text but index.html).
+test("the document operations read and change texts the room doesn't hold", async () => {
+  const s = new Noted();
+  const put = (path: string, text: string) => s.put(KEYS.file + path, new TextEncoder().encode(text));
+  await put("index.html", "<p>Hello</p>");
+  await put("notes.md", "one\ntwo\n");
+  await put("style.css", ".a { color: red; }\n");
+  await put("other.html", '<script src="/erga/text.js"></script><p id="o">Other</p>');
+  await (await open(s, COMPACT, 10, { split: false })).close();
+  const { room, close } = await open(s, COMPACT, 10, {}, 0);
+  expect(room.doc.isUnloaded(idAt(room.doc, "notes.md")!)).toBe(true);
+  const c = {
+    user: { id: "ada", name: "Ada" },
+    ws: new Workspace(room, participant("ada")),
+    canEdit: () => true,
+    edited: () => {},
+    during: (_: unknown, run: () => Promise<unknown>) => run(),
+  } as unknown as Reach;
+  const call = async (name: string, args: object) => {
+    const [r] = await runOperation(c, name, args);
+    return (r as { text: string }).text;
+  };
+  expect(await call("read", { path: "notes.md" })).toContain("two");
+  expect(await call("read", { path: "*.css" })).toContain("==> style.css <==\n.a { color: red; }");
+  expect(await call("grep", { pattern: "color" })).toBe("style.css:1:.a { color: red; }");
+  await call("edit", { path: "*.css", edits: [{ oldText: "red", newText: "blue" }] });
+  await call("call_edit", { path: "other.html", edit: "replace_text", input: { selector: "#o", find: "Other", text: "Else" } });
+  expect(await call("read", { path: "style.css" })).toContain("blue");
+  expect(await call("read", { path: "other.html" })).toContain("Else");
+  await close();
 });
