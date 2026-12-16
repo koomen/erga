@@ -225,7 +225,7 @@ const googleEffort = (id: string, effort: string | null): string =>
   effort == null ? "low" : effort == "max" || effort == "xhigh" ? (GEMINI_XHIGH.has(id) ? "xhigh" : "high") : effortOf(effort);
 
 /** The fetch of the moment: Effect's default is the first one it saw (a test's stub, say). */
-const fetchLayer = FetchHttpClient.layer.pipe(
+export const fetchLayer = FetchHttpClient.layer.pipe(
   Layer.provide(Layer.succeed(FetchHttpClient.Fetch, ((input, init) => globalThis.fetch(input, init)) as typeof fetch))
 );
 
