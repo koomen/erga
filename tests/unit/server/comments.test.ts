@@ -8,7 +8,7 @@ import { agentTools, toolsFor } from "../../../agents/tools";
 import { toolOf } from "../../../contracts/tools/index";
 import * as Y from "yjs";
 import { CommentTables, fileNames, placeQuote } from "../../../document/api/comments";
-import { putText, textAt } from "../../../document/model/content";
+import { movePath, putText, textAt } from "../../../document/model/content";
 import { anchorFromJSON, resolveAnchor } from "../../../contracts/page/anchors";
 import { Directory } from "../../../server/directory/index.ts";
 import { commentImage, type Caller } from "../../../server/operations/index.ts";
@@ -77,7 +77,7 @@ async function world() {
       return JSON.parse((out.content[0] as { text: string }).text);
     };
   };
-  return { as, asked, page, person, blobs, listing };
+  return { as, asked, page, person, blobs, listing, room };
 }
 
 const anchor = { start: btoa("start-pos"), end: btoa("end-pos"), quote: "Lisbon in May" };
@@ -272,6 +272,23 @@ test("a page for editors only: an editor's thread there is in no commenter's lis
   await expect(di("comment", { action: "add", page: "editors-only/plan.html", text: "x" })).rejects.toThrow(
     /There's no page "editors-only\/plan.html" in this document/
   );
+});
+
+// The merger read that a thread keeps the page's path it was made on. It keeps the page's file (document/api/comments.ts):
+// a guard that a thread follows its page into the folder and out, for a commenter, in the room's own paths.
+test("a page moved into editors-only/ takes its threads with it: no commenter lists one or replies there; moved back out, both again", async () => {
+  const { as, room } = await world();
+  const ada = await as("ada"),
+    di = await as("di", true);
+  const { thread } = await di("comment", { action: "add", page: "notes.html", quote: "Notes", text: "Longer?" });
+  const pages = async (who: typeof ada) => (await who("comments")).threads.map((t: { page: string }) => t.page);
+  expect(await pages(di)).toEqual(["notes.html"]);
+  movePath(room, "notes.html", "editors-only/notes.html");
+  expect([await pages(ada), await pages(di)]).toEqual([["editors-only/notes.html"], []]);
+  await expect(di("comment", { action: "reply", thread: thread.id, text: "Still?" })).rejects.toThrow(/There's no such thread here/);
+  movePath(room, "editors-only/notes.html", "notes.html");
+  expect(await pages(di)).toEqual(["notes.html"]);
+  expect((await di("comment", { action: "reply", thread: thread.id, text: "Back" })).thread.comments).toHaveLength(2);
 });
 
 test("a comment's pictures: stored as blobs by their bytes' type, shown to whoever may comment, and only while a comment has them", async () => {
