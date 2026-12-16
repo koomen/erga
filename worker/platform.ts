@@ -33,7 +33,7 @@ import { documentOf } from "./objects/document-stub";
 import { blobsOf } from "./blobs";
 import { assetsOf } from "./release-files";
 import { templatesOf } from "../server/pages/index.ts";
-import { kvCache, type EdgeCache } from "./kv-cache";
+import { boundedMatch, kvCache, type EdgeCache } from "./kv-cache";
 import { BLOB_HEADER, serveBlob } from "../document/store/blobs";
 import { isLocal } from "../shared/http";
 import { isDev, ssoStandIn } from "./dev-only";
@@ -152,15 +152,18 @@ const deployerOf = (env: Env, facts: unknown): Platform["deploy"]["deployer"] =>
 /** The landing project's files. They are large (its fonts), and only the making of the default homepage needs them: they load then. */
 const LANDING: NonNullable<Platform["landing"]> = { files: () => import("./landing-files.ts").then((m) => m.LANDING) };
 
+const log = (line: string) => console.log(line);
+
 /** The edge's cache: the Cache API, where the runtime has one, or the KV namespace a host binds in its place (kv-cache.ts). */
 export const edgeCache = (env: Pick<Env, "EDGE_CACHE">): EdgeCache | null => {
-  if (env.EDGE_CACHE) return kvCache(env.EDGE_CACHE);
+  if (env.EDGE_CACHE) return boundedMatch(kvCache(env.EDGE_CACHE), log);
   const caches = (globalThis as unknown as { caches?: { default?: Cache } }).caches?.default;
   if (!caches) return null;
-  return { match: (key) => caches.match(key), put: (key, response) => caches.put(key, response), delete: (key) => caches.delete(key) };
+  return boundedMatch(
+    { match: (key) => caches.match(key), put: (key, response) => caches.put(key, response), delete: (key) => caches.delete(key) },
+    log
+  );
 };
-
-const log = (line: string) => console.log(line);
 
 /** The Platform for one request (`ctx`: its execution context, for work after the response), or for work outside one. */
 export const platform = (env: Env, ctx?: ExecutionContext): Platform => {

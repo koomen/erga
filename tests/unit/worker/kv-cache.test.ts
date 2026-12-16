@@ -2,7 +2,7 @@
 // it keeps, for how long, and what it never keeps.
 
 import { expect, test } from "bun:test";
-import { keepFor, type Kv, kvCache } from "../../../worker/kv-cache";
+import { boundedMatch, keepFor, type Kv, kvCache } from "../../../worker/kv-cache";
 
 /** A KV namespace in memory: what kvCache calls, and the TTL of each write. */
 function memoryKv() {
@@ -49,4 +49,19 @@ test("a copy lives for its max-age, at least KV's 60 s and at most a week", () =
   expect(keepFor(cc("no-store"))).toBeNull();
   expect(keepFor(cc("max-age=60", 404))).toBeNull();
   expect(keepFor(new Response(null))).toBeNull();
+});
+
+test("a lookup that gives no answer in its time is a miss, said in the log; one that answers in time is its answer; a failure is its failure", async () => {
+  const lines: string[] = [];
+  const { kv } = memoryKv();
+  const stuck = { ...kv, getWithMetadata: () => new Promise<never>(() => {}) } as unknown as Kv;
+  expect(await boundedMatch(kvCache(stuck), (l) => lines.push(l), 5).match("https://erga.example/a")).toBeUndefined();
+  expect(lines).toEqual(["  cache.match gave no answer in 5 ms: a miss"]);
+  const key = "https://erga.example/_home-files/abc/style.css";
+  const cache = boundedMatch(kvCache(kv), (l) => lines.push(l), 1_000);
+  await cache.put(key, new Response("body", { headers: { "Cache-Control": "public, max-age=60", "Content-Length": "4" } }));
+  expect(await (await cache.match(key))?.text()).toBe("body");
+  const failing = { ...kv, getWithMetadata: () => Promise.reject(new Error("KV is down")) } as unknown as Kv;
+  await expect(boundedMatch(kvCache(failing), (l) => lines.push(l), 1_000).match(key)).rejects.toThrow("KV is down");
+  expect(lines).toHaveLength(1);
 });

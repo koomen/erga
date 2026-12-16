@@ -6,6 +6,8 @@
 // shortest is 60 s; at most a week, so the namespace stays small). It keeps no copy KV can't hold whole (1 MiB: above
 // that celld puts the value in the bucket, no faster than the origin), and answers no range: the caller reads those.
 
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import { sha256Hex } from "../shared/bytes";
 
 /** The cache's interface (server/platform.ts, edge.cache). */
@@ -40,6 +42,23 @@ export interface Kv {
   getWithMetadata<M>(key: string, type: "arrayBuffer"): Promise<{ value: ArrayBuffer | null; metadata: M | null }>;
   put(key: string, value: ArrayBuffer, options: { expirationTtl: number; metadata: unknown }): Promise<void>;
   delete(key: string): Promise<void>;
+}
+
+/**
+ * `cache`, with each lookup a miss when it gives no answer in `ms` (the Cache API gave none for 15 to 37 s on 12-16
+ * UTC, holding pages that long), and a line in the log.
+ */
+export function boundedMatch(cache: EdgeCache, log: (line: string) => void, ms = 1_000): EdgeCache {
+  return {
+    ...cache,
+    match: (key) =>
+      Effect.runPromise(
+        Effect.promise(() => cache.match(key)).pipe(
+          Effect.timeoutOption(ms),
+          Effect.map(Option.getOrElse(() => (log(`  cache.match gave no answer in ${ms} ms: a miss`), undefined)))
+        )
+      ),
+  };
 }
 
 export function kvCache(kv: Kv): EdgeCache {
