@@ -1,12 +1,13 @@
 // The format bar, the link bar, Markdown shortcuts and the slash menu: each changes the text it is for, and no other.
 // One page, typed from empty: a bold word, Markdown in a line, the bar's type menu, a link (its bar, its ends, its text), a link made with
 // the bar, the clear key, Markdown blocks, the slash menu, the shortcuts' dialog. Then the same page as a reader has it:
-// where its links open.
+// where its links open. And a page with a demo before a heading: a click in the gap between them types a plain
+// paragraph there, and ⌘⌥0 makes a block text (2026-12-15: budget 9.5 s to 11 s for that page's load and its steps).
 //
-// E5, budget 9.5 s (tests/e2e/budget.ts). The risk it covers: The format bar, the link bar, a Markdown shortcut or the
+// E5, budget 11 s (tests/e2e/budget.ts). The risk it covers: The format bar, the link bar, a Markdown shortcut or the
 // slash menu changes the wrong text.
 import { expect, journey, servers, test } from "../helpers/fixtures";
-import { F, openEmpty, type Editor } from "../helpers/editor";
+import { F, openEditor, openEmpty, type Editor } from "../helpers/editor";
 import { clickOn, pointerOnPage } from "../helpers/press";
 import { play } from "../viewer/frames";
 import { boxFocused, theBox } from "../comments/comments";
@@ -485,6 +486,8 @@ journey("the format bar, the link bar, Markdown and the slash menu", () => {
       "Code: ⌘E",
       "Link: ⌘⇧K",
       "Clear formatting: ⌘\\",
+      "Text: ⌘⌥0",
+      "Heading 1, 2, 3: ⌘⌥1 to 3",
       "Numbered list: ⌘⇧7",
       "Bulleted list: ⌘⇧8",
       "Comment: ⌘⌥M",
@@ -627,5 +630,51 @@ journey("the format bar, the link bar, Markdown and the slash menu", () => {
     await pointerOnPage(page, box.x + r.x, box.y + r.y);
     await page.mouse.click(box.x + r.x, box.y + r.y);
     await expect.poll(() => page.url()).toContain("went=1");
+  });
+});
+
+// Pete's bug (2026-12-15): a click below a demo (data-erga-noedit) put the caret at the start of the heading after it,
+// and the text went into the heading. The click is a plain paragraph's caret in the gap (space.ts), which adds nothing
+// to the file until a key types.
+journey("a paragraph in the gap after a demo, and the key for text", () => {
+  let ed: Editor;
+  const FILE = `data-erga-noedit>A demo</div>\n  <h2 id="next">Next section</h2>`;
+  const inGap = async () => {
+    const [d, n, f] = [await boxOf(ed, "#demo"), await boxOf(ed, "#next"), await ed.frameAt()];
+    await ed.click(f.x + d.left + 40, f.y + (d.bottom + n.top) / 2);
+  };
+
+  test("a click between a demo and a heading, then typing: a new paragraph between them, the heading as it was", async ({ tab }) => {
+    ed = await openEditor(tab, s, "gap");
+    await inGap();
+    await ed.press("Backspace");
+    expect(await ed.source(), "a click and Backspace in the gap change nothing").toContain(FILE);
+    await inGap();
+    await keys(ed, "Plain words");
+    await expect
+      .poll(() => ed.source())
+      .toContain(`data-erga-noedit>A demo</div>\n  <p>Plain words</p>\n  <h2 id="next">Next section</h2>`);
+  });
+
+  test("in the padding above a heading after a figure, ⌘⌥1 makes the gap's line a heading 1; below the last demo, a paragraph", async () => {
+    await ed.frame(`${F}.querySelector("#padded").scrollIntoView({ block: "center" })`);
+    const [p, f] = [await boxOf(ed, "#padded"), await ed.frameAt()];
+    await ed.click(f.x + p.left + 40, f.y + p.top + 6);
+    await ed.press("ControlOrMeta+Alt+1");
+    await keys(ed, "Big");
+    await expect.poll(() => ed.source()).toContain(`</figure>\n  <h1>Big</h1>\n  <h3 id="padded"`);
+    await ed.frame(`${F}.querySelector("#end-demo").scrollIntoView({ block: "start" })`);
+    const e = await boxOf(ed, "#end-demo");
+    await ed.click(f.x + e.left + 40, f.y + e.bottom + 30);
+    await keys(ed, "End");
+    await expect.poll(() => ed.source()).toContain(`Another demo</div>\n  <p>End</p>`);
+  });
+
+  test("⌘⌥0 (Ctrl+Alt+0) makes the heading text, ⌘⌥2 a heading again", async () => {
+    await ed.clickEnd("#next");
+    await ed.press("ControlOrMeta+Alt+0");
+    await expect.poll(() => ed.source()).toContain(`<p id="next">Next section</p>`);
+    await ed.press("ControlOrMeta+Alt+2");
+    await expect.poll(() => ed.source()).toContain(`<h2 id="next">Next section</h2>`);
   });
 });

@@ -11,6 +11,7 @@ import * as F from "../api/format";
 import * as MD from "../api/markdown";
 import { scoped } from "../api/scope";
 import { scopeOf } from "./scope";
+import type { Gap } from "./space";
 
 /** Text-editor-only mutable state paired with the room-sync host seam (`EditorHost`). */
 export interface TextState {
@@ -25,6 +26,8 @@ export interface TextState {
   killed: string;
   /** Element of the unit targeted by a non-cancelable beforeinput, reconciled when the matching input event fires. */
   pendingInputEl: Element | null;
+  /** The gap caret, between a block with no text and the next (space.ts), while one stands. */
+  gap: Gap | null;
 }
 
 /** The page as the editing rules know it (rules.ts): its HTML, its text blocks, and what the page says about them. */

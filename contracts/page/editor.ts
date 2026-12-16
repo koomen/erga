@@ -161,6 +161,8 @@ export interface EditorHost {
   src(): string;
   elOf(u: M.Unit): Element | undefined;
   nodeOf(node: M.ElementNode): Element | undefined;
+  /** The page's element's own in the source (nodeOf's other way). */
+  sourceOf(el: Element): M.ElementNode | undefined;
   unitOf(node: Node): M.Unit | null;
   unitForEl(el: Element): M.Unit | undefined;
   runNodes(u: M.Unit): (Text | undefined)[];

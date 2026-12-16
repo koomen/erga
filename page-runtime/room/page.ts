@@ -120,6 +120,10 @@ function createHost(ed: EditorCore): EditorHost {
     src: () => src(ed),
     elOf: (u) => elOf(ed, u),
     nodeOf: (node) => ed.mirror?.nodeOf(node) as Element | undefined,
+    sourceOf: (el) => {
+      const n = ed.mirror?.sourceOf(el);
+      return n?.kind == "element" ? n : undefined;
+    },
     unitOf: (node) => unitOf(ed, node),
     unitForEl: (el) => ed.unitByEl.get(el),
     runNodes: (u) => runNodes(ed, u),

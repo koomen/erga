@@ -23,6 +23,18 @@ export function listKey(e: Keys & { code: string }, mac = isMac): "ol" | "ul" | 
   return e.code == "Digit7" ? "ol" : e.code == "Digit8" ? "ul" : null;
 }
 
+/**
+ * ⌘⌥0 to ⌘⌥3 (Ctrl+Alt elsewhere): the block becomes text, or a heading 1 to 3, as in Google Docs and Notion. On a Mac by
+ * the key's code (Option changes e.key); elsewhere only when the key still gives its digit (AltGr+0 types "}" on some
+ * layouts: that stays typing).
+ */
+export function typeKey(e: Keys & { code: string }, mac = isMac): "p" | "h1" | "h2" | "h3" | null {
+  if (!e.altKey || e.shiftKey || !(mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) return null;
+  const n = /^Digit([0-3])$/.exec(e.code)?.[1];
+  if (!n || (!mac && e.key != n)) return null;
+  return n == "0" ? "p" : (`h${n}` as "h1" | "h2" | "h3");
+}
+
 /** ⌘⌥M: a comment on the selection (the Option key changes e.key: the key's code). */
 export const commentKey = (e: Keys & { code: string }, mac = isMac): boolean =>
   (mac ? e.metaKey : e.ctrlKey) && e.altKey && !e.shiftKey && (e.code == "KeyM" || e.key.toLowerCase() == "m");

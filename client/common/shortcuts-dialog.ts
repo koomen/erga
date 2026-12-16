@@ -26,6 +26,8 @@ function make(): HTMLDialogElement {
 <dt>Code</dt><dd><kbd>⌘</kbd><kbd>E</kbd></dd>
 <dt>Link</dt><dd><kbd>⌘</kbd><kbd>⇧</kbd><kbd>K</kbd></dd>
 <dt>Clear formatting</dt><dd><kbd>⌘</kbd><kbd>\\</kbd></dd>
+<dt>Text</dt><dd><kbd>⌘</kbd><kbd>⌥</kbd><kbd>0</kbd></dd>
+<dt>Heading 1, 2, 3</dt><dd><kbd>⌘</kbd><kbd>⌥</kbd><kbd>1</kbd> to <kbd>3</kbd></dd>
 <dt>Numbered list</dt><dd><kbd>⌘</kbd><kbd>⇧</kbd><kbd>7</kbd></dd>
 <dt>Bulleted list</dt><dd><kbd>⌘</kbd><kbd>⇧</kbd><kbd>8</kbd></dd>
 <dt>Comment</dt><dd><kbd>⌘</kbd><kbd>⌥</kbd><kbd>M</kbd></dd>

@@ -48,6 +48,7 @@ Steps, one argument each, in order:
   <key>*<n>            presses it n times: Backspace*3
   click:<selector>     clicks at the end of the element's text (a CSS selector in the page)
   below:<selector>     clicks in the empty space below the element (a CSS selector in the page)
+  above:<selector>     clicks in the space between the element and the one before it (a heading after a demo, say)
   triple:<selector>    clicks three times in the element's text: the browser selects its block
   hover:<selector>     puts the pointer on the element's text, and gives a link's tooltip the time to show
   tap:<selector>       clicks a control of Erga's window around the page: tap:#btn-settings opens the settings
@@ -300,7 +301,7 @@ try {
       )
       .catch(() => {});
   for (const step of args) {
-    const [, verb, rest] = /^(type|click|below|triple|hover|tap|bar|shot|say|ask|wait|shows|open):([\s\S]*)$/.exec(step) ?? [];
+    const [, verb, rest] = /^(type|click|below|above|triple|hover|tap|bar|shot|say|ask|wait|shows|open):([\s\S]*)$/.exec(step) ?? [];
     if (verb == "type") await ed.type(rest);
     else if (step == "offline") {
       await page.context().setOffline(true);
@@ -347,6 +348,13 @@ try {
     } else if (verb == "below") {
       const at = await ed.frame<{ x: number; y: number }>(
         `(() => { const el = document.querySelector(${JSON.stringify(rest)}); el.scrollIntoView({ block: "center" }); const r = el.getBoundingClientRect(); return { x: r.left + r.width * 0.3, y: Math.min(innerHeight - 20, r.bottom + 120) }; })()`
+      );
+      const f = await ed.frameAt();
+      await ed.click(f.x + at.x, f.y + at.y);
+      await ed.idle().catch(() => ed.settle());
+    } else if (verb == "above") {
+      const at = await ed.frame<{ x: number; y: number }>(
+        `(() => { const el = document.querySelector(${JSON.stringify(rest)}); el.scrollIntoView({ block: "center" }); const r = el.getBoundingClientRect(), p = el.previousElementSibling?.getBoundingClientRect(); return { x: r.left + r.width * 0.3, y: p ? (p.bottom + r.top) / 2 : r.top - 8 }; })()`
       );
       const f = await ed.frameAt();
       await ed.click(f.x + at.x, f.y + at.y);

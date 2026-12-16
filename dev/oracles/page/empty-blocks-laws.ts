@@ -274,12 +274,18 @@ interface PageEmptyObs {
 
 defineOracle<PageEmptyHistory, PageEmptyHistory, { ok: true }>({
   id: "page.empty-blocks-view-file-and-click",
-  owns: ["page-runtime/room/core.ts", "page-runtime/room/render.ts", "templates/shared/text/ui/input.ts"],
+  owns: [
+    "page-runtime/room/core.ts",
+    "page-runtime/room/render.ts",
+    "templates/shared/text/ui/input.ts",
+    "templates/shared/text/ui/space.ts",
+  ],
   law: {
     id: "PAGE.EMPTY_BLOCKS_RENDER_EQUALS_FILE_AND_CLICK_RECLAIMS_CARET",
     statement:
       "Emptying any block keeps the empty block with <br> identically in live DOM and saved file, round-trips DOM<->source caret positions before <br>, survives focus loss and save+reload, reclaims focus and caret when clicking near the empty block (including after Escape/focusout/unfocused window and inside styled cards without hijacking controls or distant card clicks), and keeps live DOM == file across second-Backspace deletion and Undo. Dragging from either margin selects from the edge until release, a lost button or blur. As the window takes the focus, the text takes it back with the model's selection, but never during a press on the text, which puts its own caret.",
-    authority: "page-runtime/room/core.ts, page-runtime/room/render.ts, templates/shared/text/ui/input.ts",
+    authority:
+      "page-runtime/room/core.ts, page-runtime/room/render.ts, templates/shared/text/ui/input.ts, templates/shared/text/ui/space.ts",
   },
   arbitrary: Arbitrary.schema(PageEmptyHistorySchema),
   states: ["focus-escape", "focus-input-blur", "focus-window-blur", "focus-other-block", "styled-card-click"],
@@ -583,12 +589,18 @@ defineOracle<PageEmptyHistory, PageEmptyHistory, { ok: true }>({
 
 defineOracle<Record<string, never>, Record<string, never>, { ok: true }>({
   id: "page.empty-blocks-caret-boundaries",
-  owns: ["page-runtime/room/core.ts", "templates/shared/text/ui/input.ts", "templates/shared/text/ui/editor.ts"],
+  owns: [
+    "page-runtime/room/core.ts",
+    "templates/shared/text/ui/input.ts",
+    "templates/shared/text/ui/space.ts",
+    "templates/shared/text/ui/editor.ts",
+  ],
   law: {
     id: "PAGE.EMPTY_BLOCKS_CARET_AND_CLICK_BOUNDARIES",
     statement:
       "domAtPos skips non-editable runs (never placing the caret inside a <button>); posNear snaps backward into empty (br.from) and non-empty (textEnd) blocks; syncDOMSelection restores contenteditable when activeElement is body without contenteditable; caretBeside respects readOnly, locked blocks, islands, non-empty flow blocks, exact 20px styled-container vertical proximity, and openSpace cursor rules. Escape from a cell takes the caret to the first editable text after the table if present, leaving the source alone.",
-    authority: "page-runtime/room/core.ts, templates/shared/text/ui/input.ts, templates/shared/text/ui/editor.ts",
+    authority:
+      "page-runtime/room/core.ts, templates/shared/text/ui/input.ts, templates/shared/text/ui/space.ts, templates/shared/text/ui/editor.ts",
   },
   arbitrary: Arbitrary.schema(Schema.Struct({})),
   histories: {

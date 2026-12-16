@@ -5,11 +5,12 @@ import { EditorSelection } from "@codemirror/state";
 import * as M from "../../../../shared/manuscript";
 import { escapeAttr, escapeHtmlText } from "../../../../shared/html";
 import { TEXT_ATTR } from "../../../../shared/page-html";
-import { followMod, heldKey, historyKey, isMac, listKey } from "../../../../shared/browser/app-keys";
+import { followMod, heldKey, historyKey, isMac, listKey, typeKey } from "../../../../shared/browser/app-keys";
 import type { EditorHost, HeldInput, ImageSpot, TextHalf } from "../../../../contracts/page/editor";
 import { contentIn, exitAnchorEnd, findDiff, norm, offsetIn, placeholderBr, same, setChecked } from "../../../../contracts/page/source";
 import * as MD from "../api/markdown";
-import { clickBelow, documentEnd, leaveCode } from "../api/blocks";
+import { leaveCode } from "../api/blocks";
+import { belowEnd, gapAt, gapLive, isFlowBox, materialize, openSpace, showGap } from "./space";
 import { blockRange, editableAt, placeholderDrops, rules } from "../api/rules";
 import { deleteChar, enter, indentItem, insertText, page, replaceRange, selectAll, take, type TextState } from "./edit";
 import { blockType, clearStyles, setBlockType, styleKey } from "./format";
@@ -72,6 +73,7 @@ export function bind(ts: TextState): void {
   });
   on("compositionstart", (e) => {
     if (!ours(ts, e)) return;
+    if (gapLive(ts)) materialize(ts);
     // A selection across blocks that the composed text replaces goes first, by the editor: the browser would
     // delete it itself, and join the blocks in the page alone.
     const sel = h.currentSelection();
@@ -131,7 +133,10 @@ export function bind(ts: TextState): void {
     });
   });
   on("paste", (e) => {
-    if (ours(ts, e) && !h.readOnly) paste(ts, e);
+    if (ours(ts, e) && !h.readOnly) {
+      if (gapLive(ts)) materialize(ts);
+      paste(ts, e);
+    }
   });
   on("cut", (e) => {
     if (ours(ts, e) && !h.readOnly) cut(ts, e);
@@ -359,8 +364,18 @@ function mousedown(ts: TextState, e: MouseEvent): true | void {
     }
     // A click in the empty space below the document's last element places the caret in a trailing empty paragraph or
     // creates one; a click beside text puts the caret in the nearest unit so typed keys aren't lost.
+    ts.gap = null;
+    // A click in a gap beside a block with no text (a demo): a plain paragraph's caret there (space.ts).
+    const below = !e.defaultPrevented && !e.shiftKey && e.detail <= 1 && !ours(ts, e) && !h.readOnly ? belowEnd(ts, e) : null;
+    const gap = !e.defaultPrevented && !e.shiftKey && e.detail <= 1 && !h.readOnly && h.tree ? gapAt(ts, e, below) : null;
+    if (gap) {
+      e.preventDefault();
+      h.leftText = false;
+      if (!h.hasFocus()) h.focus();
+      showGap(ts, gap);
+      return;
+    }
     if (!e.defaultPrevented && !e.shiftKey && e.detail <= 1 && !ours(ts, e)) {
-      const below = !h.readOnly ? belowEnd(ts, e) : null;
       if (below) {
         e.preventDefault();
         h.leftText = false;
@@ -378,84 +393,6 @@ function mousedown(ts: TextState, e: MouseEvent): true | void {
       }
     }
   }
-}
-
-/** Whether `c` is a plain, unstyled flow box (not positioned, bordered or painted as a card or widget). */
-function isFlowBox(c: CSSStyleDeclaration): boolean {
-  return (
-    ["static", "relative"].includes(c.position) &&
-    c.borderStyle == "none" &&
-    c.backgroundImage == "none" &&
-    c.backgroundColor == "rgba(0, 0, 0, 0)"
-  );
-}
-
-/** Whether `t` is non-interactive surface space (not a control, widget, no-edit region, own editable box, or custom cursor). */
-function openSpace(ts: TextState, t: Element): CSSStyleDeclaration | null {
-  const h = ts.host;
-  if (!t?.querySelectorAll || t.localName.startsWith("erga-")) return null;
-  if (t.closest(`a[href], button, input, textarea, select, label, [data-erga], [${M.NO_EDIT_ATTR}]`)) return null;
-  const own = t.closest("[contenteditable]");
-  if (own && own != h.host) return null;
-  const c = h.doc!.defaultView!.getComputedStyle(t);
-  return ["auto", "default", "text"].includes(c.cursor) ? c : null;
-}
-
-/** Whether `t` is empty space in the page's text flow (not a control, widget, no-edit region or custom cursor). */
-function emptyFlowSpace(ts: TextState, t: Element): boolean {
-  const c = openSpace(ts, t);
-  if (!c) return false;
-  const root = t == ts.host.doc!.documentElement || t == ts.host.doc!.body;
-  return root || isFlowBox(c);
-}
-
-/**
- * A click in the empty space below the document's last element: reuses a trailing empty paragraph or appends a new one
- * (blocks.ts, clickBelow). Null for clicks beside/above content, in non-scrolling full-window pages (slides, canvas),
- * or outside plain flow space.
- */
-function belowEnd(ts: TextState, e: MouseEvent): ReturnType<typeof clickBelow> | null {
-  const h = ts.host;
-  const doc = h.doc,
-    win = h.win;
-  if (!doc || !win || !h.tree || !h.bound || h.rendering) return null;
-  const t = e.target as Element;
-  if (!emptyFlowSpace(ts, t)) return null;
-  // Full-window non-scrolling pages (canvas, slides, pan boards) have no document bottom to append a paragraph to.
-  if (typeof (win as Window & { ergaInset?: unknown }).ergaInset == "function") return null;
-  const rootY = win.getComputedStyle(doc.documentElement).overflowY;
-  const bodyY = rootY == "visible" && doc.body ? win.getComputedStyle(doc.body).overflowY : rootY;
-  if (bodyY == "hidden" || bodyY == "clip") return null;
-  const canEnter = (node: M.ElementNode): boolean => {
-    const dom = h.nodeOf(node);
-    if (!dom) return false;
-    const r = dom.getBoundingClientRect();
-    if (!r.width && !r.height) return false;
-    const cs = win.getComputedStyle(dom);
-    if (!isFlowBox(cs) || cs.boxShadow != "none") return false;
-    if (cs.overflowY == "hidden" || cs.overflowY == "clip") return false;
-    if (cs.display.includes("flex") && !cs.flexDirection.startsWith("column")) return false;
-    return true;
-  };
-  const html = h.src();
-  const { last } = documentEnd(html, h.tree, h.units, canEnter);
-  const root = t == doc.documentElement || t == doc.body;
-  if (last) {
-    const lastDom = h.nodeOf(last);
-    if (!lastDom) return null;
-    const r = lastDom.getBoundingClientRect();
-    if ((!r.width && !r.height) || e.clientY <= r.bottom) return null;
-    if (!root && !t.contains(lastDom)) return null;
-    for (const el of doc.querySelectorAll(`[${TEXT_ATTR}]`)) {
-      const box = el.getBoundingClientRect();
-      if ((box.width || box.height) && e.clientY <= box.bottom) return null;
-    }
-  } else if (!root) {
-    return null;
-  }
-  const step = clickBelow(html, h.tree, h.units, { editable: (u) => h.verify(u), canEnter });
-  // A click on an unfocused page (dismissing a popover or switching windows) focuses the page without mutating it.
-  return step.changes.length && !doc.hasFocus() ? null : step;
 }
 
 /**
@@ -551,8 +488,9 @@ function keydown(ts: TextState, e: KeyboardEvent): boolean {
   const h = ts.host;
   if (h.composing || e.isComposing) return false;
   // App shortcuts work anywhere in the page; editing keys only in manuscript.
-  const list = listKey(e);
-  if (!list && h.config.onKey?.(e)) {
+  const list = listKey(e),
+    type = typeKey(e);
+  if (!list && !type && h.config.onKey?.(e)) {
     e.preventDefault();
     e.stopPropagation();
     return true;
@@ -562,12 +500,18 @@ function keydown(ts: TextState, e: KeyboardEvent): boolean {
   const key = e.key.toLowerCase();
   const hk = historyKey(e);
   let handled = false;
-  if (list) {
+  // At a gap caret (space.ts): Enter and the type keys put its paragraph there; Escape, Backspace, Delete and the
+  // arrows end it (down and right: the caret is at the text after it already; Backspace and Delete change nothing).
+  const atGap = gapLive(ts);
+  if (atGap && (type || list || (key == "enter" && !mod && !e.altKey))) materialize(ts);
+  else if (atGap && /^(escape|backspace|delete|arrow)/.test(key)) ts.gap = null;
+  if (atGap && /^(enter|backspace|delete|arrowdown|arrowright)$/.test(key)) handled = true;
+  else if (list || type) {
     // A selection of protected text alone cannot map to the file. Never use the previous caret.
     if (!h.readSelection()) return false;
     const current = blockType(ts);
     if (!current) return false;
-    const why = setBlockType(ts, current == list ? "p" : list);
+    const why = setBlockType(ts, type ?? (current == list ? "p" : list!));
     if (why) h.config.onNotice?.(why);
     handled = true;
   } else if (key == "enter" && !mod && !e.altKey) handled = enter(ts, e.shiftKey);
@@ -752,6 +696,14 @@ function beforeinput(ts: TextState, e: InputEvent): void {
     return;
   if (h.rendering) {
     e.preventDefault();
+    return;
+  }
+  // At a gap caret (space.ts) the text goes into a paragraph of its own there, not into the block the DOM's caret is in.
+  if (gapLive(ts) && /^insert(Text|ReplacementText|Paragraph|LineBreak)$/.test(type) && e.cancelable !== false) {
+    e.preventDefault();
+    materialize(ts);
+    if (type == "insertText" || type == "insertReplacementText")
+      insertText(ts, (e.data || e.dataTransfer?.getData("text/plain")) ?? "", null);
     return;
   }
   // A non-cancelable browser input (macOS inline predictive text, autocorrect, Safari insertFromComposition /

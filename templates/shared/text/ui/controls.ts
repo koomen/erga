@@ -49,11 +49,13 @@ button.type { width: 44px; display: flex; align-items: center; justify-content: 
 button.type[aria-expanded="true"] { background: color-mix(in srgb, var(--chrome) 14%, transparent); }
 .t { font: 600 12.5px var(--font); letter-spacing: -0.02em; }
 svg.chev { width: 11px; height: 11px; color: var(--chrome); }
-.menu { position: absolute; left: -1px; top: calc(100% + 5px); width: 176px; box-sizing: border-box; padding: 4px; border-radius: 10px; overflow-y: auto;
+.menu { position: absolute; left: -1px; top: calc(100% + 5px); width: 196px; box-sizing: border-box; padding: 4px; border-radius: 10px; overflow-y: auto;
   background: var(--bg); border: 1px solid var(--panel-border); box-shadow: var(--shadow); animation: appear 100ms ease both; }
 .menu.up { top: auto; bottom: calc(100% + 5px); }
 .fmt .menu button { width: 100%; height: 28px; display: flex; align-items: center; justify-content: flex-start; gap: 2px; padding: 0 8px 0 0; }
 .menu .lead { color: inherit; }
+.menu .keys { margin-left: auto; padding-left: 8px; font-size: 11px; color: var(--chrome); }
+.dock .menu .keys { display: none; }
 .menu button[aria-checked="true"] { background: color-mix(in srgb, var(--caret) 16%, transparent); color: var(--caret); }
 .sep { width: 1px; height: 16px; background: var(--rule); margin: 0 2px; flex: none; }
 .panes { position: relative; }
@@ -145,19 +147,21 @@ const svg = (d: string, cls = "") => `<svg viewBox="0 0 24 24" aria-hidden="true
 const letters = (t: string) => `<span class="t">${t}</span>`;
 
 /** The types of the type menu, in its order, each with its name and its sign; then the other headings, which a page may have. */
-const TYPES: { type: BlockType; label: string; sign: string; menu?: false }[] = [
-  { type: "p", label: "Text", sign: letters("T") },
-  { type: "h1", label: "Heading 1", sign: letters("H1") },
-  { type: "h2", label: "Heading 2", sign: letters("H2") },
-  { type: "h3", label: "Heading 3", sign: letters("H3") },
+const TYPES: { type: BlockType; label: string; sign: string; keys?: string; menu?: false }[] = [
+  { type: "p", label: "Text", sign: letters("T"), keys: `${KEY.mod}${KEY.alt}0` },
+  { type: "h1", label: "Heading 1", sign: letters("H1"), keys: `${KEY.mod}${KEY.alt}1` },
+  { type: "h2", label: "Heading 2", sign: letters("H2"), keys: `${KEY.mod}${KEY.alt}2` },
+  { type: "h3", label: "Heading 3", sign: letters("H3"), keys: `${KEY.mod}${KEY.alt}3` },
   {
     type: "ul",
     label: "Bulleted list",
+    keys: `${KEY.mod}${KEY.shift}8`,
     sign: svg('<path d="M9.5 6.5h10.5M9.5 12h10.5M9.5 17.5h10.5"/><path d="M4.75 6.5h.5M4.75 12h.5M4.75 17.5h.5" stroke-width="2.4"/>'),
   },
   {
     type: "ol",
     label: "Numbered list",
+    keys: `${KEY.mod}${KEY.shift}7`,
     sign: svg(
       '<path d="M10.5 6.5H20M10.5 12H20M10.5 17.5H20"/><path d="M4 5.25 5.5 4.5v4.75M3.75 15.4c.3-.9 2.7-1.1 2.7.4 0 1.2-2.6 1.9-2.8 3.7h3" stroke-width="1.4"/>'
     ),
@@ -220,7 +224,7 @@ const HTML = `
     ${TYPES.filter((t) => t.menu != false)
       .map(
         (t) =>
-          `<button type="button" role="menuitemradio" data-type="${t.type}" aria-checked="false"><span class="lead" aria-hidden="true">${t.sign}</span>${t.label}</button>`
+          `<button type="button" role="menuitemradio" data-type="${t.type}" aria-checked="false"${t.keys ? ` title="${t.label}  ${t.keys}"` : ""}><span class="lead" aria-hidden="true">${t.sign}</span>${t.label}${t.keys ? `<span class="keys" aria-hidden="true">${t.keys}</span>` : ""}</button>`
       )
       .join("")}
   </div>

@@ -358,7 +358,7 @@ const type = (s: string): Key[] => [...s].map((c) => ({ kind: "type", text: c as
 
 defineOracle<KeysHistory, KeysHistory, null>({
   id: "editor.keys-leave-the-files-page",
-  owns: ["templates/shared/text/ui/input.ts", "page-runtime/room/render.ts"],
+  owns: ["templates/shared/text/ui/input.ts", "templates/shared/text/ui/space.ts", "page-runtime/room/render.ts"],
   law: {
     id: "editor-keys-leave-the-page-its-files-render",
     statement:

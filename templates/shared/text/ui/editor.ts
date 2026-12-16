@@ -41,6 +41,7 @@ export function createTextEditor(host: EditorHost): TextEditor & { readonly ts: 
     holding: held.length > 0,
     killed: "",
     pendingInputEl: null,
+    gap: null,
   };
   return {
     ts,
