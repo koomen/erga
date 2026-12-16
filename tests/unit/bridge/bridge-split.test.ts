@@ -22,7 +22,16 @@ import { until } from "../../helpers/until.ts";
 
 const noopWatch = (() => ({ close() {} })) as unknown as typeof watch;
 
-test("the bridge on a split room: every file comes to the folder, a save goes as its file's doc alone, a room edit comes to its file", async () => {
+/** The server of after this bridge: a start answer of another version (contracts/room/socket.ts, OtherVersion). */
+const otherVersion = (() => {
+  const e = new Encoder();
+  e.writeString(JSON.stringify({ type: "hello", epoch: "e~docs" }));
+  e.writeBytes(new TextEncoder().encode("after-docs"));
+  return e.toBytes();
+})();
+
+/** A split room on storage in memory, with its start and socket on a Bun server; `at.down`: its socket is not taken; `at.refused`: as for a bridge of before the room's version (its start is of another, its socket closed 4409). */
+async function splitRoom() {
   const storage = new MemoryStorage();
   await storage.put(KEYS.file + "index.html", new TextEncoder().encode("<h1>Hello</h1>"));
   await storage.put(KEYS.file + "notes/a.html", new TextEncoder().encode("<p>A</p>"));
@@ -34,17 +43,17 @@ test("the bridge on a split room: every file comes to the folder, a save goes as
       Scope.provide(scope)
     )
   );
-  const notes = idAt(room.doc, "notes/a.html")!;
 
   const sent: Uint8Array[] = [];
   const conns = new Map<Bun.ServerWebSocket<unknown>, Connection>();
-  let down = false;
+  const at = { down: false, refused: false };
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(req, srv) {
       const url = new URL(req.url);
       if (url.pathname == "/d/doc1/api/start") {
+        if (at.refused) return new Response(otherVersion);
         // As the host answers, in small answers: a start of several, the tree's first.
         const have = req.method == "POST" ? readVectors(new Uint8Array(await req.arrayBuffer())) : new Map();
         const { parts, next } = nextDocsStart(room.doc.all(), have, 64, 16);
@@ -52,11 +61,12 @@ test("the bridge on a split room: every file comes to the folder, a save goes as
         for (const bytes of startParts({ type: "hello", epoch: room.epoch }, parts, next)) e.writeRaw(bytes);
         return new Response(e.toBytes());
       }
-      if (url.pathname == "/d/doc1/api/room" && !down && srv.upgrade(req)) return undefined;
+      if (url.pathname == "/d/doc1/api/room" && !at.down && srv.upgrade(req)) return undefined;
       return new Response("not found", { status: 404 });
     },
     websocket: {
       open(ws) {
+        if (at.refused) return ws.close(4409, "stale epoch");
         conns.set(
           ws,
           connect(room, participant("ada", "bridge"), (m) => ws.send(m))
@@ -75,17 +85,29 @@ test("the bridge on a split room: every file comes to the folder, a save goes as
     },
   });
 
+  const bridge = (root: string) =>
+    new YjsDiskSync({
+      origin: `http://127.0.0.1:${server.port}`,
+      docId: "doc1",
+      dir: join(root, "doc"),
+      base: join(root, "synced"),
+      token: async () => "test-token",
+      watch: noopWatch,
+      pollEveryMs: 40,
+    });
+  const close = async () => {
+    server.stop(true);
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+  };
+  return { room, at, sent, conns, bridge, close };
+}
+
+test("the bridge on a split room: every file comes to the folder, a save goes as its file's doc alone, a room edit comes to its file", async () => {
+  const { room, at, sent, conns, bridge, close } = await splitRoom();
+  const notes = idAt(room.doc, "notes/a.html")!;
   const root = mkdtempSync(join(tmpdir(), "erga-split-bridge-"));
   const dir = join(root, "doc");
-  const sync = new YjsDiskSync({
-    origin: `http://127.0.0.1:${server.port}`,
-    docId: "doc1",
-    dir,
-    base: join(root, "synced"),
-    token: async () => "test-token",
-    watch: noopWatch,
-    pollEveryMs: 40,
-  });
+  const sync = bridge(root);
   try {
     await sync.start();
     expect(readFileSync(join(dir, "index.html"), "utf8")).toBe("<h1>Hello</h1>");
@@ -108,16 +130,60 @@ test("the bridge on a split room: every file comes to the folder, a save goes as
     await until(() => readFileSync(join(dir, "index.html"), "utf8") == "<h1>Bo: Hello</h1>");
 
     // Away (its socket closed, and no new one taken), a file is made: once back, the bridge asks for its doc.
-    down = true;
+    at.down = true;
     for (const ws of conns.keys()) ws.close();
     await until(() => conns.size == 0);
     await Effect.runPromise(room.push("made.html", "<p>Made while away</p>", "storage"));
-    down = false;
+    at.down = false;
     await until(() => existsSync(join(dir, "made.html")) && readFileSync(join(dir, "made.html"), "utf8") == "<p>Made while away</p>", 5000);
   } finally {
     await sync.stop();
-    server.stop(true);
     rmSync(root, { recursive: true, force: true });
-    await Effect.runPromise(Scope.close(scope, Exit.void));
+    await close();
+  }
+});
+
+test("a bridge refused by the room (a room of after it) keeps what was saved meanwhile: a newer bridge's mount sends it", async () => {
+  const { room, at, conns, bridge, close } = await splitRoom();
+  const root = mkdtempSync(join(tmpdir(), "erga-split-bridge-"));
+  const dir = join(root, "doc");
+  const old = bridge(root);
+  await Effect.runPromise(room.push("gone.html", "<p>Gone</p>", "storage"));
+  try {
+    await old.start();
+    // The room goes on to a version after this bridge's (a migration: its epoch and its start's version).
+    at.refused = true;
+    for (const ws of conns.keys()) ws.close(4409, "stale epoch");
+    await until(() => conns.size == 0);
+    writeFileSync(join(dir, "index.html"), "<h1>Hello, saved while refused</h1>");
+    writeFileSync(join(dir, "new.html"), "<p>New while refused</p>");
+    writeFileSync(join(dir, "notes/a.html"), "<p>A saved while refused</p>");
+    writeFileSync(join(dir, "gone.html"), "<p>Gone, saved while refused</p>");
+    await old.flush();
+    // Meanwhile on the page: a file moved, and one removed.
+    await Effect.runPromise(room.move("notes/a.html", "notes/b.html"));
+    await Effect.runPromise(room.remove("gone.html"));
+    await old.stop();
+    // The newer bridge, on the same folder and record.
+    at.refused = false;
+    const newer = bridge(root);
+    try {
+      await newer.start();
+      await until(
+        () => room.text("index.html") == "<h1>Hello, saved while refused</h1>" && room.text("new.html") == "<p>New while refused</p>"
+      );
+      expect(readFileSync(join(dir, "index.html"), "utf8")).toBe("<h1>Hello, saved while refused</h1>");
+      expect(readFileSync(join(dir, "new.html"), "utf8")).toBe("<p>New while refused</p>");
+      // The moved file's edit, at its new path; the removed file's, kept beside it.
+      await until(() => room.text("notes/b.html") == "<p>A saved while refused</p>");
+      expect(newer.kept.map((k) => readFileSync(join(dir, k), "utf8"))).toEqual(["<p>Gone, saved while refused</p>"]);
+      // (Once the room shows it holds them, the record has nothing unsent.)
+      await until(() => readFileSync(join(root, "synced", "unsent.json"), "utf8") == "{}");
+    } finally {
+      await newer.stop();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    await close();
   }
 });

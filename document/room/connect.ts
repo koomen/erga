@@ -46,6 +46,15 @@ const emptyAnswer = (() => {
   return e.toBytes();
 })();
 
+/** Sync step 1 with an empty state vector: a request for all that the tab holds of a doc. */
+const askAll = (() => {
+  const e = new Encoder();
+  e.writeUint(MSG_SYNC);
+  e.writeUint(SYNC_STEP1);
+  e.writeBytes(new Uint8Array([0]));
+  return e.toBytes();
+})();
+
 /**
  * A participant's tab joins: `send` carries the room's messages to it. A tab that already holds a history names its
  * epoch; if it isn't this room's, it's refused (null) rather than merged. A read-only one (someone who may only view
@@ -95,7 +104,12 @@ export function connectTab(
           // A text's doc the room doesn't hold: made by the tab's update (a new file's text, which may come before
           // the tree's entry for it); a request for one has no answer.
           const doc = room.docs.doc(key) ?? (update ? room.docs.textDoc(key) : null);
-          if (!doc) return true;
+          // (A request for a text the room lacks, from a tab that made it while away (a bridge's mount): asked back for
+          // all of it.)
+          if (!doc) {
+            if (key && !opts.readOnly && participant.canEdit()) send(docMessage(key, askAll));
+            return true;
+          }
           // A tab that asks for a text's doc is asked back for what it holds of it, first, as for the tree in the
           // hello: the tab holds its own edits back until it has the room's answer (page-runtime/room/collab.ts).
           // A reader's request for a text it may not read has an empty answer: its tab is synced once each doc it

@@ -2,24 +2,21 @@
 // merge with people's typing (document/model/merge.ts).
 //
 // Trap: a mount never takes the document's files over the folder unseen. The bridge keeps what it last synced of each
-// file outside the folder (`base`: the text, or the digest of a file that isn't text). At a mount (`adoptDisk`) a file
-// that differs from it changed while the document was not mounted: it is merged as the live sync merges, and what can't
-// be merged stays beside its file (`keepAside`, <name>.offline-<date>-<time>), which never syncs. A mount deletes
-// nothing in the document. Each change of what was last synced goes to the record as it is made (sync-record.ts).
+// file outside the folder (`base`: a text, or a digest). At a mount (`adoptDisk`) a file that differs from it, or whose
+// change the room has not shown it holds (`unsent`: a refused or stopped bridge's), is merged as the live sync merges;
+// what can't be stays beside it (`keepAside`, <name>.offline-<date>-<time>), never synced. A mount deletes nothing in
+// the document. Each change goes to the record as it is made (sync-record.ts).
 //
-// Trap: a file that is missing in the folder is a delete in the document only while the folder is the one that was
-// mounted (`rooted`). A folder that is gone, replaced or unreadable (the home or docs/ moved, a disk unmounted, a
-// second daemon's new folder) is a lost mount: the sync stops and says so (`onProblem`), sends nothing, and writes
-// nothing more, to the folder or to the record. Each pass asks `rooted` first (`enqueue`), and `deleteRemote` asks
-// again after the pass read the disk. It also refuses a pass that deletes more than half of the document's files.
+// Trap: a file missing in the folder is a delete only while the folder is the one mounted (`rooted`). A folder gone,
+// replaced or unreadable (docs/ moved, a disk unmounted, a second daemon's folder) is a lost mount: the sync stops and
+// says so (`onProblem`), and sends and writes nothing more. Each pass asks `rooted` first (`enqueue`), `deleteRemote`
+// again after its read, and it refuses a pass that deletes over half of the document's files.
 //
 // Trap: a file is its id in the document (document/model/content.ts), and a path in the folder. The sync works by
-// path, through content.ts's functions, never on the maps' keys. When the document moves a file, the folder's file
-// moves as it is (`followMoves`), with its record: what an agent wrote to it and the document has not yet is merged
-// at its new path. The record's `places` say where each file last was, so a move made while the bridge was stopped
-// is followed at the next mount. A move that can't be made (a file in the way, two files that traded places) is left
-// to the passes, which merge by each path's text. A file renamed in the folder is a delete and a new file: only the
-// document's own move keeps a file's comments.
+// path, through content.ts's functions, never on the maps' keys. A document's move moves the folder's file as it is
+// (`followMoves`), with its record; `places` say where each file last was, so a move made while stopped is followed
+// at the next mount. A move that can't be made is left to the passes, which merge by path. A file renamed in the
+// folder is a delete and a new file: only the document's own move keeps its comments.
 
 import { existsSync, mkdirSync, statSync, watch, type FSWatcher } from "node:fs";
 import { mkdir, readFile, rename, rm, stat } from "node:fs/promises";
@@ -47,7 +44,7 @@ import {
 } from "../../document/model/content.ts";
 import { rebaseOnce, rebaseWithDrops, withShared } from "../../document/model/merge.ts";
 import { cleanPath } from "../../document/model/pages.ts";
-import { applyStart, PING, PONG, wholeStart } from "../../contracts/room/socket.ts";
+import { applyStart, OtherVersion, PING, PONG, wholeStart } from "../../contracts/room/socket.ts";
 import { COALESCE_DEBOUNCE_MS, COALESCE_MAX_WAIT_MS, createCoalescer, type Coalescer } from "../../shared/coalesce.ts";
 import { isBridgeGeneratedText } from "../../shared/instructions.ts";
 import {
@@ -74,6 +71,7 @@ import {
   MSG_AWARENESS,
   MSG_QUERY_AWARENESS,
   MSG_SYNC,
+  SYNC_STEP1,
   docMessage,
   docOfMessage,
   applyAwarenessUpdate,
@@ -91,39 +89,33 @@ const DEBOUNCE_MS = 80;
 export type SyncStatus = "connecting" | "synced" | "reconnecting" | "gone" | "closed";
 
 export interface YjsSyncOptions {
-  /** Erga server origin, e.g. "https://erga.dev" or "http://localhost:4400". */
+  /** e.g. "https://erga.dev". */
   origin: string;
   /** Erga document id. */
   docId: string;
-  /** Managed local directory to mirror the document's files into (~/.erga/docs/...). */
+  /** The folder (~/.erga/docs/...). */
   dir: string;
-  /** Where the bridge keeps what it last synced of each file, outside `dir`: the base of the merge at the next mount. */
+  /** The record of the last sync, outside `dir` (sync-record.ts). */
   base: string;
-  /** Returns the current valid Bearer token for `origin`. */
+  /** A Bearer token for `origin`. */
   token: () => Promise<string>;
-  /** Optional status listener. */
   onStatus?: (status: SyncStatus) => void;
   /** Hears of a lost mount and of a refused delete. */
   onProblem?: (problem: SyncProblem) => void;
-  /** Optional log callback. */
   log?: (line: string) => void;
-  /** Optional fs.watch override for deterministic testing. */
+  /** Tests' fs.watch, flicker hold of a problem (ms; 3000) and disk poll (ms; POLL_EVERY_MS). */
   watch?: typeof watch;
-  /** Optional override for the save/runtime problem flicker-hold duration (ms; defaults to 3000). */
   problemHoldMs?: number;
-  /** Optional override for the fallback disk-poll interval (ms; defaults to POLL_EVERY_MS = 1000). */
   pollEveryMs?: number;
+  /** The server's start is of a newer version (OtherVersion): a newer bridge is out. */
+  onOutdated?: () => void;
   /** Called once a syntax or runtime problem persists past the flicker hold. */
   onCodeProblem?: (notice: string, entry: BridgeProblemEntry) => void;
   /** Called once a text file changes or goes, by its path: the disk guides follow some. */
   onText?: (rel: string) => void;
 }
 
-/**
- * Bidirectional Yjs <-> filesystem mirror for one Erga document.
- * Local edits go through `rebase(base, current, incoming)` so concurrent
- * browser edits are preserved character-for-character.
- */
+/** A Yjs <-> folder mirror of one Erga document: a folder's edit merges with people's typing. */
 export class YjsDiskSync {
   doc = new DocSet();
   awareness = new Awareness(this.doc.tree);
@@ -160,7 +152,7 @@ export class YjsDiskSync {
   readonly merged: string[] = [];
   /** What this mount could not merge: each file as it is now named, beside its own. */
   readonly kept: string[] = [];
-  /** How long `start` took at each step (ms), and the size of the room's state it fetched: for the daemon's log. */
+  /** `start`'s steps (ms) and its state's size, for the daemon's log. */
   readonly took = { fetchMs: 0, diskMs: 0, socketMs: 0, bytes: 0 };
   /** Tracks save-time syntax checks (`.erga-problems.json`) and server-pushed runtime problems. */
   private readonly problems: DocProblemTracker;
@@ -188,7 +180,7 @@ export class YjsDiskSync {
     });
   }
 
-  /** Records a server-pushed runtime problem (deduped against local syntax checks) and updates `.erga-problems.json`. */
+  /** Records a server-pushed runtime problem (deduped against syntax checks) in `.erga-problems.json`. */
   recordRuntimeProblem(input: RuntimeProblemInput): Promise<boolean> {
     return this.problems.onRuntimeProblem(input);
   }
@@ -237,7 +229,7 @@ export class YjsDiskSync {
     return filePaths(this.doc);
   }
 
-  /** Forces any pending remote writes and local disk edits to flush right now (useful in tests & before close). */
+  /** Flushes pending remote writes and disk edits now (tests, close). */
   async flush(): Promise<void> {
     await this.remoteCoalescer.flush();
     if (this.debounce) {
@@ -367,7 +359,10 @@ export class YjsDiskSync {
       if (!res.ok) throw new Refused(`/d/${this.opts.docId}/api/start failed (${res.status}): ${await res.text()}`, res.status);
       return new Uint8Array(await res.arrayBuffer());
     };
-    return wholeStart<{ epoch?: string }>(await ask(), ask);
+    return wholeStart<{ epoch?: string }>(await ask(), ask).catch((e) => {
+      if (e instanceof OtherVersion) this.opts.onOutdated?.();
+      throw e;
+    });
   }
 
   private async fetchStart(): Promise<void> {
@@ -480,7 +475,7 @@ export class YjsDiskSync {
     }, wait);
   }
 
-  /** Re-syncs after a room epoch reset without losing local disk edits (document/model/merge.ts, rebaseOnce). */
+  /** Re-syncs after an epoch reset, keeping local edits (merge.ts, rebaseOnce). */
   private async reAdoptEpoch(): Promise<void> {
     await this.enqueue(async () => {
       try {
@@ -542,10 +537,20 @@ export class YjsDiskSync {
       // (A text's message before the tree says it is split: dropped; asked for below.)
       if (type == MSG_SYNC && key && !this.doc.split) return;
       if (type == MSG_SYNC) {
+        const doc = this.doc.doc(key) ?? this.doc.textDoc(key);
+        const peek = new Decoder(message);
+        peek.readUint();
+        const held = peek.readUint() == SYNC_STEP1 ? this.held(doc, Y.decodeStateVector(peek.readBytes())) : true;
         const reply = new Encoder();
         reply.writeUint(MSG_SYNC);
-        readSyncMessage(d, reply, this.doc.doc(key) ?? this.doc.textDoc(key), this.REMOTE);
+        readSyncMessage(d, reply, doc, this.REMOTE);
         if (reply.length > 1) this.sendBytes(docMessage(key, reply.toBytes()));
+        // (The room lacked this bridge's changes, sent now: its next ask back says. Once for each state: one it drops.)
+        const mine = Y.getState(doc.store, doc.clientID);
+        if (!held && key && this.asked.get(doc) != mine) {
+          this.asked.set(doc, mine);
+          this.ask(key, doc);
+        }
         // Each text the tree names that it lacks (made while away).
         if (!key && this.doc.split) for (const id of textIds(this.doc)) if (!this.doc.doc(id)) this.ask(id, this.doc.textDoc(id));
         const e = roomInfo(this.doc).get("epoch");
@@ -563,6 +568,24 @@ export class YjsDiskSync {
     } catch (e) {
       this.log(`ignored malformed frame: ${e instanceof Error ? e.message : e}`);
     }
+  }
+
+  /** Whether the room's state vector of `doc` holds this bridge's changes of it; if so, its files are sent. */
+  private held(doc: Y.Doc, room: Map<number, number>): boolean {
+    const at = room.get(doc.clientID) ?? 0;
+    if (at < Y.getState(doc.store, doc.clientID)) return false;
+    void this.enqueue(async () => {
+      if (at >= Y.getState(doc.store, doc.clientID))
+        await this.record.sent([...this.record.unsent.keys()].filter((rel) => textAt(this.doc, rel)?.doc === doc));
+    });
+    return true;
+  }
+  private asked = new WeakMap<Y.Doc, number>();
+
+  /** Asks for each doc with an unsent change: the room's ask back says (`held`). */
+  private confirm(): void {
+    const docs = new Set([...this.record.unsent.keys()].map((rel) => textAt(this.doc, rel)?.doc));
+    for (const [key, doc] of this.doc.all()) if (key && docs.has(doc)) this.ask(key, doc);
   }
 
   private ask(key: string, doc: Y.Doc): void {
@@ -587,9 +610,8 @@ export class YjsDiskSync {
       const clean = cleanPath(dir);
       if (clean && !localIgnored(clean)) await mkdir(join(this.opts.dir, clean), { recursive: true });
     }
-    // A file that the document dropped goes from the folder, unless the folder changed it (writeRemoteTexts). A file
-    // that the bridge has not synced is the folder's new one (an agent made it a moment ago): the folder's pass adds
-    // it to the document.
+    // A file the document dropped goes, unless the folder changed it (writeRemoteTexts); one never synced is the
+    // folder's new one: its pass adds it.
     const there = await this.walkDisk();
     await this.writeRemoteTexts(new Set([...texts(this.doc).map(([p]) => p), ...there.filter((rel) => this.record.text.has(rel))]));
     await this.syncRemoteAssets(new Set([...this.assetPaths(), ...there.filter((rel) => this.record.assets.has(rel))]));
@@ -602,11 +624,7 @@ export class YjsDiskSync {
     return filePaths(this.doc).filter((p) => assetAt(this.doc, p) != null);
   }
 
-  /**
-   * Paths whose file the document changed (one came, went or moved): each as its pass looks at it, a text's or another
-   * file's. (A path with a text is the texts' only: the record of an upload that Erga kept as text stays, or the
-   * folder's pass sends the file again.)
-   */
+  /** Paths whose file the document changed (came, went, moved), each to its pass. (A path with a text is the texts' only.) */
   private async lookAgain(paths: Set<string>): Promise<void> {
     const of = (has: (p: string) => boolean) => new Set([...paths].filter(has));
     const text = (p: string) => !!textAt(this.doc, p);
@@ -617,10 +635,9 @@ export class YjsDiskSync {
   }
 
   /**
-   * Each file that the document moved since the folder last followed goes to its new path in the folder, as it is:
-   * with what an agent wrote to it that the document has not yet (the pass at its new path merges that), and with
-   * the bridge's record of it. A file moves only to a path where the folder has none; a move whose path is taken waits
-   * for the ones before it (a file that takes the path another one left). What is left then is not moved (the top).
+   * Each file the document moved since the folder last followed goes to its new path, as it is (an agent's unsent edit
+   * too: the pass there merges it), with its record. Only to a path the folder has free; a taken one waits for the
+   * moves before it; what is left then stays (the top).
    */
   private async followMoves(): Promise<void> {
     let left: [from: string, to: string][] = [];
@@ -647,7 +664,7 @@ export class YjsDiskSync {
     await this.record.save();
   }
 
-  /** The folder's file at `from` goes to `to`, with the bridge's record of it. False: there is none, or `to` is taken or never syncs. */
+  /** The folder's file at `from` goes to `to`, with its record. False: none, or `to` is taken or never syncs. */
   private async moveLocal(from: string, to: string): Promise<boolean> {
     const [a, b] = [join(this.opts.dir, from), join(this.opts.dir, to)];
     if (cleanPath(to) != to || localIgnored(to) || localIgnored(from) || !existsSync(a) || existsSync(b)) return false;
@@ -674,9 +691,8 @@ export class YjsDiskSync {
       if (content != null) this.remoteBase.set(rel, content);
       const base = this.record.text.get(rel);
       if (base === content && existsSync(abs)) continue;
-      // The file has a change that the document has not yet (an agent wrote it a moment ago, or made it): the
-      // document's text does not take its place, and a file that the document dropped stays. The folder's pass merges
-      // the two, and writes what comes of it, or puts the file back in the document, or keeps both (applyDiskChanges).
+      // The file has a change the document has not yet (an agent's, a moment ago): the document's text does not take
+      // its place, nor does a drop delete it. The folder's pass merges the two (or puts the file back, or keeps both).
       const there = await readFile(abs).then(
         (b) => new Uint8Array(b),
         () => null
@@ -849,6 +865,7 @@ export class YjsDiskSync {
           await this.keepBoth(rel, text, theirs);
           continue;
         }
+        await this.record.unsend(rel, prev ?? null);
         await this.record.setText(rel, text);
         let merged = text;
         this.doc.transact(() => {
@@ -872,8 +889,7 @@ export class YjsDiskSync {
         }, this.LOCAL);
         this.record.assets.delete(rel);
         this.record.docAssets.delete(rel);
-        // (A write that the folder refused: the document's pass for the change that made `merged`, still to come, finds
-        // the agent's text there and asks for this pass again.)
+        // (A refused write: the document's pass for `merged`, to come, finds the agent's text and asks for this again.)
         if (merged !== text && (await writeOver(this.opts.dir, abs, bytes, merged))) {
           await this.record.setText(rel, merged);
           await this.stampFile(rel);
@@ -889,19 +905,18 @@ export class YjsDiskSync {
           if (theirs) await this.syncRemoteAssets(new Set([rel]));
           else await this.writeRemoteTexts(new Set([rel]));
         } else if (this.record.assets.get(rel) != hash) {
-          // (Erga decides the kind, and a file takes a text's place there: room.ts, putBlob. The bridge deletes no text:
-          // one that Erga kept as text, at its TEXT_MAX, is the document's file.)
+          // (Erga decides the kind: room.ts, putBlob. One that Erga kept as text, at TEXT_MAX, stays the document's.)
           if ((await this.upload(rel, bytes, hash)) && this.record.text.has(rel)) await this.record.dropText(rel);
         }
       }
     }
     if (await this.deleteRemote(gone)) await this.record.save();
+    this.confirm();
   }
 
   /**
-   * Deletes in the document the files that a person removed from the folder: never for a lost mount (false), and
-   * never more than half of the document's files in one pass. A refused file stays in the document, and is tracked no
-   * more: the next pass does not ask again, and the next mount brings it back to the folder.
+   * Deletes in the document the files removed from the folder: never for a lost mount (false), nor over half the files
+   * in one pass. A refused file stays in the document, untracked: the next mount brings it back.
    */
   private async deleteRemote(gone: string[]): Promise<boolean> {
     if (!(await this.rooted())) return false;
@@ -957,10 +972,9 @@ export class YjsDiskSync {
   // ---------------------------------------------------------------- the record of the last sync, and a mount
 
   /**
-   * A mount: the document's files come to the folder, and what the folder changed since the last sync goes into the
-   * document. A file as it was last synced takes the document's (or goes, if the document dropped it). A changed text
-   * file is merged as the live sync merges. A new file is added. What can't be merged is kept aside. A file that is
-   * missing in the folder comes back: a mount deletes nothing in the document.
+   * A mount: the document's files come to the folder, and what the folder changed since the last sync (or the room
+   * may not hold: unsent) goes into it. A file as last synced takes the document's; a changed text merges as the live
+   * sync merges; a new file is added; what can't merge is kept aside. A mount deletes nothing in the document.
    */
   private async adoptDisk(): Promise<void> {
     const known = await this.record.load();
@@ -977,8 +991,10 @@ export class YjsDiskSync {
       const theirs = textAt(this.doc, rel);
       const text = isTextPath(rel) && (theirs || bytes.length <= TEXT_MAX) ? decodeUtf8(bytes) : null;
       if (text != null) {
-        const base = this.record.text.get(rel);
-        if (text === base || text === theirs?.toString()) continue;
+        // (Unsent: merged again, from the text the room held.)
+        const unsent = this.record.unsent.has(rel);
+        const base = unsent ? (this.record.unsent.get(rel) ?? undefined) : this.record.text.get(rel);
+        if ((!unsent && text === base) || text === theirs?.toString()) continue;
         if (theirs && base != null) {
           const now = theirs.toString();
           const { changes, dropped } = rebaseWithDrops(withShared(base, now, text), now, text);
@@ -1029,6 +1045,7 @@ export class YjsDiskSync {
     await this.syncRemoteAssets(new Set(this.assetPaths().filter((rel) => !mine.has(rel))));
     for (const rel of await this.walkDisk()) if (!held(rel)) await rm(join(this.opts.dir, rel), { force: true });
     for (const rel of [...this.record.text.keys()]) if (!textAt(this.doc, rel)) await this.record.dropText(rel);
+    await this.record.sent([...this.record.unsent.keys()].filter((rel) => !textAt(this.doc, rel)));
     for (const rel of [...this.record.assets.keys()]) if (!held(rel)) this.record.assets.delete(rel);
     for (const rel of [...this.record.docAssets.keys()]) if (!held(rel)) this.record.docAssets.delete(rel);
     await this.placed();
@@ -1036,9 +1053,8 @@ export class YjsDiskSync {
   }
 
   /**
-   * The document and the folder each made a file of one name, with other text, and the bridge has synced neither: no
-   * text is the older one, so no merge is right. The document's file keeps the name; the folder's goes beside it,
-   * as "<name> (agent copy).<ext>", in the document and in the folder.
+   * The document and the folder each made a file of one name, other text, neither synced: no merge is right. The
+   * document's keeps the name; the folder's goes beside it ("<name> (agent copy).<ext>"), in both.
    */
   private async keepBoth(rel: string, text: string, theirs: string): Promise<void> {
     const copy = this.copyName(rel);
@@ -1056,7 +1072,7 @@ export class YjsDiskSync {
     this.keptBoth(rel, copy);
   }
 
-  /** The same for a file that is not text (an image): the folder's bytes go to Erga under the copy's name. False: they did not go. */
+  /** The same for bytes (an image), uploaded under the copy's name. False: they did not go. */
   private async keepBothBytes(rel: string, bytes: Uint8Array, hash: string): Promise<boolean> {
     const copy = this.copyName(rel);
     if (!(await this.upload(copy, bytes, hash))) return false;
@@ -1079,7 +1095,6 @@ export class YjsDiskSync {
     });
   }
 
-  /** A file of the folder that no merge can take stays, under another name beside its own: it never syncs. */
   /** Ends the writes that did not end (write-over.ts), and the ones a kill left (`left`). */
   private ended(left?: string[]): Promise<void> {
     const known = (file: string, bytes: Uint8Array) => {
@@ -1096,6 +1111,7 @@ export class YjsDiskSync {
     return recover(this.opts.dir, known, keep, left);
   }
 
+  /** A file that no merge can take stays beside its own, under another name: it never syncs. */
   private async keepAside(rel: string): Promise<void> {
     const kept = `${rel}.offline-${stamp()}`;
     await rename(join(this.opts.dir, rel), join(this.opts.dir, kept));

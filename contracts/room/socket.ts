@@ -75,12 +75,22 @@ export function* startParts(
   yield end.toBytes();
 }
 
+/**
+ * A start answer of another version than this code's: the server runs a newer Erga, and a client of before it (an old
+ * bridge) can't read its room. The bridge checks for a newer bridge then (bridge/core/daemon.ts, onOutdated).
+ */
+export class OtherVersion extends Error {
+  constructor() {
+    super("Not a start answer of this version");
+  }
+}
+
 /** Reads an answer of /api/start: the hello, the state's parts (applyStart), and the state vectors to ask on with (null: none). A cut answer throws. */
 export function decodeStart<H>(bytes: Uint8Array): { hello: H; parts: StartPart[]; next: Uint8Array | null } {
   const d = new Decoder(bytes);
   const hello = JSON.parse(d.readString()) as H;
   const version = d.readBytes();
-  if (version.length != VERSION.length || version.some((b, i) => b != VERSION[i])) throw new Error("Not a start answer of this version");
+  if (version.length != VERSION.length || version.some((b, i) => b != VERSION[i])) throw new OtherVersion();
   const parts: StartPart[] = [];
   for (let part = d.readBytes(); part.length; part = d.readBytes()) parts.push([d.readString(), part]);
   const next = d.readBytes();

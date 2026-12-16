@@ -358,6 +358,7 @@ export class ErgaDaemon {
           problemHoldMs: this.opts.problemHoldMs,
           pollEveryMs: this.opts.pollEveryMs,
           onProblem: (problem) => void this.syncProblem(origin, meta.id, problem),
+          onOutdated: () => this.outdated(),
           onCodeProblem: (notice) => void this.deliverProblemNotice(origin, meta.id, notice),
           onText: (rel) => {
             if (rel != "index.html" && rel != "AGENTS.md") return;
@@ -1130,6 +1131,19 @@ export class ErgaDaemon {
       this.updateState = updateStep(this.updateState, { on: "fail", message: msg }).state;
       return { ok: false, version: this.version, error: msg };
     }
+  }
+
+  /**
+   * A document's server is newer than this bridge reads (its start is of another version): a newer bridge is out. It
+   * checks for it, once a minute at most, and the update restarts the bridge once no agent's turn is on (updateStep).
+   * Before, an old bridge stayed up and synced nothing until someone ran `erga-bridge update` (2026-12-16).
+   */
+  private outdatedAt = 0;
+  private outdated(): void {
+    if (Date.now() - this.outdatedAt < 60_000) return;
+    this.outdatedAt = Date.now();
+    this.log("a document's server is newer than this bridge: checking for a newer bridge");
+    void this.checkForUpdate();
   }
 
   private maybeCompletePendingRestart(): void {
