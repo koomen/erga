@@ -510,7 +510,11 @@ function tidy(a: string, h: Hunk, lo: number, hi: number): Hunk[] {
   if (parts) return parts;
   if (plain) {
     const clean = (s: string, p: Hunk) => !(isWord(a[p.from - 1]) && isWord(s[0])) && !(isWord(s[s.length - 1]) && isWord(a[p.to]));
-    return [(/[<⟦([{]/.test(text) && place(whole)) || place(clean) || here];
+    // (Where it can, a text put in stands apart, with a space or a tag on each side that has text: " sat." after
+    // "waits.", not ". sat" before its ".", which a change at that "." elsewhere would then cut.)
+    const solid = (c: string | undefined) => c != null && /[^\s<>]/.test(c);
+    const apart = (s: string, p: Hunk) => !(solid(a[p.from - 1]) && solid(s[0])) && !(solid(s[s.length - 1]) && solid(a[p.to]));
+    return [(/[<⟦([{]/.test(text) && place(whole)) || place(apart) || place(clean) || here];
   }
   // Widen to word boundaries. Outside the hunk a and b agree, so the characters
   // taken in are the same on both sides.

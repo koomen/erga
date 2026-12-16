@@ -77,6 +77,73 @@ test("rebase puts the incoming edit beside a mark of the room's, never inside it
   expect(edits(base, current)).toEqual(["⟦p3.82⟧->", "->⟦p0.200⟧", "⟦p0.90⟧->"]);
 });
 
+// A person's words typed since the base, and an upload's word or letters made from the base, in plain prose: the merge
+// keeps each typed text whole, and the upload's too, with every letter of the base. ("waits. sat." with " up," put in
+// before the "." gave "sat up,.", and "too's." beside "too. U.S." gave "U.S's.": the diff kept the base's "." for the
+// typed word's, document/model/changes.ts, tidy.) A typed text glued to its neighbours with no space (".U.S" after
+// "too" reads the same as "U.S." after "too.") is out: the two texts alone cannot tell which it was.
+test("an upload merged with words typed in prose keeps every typed word whole, beside its punctuation", () => {
+  const bases = [
+    `<p>Typing never waits. It's fast, and "simple", too.</p>`,
+    `<p>Build cool things &amp; ship them. This has <a href="https://example.com">a link</a> and <code>code</code>.</p>`,
+    "Where the leads go: north, south (mostly), and e.g. east.",
+  ];
+  const words = ["waits.", "it's", `"so"`, "end,", "e.g.", "U.S.", "(yes)", "don't", "sat.", "Q.E.D.", "—", "…"];
+  const letter = (c?: string) => c != null && /\p{L}/u.test(c),
+    gap = (c?: string) => c == null || /[\s<>]/.test(c);
+  let seed = 7;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648,
+    pick = <T>(xs: T[]) => xs[Math.floor(rnd() * xs.length)];
+  for (let run = 0; run < 3000; run++) {
+    const base = pick(bases);
+    // Places in the text, outside tags and entities.
+    const slots: number[] = [];
+    for (let i = 0, tag = false; i <= base.length; i++) {
+      if (!tag) slots.push(i);
+      if (base[i] == "<" || base[i] == "&") tag = true;
+      if (base[i] == ">" || base[i] == ";") tag = false;
+    }
+    // Typed: a word with a space before it where a space or a tag follows, or with one after it where one comes before;
+    // or letters at a word's end, or in it. Each at a place of its own.
+    const ins: [number, string][] = [];
+    for (let k = 0, n = 1 + Math.floor(rnd() * 3); k < n; k++) {
+      const kind = rnd(),
+        w = pick(words);
+      const t = kind < 0.35 ? ` ${w}` : kind < 0.7 ? `${w} ` : pick(["s", "ed", "n't", "'s"]);
+      const free = slots.filter(
+        (p) => !ins.some(([q]) => q == p) && (t[0] == " " ? gap(base[p]) : t.endsWith(" ") ? gap(base[p - 1]) : letter(base[p - 1]))
+      );
+      if (free.length) ins.push([pick(free), t]);
+    }
+    const typed = ins.map(([, t]) => t);
+    // The upload: a word or letters after a word, before a space, a mark or a tag.
+    const up = rnd() < 0.5 ? pick([" up,", " Upl.", " 'up'", " up"]) : pick(["s", "ly", "'s"]);
+    const ends = slots.filter((p) => !ins.some(([q]) => q == p) && letter(base[p - 1]) && !letter(base[p]));
+    const at = pick(ends);
+    const put = (pairs: [number, string][]) =>
+      pairs.sort((x, y) => y[0] - x[0]).reduce((t, [p, s]) => t.slice(0, p) + s + t.slice(p), base);
+    const current = put([...ins]),
+      incoming = put([[at, up]]);
+    const out = apply(current, rebase(base, current, incoming));
+    // Whole: each text can be taken out of the result in one piece, and what is left is the base (spaces aside).
+    const bare = (t: string) => t.replace(/\s+/g, "");
+    const whole = (t: string, parts: string[]): boolean => {
+      if (!parts.length) return bare(t) == bare(base);
+      const [h, ...rest] = parts;
+      for (let i = t.indexOf(h); i >= 0; i = t.indexOf(h, i + 1)) if (whole(t.slice(0, i) + t.slice(i + h.length), rest)) return true;
+      return false;
+    };
+    expect(
+      whole(
+        out,
+        [...typed, up].map((t) => t.trim())
+      ),
+      JSON.stringify({ base, current, incoming, out })
+    ).toBe(true);
+  }
+  expect(apply("never waits. sat.", rebase("never waits.", "never waits. sat.", "never waits up,."))).toBe("never waits up,. sat.");
+});
+
 // (A publish between two marks took the next mark's "⟦"; a person who deleted that mark elsewhere left "pub.3⟧⟦".)
 test("an insertion or a deletion between brackets is the whole bracketed text, with no bracket of a neighbour's", () => {
   const hunks = (a: string, b: string) => {

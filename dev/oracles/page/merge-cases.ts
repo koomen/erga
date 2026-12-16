@@ -107,7 +107,7 @@ const DIFFS: readonly (readonly [string, string, string, readonly Hunk[]])[] = [
     "<div>\n<li><b>built.</b> done.</li>\n</div>",
     [
       [10, "", "<b>"],
-      [15, "", ".</b> done"],
+      [16, "", "</b> done."],
     ],
   ],
   [
