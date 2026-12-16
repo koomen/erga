@@ -122,9 +122,7 @@ async function relay(
         // Each answer and its time go to the logs (not the words): which way a turn went shows there.
         const t0 = Date.now();
         return void o.check(check.text, check.last).then((r) => {
-          log(
-            `check ${check.seq}: ${"verdict" in r ? `${r.verdict} by ${r.by}` : "error"} in ${Date.now() - t0} ms${"error" in r ? `: ${r.error}` : ""}`
-          );
+          log(`check ${check.seq}: ${"verdict" in r ? r.verdict : "error"} in ${Date.now() - t0} ms${"error" in r ? `: ${r.error}` : ""}`);
           say({ seq: check.seq, ...r });
         });
       }

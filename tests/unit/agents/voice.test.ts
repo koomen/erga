@@ -5,18 +5,7 @@
 
 import { expect, test } from "bun:test";
 import { MODELS } from "../../../shared/models.ts";
-import * as Redacted from "effect/Redacted";
-import type { AgentConfig } from "../../../agents/models.ts";
-import {
-  CHECK_MODEL,
-  checkPrompt,
-  fromGoogle,
-  runCheck,
-  setupMessage,
-  toGoogle,
-  TRANSCRIBE_MODEL,
-  verdictOf,
-} from "../../../agents/person/voice.ts";
+import { CHECK_MODEL, checkPrompt, fromGoogle, setupMessage, toGoogle, TRANSCRIBE_MODEL, verdictOf } from "../../../agents/person/voice.ts";
 import { SETTINGS } from "../../../server/directory/index.ts";
 import { PAGE_SETTINGS } from "../../../server/admin/settings.ts";
 
@@ -108,57 +97,4 @@ test("voice_pause_seconds: 1 s at first, seconds from 0.5 to 5 in tenths, on the
   expect(() => s.parse(0.2)).toThrow("must be a number of seconds from 0.5 to 5");
   expect(() => s.parse("1")).toThrow();
   expect(PAGE_SETTINGS.voice).toEqual(["voice_pause_seconds"]);
-});
-
-test("the check asks Gemini Decision 2 with the person's Google key; Gemini Flash-Lite answers only when Decision 2 can't", async () => {
-  // Measured on real Google (2026-12-15), 48 labelled transcripts: Gemini Decision 2 answered in 0.13 s at the median
-  // with no wrong send; Flash-Lite took 1.8 s.
-  const real = globalThis.fetch;
-  const asked: { url: string; key: string | null; body: any }[] = [];
-  let decisionUp = true;
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const req = new Request(input, init);
-    asked.push({ url: req.url, key: req.headers.get("x-goog-api-key"), body: await req.json() });
-    if (req.url.endsWith("/v1beta/decisions"))
-      return decisionUp
-        ? Response.json({
-            answers: {
-              turn: { type: "choice", choice: "more", probabilities: { command: 0.01, done: 0.04, more: 0.95 }, confidence: 0.95 },
-            },
-          })
-        : Response.json({ error: { code: 404, message: "models/gemini-decision-2 is not found" } }, { status: 404 });
-    return Response.json({
-      id: "c",
-      object: "chat.completion",
-      created: 0,
-      model: "m",
-      choices: [{ index: 0, message: { role: "assistant", content: "more" }, finish_reason: "stop" }],
-    });
-  }) as typeof fetch;
-  try {
-    const cfg: AgentConfig = {
-      own: { google: Redacted.make("g-own") },
-      server: {},
-      mode: "server",
-      off: [],
-      model: "opus",
-      effort: "high",
-    };
-    expect(await runCheck(cfg, "Rename the file to.", "Done. Anything else?")).toEqual({ verdict: "more", by: "Gemini Decision 2" });
-    expect(asked).toHaveLength(1);
-    expect(asked[0]!.key).toBe("g-own");
-    expect(asked[0]!.body).toMatchObject({
-      model: "gemini-decision-2",
-      input: "The end of the agent's last message: «Done. Anything else?»\nThe person's words so far: «Rename the file to»",
-      questions: { turn: { type: "choice" } },
-    });
-    expect(Object.keys(asked[0]!.body.questions.turn.criteria)).toEqual(["done", "more", "command"]);
-
-    decisionUp = false;
-    asked.length = 0;
-    expect(await runCheck(cfg, "Rename the file to.", "")).toEqual({ verdict: "more", by: "Gemini Flash-Lite" });
-    expect(asked.map((a) => a.body.model)).toEqual(["gemini-decision-2", "gemini-flash-lite-latest"]);
-  } finally {
-    globalThis.fetch = real;
-  }
 });
