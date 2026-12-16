@@ -68,7 +68,8 @@ export const newDocButton = (cls: string, label = "") =>
  * /new?template=<id> (`href` adds what the page's links keep, ?user=), but those an admin took off the list (`off`:
  * the setting templates_off). The page puts the templates that are documents in it as it opens (client/inline/new-doc.ts),
  * each a link to /new?from=<its id>: the server's standard ones after the built-in ones, and the person's own (`me`)
- * after a line; with none of their own, that part stays hidden. /new asks someone signed out to sign in first, and
+ * after a line; with none of their own, that part goes. Until the page's first answer, a row of tiles that shimmer
+ * holds their place. /new asks someone signed out to sign in first, and
  * comes back to make it.
  */
 export function newDocDialog(href: (path: string) => string, off: readonly string[] = [], me = ""): string {

@@ -9,7 +9,8 @@ import { SIGN } from "../helpers/drops";
 import { ROOT } from "../helpers/env";
 import { agentClosed, goto, settle, until, type Server, type Tab } from "../helpers/fixtures";
 import { runTool } from "../helpers/tools";
-import { pointerOnPage } from "../helpers/press";
+import { hold } from "../helpers/hold";
+import { pointerOnPage, pressOn } from "../helpers/press";
 
 /** Makes a document from a template (/new?template=<id>): the answer's status, and the document's address (no ?edit). */
 export async function newDoc(server: Server, template: string) {
@@ -331,4 +332,60 @@ export async function servedAsItIs(page: Page, s: Server, site: string, written 
       return r.fulfill({ status: 404, body: "" });
     }
   });
+}
+
+type Drawn = { t: number; top: number; bottom: number; places: number[]; shimmer: boolean; came: boolean };
+
+/**
+ * Documents' New, opened while the person's templates are slow: the page loads with every list_documents answer held,
+ * New opens, and they come 800 ms later. Each frame from the open until 500 ms after they come: whether more than 10
+ * came before them, and tiles shimmered on each of those; the most the dialog's top or a built-in template moved (in
+ * px), and whether that was 1 px at most; whether the bottom edge ever moved up.
+ */
+export async function slowFirstOpen(tab: Tab, url: string) {
+  const page = tab.page;
+  const slow = await hold(page, { url: /\/api\/tools\/list_documents/ }, { loads: true, answers: true });
+  await openTab(tab, url);
+  await page.evaluate(() => {
+    const w = window as unknown as { __frames: Drawn[]; __cameAt?: number };
+    w.__frames = [];
+    const dialog = document.querySelector("#erga-new-dialog")!;
+    const frame = (t: number) => {
+      if (dialog.matches(":modal")) {
+        const box = dialog.getBoundingClientRect();
+        const ghost = dialog.querySelector(".erga-new-ghost b");
+        const came = !!dialog.querySelector(".erga-new-own a[data-from]");
+        const places = [...dialog.querySelectorAll("a[data-template]")].flatMap((a) => {
+          const r = a.getBoundingClientRect();
+          return [r.left, r.top];
+        });
+        const shimmer = !!ghost?.checkVisibility() && getComputedStyle(ghost, "::before").animationName == "erga-ghost";
+        w.__frames.push({ t, top: box.top, bottom: box.bottom, places, shimmer, came });
+        if (came) w.__cameAt ??= t;
+      }
+      if (w.__cameAt == null || t - w.__cameAt < 500) requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  });
+  await pressOn(page, "header .erga-new-btn");
+  const frames = () => page.evaluate(() => (window as unknown as { __frames: Drawn[] }).__frames);
+  const since = async (from: (f: Drawn[]) => Drawn | undefined, ms: number) => {
+    const f = await frames();
+    const at = from(f);
+    return !!at && f.at(-1)!.t - at.t >= ms;
+  };
+  await until(() => since((f) => f[0], 800), 10_000, "800 ms of the open dialog");
+  await slow.end();
+  await until(() => since((f) => f.find((x) => x.came), 500), 10_000, "500 ms after the person's own come");
+  const drawn = await frames();
+  const before = drawn.filter((f) => !f.came);
+  const moved = (f: Drawn) => Math.max(Math.abs(f.top - drawn[0].top), ...f.places.map((p, i) => Math.abs(p - drawn[0].places[i])));
+  const most = Math.max(...drawn.map(moved));
+  return {
+    frames: before.length > 10,
+    shimmer: before.every((f) => f.shimmer),
+    moved: most,
+    steady: most <= 1,
+    up: drawn.some((f, i) => i > 0 && f.bottom < drawn[i - 1].bottom - 0.5),
+  };
 }

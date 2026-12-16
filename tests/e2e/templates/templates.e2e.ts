@@ -3,11 +3,12 @@
 // and comes back at the same step. A presentation keeps working served as it is,
 // with no viewer. (The canvas template: canvas.e2e.ts. A Typst paper: typst.e2e.ts.)
 //
-// T1, budget 11 s (tests/e2e/budget.ts). The risk it covers: A template makes a broken document; a new Document is not
+// T1, budget 12.5 s (tests/e2e/budget.ts). The risk it covers: A template makes a broken document; a new Document is not
 // empty with the caret in its title, or has another look on a plain server; a deck does not step or leaves full screen
 // in a bad state; an image dropped on a deck lands away from the pointer, or covers the text; a presentation does not
 // run on a plain server; New does not show the standard templates as the admins' list has them, or a document joins
-// them without the question; the page tree's From a template… adds no template's page to a document.
+// them without the question; the page tree's From a template… adds no template's page to a document; New jumps as
+// they load. (11 s until 2026-12-15: its slow open adds 1.4 s.)
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { F, openEditor, type Editor } from "../helpers/editor";
@@ -36,6 +37,7 @@ import {
   rawKey,
   scrollToStep,
   servedAsItIs,
+  slowFirstOpen,
 } from "./templates";
 
 const s = await servers.main();
@@ -124,7 +126,7 @@ journey("a new document from the picker", () => {
     };
     await builtIn();
     await openTab(tab, `${s.root}/documents`);
-    // The first open's answer comes last, as on a busy machine: it never clears the next open's error (below).
+    // An earlier open's answer comes last, as on a busy machine: it never clears the next open's error (below).
     await page.evaluate(() => {
       const w = window as unknown as { late?: () => Promise<void> };
       const send = window.fetch;
@@ -152,7 +154,7 @@ journey("a new document from the picker", () => {
     await expect.poll(() => page.locator(".erga-new-own .hint").textContent()).toBe(busy);
     await page.evaluate(() => (window as unknown as { late: () => Promise<void> }).late());
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-    expect(await page.locator(".erga-new-own .hint").textContent(), "the first open's late answer").toBe(busy);
+    expect(await page.locator(".erga-new-own .hint").textContent(), "an earlier open's late answer").toBe(busy);
     await asks.end();
     await page.mouse.click(5, 5);
     await expect.poll(async () => (await picker()).open).toBe(false);
@@ -167,6 +169,10 @@ journey("a new document from the picker", () => {
     const aboutPdf = await exportPdfCheck(s, mine.id, "about");
     expect([aboutPdf.status, aboutPdf.filename, aboutPdf.header, aboutPdf.eof]).toEqual([200, "weekly-update-about.pdf", "%PDF-", true]);
     expect(aboutPdf.pages).toBeGreaterThanOrEqual(1);
+    // New jumped as their own came (Pete, Dec 15).
+    const first = await slowFirstOpen(tab, `${s.root}/documents`);
+    expect(first).toMatchObject({ frames: true, shimmer: true, steady: true, up: false });
+    await page.keyboard.press("Escape");
     await clickIn("header .erga-new-btn");
     await expect.poll(picker).toEqual({ ...standard, own: [["Weekly update", "Wins, numbers and asks."]], line: true });
     // The arrow keys move in it: → to the next, ↓ to the one under it, ← and ↑ back.

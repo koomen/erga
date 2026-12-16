@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { Glob } from "bun";
 
 /** The suite's whole budget of test time, in seconds: the sum of the journeys' budgets may not pass it. */
-export const TOTAL_S = 439;
+export const TOTAL_S = 440.5;
 
 /** A journey file's budget, in seconds, from its opening comment's "// <Id>, budget <seconds> s" (0: it has none). */
 export function budgetOf(text: string): number {
