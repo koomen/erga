@@ -97,7 +97,7 @@ const TOKEN = /<!--[\s\S]*?(?:-->|$)|<(script|style)\b[\s\S]*?<\/\1\s*>|<(\/?)([
 
 /**
  * The elements directly in a piece of the HTML (from, to): each one's tag, open tag, id and place (from; `end`, where
- * its content ends; to). A <style>, a <script> or an <aside> (a slide's notes) is in the list too (`aside`); comments are not. A tag left open is
+ * its content ends; to). A <style>, a <script> or an <aside> is in the list too (`aside`); comments are not. A tag left open is
  * closed where a browser closes it: by the end of the element around it, and a paragraph by the next block.
  */
 function kids(html, from, to) {
@@ -423,11 +423,6 @@ const EDITS = [
     name: "delete_box",
     description: "Deletes a box.",
     input: obj({ slide: SLIDE, box: BOX }, ["box"]),
-  },
-  {
-    name: "set_notes",
-    description: "A slide's speaker's notes: plain text, a paragraph for each line. They show in the editor, never on stage.",
-    input: obj({ slide: SLIDE, text: { type: "string" } }, ["slide", "text"]),
   },
   {
     name: "split_box",
@@ -757,17 +752,6 @@ const deck = {
       }
       const open = withAttr(withAttr(b.open, "style", styleText(style)), "id", ids("box"));
       return [{ op: "insert", html: open + html.slice(b.from + b.open.length, b.to), into: slideSel(onto) }];
-    }
-    if (edit == "set_notes") {
-      const n = input.slide;
-      if (noSlide(n)) return { refused: noSlide(n) };
-      if (typeof input.text != "string") return { refused: "text is plain text." };
-      const k = slides[n - 1].boxes.findIndex((b) => b.tag == "aside"),
-        notes = `<aside class="notes">${input.text
-          .split("\n")
-          .map((l) => `<p>${esc(l)}</p>`)
-          .join("")}</aside>`;
-      return [k < 0 ? { op: "insert", html: notes, into: slideSel(n) } : { op: "replace", el: boxSel(n, k + 1), html: notes }];
     }
     if (edit == "order_box") {
       const { slide: n, box: k } = input;

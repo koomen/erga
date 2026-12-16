@@ -8,6 +8,7 @@
 // and `file(path)` for a text file of the document beside the page (main.typ): its live text, to edit key by key
 // (page-runtime/room/file-handle.ts: { text, replace(from, to, insert), subscribe(listener), caret(from, to), carets(listener) }). It answers null while the
 // editor is not on the page, or for a file that the document has not as text: ask again at the event erga-editing.
+// `file(path, { make: true })`: a file not there yet has a handle too, and its first edit makes it.
 // `comment(el)` starts a new comment on an element's text (a deck's box, a board's frame, a table's cells), for a
 // control of the page's own (a deck's box bar: templates/shared/deck/editor.js): its card opens as on a selection
 // (window.__ergaComment: page-runtime/room/frame.ts), and "@agent" in it tells the person's agent which thing is meant.
@@ -41,13 +42,13 @@ type CallWindow = Window & {
     readonly history: { undo: boolean; redo: boolean };
     cleanClone<T extends Element>(el: T): T;
     comment(el: Element): void;
-    file(path: string): Promise<unknown>;
+    file(path: string, options?: { make?: boolean }): Promise<unknown>;
     register(options?: { text?: boolean; scope?: string; opens?: string[]; comments?: unknown }): void;
     keys(on: boolean): void;
   };
   __ergaHistory?: () => { undo: boolean; redo: boolean };
   __ergaComment?: (el: unknown) => void;
-  __ergaFile?: (path: string) => unknown;
+  __ergaFile?: (path: string, make?: boolean) => unknown;
   __ergaText?: () => boolean;
   __ergaScope?: () => string | null;
   __ergaOpens?: () => string[];
@@ -87,7 +88,7 @@ export default function pageEditingApi(): void {
       return w.__ergaHistory?.() ?? { undo: false, redo: false };
     },
     comment: (el: Element) => w.__ergaComment?.(el),
-    file: (path: string) => Promise.resolve(w.__ergaFile?.(path) ?? null),
+    file: (path: string, options?: { make?: boolean }) => Promise.resolve(w.__ergaFile?.(path, options?.make === true) ?? null),
     register: (options?: { text?: boolean; scope?: string; opens?: string[]; comments?: unknown }) => {
       own = true;
       if (options?.comments) comments = options.comments;

@@ -56,9 +56,9 @@ export function onKey(e, c) {
   if (!menu.hidden && (k == "Escape" || k == "Tab")) return (take(), closeMenu(true));
   if (!menu.hidden && menuKey(menu, e)) return take();
   if (ergaMenu()) return;
-  // In the slide's notes the keys are the text's. Escape leaves it.
+  // In the slide's notes the keys are the text's. Escape leaves them.
   if (c.inNotes()) {
-    if (k == "Escape") store.erga || take(), clearSel();
+    if (k == "Escape") take(), clearSel();
     return;
   }
   if (mod && !e.altKey && k.toLowerCase() == "z") {

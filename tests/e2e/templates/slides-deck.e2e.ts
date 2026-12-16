@@ -299,32 +299,31 @@ journey("a deck: its editor's buttons, the keys and the agent's add_slide", () =
       );
     await press('.thumb[data-i="3"] .pick');
     await expect.poll(builds).toEqual(["visible,visible", "#4", 4]);
-    // Notes: the button under the slide makes the slide's notes, an <aside> in it, with the caret in them. What is
-    // typed is the notes', under the slide and not in the list's small slide. A press in them from a box lets go of
-    // the box; Escape leaves them, and the button stays away. On stage they do not show.
+    // Notes: under the slide, a field of the editor's own. What is typed is the slide's file of notes under
+    // editors-only/, which only those who may edit get, and never the deck, which every reader gets. A press in them
+    // lets go of the box; an agent's change of the file shows there; Escape leaves them. On stage they do not show.
+    const file = `editors-only/notes/index/${await ed.frame<string>(`${F}.querySelectorAll("section.slide")[3].id`)}.txt`;
     const notes = () =>
       ed.frame<unknown[] | null>(
-        `((s, r) => ((a) => a && [a.textContent, getComputedStyle(a).display, a.getBoundingClientRect().top > s.getBoundingClientRect().bottom, r ? [r.querySelectorAll(".fr.sel").length, r.querySelector(".addnotes").hidden, getComputedStyle(r.querySelector('.thumb[data-i="3"] .mini').shadowRoot.querySelector("aside")).display] : null])(s.querySelector("aside")))(${F}.querySelectorAll("section.slide")[3], ${F}.querySelector("deck-editor")?.shadowRoot)`
+        `((r) => (r ? [r.querySelector(".notes").value, r.querySelector(".notes").hidden, r.activeElement?.className ?? null, r.querySelectorAll(".fr.sel").length] : null))(${F}.querySelector("deck-editor")?.shadowRoot)`
       );
-    const inNotes = () => ed.caretIn("section.slide > aside");
-    await press(".addnotes");
-    await expect.poll(inNotes).toBe(true);
-    await ed.type("Say hi");
-    await expect.poll(notes).toEqual(["Say hi", "block", true, [0, true, "none"]]);
-    expect(await ed.source()).toContain('<aside class="notes"><p>Say hi</p></aside>');
-    const [title, words] = [
-      await ed.rectOf("section.slide:nth-of-type(4) h2"),
-      await ed.rectOf("section.slide:nth-of-type(4) aside p", 0.9),
-    ];
+    const title = await ed.rectOf("section.slide:nth-of-type(4) h2");
     await hand(ed, title.x, title.y);
-    await expect.poll(async () => (await notes())?.[3]).toEqual([1, true, "none"]);
-    await hand(ed, words.x, words.y);
-    await expect.poll(async () => [await inNotes(), (await notes())?.[3]]).toEqual([true, [0, true, "none"]]);
+    await expect.poll(async () => (await notes())?.[3]).toBe(1);
+    // (The alert of the tone refused above covers the notes' middle: a person closes it first.)
+    await ed.page.getByRole("region", { name: "Alerts" }).getByRole("button", { name: "Close" }).click();
+    await press(".notes");
+    await ed.type("Say hi");
+    await expect.poll(notes).toEqual(["Say hi", false, "notes", 0]);
+    await expect.poll(async () => (await t.ok("read", { path: file })).text).toContain("Say hi");
+    expect(await ed.source()).not.toContain("Say hi");
+    await t.ok("edit", { path: file, edits: [{ oldText: "Say hi", newText: "Say hi, then wait" }] });
+    await expect.poll(async () => (await notes())?.[0]).toBe("Say hi, then wait");
     await ed.press("Escape");
-    await expect.poll(async () => [await inNotes(), (await notes())?.[3]]).toEqual([false, [0, true, "none"]]);
+    await expect.poll(async () => (await notes())?.[2]).not.toBe("notes");
     await press('.deckbar [data-act="present"]');
     await expect.poll(builds).toEqual(["hidden,hidden", "#4", 6]);
-    expect(await notes()).toEqual(["Say hi", "none", false, null]);
+    expect(await notes()).toBeNull();
     // (The click, once the page has the whole window: the slide moves until then.)
     await expect.poll(() => full(ed.page)).toBe("page");
     const mid = ed.page.viewportSize()!;

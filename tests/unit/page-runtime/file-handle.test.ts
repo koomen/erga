@@ -3,7 +3,8 @@
 
 import { expect, test } from "bun:test";
 import * as Y from "yjs";
-import { authors, isTextPath, movePath, putText, textAt } from "../../../document/model/content";
+import { authors, dropFile, isTextPath, movePath, putText, textAt } from "../../../document/model/content";
+import { readersUpdate, watchEditorsOnly } from "../../../document/model/editors-only";
 import { mimeOf } from "../../../document/api/view";
 import { fileHandle, filePathOf } from "../../../page-runtime/room/file-handle";
 import type { Author } from "../../../shared/author";
@@ -110,4 +111,29 @@ test("the handle edits the file's own text as the person, and hears every change
   end();
   textAt(doc, "paper.typ")!.insert(0, "?");
   expect([seen.length, hears.size]).toEqual([3, 0]);
+});
+
+test("a file made by a handle takes no id that a file had: notes moved away keep their text, and a file made again reaches a reader", () => {
+  const doc = new Y.Doc();
+  const me = { user: "ada", name: "Ada" } as Author;
+  const NO_ROOM = { setCursor() {}, peers: () => [], awareness: { on() {}, off() {} } };
+  const make = (path: string, text: string) => fileHandle(doc, () => me, path, NO_ROOM, true)!.replace(0, 0, text);
+  // A slide's notes, moved with the slide to another deck; then new notes for the first deck's slide of that id.
+  make("editors-only/notes/index/slide-1.txt", "Old talk");
+  movePath(doc, "editors-only/notes/index/slide-1.txt", "editors-only/notes/talk/slide-1.txt");
+  make("editors-only/notes/index/slide-1.txt", "New talk");
+  expect([
+    textAt(doc, "editors-only/notes/talk/slide-1.txt")?.toString(),
+    textAt(doc, "editors-only/notes/index/slide-1.txt")?.toString(),
+  ]).toEqual(["Old talk", "New talk"]);
+  // A public file made so, moved into the folder, deleted and made again: a reader who had each update has it.
+  const reader = new Y.Doc();
+  watchEditorsOnly(doc);
+  doc.on("update", (u: Uint8Array) => Y.applyUpdate(reader, readersUpdate(doc, u)));
+  Y.applyUpdate(reader, readersUpdate(doc, Y.encodeStateAsUpdate(doc)));
+  make("a.txt", "First");
+  movePath(doc, "a.txt", "editors-only/a.txt");
+  dropFile(doc, "editors-only/a.txt");
+  make("a.txt", "Again");
+  expect(textAt(reader, "a.txt")?.toString()).toBe("Again");
 });

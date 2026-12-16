@@ -217,6 +217,8 @@ function driveBridge(
         promotedGlobal: afterBridge.global,
         allowsOtherDoc: api.allows(afterBridge, raw.doc === "doc1" ? "doc2" : "doc1"),
         allowsNull: api.allows(afterBridge, null),
+        // (One that connected global, for no document and with none only, is global again: agents/person/bridge.ts.)
+        connectedGlobal: afterBridge.doc == null && afterBridge.onlyDoc == null,
       });
     }
     if (raw.on === "reset" && raw.doc === null && beforeBridge?.global && res.ok && afterBridge) {
@@ -271,7 +273,7 @@ defineOracle<readonly RawBridgeOp[]>({
   law: {
     id: "AGENTS-BRIDGE-01",
     statement:
-      "bridgeStep maintains exact lockstep parity with the bridge specification: global->bind clears stale picks and notifies, unbinding the last doc never promotes a bound bridge to global, resetting doc:null isolates unbound document threads, dismiss blocks reconnect, and onlyDoc cannot be bypassed.",
+      "bridgeStep maintains exact lockstep parity with the bridge specification: global->bind clears stale picks and notifies, unbinding the last doc makes a bridge global again only if it connected global (no doc, no onlyDoc), resetting doc:null isolates unbound document threads, dismiss blocks reconnect, and onlyDoc cannot be bypassed.",
     authority: "agents/person/bridge.ts and tests/unit/bridge/bridge.test.ts",
   },
   arbitrary: Arbitrary.schema(Schema.Array(RawBridgeOpSchema).check(Schema.isMaxLength(14))),
@@ -396,12 +398,22 @@ defineOracle<readonly RawBridgeOp[]>({
         }
       }
       if (o.checkpoint === "check-unbind-last") {
-        const v = o.value as { promotedGlobal: boolean; allowsOtherDoc: boolean; allowsNull: boolean };
-        if (v.promotedGlobal || v.allowsOtherDoc || v.allowsNull) {
-          return violation("AGENTS-BRIDGE-01", "check-unbind-last", "unbinding last doc promoted bridge to global", {
-            actual: v,
-            expected: { promotedGlobal: false, allowsOtherDoc: false, allowsNull: false },
-          });
+        const { connectedGlobal: g, ...v } = o.value as {
+          promotedGlobal: boolean;
+          allowsOtherDoc: boolean;
+          allowsNull: boolean;
+          connectedGlobal: boolean;
+        };
+        if (v.promotedGlobal != g || v.allowsOtherDoc != g || v.allowsNull != g) {
+          return violation(
+            "AGENTS-BRIDGE-01",
+            "check-unbind-last",
+            g ? "a bridge that connected global stayed bound" : "unbinding last doc promoted bridge to global",
+            {
+              actual: v,
+              expected: { promotedGlobal: g, allowsOtherDoc: g, allowsNull: g },
+            }
+          );
         }
       }
       if (o.checkpoint === "helpers") {

@@ -252,12 +252,12 @@ async function pageStore(deck, hooks) {
       return ed.addImage(await this.image(files[0]));
     },
     /**
-     * The browser types in a box (or in a slide's notes): the deck keeps what it was before each run of typing, the browser's own undo is the
+     * The browser types in a box: the deck keeps what it was before each run of typing, the browser's own undo is the
      * deck's, a paste is plain text (an address over selected words: a link), "- " and "1. " start a list, a box
      * always holds a paragraph, and an image file dropped on the slide or pasted becomes a box. `on` listens (the editor stops it); `ed` has the editor's undo, redo, addImage and slide.
      */
     listen(on, ed) {
-      const boxOf = (e) => e.target.closest?.("body > section > :is(.box, aside)");
+      const boxOf = (e) => e.target.closest?.("body > section > .box");
       const images = (data) => [...(data?.files ?? [])].filter((f) => f.type.startsWith("image/"));
       const hasFiles = (e) => [...(e.dataTransfer?.types ?? [])].includes("Files");
       on(document, "beforeinput", (e) => {

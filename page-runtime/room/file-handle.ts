@@ -16,10 +16,11 @@
 // The file is one of the room's texts (document/model/content.ts): a page whose source is a file of its own
 // (a Typst or LaTeX paper) edits it key by key through this, with no write of the whole file. A page that is only
 // read has no handle: it fetches the file, as a browser fetches any file. The handle is of the file that was at
-// `path` when the page asked: it stays that file's when someone renames or moves it.
+// `path` when the page asked: it stays that file's when someone renames or moves it. `file(path, { make: true })`
+// answers a handle for a file not there yet too: its text is empty until someone makes it, and its first edit makes it.
 
-import type * as Y from "yjs";
-import { idAt, pathOf, stamp, textsById } from "../../document/model/content";
+import * as Y from "yjs";
+import { assetsById, idAt, pathOf, pathsById, putText, stamp, textsById } from "../../document/model/content";
 import type { Author } from "../../shared/author";
 
 /** One replacement in a file's text: the characters from `from` to `to` became `insert`. */
@@ -95,11 +96,29 @@ const decodePart = (part: string) => {
   }
 };
 
-/** The handle of the text file at `path` in the room's `doc`, whose edits are `me`'s; null: the document has no such text file. */
-export function fileHandle(doc: Y.Doc, me: () => Author | null, path: string, room: CaretRoom): FileHandle | null {
-  const id = idAt(doc, path);
-  const now = () => (id == null ? null : (textsById(doc).get(id) ?? null));
-  if (!now()) return null;
+/**
+ * The id of a file that a handle makes: the same for each who makes the file at `path`, so that two people who make it
+ * at once (the first key of a slide's notes, each in their own tab) have one file, and not two at one path. Undefined
+ * (a new id) once any file has had that id: a file moved away from `path` keeps it, and a file made there again would
+ * take its text; and the pieces of one deleted (Yjs keeps each key's last item) would make the new one a reader's GC.
+ */
+function madeId(doc: Y.Doc, path: string): string | undefined {
+  let a = 0x811c9dc5,
+    b = 0x01000193;
+  for (const ch of path) (a = Math.imul(a ^ ch.charCodeAt(0), 16777619)), (b = Math.imul(b ^ ch.charCodeAt(0), 2246822519));
+  const id = `f_${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`;
+  return [textsById(doc), assetsById(doc), pathsById(doc)].some((m) => m._map.has(id)) ? undefined : id;
+}
+
+/**
+ * The handle of the text file at `path` in the room's `doc`, whose edits are `me`'s; null: the document has no such text
+ * file (with `make`, only when another kind of file is there).
+ */
+export function fileHandle(doc: Y.Doc, me: () => Author | null, path: string, room: CaretRoom, make = false): FileHandle | null {
+  let id = idAt(doc, path);
+  // (A file still to make is the first one at `path`: someone else's, or this handle's first edit.)
+  const now = () => ((id ??= make ? idAt(doc, path) : undefined) == null ? null : (textsById(doc).get(id) ?? null));
+  if (!now() && !(make && id == null)) return null;
   /** The file's path now, for a caret's place (the room's `cursor.path`, as for an agent's caret in the file). */
   const where = () => pathOf(doc, id!) ?? path;
   /** The origin of this handle's own transactions, which its listeners skip. */
@@ -109,13 +128,14 @@ export function fileHandle(doc: Y.Doc, me: () => Author | null, path: string, ro
       return now()?.toString() ?? "";
     },
     replace(from, to, insert) {
-      const t = now();
+      const t = now() ?? (id == null && insert ? new Y.Text() : null);
       if (!t) return;
       const a = Math.max(0, Math.min(Math.trunc(from) || 0, t.length)),
         b = Math.max(a, Math.min(Math.trunc(to) || 0, t.length));
       const added = String(insert ?? "");
       if (a == b && !added) return;
       doc.transact(() => {
+        if (!t.doc) id = putText(doc, path, t, madeId(doc, path));
         if (b > a) t.delete(a, b - a);
         if (added) t.insert(a, added);
         // (A transaction that only deleted names nobody: content.ts, stamp.)

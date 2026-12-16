@@ -57,7 +57,7 @@ watchStalls("editor");
 declare global {
   interface Window {
     ergaFrame?: unknown;
-    __ergaFile?: (path: string) => FileHandle | null;
+    __ergaFile?: (path: string, make?: boolean) => FileHandle | null;
     /** A new comment on an element's text, for the page's own script (page-runtime/inline/page-editing-api.ts, ergaEditor.comment). */
     __ergaComment?: (el: unknown) => void;
     __ergaTimescale?: number;
@@ -424,9 +424,9 @@ function join(run: number) {
   c.join(m.me, m.path, null);
   // A text file beside the page, for the page's own script (ergaEditor.file: file-handle.ts). None while the editor is
   // off the page (standby), as page-editing-api.ts says.
-  window.__ergaFile = (path) => {
+  window.__ergaFile = (path, make) => {
     const at = collab == c && editing()?.mode == "edit" ? filePathOf(m.path, path) : null;
-    return at ? fileHandle(c.doc, () => editing()?.me ?? null, at, c) : null;
+    return at ? fileHandle(c.doc, () => editing()?.me ?? null, at, c, make) : null;
   };
   window.ergaFrame = frameHandle;
   void ready(c, run);

@@ -92,12 +92,7 @@ body > section > .box:focus { outline: none; }
 @media screen { html body > section { position: fixed !important; left: ${geo.x}px !important; top: ${geo.y}px !important; width: ${geo.w}px !important; margin: 0 !important;
   border-radius: ${geo.w < innerWidth ? 6 : 0}px; box-shadow: var(--erga-pop-shadow) !important;
   overflow: ${phone && !z ? "clip" : "visible"} !important;${phone ? "" : ` clip-path: inset(-200vh -200vw -200vh ${((geo.film - geo.x - (z?.x ?? 0)) / (z?.s ?? 1)).toFixed(1)}px);`} transform-origin: 0 0; transform: ${z ? `translate(${z.x.toFixed(1)}px, ${z.y.toFixed(1)}px) scale(${z.s.toFixed(3)})` : "none"};${phone && z != view ? " transition: transform 260ms cubic-bezier(.3, 0, .15, 1);" : ""} } }
-@media (prefers-reduced-motion: reduce) { html body > section { transition: none !important; } }` +
-        // A desktop: the slide's notes are under it, to type in (slides.js hides them everywhere else).
-        (phone
-          ? ""
-          : `\nhtml body > section > aside:nth-child(n) { display: block !important; position: absolute; left: 0; top: calc(100% + 10px); box-sizing: border-box; width: 100%; min-height: 20px; max-height: 40px; overflow: auto; margin: 0; padding: 0 2px; font: 13px/20px var(--erga-ui, system-ui); letter-spacing: 0; text-align: left; color: var(--erga-soft, #808088); }
-html body > section > aside:nth-child(n) > * { margin: 0; font: inherit; color: inherit; }`)
+@media (prefers-reduced-motion: reduce) { html body > section { transition: none !important; } }`
     );
     h.drawFrames();
     // (The frames follow the slide while it zooms.)

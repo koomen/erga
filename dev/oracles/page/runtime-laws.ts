@@ -60,7 +60,7 @@ defineOracle({
   law: {
     id: "file-handle-safe-paths-and-edits",
     statement:
-      "filePathOf rejects schemes, empty paths, and literal or percent-encoded/backslash '..' escapes above document root; fileHandle clamps replace bounds, stamps delete-only edits, suppresses self-echo, and delivers remote deltas or undefined on whole-file reset.",
+      "filePathOf rejects schemes, empty paths, and literal or percent-encoded/backslash '..' escapes above document root; fileHandle clamps replace bounds, stamps delete-only edits, suppresses self-echo, and delivers remote deltas or undefined on whole-file reset; with make, a missing file has an empty handle that no empty edit makes and the first insert does, and two docs that make one path at once have one file with one text once they sync.",
     authority: "page-runtime/room/file-handle.ts",
   },
   arbitrary: Arbitrary.schema(FilePathProbeSchema),
@@ -109,6 +109,8 @@ defineOracle({
       after,
       stamped: b > a && !h.insert,
       missingHandle: true,
+      made: ["", null, h.insert || null],
+      madeOnce: h.insert ? [1, true] : [0, true],
       selfEcho: 0,
       remoteDelta: [{ from: 0, to: 0, insert: "!" }],
       resetChangesUndefined: true,
@@ -142,11 +144,27 @@ defineOracle({
         doc.transact(() => textAt(doc, "main.typ")!.insert(0, "!"), "remote");
         putText(doc, "main.typ", new Y.Text("reset"));
         stop();
+        // With make: a file not there yet; and the same file made in two docs at once, which then sync.
+        const made = fileHandle(doc, () => me, "new.txt", NO_ROOM, true)!;
+        const madeText = made.text;
+        made.replace(h.from, h.to, "");
+        const unmade = textAt(doc, "new.txt")?.toString() ?? null;
+        made.replace(h.from, h.to, h.insert);
+        const two = [new Y.Doc(), new Y.Doc()];
+        two.forEach((d, i) => fileHandle(d, () => me, "n.txt", NO_ROOM, true)!.replace(0, 0, h.insert && h.insert + i));
+        Y.applyUpdate(two[0]!, Y.encodeStateAsUpdate(two[1]!));
+        Y.applyUpdate(two[1]!, Y.encodeStateAsUpdate(two[0]!));
+        const at = (d: Y.Doc) => [...d.getMap<string>("paths").values()].filter((p) => p == "n.txt").length;
         observe("out", {
           resolved,
           after,
           stamped,
           missingHandle,
+          made: [madeText, unmade, textAt(doc, "new.txt")?.toString() ?? null],
+          madeOnce: [
+            at(two[0]!),
+            at(two[1]!) == at(two[0]!) && textAt(two[0]!, "n.txt")?.toString() === textAt(two[1]!, "n.txt")?.toString(),
+          ],
           selfEcho,
           remoteDelta: deltas[0],
           resetChangesUndefined: deltas[1] === undefined,
