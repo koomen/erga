@@ -95,24 +95,7 @@ jobs:
       - name: publish
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          bridge_pid=""
-          if [ "$GITHUB_REF_NAME" != verify ]; then
-            (
-              if gh release view bridge-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-                gh release upload bridge-latest bridge-release/install.sh bridge-release/latest.json bridge-release/bridge.js --clobber --repo "$GITHUB_REPOSITORY"
-              else
-                gh release create bridge-latest bridge-release/install.sh bridge-release/latest.json bridge-release/bridge.js --title "Erga Bridge (latest)" --notes "Latest SHA-256-verified erga-bridge bundle." --prerelease --repo "$GITHUB_REPOSITORY"
-              fi
-              if [ "$GITHUB_REF_TYPE" = tag ] && [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-                if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-                  gh release upload "$GITHUB_REF_NAME" bridge-release/install.sh bridge-release/latest.json bridge-release/bridge.js --clobber --repo "$GITHUB_REPOSITORY"
-                fi
-              fi
-            ) &
-            bridge_pid=$!
-          fi
           package="${GITHUB_REPOSITORY,,}"
           if [ "$GITHUB_REF_NAME" = verify ]; then package="$package-verify"; fi
           release="ghcr.io/$package:$GITHUB_SHA"
@@ -132,7 +115,40 @@ jobs:
             ./oras tag "$release" "$GITHUB_REF_NAME"
             echo "\`ghcr.io/$package:$GITHUB_REF_NAME\` -> \`$GITHUB_SHA\`" >>"$GITHUB_STEP_SUMMARY"
           fi
-          if [ -n "$bridge_pid" ]; then wait "$bridge_pid"; fi
+      # erga-bridge's install reads latest.json, then fetches the bridge.js it names: latest.json goes up last, and the
+      # step, after the image's (a failure here keeps the release), ends only when its download URL answers with this build's latest.json. GitHub answers 502 at times (twice on
+      # 2026-12-15, each time with latest.json gone): each call tries 4 times, 10, 20 and 30 s apart
+      # (tests/unit/deploy/bridge-upload.test.ts runs this step with a gh that fails).
+      - name: bridge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [ "$GITHUB_REF_NAME" != verify ] || exit 0
+          retry() {
+            for i in 1 2 3 4; do
+              "$@" && return 0
+              [ "$i" = 4 ] && break
+              echo "::warning::try $i of 4 failed: $1 $2 $3"
+              sleep $((i * 10))
+            done
+            return 1
+          }
+          repo="$GITHUB_REPOSITORY"
+          exists() { gh release view bridge-latest --repo "$repo" >/dev/null 2>&1 ||
+            gh release create bridge-latest --title "Erga Bridge (latest)" --notes "Latest SHA-256-verified erga-bridge bundle." --prerelease --repo "$repo"; }
+          upload() {
+            retry gh release upload "$1" bridge-release/install.sh bridge-release/bridge.js --clobber --repo "$repo"
+            retry gh release upload "$1" bridge-release/latest.json --clobber --repo "$repo"
+          }
+          latest() { curl --fail --silent --show-error --location "$GITHUB_SERVER_URL/$repo/releases/download/$1/latest.json" | cmp -s - bridge-release/latest.json; }
+          retry exists
+          upload bridge-latest
+          retry latest bridge-latest
+          if [ "$GITHUB_REF_TYPE" = tag ] && [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+            gh release view "$GITHUB_REF_NAME" --repo "$repo" >/dev/null 2>&1; then
+            upload "$GITHUB_REF_NAME"
+            retry latest "$GITHUB_REF_NAME"
+          fi
       # verify's package keeps 7 days of releases: each older version goes.
       - name: old verify releases
         env:
