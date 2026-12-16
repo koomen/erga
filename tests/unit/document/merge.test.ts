@@ -48,6 +48,19 @@ test("rebase puts the incoming edit in its place beside an unsaved delete of a m
   expect(hunks).toEqual(["Notes->My notes", "⟦p1.49⟧->", "End->The end"]);
 });
 
+// (sync/two-people.e2e.ts "random edits from four people", ERGA_SEED=228911: the word diff kept the first mark's "⟦"
+// for the third's, and a push's word put in inside the room's unsaved deletion cut ⟦p0.113⟧ in two.)
+test("rebase puts the incoming edit in its place beside two unsaved deletes of marks around a letter", () => {
+  const base = "⟦p1.53⟧t⟦p2.107⟧hings ⟦p0.113⟧&amp; ship";
+  const current = "things ⟦p0.113⟧&amp; ship⟦p2.161⟧";
+  const incoming = base.replace("hings", "h⟦pub.193⟧ings");
+  expect(apply(current, rebase(base, current, incoming))).toBe("th⟦pub.193⟧ings ⟦p0.113⟧&amp; ship⟦p2.161⟧");
+  // The room's own edits are the two deletions, of the marks.
+  const hunks: string[] = [];
+  changesBetween(base, current).iterChanges((fa, ta, _fb, _tb, ins) => hunks.push(`${base.slice(fa, ta)}->${ins}`));
+  expect(hunks).toEqual(["⟦p1.53⟧->", "⟦p2.107⟧->", "->⟦p2.161⟧"]);
+});
+
 // (A publish between two marks took the next mark's "⟦"; a person who deleted that mark elsewhere left "pub.3⟧⟦".)
 test("an insertion or a deletion between brackets is the whole bracketed text, with no bracket of a neighbour's", () => {
   const hunks = (a: string, b: string) => {

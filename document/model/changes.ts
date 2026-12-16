@@ -221,7 +221,9 @@ function pairs(was: string[], now: string[]): Map<string, string> {
  * The word diff can read one small edit as two: where two stretches start alike ("⟦p1.49⟧arset⟦p1.51⟧" with the first
  * mark deleted), it may keep the start of the first for the second ("arset" added before "⟦p1.", "49⟧arset⟦p1." deleted
  * after it). Then a change made between them elsewhere (rebase) lands in the wrong place: inside the second mark. Two
- * hunks next to each other that are together one plain insertion or deletion become that one (in place).
+ * hunks next to each other that are together one plain insertion or deletion become that one (in place). Two that are
+ * a smaller change, in which one side is a piece of the other, become the two plain ones around that piece: "things "
+ * put in before a "⟦" and "p1.53⟧t⟦p2.107⟧hings ⟦" taken out after it are "⟦p1.53⟧" and "⟦p2.107⟧" taken out.
  */
 function joinHunks(a: string, hunks: Hunk[]): void {
   for (let i = 0; i + 1 < hunks.length; ) {
@@ -234,15 +236,41 @@ function joinHunks(a: string, hunks: Hunk[]): void {
     while (start < max && was.charCodeAt(start) == now.charCodeAt(start)) start++;
     let end = 0;
     while (end < max - start && was.charCodeAt(was.length - 1 - end) == now.charCodeAt(now.length - 1 - end)) end++;
+    const one = { from: h.from + start, to: n.to - end, insert: now.slice(start, now.length - end) };
     if (start + end < max) {
+      const two = size([one]) < size([h, n]) ? around(a, one) : null;
+      if (two) hunks.splice(i, 2, ...two);
       i++;
       continue;
     }
-    const one = { from: h.from + start, to: n.to - end, insert: now.slice(start, now.length - end) };
     if (one.from == one.to && !one.insert) hunks.splice(i, 2);
     else hunks.splice(i, 2, one);
     if (i > 0) i--;
   }
+}
+
+/** A change whose one side is a piece of the other, as the two plain changes around that piece (whole ones first). */
+function around(a: string, { from, to, insert }: Hunk): Hunk[] | null {
+  const taken = a.slice(from, to),
+    out = taken.includes(insert),
+    [big, piece] = out ? [taken, insert] : [insert, taken];
+  let best: Hunk[] | null = null;
+  for (let k = big.indexOf(piece); k >= 0; k = big.indexOf(piece, k + 1)) {
+    const before = big.slice(0, k),
+      after = big.slice(k + piece.length);
+    const two = out
+      ? [
+          { from, to: from + k, insert: "" },
+          { from: to - after.length, to, insert: "" },
+        ]
+      : [
+          { from, to: from, insert: before },
+          { from: to, to, insert: after },
+        ];
+    if (sound(before) && sound(after)) return two;
+    best ??= two;
+  }
+  return best;
 }
 
 /** Two characters of one word. */
