@@ -30,7 +30,7 @@ import { isBlobRef, isText, storeBlob, type BlobRef, type BlobStore } from "../s
 import { io, StoreError } from "../store/storage.ts";
 
 import { KEYS, type Storage } from "../store/storage.ts";
-import { documentTitle, paperPath } from "../model/pages.ts";
+import { documentTitleOf } from "../model/pages.ts";
 import { throttle } from "../../shared/time.ts";
 import { later } from "./later.ts";
 import { idleStep, RESTING, type Idle, type IdleEvent } from "./idle.ts";
@@ -125,8 +125,11 @@ export interface Open {
   close(): Promise<void>;
   /** Writes what the room holds: whether storage then has everything. */
   flush(): Promise<boolean>;
-  /** A text file as the room holds it now; null if it holds none there (a text not loaded: storage's file has it). */
-  text(path: string): string | null;
+  /**
+   * A text file as the room has it now (one it does not hold: storage's file, unless not `stored`); null if it has none
+   * there.
+   */
+  text(path: string, stored?: boolean): Promise<string | null>;
   /** Tells every open tab the document's new title and address. */
   renamed(name: DocName): void;
   /** A document on disk: a file there changed. */
@@ -604,8 +607,10 @@ export abstract class Document<O extends Open> {
    */
   private async pageTitle(info: DocumentInfo, fromDisk = false): Promise<string | null> {
     const room = this.opened;
-    const open = room?.text(info.index);
-    if (room && open != null) return documentTitle(open, (path) => room.text(path));
+    // (On disk, storage's file waits for the dev server: without `fromDisk`, the texts the room holds alone.)
+    const stored = !info.disk || fromDisk;
+    const open = room && (await room.text(info.index, stored));
+    if (room && open != null) return documentTitleOf(open, (path) => room.text(path, stored));
     let storage = this.storage;
     if (info.disk) {
       if (!fromDisk || !this.deps.disk) return null;
@@ -617,9 +622,7 @@ export abstract class Document<O extends Open> {
     };
     const html = await read(info.index);
     if (!html) return null;
-    const path = paperPath(html);
-    const paper = path && !info.disk?.only ? await read(path) : null;
-    return documentTitle(html, () => paper);
+    return documentTitleOf(html, async (path) => (info.disk?.only ? null : read(path)));
   }
 
   /**

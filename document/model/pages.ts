@@ -341,6 +341,13 @@ export function documentTitle(html: string, read: (path: string) => string | nul
   return titleOf(html);
 }
 
+/** `documentTitle`, its paper's source read by `read` (a room's text not held: storage's file). */
+export async function documentTitleOf(html: string, read: (path: string) => Promise<string | null>): Promise<string | null> {
+  const path = paperPath(html);
+  const paper = path ? await read(path) : null;
+  return documentTitle(html, () => paper);
+}
+
 /** An explicit document name wins on its own page. A subpage keeps its title.
  * The Typst template's initial title is a placeholder for the title in its source. */
 export function viewerTitle(file: string, head: PageHead, title: string, titleSet: boolean): string {

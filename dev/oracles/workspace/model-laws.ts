@@ -141,7 +141,7 @@ async function driveRealAccessNames(c: AccessNamesCase, observe: (cp: string, va
       return { doc: { ...row, title: patch.title ?? pt ?? row.title, slug: patch.slug ?? row.slug } };
     },
   };
-  const naming = namingFor(dir, "doc1", () => "Heading 1");
+  const naming = namingFor(dir, "doc1", async () => "Heading 1");
   const getRes = await Effect.runPromise(Effect.result(naming.get()));
   const setRes = await Effect.runPromise(Effect.result(naming.set({ title: "New Title" })));
 

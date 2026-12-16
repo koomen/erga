@@ -69,7 +69,7 @@ export interface NamesDirectory {
  * to following it. Who may rename it, the app decides before it asks (rename_document, as the directory's `may`): the
  * host's person has no admin power, so the host can't decide it for the default homepage, which only admins edit.
  */
-export function namingFor(dir: NamesDirectory, id: string, pageTitle: () => string | null): Naming {
+export function namingFor(dir: NamesDirectory, id: string, pageTitle: () => Promise<string | null>): Naming {
   // The directory's failures (its own NameError, or a database's) as a NameError: what the person reads.
   const ask = <A>(f: () => Promise<A>) =>
     Effect.tryPromise({
@@ -84,7 +84,7 @@ export function namingFor(dir: NamesDirectory, id: string, pageTitle: () => stri
     get: () => Effect.map(row, nameOf),
     set: (patch) =>
       Effect.map(
-        ask(() => dir.rename(id, patch, pageTitle())),
+        ask(async () => dir.rename(id, patch, await pageTitle())),
         (r) => nameOf(r.doc)
       ),
   };

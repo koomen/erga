@@ -26,7 +26,7 @@ import { Document, type DocumentDeps, type DocumentInfo, type FileData, type Ope
 import { personOf, viaOf, type Asker, type Person, type Role } from "../model/access.ts";
 import { filePaths, isTextFile, textAt } from "../model/content.ts";
 import { namingFor, type Naming } from "../model/names.ts";
-import { cleanRel, pageCandidates, resolvePage, documentTitle } from "../model/pages.ts";
+import { cleanRel, pageCandidates, resolvePage, documentTitleOf } from "../model/pages.ts";
 import { editorsOnly } from "../model/editors-only.ts";
 import { openRoom, type Opened } from "../room/open.ts";
 import { Participants, type Sockets, type TabSocket } from "../room/participants.ts";
@@ -198,9 +198,8 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
     openRef = opened;
     const { room } = opened;
     // Its name from its record once the directory has said it; a rename goes to the directory, and what it answers is kept.
-    const named = namingFor(deps.directory, info.id, () =>
-      documentTitle(room.texts.held(info.index) ?? "", (path) => room.texts.held(path))
-    );
+    const read = (path: string) => Effect.runPromise(room.texts.now(path));
+    const named = namingFor(deps.directory, info.id, async () => documentTitleOf((await read(info.index)) ?? "", read));
     const remember = (name: DocName) => Effect.promise(() => this.rememberName(name));
     const naming: Naming = {
       get: () =>
@@ -314,7 +313,7 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
       },
       renamed: http.renamed,
       flush: () => Effect.runPromise(room.flush).then(() => room.saved),
-      text: (path) => room.texts.held(path),
+      text: async (path, stored = true) => (stored ? read(path) : room.texts.held(path)),
       fileChanged: (path) => room.fileChanged(path),
       close: () => opened.close().then(http.dispose),
     };

@@ -69,7 +69,7 @@ class SpyDoc extends Document<SpyOpen> {
         }
         return true;
       },
-      text: (path: string) => (path === "index.html" ? self.pageHtml : path === "main.typ" ? self.paper : null),
+      text: async (path: string) => (path === "index.html" ? self.pageHtml : path === "main.typ" ? self.paper : null),
       renamed: (n) => {
         o.renames.push(n);
       },

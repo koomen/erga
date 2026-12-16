@@ -669,3 +669,33 @@ test("a start of several answers with no page (a bridge's) ends, and has each te
   expect(answers).toBeGreaterThan(1);
   for (const [path, text] of Object.entries(files)) expect(textAt(fresh, path)?.toString()).toBe(text);
 });
+
+// A paper's title comes from the source its page names, also one the room does not hold (document/model/pages.ts,
+// documentTitleOf): the page names another source, and the document's title follows it.
+test("a paper's page that names another source, one the room does not hold, takes that source's title", async () => {
+  const dir = new Directory(memory(), { admins: ["ada"] });
+  await dir.add({ id: "sleep123", owner: "ada", title: "Sleepy", created: Date.now(), expires: null });
+  const w = new World(dir, undefined, 60_000);
+  const files = { "index.html": '<div data-typeset="main.typ"></div>', "main.typ": "= First paper", "other.typ": "= Second paper" };
+  await Effect.runPromise(w.document.create("ada", "sleep123", files, "index.html", { expires: null }));
+  const headers = { "x-erga-person": JSON.stringify({ id: "ada", name: "Ada" }), "x-erga-who": JSON.stringify({ login: "ada" }) };
+  // (Its room once, which makes its history; then a new object, whose room opens from that history as the page is put,
+  // holding the page and main.typ alone.)
+  await Effect.runPromise(w.document.handle(new Request("http://doc/api/start", { headers })));
+  await w.settle();
+  w.boot();
+  const put = await Effect.runPromise(
+    w.document.handle(
+      new Request("http://doc/api/stored/index.html", { method: "PUT", body: '<div data-typeset="other.typ"></div>', headers })
+    )
+  );
+  expect(put.ok).toBe(true);
+  await w.settle();
+  await until(async () => (await dir.get("sleep123"))?.title == "Second paper");
+  // A title set in a tab, then taken out: the title follows the paper again (host.ts, namingFor).
+  const served = await (w.document as unknown as { current(): Promise<{ setTitle(t: string): Promise<boolean> }> }).current();
+  expect(await served.setTitle("Mine")).toBe(true);
+  expect((await dir.get("sleep123"))?.title).toBe("Mine");
+  expect(await served.setTitle("")).toBe(true);
+  expect((await dir.get("sleep123"))?.title).toBe("Second paper");
+});

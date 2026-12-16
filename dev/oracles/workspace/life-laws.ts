@@ -167,7 +167,7 @@ class TestDoc extends Document<Open & { closed: boolean; flushed: number; caught
         }
         return true;
       },
-      text: (path: string) => (path === "index.html" ? self.pageHtml : null),
+      text: async (path: string) => (path === "index.html" ? self.pageHtml : null),
       renamed: (n: { title: string }) => {
         o.renames.push(n.title);
       },
