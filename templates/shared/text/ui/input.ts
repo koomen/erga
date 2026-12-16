@@ -364,6 +364,8 @@ function mousedown(ts: TextState, e: MouseEvent): true | void {
     }
     // A click in the empty space below the document's last element places the caret in a trailing empty paragraph or
     // creates one; a click beside text puts the caret in the nearest unit so typed keys aren't lost.
+    // A click on the gap caret's line keeps it (space.ts, showGap); else it goes.
+    if (ts.gap?.hold?.contains(e.target as Node)) return void e.preventDefault();
     ts.gap = null;
     // A click in a gap beside a block with no text (a demo): a plain paragraph's caret there (space.ts).
     const below = !e.defaultPrevented && !e.shiftKey && e.detail <= 1 && !ours(ts, e) && !h.readOnly ? belowEnd(ts, e) : null;

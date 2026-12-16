@@ -156,7 +156,14 @@ journey("comments in the viewer", () => {
     // Sent: the server has it, and the box's address for it goes.
     await expect.poll(() => kept(src)).toBe(false);
     await page.reload();
-    await until(() => ed.frame<boolean>("!!window.ergaFrame?.page"), 10_000, "the comments are up");
+    // Both threads' highlights ("Trip", "the crowds"): a click before the threads come opens no card. (Under load, the
+    // click went before them: the gate's runs of 2026-12-15.)
+    await until(
+      () =>
+        ed.frame<boolean>(`[...(CSS.highlights.get("erga-comment") ?? []), ...(CSS.highlights.get("erga-comment-on") ?? [])].length >= 2`),
+      10_000,
+      "both threads' highlights show"
+    );
     const at = await ed.charAt("p", TEXT.indexOf("the crowds") + 2);
     await ed.click(at.x, at.y);
     await until(

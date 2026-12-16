@@ -600,6 +600,7 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
         context.send(u.state);
         queueMicrotask(() => {
           if (!page) return;
+          const on = page;
           // The typeface of Erga's controls (Erga Inter), while the editor runs: no reader's page has it.
           if (reader.editor?.fonts) {
             const l = Object.assign(document.createElement("link"), { rel: "stylesheet", href: location.origin + reader.editor.fonts });
@@ -625,19 +626,16 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
               made.remove();
               if (controls == made) controls = null;
             });
-            const menu = mountMenus(T, editor, {
+            void mountMenus(T, editor, {
               zoom: () => zoom,
               people: commentBridge.people,
               mentioned: (at) => comments?.mentioned(at.from, at.to),
               drop: dropFiles,
-            });
-            slash = menu;
-            unwatch.push(() => {
-              menu.remove();
-              if (slash == menu) slash = null;
+              live: () => page === on,
+              unwatch,
+              set: (menu) => ((slash = menu), tone.queue()),
             });
           }
-          const on = page;
           void import("./comments").then(({ mountComments }) => {
             if (page !== on) return;
             const box = (box: unknown) => tell({ type: "erga-comment-box", box });

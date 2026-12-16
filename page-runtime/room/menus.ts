@@ -3,8 +3,12 @@
 
 import type { People, Slash, TextEditor, TextRuntime } from "../../contracts/page/editor";
 
-/** The menus for `editor`. An image from the "/" menu is files the person picks, which go in as dropped ones do. */
-export function mountMenus(
+/**
+ * The menus for `editor`, once their script is in (TextRuntime.menus: it comes after the editor's, so a "/" typed
+ * before opens no menu), and only while the page is still `live`: `set` gets them, and null again at `unwatch`. An
+ * image from the "/" menu is files the person picks, which go in as dropped ones do.
+ */
+export async function mountMenus(
   T: TextRuntime,
   editor: TextEditor,
   o: {
@@ -12,9 +16,14 @@ export function mountMenus(
     people: () => Promise<People>;
     mentioned: (at: { from: number; to: number }) => void;
     drop: (list: File[], to: { at: number }) => unknown;
+    live: () => boolean;
+    unwatch: (() => void)[];
+    set: (menu: Slash | null) => void;
   }
-): Slash {
-  return T.mountSlash(window, {
+): Promise<void> {
+  const M = await T.menus();
+  if (!o.live()) return;
+  const menu = M.mountSlash(window, {
     zoom: o.zoom,
     people: o.people,
     mentioned: o.mentioned,
@@ -22,9 +31,11 @@ export function mountMenus(
     choose: (kind) => {
       const at = editor.slashBlock(kind);
       if (kind != "image" || at === false) return;
-      void T.pickImages(document).then((list) => {
+      void M.pickImages(document).then((list) => {
         if (list.length) o.drop(list, { at });
       });
     },
   });
+  o.set(menu);
+  o.unwatch.push(() => (menu.remove(), o.set(null)));
 }

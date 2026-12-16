@@ -26,9 +26,9 @@ const s = await servers.main();
 // 2026-12-15, once the comment box loaded at the page's first ask for it), so that a change of a few hundred bytes passes and a jump (a library, a chunk that now loads first)
 // fails. Every gate says what a branch adds or removes (dev/workflow/telemetry.ts, beforeTypingNote). Over: raise it, with
 // the reason, in the diff. Smaller by 1 KB or more: lower it to 16 KB above the new size.
-// 645 (2026-12-15): main had grown to 654,629 bytes, and the gap caret after a demo and the ⌘⌥0–3 keys add 4.7 KB
-// (templates/shared/text/ui/space.ts: a click there must be answered before a key, so it loads with the editor).
-const BEFORE_TYPING_KB = 645;
+// Held at 642 (2026-12-15), 2.6 KB above the size rather than 16, as the merge's manager asked: the "/" menu became a
+// chunk that loads once the editor is up (templates/shared/text/ui/text.ts), 659,904 bytes to 654,583.
+const BEFORE_TYPING_KB = 642;
 const ROOM_KB = 16;
 
 test(`the editor's scripts before it takes typing are at most ${BEFORE_TYPING_KB} KB, and that is ${ROOM_KB} KB above them`, () => {

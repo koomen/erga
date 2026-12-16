@@ -40,7 +40,8 @@ export const TEXT_EXPECTED: Record<TextMode, Record<string, unknown>> = {
   "text-typing-reaches-the-room-once": {
     heldKeys: [true, true, 0, 1],
     parts: [
-      ["erga-undo-status", "erga-controls", "erga-slash", "erga-comments", "erga-caret"],
+      // (In any order: the "/" menu's mounts once its script is in, and its menu has a z-index of its own.)
+      ["erga-caret", "erga-comments", "erga-controls", "erga-slash", "erga-undo-status"],
       ["stylesheet", "https://pages.example.com/erga/fonts.css"],
       "12px",
       ["14px", "24px"],
@@ -101,7 +102,7 @@ export const TEXT_EXPECTED: Record<TextMode, Record<string, unknown>> = {
     loadedHidden: [0, 1],
   },
   "text-commenter-after-an-editor": {
-    asEditor: [["erga-undo-status", "erga-controls", "erga-slash", "erga-comments", "erga-caret"], 0, false],
+    asEditor: [["erga-caret", "erga-comments", "erga-controls", "erga-slash", "erga-undo-status"], 0, false],
     asCommenter: [["erga-comments"], 1, true, 0, true, true, null],
     commenting: [["Bob"], true, 1, 0, false, ["add", "World", true], 0],
   },
@@ -185,11 +186,15 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
       const A = TEXT_HTML.replace("Title", "OhTitle");
       const heldKeys = [h().shown() === A, textOf(room) === A, h().held.length, h().letGo];
       // The editor's own parts are on the page, over the viewer's alerts and clear of its button; the text has the focus.
+      // (The "/" menu's once its script is in, just after the editor's: templates/shared/text/ui/text.ts.)
+      for (let i = 0; i < 50 && !h().html.children.some((c) => c.localName === "erga-slash"); i++)
+        await new Promise((r) => setImmediate(r));
       const fonts = h().doc.head.children.find((c) => c.localName === "link") as unknown as { rel: string; href: string } | undefined;
       const parts = [
         h()
           .html.children.map((c) => c.localName)
-          .filter((n) => n.startsWith("erga-")),
+          .filter((n) => n.startsWith("erga-"))
+          .sort(),
         [fonts?.rel, fonts?.href],
         h().part("erga-controls", "c")?.style["--lift"],
         [h().part("erga-controls", "dock-row")?.style.paddingLeft, h().part("erga-controls", "dock-row")?.style.paddingRight],
@@ -515,7 +520,8 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
       const parts = () =>
         h()
           .html.children.map((c) => c.localName)
-          .filter((n) => n.startsWith("erga-") && n !== "erga-note");
+          .filter((n) => n.startsWith("erga-") && n !== "erga-note")
+          .sort();
       const asEditor = [parts(), told("erga-commenting").length, h().frame()!.page!.readOnly];
       await s.word({ mode: "standby" });
       const focus = h().win.focusCalls;

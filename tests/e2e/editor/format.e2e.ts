@@ -646,10 +646,28 @@ journey("a paragraph in the gap after a demo, and the key for text", () => {
 
   test("a click between a demo and a heading, then typing: a new paragraph between them, the heading as it was", async ({ tab }) => {
     ed = await openEditor(tab, s, "gap");
+    const top = async () => (await boxOf(ed, "#next")).top;
+    const was = await top();
+    // A paragraph's line on this page (#intro has one).
+    const line = await ed.frame<number>(`${F}.querySelector("#intro").getBoundingClientRect().height`);
+    const height = (sel: string) => ed.frame<number>(`${F}.querySelector("${sel}")?.getBoundingClientRect().height ?? 0`);
     await inGap();
+    // Pete (2026-12-15): at the click, before a key, the heading makes room for the paragraph's line, the caret is an
+    // empty paragraph's (not the heading's), and the file has nothing new.
+    await expect.poll(async () => (await top()) - was).toBeGreaterThan(line);
+    expect((await top()) - was, "about a paragraph's line and its margin").toBeLessThan(line * 2.5);
+    const gap = await height("erga-gap");
+    expect(await ed.source()).toContain(FILE);
     await ed.press("Backspace");
     expect(await ed.source(), "a click and Backspace in the gap change nothing").toContain(FILE);
+    await expect.poll(top).toBe(was);
+    // A click on the gap's line keeps it; Enter puts the empty paragraph there, its caret as high as the gap's was.
     await inGap();
+    const [g, f] = [await boxOf(ed, "p[data-erga=gap]"), await ed.frameAt()];
+    await ed.click(f.x + g.left + 40, f.y + (g.top + g.bottom) / 2);
+    await ed.press("Enter");
+    await expect.poll(() => height("erga-caret")).toBeGreaterThan(0);
+    expect(Math.abs((await height("erga-caret")) - gap), "the gap caret is an empty paragraph's").toBeLessThan(1);
     await keys(ed, "Plain words");
     await expect
       .poll(() => ed.source())

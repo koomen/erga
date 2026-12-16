@@ -9,6 +9,7 @@ import type { Text } from "@codemirror/state";
 import * as M from "../../../../shared/manuscript";
 import { TEXT_ATTR } from "../../../../shared/page-html";
 import { clickBelow, documentEnd } from "../api/blocks";
+import { emptyBlock } from "./caret";
 import type { TextState } from "./edit";
 
 const EMPTY_P = "<p><br></p>";
@@ -97,8 +98,9 @@ export interface Gap {
   insert: string;
   doc: Text;
   caret: number;
-  /** Where it shows now, in the page's coordinates (they move with a scroll or a layout's change). */
-  place: () => { left: number; top: number; height: number } | null;
+  /** The block the paragraph goes after; and, while the caret stands, the paragraph's stand-in on the page (showGap). */
+  above: Element;
+  hold?: HTMLElement;
 }
 
 /** A block with no text a person types in: a demo, a figure, an embed, a widget. */
@@ -112,17 +114,11 @@ const shown = (el: Element | null) => {
   const r = el.getBoundingClientRect();
   return r.width || r.height ? r : null;
 };
-/** A line's height of plain text in `el`. */
-const lineOf = (el: Element) => {
-  const c = el.ownerDocument.defaultView!.getComputedStyle(el);
-  return parseFloat(c.lineHeight) || parseFloat(c.fontSize) * 1.5 || 24;
-};
-
 /**
- * The gap caret for a click between `above` and `below` (a block after it, or none: the page's end), one of them
- * with no text: the paragraph goes after `above` in the source, and the caret is the next text's (or the last).
+ * The gap caret for a click after `above` (beside a block with no text): the paragraph goes after it in the source,
+ * and the model's caret is the next text's (or the last).
  */
-function gapAfter(ts: TextState, above: Element, below: Element | null, insert?: { at: number; insert: string }): Gap | null {
+function gapAfter(ts: TextState, above: Element, insert?: { at: number; insert: string }): Gap | null {
   const h = ts.host;
   const node = h.sourceOf(above);
   if (!node || (node.selfClosing && !/^(img|hr|embed)$/.test(node.tag))) return null;
@@ -132,23 +128,7 @@ function gapAfter(ts: TextState, above: Element, below: Element | null, insert?:
   const prev = [...h.units].reverse().find((u) => u.to <= at && h.verify(u));
   const caret = next ? M.textStart(next) : prev ? M.textEnd(prev) : null;
   if (caret == null) return null;
-  const win = h.win!;
-  const place = () => {
-    const a = shown(above);
-    if (!a) return null;
-    const b = below && shown(below);
-    // (Its top: the first line of the block below, past its padding, where it has text.)
-    let bottom = b ? b.top : a.bottom + 2 * lineOf(above.parentElement ?? above);
-    if (b && below!.matches(`[${TEXT_ATTR}]`)) {
-      const r = h.doc!.createRange();
-      r.selectNodeContents(below!);
-      bottom = r.getClientRects()[0]?.top ?? bottom;
-    }
-    const line = Math.min(lineOf(above.parentElement ?? above), Math.max(8, bottom - a.bottom - 4));
-    const left = Math.min(a.left, b?.left ?? a.left);
-    return { left: left + win.scrollX, top: (a.bottom + bottom - line) / 2 + win.scrollY, height: line };
-  };
-  return { at, insert: insert?.insert ?? `\n${M.lineIndent(src, node.from)}${EMPTY_P}`, doc: h.state.doc, caret, place };
+  return { at, insert: insert?.insert ?? `\n${M.lineIndent(src, node.from)}${EMPTY_P}`, doc: h.state.doc, caret, above };
 }
 
 /**
@@ -161,7 +141,7 @@ export function gapAt(ts: TextState, e: MouseEvent, below: ReturnType<typeof bel
   if (below) {
     const one = below.changes.length == 1 ? below.changes[0] : null;
     return one?.insert?.includes(EMPTY_P) && below.after && noText(below.after)
-      ? gapAfter(ts, below.after, null, { at: one.from, insert: one.insert })
+      ? gapAfter(ts, below.after, { at: one.from, insert: one.insert })
       : null;
   }
   const t = e.target as Element;
@@ -175,7 +155,7 @@ export function gapAt(ts: TextState, e: MouseEvent, below: ReturnType<typeof bel
     const r = h.doc!.createRange();
     r.selectNodeContents(el);
     const top = r.getClientRects()[0]?.top;
-    return prev && noText(prev) && top != null && y < top ? gapAfter(ts, prev, el) : null;
+    return prev && noText(prev) && top != null && y < top ? gapAfter(ts, prev) : null;
   }
   if (!openSpace(ts, t)) return null;
   const kids = [...t.children].filter((c) => shown(c));
@@ -185,7 +165,7 @@ export function gapAt(ts: TextState, e: MouseEvent, below: ReturnType<typeof bel
     if (y < shown(a)!.bottom || y >= shown(b)!.top) continue;
     // (A gap of a few pixels is the blocks' own edge, not room for a line.)
     if (shown(b)!.top - shown(a)!.bottom < 6) return null;
-    return noText(a) || noText(b) ? gapAfter(ts, a, b) : null;
+    return noText(a) || noText(b) ? gapAfter(ts, a) : null;
   }
   return null;
 }
@@ -197,32 +177,46 @@ export function gapLive(ts: TextState): boolean {
   return !!g && g.doc == h.state.doc && h.state.selection.main.empty && h.state.selection.main.head == g.caret && !!h.doc;
 }
 
-/** Shows the gap caret, in place of the editor's own, until it no longer stands (each frame: gapLive). */
+/**
+ * Shows the gap caret until it no longer stands (each frame: gapLive): an empty paragraph's stand-in on the page, after
+ * `above` (a <p data-erga>: the page's own styles for a paragraph, which the mirror and the file never see), so the
+ * blocks after it move down at once as they will when it is typed in; and in it a caret of its line's height, in place
+ * of the editor's own (which stays at the text after the gap, for the keys).
+ */
 export function showGap(ts: TextState, gap: Gap): void {
   const h = ts.host;
   const doc = h.doc!,
     win = h.win!;
   ts.gap = gap;
   h.dispatch({ selection: { anchor: gap.caret }, userEvent: "select" });
+  const hold = doc.createElement("p");
+  hold.setAttribute("data-erga", "gap");
+  hold.contentEditable = "false";
+  hold.append(doc.createElement("br"));
+  gap.above.after(hold);
+  gap.hold = hold;
   const bar = doc.createElement("erga-gap");
   bar.style.cssText =
     "all: initial; position: absolute; z-index: 2147483644; pointer-events: none; width: 2px; border-radius: 1px; background: currentColor; animation: erga-gap 1s step-end 0.5s infinite;";
   const style = doc.createElement("style");
   style.textContent = "@keyframes erga-gap { 50% { opacity: 0; } } html.erga-gap erga-caret { display: none !important; }";
-  const color = win.getComputedStyle(doc.body).color;
-  bar.style.color = color;
+  bar.style.color = win.getComputedStyle(hold).color;
   doc.documentElement.append(style, bar);
   doc.documentElement.classList.add("erga-gap");
   const frame = () => {
-    const at = ts.gap == gap && gapLive(ts) && h.hasFocus() ? gap.place() : null;
-    if (!at) {
+    const live = ts.gap == gap && gapLive(ts) && h.hasFocus() && hold.isConnected;
+    if (!live) {
       if (ts.gap == gap) ts.gap = null;
+      hold.remove();
       bar.remove();
       style.remove();
       if (!ts.gap) doc.documentElement.classList.remove("erga-gap");
       return;
     }
-    Object.assign(bar.style, { left: `${at.left}px`, top: `${at.top}px`, height: `${at.height}px` });
+    // (Where the editor draws its caret in an empty paragraph there: on its <br>'s box, else its first line: caret.ts.)
+    const br = hold.firstElementChild!.getBoundingClientRect();
+    const at = br.height > 0 ? { left: br.left, top: br.top, height: br.height } : emptyBlock(win, hold);
+    if (at) Object.assign(bar.style, { left: `${at.left + win.scrollX}px`, top: `${at.top + win.scrollY}px`, height: `${at.height}px` });
     win.requestAnimationFrame(frame);
   };
   frame();
@@ -232,6 +226,8 @@ export function showGap(ts: TextState, gap: Gap): void {
 export function materialize(ts: TextState): void {
   const g = ts.gap!;
   ts.gap = null;
+  // (The stand-in goes first: the paragraph takes its place in the same frame.)
+  g.hold?.remove();
   const p = g.at + g.insert.indexOf(EMPTY_P) + 3;
   // (One undo step with the typing that follows: the undo after "Hi" takes the paragraph too.)
   ts.host.dispatch(

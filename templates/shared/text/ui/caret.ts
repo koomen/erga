@@ -267,22 +267,7 @@ function attach(doc: Document, win: Window & typeof globalThis, zoomOf: () => nu
       const height = Math.min(parseFloat(win.getComputedStyle(el).fontSize) * scale * 1.2, b.height);
       return { left: after != leftward ? b.right : b.left, top: b.bottom - height, height };
     }
-    // An empty block: at its content's start, on its first line.
-    const block = el;
-    const b = block.getBoundingClientRect();
-    if (!b.width && !b.height) return null;
-    const cs = win.getComputedStyle(block);
-    const size = parseFloat(cs.fontSize) * scale,
-      line = cs.lineHeight == "normal" ? size * 1.2 : parseFloat(cs.lineHeight) * scale;
-    const height = Math.min(line, size * 1.2);
-    const padL = (parseFloat(cs.paddingLeft) + parseFloat(cs.borderLeftWidth)) * scale,
-      padR = (parseFloat(cs.paddingRight) + parseFloat(cs.borderRightWidth)) * scale;
-    const rtl = cs.direction == "rtl",
-      align = cs.textAlign;
-    const end = align == "right" || (align == "end" && !rtl) || ((align == "start" || align == "") && rtl);
-    const left = align == "center" ? b.left + (b.width + padL - padR) / 2 : end ? b.right - padR : b.left + padL;
-    const top = b.top + (parseFloat(cs.paddingTop) + parseFloat(cs.borderTopWidth)) * scale + (line - height) / 2;
-    return { left, top, height };
+    return emptyBlock(win, el, scale);
   }
 
   /** The box of the character before a caret at the start of a line, if it is on the line above (a soft wrap). */
@@ -389,4 +374,25 @@ function attach(doc: Document, win: Window & typeof globalThis, zoomOf: () => nu
     style.remove();
     html.classList.remove(DRAWN);
   };
+}
+
+/**
+ * Where the caret shows in an empty block (`scale`: how much larger the page draws it): at its content's start, on its
+ * first line, by its text-align and direction; null for a block with no box. The gap caret's too (space.ts).
+ */
+export function emptyBlock(win: Window, block: Element, scale = 1): { left: number; top: number; height: number } | null {
+  const b = block.getBoundingClientRect();
+  if (!b.width && !b.height) return null;
+  const cs = win.getComputedStyle(block);
+  const size = parseFloat(cs.fontSize) * scale,
+    line = cs.lineHeight == "normal" ? size * 1.2 : parseFloat(cs.lineHeight) * scale;
+  const height = Math.min(line, size * 1.2);
+  const padL = (parseFloat(cs.paddingLeft) + parseFloat(cs.borderLeftWidth)) * scale,
+    padR = (parseFloat(cs.paddingRight) + parseFloat(cs.borderRightWidth)) * scale;
+  const rtl = cs.direction == "rtl",
+    align = cs.textAlign;
+  const end = align == "right" || (align == "end" && !rtl) || ((align == "start" || align == "") && rtl);
+  const left = align == "center" ? b.left + (b.width + padL - padR) / 2 : end ? b.right - padR : b.left + padL;
+  const top = b.top + (parseFloat(cs.paddingTop) + parseFloat(cs.borderTopWidth)) * scale + (line - height) / 2;
+  return { left, top, height };
 }

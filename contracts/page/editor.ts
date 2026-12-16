@@ -329,6 +329,13 @@ export interface TextRuntime {
     page: ControlsPage,
     o: { place: () => Place | null; zoom: () => number; comment: () => void; writing: () => boolean }
   ): Controls;
+  /** The "/" menu and the "@" list (slash.ts), loaded once the editor takes typing: none of what it needs before. */
+  menus(): Promise<SlashRuntime>;
+  drawCaret(win: Window & typeof globalThis, zoom: () => number, hooks: CaretHooks): () => void;
+}
+
+/** The "/" menu's script (templates/shared/text/ui/slash.ts), loaded after the editor's (TextRuntime.menus). */
+export interface SlashRuntime {
   mountSlash(
     win: Window,
     o: {
@@ -341,5 +348,4 @@ export interface TextRuntime {
     }
   ): Slash;
   pickImages(doc: Document): Promise<File[]>;
-  drawCaret(win: Window & typeof globalThis, zoom: () => number, hooks: CaretHooks): () => void;
 }
