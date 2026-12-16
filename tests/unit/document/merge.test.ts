@@ -5,6 +5,12 @@ import { looseTags } from "../../../document/model/tags";
 import { cpuRatio } from "../../helpers/cpu";
 
 const apply = (doc: string, cs: ReturnType<typeof changesBetween>) => cs.apply(Text.of(doc.split("\n"))).toString();
+/** The changes from base to current, each as what it takes out -> what it puts in. */
+const edits = (base: string, current: string) => {
+  const out: string[] = [];
+  changesBetween(base, current).iterChanges((fa, ta, _fb, _tb, ins) => out.push(`${base.slice(fa, ta)}->${ins}`));
+  return out;
+};
 import { Text } from "@codemirror/state";
 import * as Y from "yjs";
 import { applyChanges } from "../../../document/model/content";
@@ -43,9 +49,7 @@ test("rebase puts the incoming edit in its place beside an unsaved delete of a m
     `<title>My notes</title> <meta char⟦pub.145⟧set⟦p1.51⟧="utf-8"> <p>The end</p>`
   );
   // The room's own edit there is one deletion, of the mark.
-  const hunks: string[] = [];
-  changesBetween(base, current).iterChanges((fa, ta, _fb, _tb, ins) => hunks.push(`${base.slice(fa, ta)}->${ins}`));
-  expect(hunks).toEqual(["Notes->My notes", "⟦p1.49⟧->", "End->The end"]);
+  expect(edits(base, current)).toEqual(["Notes->My notes", "⟦p1.49⟧->", "End->The end"]);
 });
 
 // (sync/two-people.e2e.ts "random edits from four people", ERGA_SEED=228911: the word diff kept the first mark's "⟦"
@@ -56,9 +60,21 @@ test("rebase puts the incoming edit in its place beside two unsaved deletes of m
   const incoming = base.replace("hings", "h⟦pub.193⟧ings");
   expect(apply(current, rebase(base, current, incoming))).toBe("th⟦pub.193⟧ings ⟦p0.113⟧&amp; ship⟦p2.161⟧");
   // The room's own edits are the two deletions, of the marks.
-  const hunks: string[] = [];
-  changesBetween(base, current).iterChanges((fa, ta, _fb, _tb, ins) => hunks.push(`${base.slice(fa, ta)}->${ins}`));
-  expect(hunks).toEqual(["⟦p1.53⟧->", "⟦p2.107⟧->", "->⟦p2.161⟧"]);
+  expect(edits(base, current)).toEqual(["⟦p1.53⟧->", "⟦p2.107⟧->", "->⟦p2.161⟧"]);
+});
+
+// (sync/two-people.e2e.ts "random edits from four people", ERGA_SEED=393681 and 317932: the word diff read the room's
+// marks as their words, kept the sentence's "." for the one in ⟦p1.36⟧, and the "⟦" of a deleted mark for ⟦p0.200⟧'s; a
+// push's word put in at that "." or after that "c" cut the room's mark in two.)
+test("rebase puts the incoming edit beside a mark of the room's, never inside it, where the word diff reads the mark as words", () => {
+  let base = "never waits.",
+    current = "never⟦p1.36⟧ wait⟦p2.44⟧s.⟦p0.40⟧";
+  expect(apply(current, rebase(base, current, "never waits⟦pub.32⟧."))).toBe("never⟦p1.36⟧ wait⟦p2.44⟧s⟦pub.32⟧.⟦p0.40⟧");
+  expect(edits(base, current)).toEqual(["->⟦p1.36⟧", "->⟦p2.44⟧", "->⟦p0.40⟧"]);
+  base = "<span>⟦p3.82⟧clicks⟦p0.90⟧</span>";
+  current = "<span>c⟦p0.200⟧licks</span>";
+  expect(apply(current, rebase(base, current, "<span>⟦p3.82⟧c⟦pub.186⟧licks⟦p0.90⟧</span>"))).toBe("<span>c⟦p0.200⟧⟦pub.186⟧licks</span>");
+  expect(edits(base, current)).toEqual(["⟦p3.82⟧->", "->⟦p0.200⟧", "⟦p0.90⟧->"]);
 });
 
 // (A publish between two marks took the next mark's "⟦"; a person who deleted that mark elsewhere left "pub.3⟧⟦".)

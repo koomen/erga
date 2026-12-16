@@ -71,29 +71,23 @@ function diff(a: string, change: Hunk, lo: number, hi: number, byLine = true): H
     end = to;
   while (start > lo && INSIDE.test(a.slice(start - 1, start + 1))) start--;
   while (end < hi && INSIDE.test(a.slice(end - 1, end + 1))) end++;
-  const parts = from < to && insert ? diffWords(a.slice(start, end), a.slice(start, from) + insert + a.slice(to, end), 2000) : undefined;
-  // Gather the parts into hunks (a stretch of a replaced by a stretch of b).
-  const hunks: Hunk[] = [];
-  if (!parts) {
-    hunks.push({ from, to, insert });
-  } else {
-    let pos = start;
-    let open: Hunk | null = null;
-    for (const p of parts) {
-      if (!p.added && !p.removed) {
-        open = null;
-        pos += p.value.length;
-        continue;
-      }
-      if (!open) hunks.push((open = { from: pos, to: pos, insert: "" }));
-      if (p.added) open.insert += p.value;
-      else {
-        open.to += p.value.length;
-        pos += p.value.length;
-      }
-    }
-  }
+  const was = a.slice(start, end),
+    now = a.slice(start, from) + insert + a.slice(to, end);
+  const parts = from < to && insert ? diffWords(was, now, 2000) : undefined;
+  let hunks = parts ? hunksOf(parts, start) : [{ from, to, insert }];
   joinHunks(a, hunks);
+  // (A word diff reads a mark as its words: "⟦p1.36⟧" put in before " waits." may keep its "." for the sentence's, and
+  // a change made at that "." elsewhere then lands inside the mark. Where the words cut a mark, the diff by characters,
+  // each mark one unit, if that cuts none.)
+  if (parts && cutsUnits(was, now, hunks, start)) {
+    const byUnits = diffLists(was.match(UNIT) ?? [], now.match(UNIT) ?? [], { maxEdits: 2000 })?.map((p) => ({
+      ...p,
+      value: p.value.join(""),
+    }));
+    const other = byUnits && hunksOf(byUnits, start);
+    if (other) joinHunks(a, other);
+    if (other && !cutsUnits(was, now, other, start)) hunks = other;
+  }
   const out: Hunk[] = [];
   // The hunks of one text or of one run of tags, together: those with no text between them that goes from one element
   // into the next.
@@ -247,6 +241,47 @@ function joinHunks(a: string, hunks: Hunk[]): void {
     else hunks.splice(i, 2, one);
     if (i > 0) i--;
   }
+}
+
+/** Parts of a diff from `start` on, as hunks: each a stretch of a, and the text of b that takes its place. */
+function hunksOf(parts: { value: string; added?: boolean; removed?: boolean }[], start: number): Hunk[] {
+  const hunks: Hunk[] = [];
+  let pos = start;
+  let open: Hunk | null = null;
+  for (const p of parts) {
+    if (!p.added && !p.removed) {
+      open = null;
+      pos += p.value.length;
+      continue;
+    }
+    if (!open) hunks.push((open = { from: pos, to: pos, insert: "" }));
+    if (p.added) open.insert += p.value;
+    else {
+      open.to += p.value.length;
+      pos += p.value.length;
+    }
+  }
+  return hunks;
+}
+
+/** A mark ("⟦p1.36⟧": no space in it), or else one character. */
+const UNIT = /⟦[^\s⟦⟧]*⟧|[\s\S]/gu;
+
+/** Whether a hunk (of was, from `start` on, into now) starts or ends inside a mark, on either side. */
+function cutsUnits(was: string, now: string, hunks: Hunk[], start: number): boolean {
+  const inside = (t: string) => {
+    const at = new Set<number>();
+    for (const m of t.matchAll(UNIT)) for (let k = 1; k < m[0].length; k++) at.add(m.index + k);
+    return at;
+  };
+  const [ia, ib] = [inside(was), inside(now)];
+  let shift = -start;
+  return hunks.some((h) => {
+    const cut =
+      [h.from - start, h.to - start].some((x) => ia.has(x)) || [h.from + shift, h.from + shift + h.insert.length].some((x) => ib.has(x));
+    shift += h.insert.length - (h.to - h.from);
+    return cut;
+  });
 }
 
 /** A change whose one side is a piece of the other, as the two plain changes around that piece (whole ones first). */
