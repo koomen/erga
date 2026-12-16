@@ -170,6 +170,7 @@ export class Directory {
       request: opts.request,
     });
     this.identities.signInRead = (stored) => this.config.remember("sign_in", stored);
+    this.users.settingsRead = (n) => this.config.confirm(n);
   }
 
   /**

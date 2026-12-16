@@ -76,6 +76,9 @@ beforeAll(async () => {
   await db.exec(
     "CREATE TABLE server_config (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated INTEGER NOT NULL, updated_by TEXT, updated_via TEXT)"
   );
+  await db.exec(
+    "CREATE TABLE server_config_versions (n INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, by TEXT NOT NULL, changes TEXT NOT NULL, via TEXT)"
+  );
   await db.prepare("INSERT INTO server_config (key, value, updated) VALUES ('public_sharing', 'false', 0)").run();
 }, 120_000);
 afterAll(() => runtime?.dispose());

@@ -19,6 +19,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { Sql, Statement } from "./model.ts";
 import type { SignInProvider } from "./identities.ts";
+import { SETTINGS_VERSION } from "./users.ts";
 import { NotAllowed, type Actor, type Users } from "./index.ts";
 import { isModelChoice, MODELS, MODELS_OFF_AT_FIRST } from "../../shared/models.ts";
 import {
@@ -532,13 +533,18 @@ interface Row {
   updated_via?: string | null;
 }
 const REMEMBER_MS = 10_000;
+/** The longest the table is kept by its version alone (confirm): a write with no version is read by then. */
+const KEEP_MS = 5 * 60_000;
+/** The table, and the settings' version (Users.get and Identities.find read it too: SETTINGS_VERSION). */
+const TABLE_READ = `SELECT c.*, v.n AS version FROM (SELECT ${SETTINGS_VERSION} AS n) v LEFT JOIN server_config c`;
 
 export class ServerConfig<S extends Settings = typeof SETTINGS> {
   readonly settings: S;
   private locked: Record<string, unknown>;
   private changed: (key: string, by: Actor) => Promise<void>;
   private also: (key: string) => Statement[];
-  private rows: { at: number; byKey: Map<string, Row> } | null = null;
+  /** The table as `read` from the database, confirmed `at` (confirm), at the settings' version `n` (server_config_versions' last; null: none). */
+  private rows: { at: number; read: number; byKey: Map<string, Row>; n: number | null } | null = null;
   /**
    * The table's read on its way, and the request it is made for: that request's other callers take its answer. Never
    * another request's: a Worker refuses a promise that another request made ("This promise was created by a request that
@@ -618,6 +624,19 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
    */
   remember(key: keyof S & string, text: string | null): void {
     this.seen.set(key, { text, at: Date.now() });
+  }
+
+  /**
+   * The settings' version (server_config_versions' last n, null: none) as another query read it just now with its own
+   * rows (Users.get, Identities.find): the table remembered at that version counts as read now; at another, it is
+   * forgotten. Each change of a setting writes a version in its batch (and a change of a user, a rule or a key one of its
+   * own), so a busy isolate reads the table again after a change, and no setting it answers is older than a read of the
+   * database 10 s ago. A write with no version (a migration's) is read within KEEP_MS.
+   */
+  confirm(n: number | null): void {
+    if (!this.rows) return;
+    if (this.rows.n === n && Date.now() - this.rows.read < KEEP_MS) this.rows.at = Date.now();
+    else if (this.rows.n !== n) this.forget();
   }
 
   /** A setting's value from its stored row's text (remember): the deploy's value, else the row's, else the default, as `entry` has it. */
@@ -925,9 +944,10 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
     if (!fresh && this.rows && Date.now() - this.rows.at < REMEMBER_MS) return Promise.resolve(this.rows.byKey);
     const request = this.request();
     if (!fresh && request && this.reading?.request == request) return this.reading.read;
-    const read = this.sql.all<Row>("SELECT * FROM server_config").then((rows) => {
-      const byKey = new Map(rows.map((r) => [r.key, r]));
-      this.rows = { at: Date.now(), byKey };
+    // (With the version it is at, in the same read: one row with no key when there is no setting.)
+    const read = this.sql.all<Row & { version: number | null }>(TABLE_READ).then((rows) => {
+      const byKey = new Map(rows.filter((r) => r.key != null).map(({ version: _, ...r }) => [r.key, r]));
+      this.rows = { at: Date.now(), read: Date.now(), byKey, n: rows[0]?.version ?? null };
       // (The table is the later read now.)
       this.seen.clear();
       return byKey;

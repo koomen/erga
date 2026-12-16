@@ -20,7 +20,7 @@ import * as Effect from "effect/Effect";
 import type { Sql, Statement } from "./model.ts";
 import { reservedProblem } from "../../shared/reserved-names.ts";
 import { providerLabel } from "../../shared/sign-in.ts";
-import { NotAllowed, type UserRole, type Users } from "./users.ts";
+import { NotAllowed, SETTINGS_VERSION, type UserRole, type Users } from "./users.ts";
 import { emailKey, emailKeySql } from "./email-key.ts";
 
 /** A provider's id: an OAuth provider's ("github", "google"), or "sso" (shared/sign-in.ts, SIGN_IN_PROVIDERS). */
@@ -152,18 +152,20 @@ export class Identities {
         u_avatar: string | null;
         u_sessions: number | null;
         sign_in: string | null;
+        settings: number | null;
       }
     >(
       `SELECT i.*, u.login AS u_login, u.name AS u_name, u.role AS u_role, u.access AS u_access,
          u.created AS u_created, u.added_by AS u_added_by, u.added_via AS u_added_via,
          u.last_seen AS u_last_seen, u.avatar AS u_avatar, u.sessions AS u_sessions,
-         (SELECT c.value FROM server_config c WHERE c.key = 'sign_in') AS sign_in
+         (SELECT c.value FROM server_config c WHERE c.key = 'sign_in') AS sign_in, ${SETTINGS_VERSION} AS settings
        FROM identities i LEFT JOIN users u ON u.login = i.login
        WHERE i.provider = ?1 AND i.subject = ?2`,
       provider,
       subject
     );
     if (!row) return null;
+    this.users.settingsRead(row.settings);
     this.signInRead(row.sign_in);
     const sessionsEnded = Number(row.u_sessions);
     if (row.u_login != null && row.u_role != null && row.u_created != null) {

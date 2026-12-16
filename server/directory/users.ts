@@ -105,6 +105,8 @@ export const LOCKED = "This token has no admin power: make a token with the admi
 const LOGIN = /^[a-z0-9](?:[a-z0-9-]{0,38})$/;
 /** How long a looked-up user is trusted before asking again. */
 const REMEMBER_MS = 10_000;
+/** The settings' version (server_config_versions' last n), as a column of a query that reads something else (ServerConfig.confirm). */
+export const SETTINGS_VERSION = "(SELECT MAX(n) FROM server_config_versions)";
 /** How often someone's last_seen is written, at most. */
 const SEEN_EVERY_MS = 5 * 60_000;
 
@@ -131,6 +133,8 @@ export class Users {
   gate: (user: User, opts?: { fresh?: boolean }) => Promise<boolean> = async () => true;
   /** Called after a user's access changed here: the directory forgets the access it remembered (for `login`, or all). */
   accessChanged: (login?: string) => void = () => {};
+  /** Told the settings' version each time a query reads it with a user (the directory: ServerConfig.confirm). */
+  settingsRead: (n: number | null) => void = () => {};
   /**
    * Called after a change the admin pages show (a user, a waiting person, a rule, an API key, a setting), with the keys
    * of their rows ("user:<login>"): the directory tells the open pages (server/news/). The other parts call it too.
@@ -156,7 +160,12 @@ export class Users {
     login = login.toLowerCase();
     const known = this.known.get(login);
     if (!opts?.fresh && known && Date.now() - known.at < REMEMBER_MS) return known.user;
-    const [row] = await this.sql.all<UserRow>("SELECT * FROM users WHERE login = ?1", login);
+    // (The settings' version comes with it, for their remembered table: settingsRead.)
+    const [row] = await this.sql.all<UserRow & { settings: number | null }>(
+      `SELECT *, ${SETTINGS_VERSION} AS settings FROM users WHERE login = ?1`,
+      login
+    );
+    if (row) this.settingsRead(row.settings);
     const user = row ? this.fromRow(row) : this.isBootstrapAdmin(login) ? this.bootstrapUser(login) : null;
     this.accessChanged(login);
     if (this.known.size > 10_000) this.known.clear();

@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import { allTools, runTool } from "../../../agents/tools.ts";
 import { Directory, SIGN_IN_KEY, SIGN_IN_RULES, type SignInRule, type UserRole, type Vouched } from "../../../server/directory/index.ts";
+import { SETTINGS_VERSION } from "../../../server/directory/users.ts";
 import { peopleList } from "../../../server/admin/users.ts";
 import { resolve } from "../../../server/identity/accounts.ts";
 import type { Platform } from "../../../server/platform.ts";
@@ -464,7 +465,8 @@ test("maySignIn reads only what the rule that is set decides with; an admin is i
     const slow = {
       ...sql,
       all: async <T>(q: string, ...p: Parameters<typeof sql.all>[1][]) => {
-        tables.push(/FROM (\w+)/.exec(q)![1]);
+        // (The settings' version, which a query brings for the settings remembered, is not what it reads.)
+        tables.push(/(?:FROM|JOIN) (\w+)/.exec(q.replace(SETTINGS_VERSION, ""))![1]);
         await new Promise((r) => setTimeout(r, 0));
         return sql.all<T>(q, ...p);
       },
