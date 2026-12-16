@@ -1,7 +1,7 @@
 // Share: who may open and edit a document, and how access is given, taken away and asked for.
 //
 // One owner, one document and one reader (Ada) on the shared server. Nobody but the owner opens the document; a
-// viewer only looks, also in the room; an editor edits, with Share off; access taken away closes the open editor; Ada
+// viewer only looks, also in the room, where the files under editors-only/ never reach them; an editor edits, with Share off; access taken away closes the open editor; Ada
 // asks for access; the owner shares from the documents list and its Share dialog. A reader has their agent in the
 // viewer. The rules of access are checked with requests (`?user=`), the dialogs on the page.
 // The admins' side of sharing (the Access page's switches, the share with everyone, the share link) is
@@ -12,6 +12,7 @@
 // once the owner does not.
 import { framed, pagesFetch } from "../helpers/pages-fetch";
 import { agentClosed, expect, journey, servers, test, until, type Page } from "../helpers/fixtures";
+import * as Y from "yjs";
 import { joinRoom } from "../helpers/room";
 import { runTool } from "../helpers/tools";
 import { editorUp, firstSignIn, getter, newDoc, sent, share, shareButton, shareCard, signIn, soon, unique, watchShare } from "./access";
@@ -120,11 +121,23 @@ journey("an owner shares a document with a reader", () => {
     ).toBe(401);
   });
 
-  test("in the room, a viewer sees every edit and theirs reach nobody, nor storage; made an editor, their edits land", async () => {
+  test("in the room, a viewer sees every edit and theirs reach nobody, nor storage, nor a file for editors only; made an editor, their edits and that file land", async () => {
     const host = `${root}/d/${doc.id}`;
+    const notes = "editors-only/notes.txt",
+      secret = "Only editors read this.";
+    expect((await mine(`/d/${doc.id}/api/stored/${notes}`, { method: "PUT", body: secret })).ok).toBe(true);
     const me = await joinRoom(host, owner),
       viewer = await joinRoom(host, ada);
+    /** Whether any byte of the replica's whole state holds the file's name or its text. */
+    const holds = (r: Awaited<ReturnType<typeof joinRoom>>) => {
+      const all = new TextDecoder().decode(Y.encodeStateAsUpdate(r.ydoc));
+      return all.includes(notes) || all.includes("editors read");
+    };
     try {
+      expect([me.str(notes), holds(me)]).toEqual([secret, true]);
+      expect([viewer.str(notes), holds(viewer)]).toEqual(["", false]);
+      // The owner types in it while the viewer is in the room: none of it reaches them.
+      me.edit((t) => t.insert(0, "Draft: "), notes);
       viewer.insertAfter("<p>", "Viewer was here. ");
       // The viewer's edit has gone out before the owner's is made: once the room serves the owner's, it has had both.
       await until(() => sent(viewer), 2000, "the viewer's edit sent");
@@ -134,10 +147,12 @@ journey("an owner shares a document with a reader", () => {
       await until(async () => (await served()).includes("Owner was here."), 5000, "the room serves the owner's edit");
       expect(me.str()).not.toContain("Viewer was here.");
       expect(await served()).not.toContain("Viewer was here.");
+      expect(holds(viewer)).toBe(false);
       viewer.leave();
       await share(root, doc.id, ada, "editor", owner);
       const editor = await joinRoom(host, ada);
       try {
+        expect(editor.str(notes)).toBe(`Draft: ${secret}`);
         editor.insertAfter("<p>", "Editor was here. ");
         await until(() => me.str().includes("Editor was here."), 5000, "an editor's edit reaches the owner");
         expect((await put(ada, "notes.txt", "hi")).ok).toBe(true);

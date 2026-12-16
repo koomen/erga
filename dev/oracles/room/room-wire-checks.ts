@@ -460,11 +460,11 @@ export async function checkViewAndDocFileBoundaries(): Promise<string | null> {
   const spySt: MemoryStorage = Object.assign(Object.create(Object.getPrototypeOf(baseSt)), baseSt, {
     get: (k: string) => baseSt.get(k),
     put: async (k: string, v: unknown) => {
-      if (k === "view") putCount++;
+      if (k === "view-readers") putCount++;
       return baseSt.put(k, v);
     },
     delete: async (k: string) => {
-      if (k === "view") {
+      if (k === "view-readers") {
         delCount++;
         if (failNextDel) {
           failNextDel = false;
@@ -566,7 +566,7 @@ export async function checkViewAndDocFileBoundaries(): Promise<string | null> {
     check(failures, delCount === prevDels + 1, "cold VIEW hit sets kept=true so changed() deletes VIEW");
 
     // Open room with stale VIEW in storage MUST read live doc(), not storage VIEW!
-    await spySt.put("view", { ver: "lstale", index: "a.html", paths: ["a.html"], heads: {}, digests: { "a.html": "old" } });
+    await spySt.put("view-readers", { ver: "lstale", index: "a.html", paths: ["a.html"], heads: {}, digests: { "a.html": "old" } });
     isOpen = true;
     view.forget();
     const liveAns = await Effect.runPromise(view.answer({ index: "a.html" }, "viewer", null, ""));

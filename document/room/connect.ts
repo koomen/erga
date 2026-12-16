@@ -29,13 +29,16 @@ export interface TabRoom {
   log(line: string): void;
   /** Reads a tab's sync message into the room's doc, as its participant's; the answer goes in `reply`. */
   sync(conn: Connection, decoder: Decoder, reply: Encoder): void;
+  /** A message of the room as a tab that may only read gets it: without what is for editors only (room.ts). */
+  forReaders(message: Uint8Array): Uint8Array;
 }
 
 /**
  * A participant's tab joins: `send` carries the room's messages to it. A tab that already holds a history names its
  * epoch; if it isn't this room's, it's refused (null) rather than merged. A read-only one (someone who may only view
- * the document) gets everything, and its own edits are dropped; its caret still shows. Each edit that the connection
- * sends is its participant's, and so are its name tag and its presence.
+ * the document) gets everything but the files for editors only (document/model/editors-only.ts), and its own edits are
+ * dropped; its caret still shows. Each edit that the connection sends is its participant's, and so are its name tag and
+ * its presence.
  */
 export function connectTab(
   room: TabRoom,
@@ -46,17 +49,19 @@ export function connectTab(
   if (opts.epoch && opts.epoch != room.epoch) return null;
   /** The presence that the tab brought: its Yjs clients. */
   const clients = new Set<number>();
+  // Each message of the room's content, as this tab may have it now.
+  const out = (message: Uint8Array) => send(opts.readOnly || !participant.canEdit() ? room.forReaders(message) : message);
   const hello = new Encoder();
   hello.writeUint(MSG_SYNC);
   writeSyncStep1(hello, room.doc);
   send(hello.toBytes());
   const present = [...room.awareness.getStates().keys()];
-  if (present.length) send(awarenessMessage(room.awareness, present));
+  if (present.length) out(awarenessMessage(room.awareness, present));
   // All that the files hold: a participant that was away catches up.
   if (room.filed.size) send(storedMessage(room.filed));
   const conn: Connection = {
     readOnly: !!opts.readOnly,
-    send,
+    send: out,
     receive: (message) => {
       try {
         const decoder = new Decoder(message);
@@ -68,7 +73,7 @@ export function connectTab(
           const reply = new Encoder();
           reply.writeUint(MSG_SYNC);
           room.sync(conn, decoder, reply);
-          if (reply.length > 1) send(reply.toBytes());
+          if (reply.length > 1) out(reply.toBytes());
         } else if (type == MSG_AWARENESS) {
           // Its presence says who it is as the room knows them, never as the tab says; and it speaks for its own
           // tabs only: not for a client that shows someone else.
@@ -81,7 +86,7 @@ export function connectTab(
           });
           applyAwarenessUpdate(room.awareness, mine, conn);
         } else if (type == MSG_QUERY_AWARENESS) {
-          send(awarenessMessage(room.awareness, [...room.awareness.getStates().keys()]));
+          out(awarenessMessage(room.awareness, [...room.awareness.getStates().keys()]));
         }
         return true;
       } catch (e) {

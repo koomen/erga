@@ -20,6 +20,7 @@ Every document is a folder of files and can have multiple pages: \`index.html\` 
 
 - Link pages and shared assets inside a document with relative links (\`about.html\`, \`../index.html\`, \`images/photo.jpg\`) so they work at any path or published domain; share CSS/JS in one file instead of duplicating \`<style>\` blocks across pages. Link other documents by \`/<owner>/<slug>\` (new tab by default, \`target="_self"\` for this tab; never \`target="_top"\`).
 - Keep binary files (images, video, fonts, PDFs) separate; files over 2 MB are stored as binary assets, not text.
+- Put anything only editors should read (speaker notes, drafts, working data) under \`editors-only/\` at the document root. Only people and agents who can edit get those files; viewers, commenters, published sites and exports get a 404. Pages must still work when those files are missing, and must never copy their contents into a page viewers load.
 - Set a background colour on \`html\` or \`body\` in both light and dark themes; Erga reads it to colour viewer chrome.
 - Keep the page working at every step: write new files before linking to them, check errors after code edits, and fix or undo broken edits immediately.
 - If a page has \`<meta name="erga-api" content="...">\`, inspect \`read\` op \`document_api\` and prefer \`edit\` op \`call_edit\` over raw HTML edits for what it covers.

@@ -171,13 +171,28 @@ journey("comments in the viewer", () => {
     await expect.poll(() => ed.comments<boolean>(`!!C.querySelector("#whole")`)).toBe(false);
   });
 
-  test("no key that a commenter presses changes the text", async () => {
+  test("no key that a commenter presses changes the text, and their browser keeps no replica of the room", async () => {
     const end = await ed.charAt("p", TEXT.indexOf(", before"));
     await ed.click(end.x + 4, end.y);
     await ed.page.keyboard.type("xyz");
     await ed.page.keyboard.press("Backspace");
     expect(await ed.textOf("p")).toBe(TEXT);
     expect(await (await fetch(`${s.root}/d/${id}/doc/index.html`)).text()).toContain(`<p>${TEXT}</p>`);
+    // Nor does this browser keep their replica of the room: it lacks the files for editors only (page-runtime/room/frame.ts).
+    expect(
+      await ed.frame<number>(`(async () => {
+      if (!(await indexedDB.databases()).some((d) => d.name == "erga-replicas")) return 0;
+      return await new Promise((done) => {
+        const r = indexedDB.open("erga-replicas");
+        r.onsuccess = () => {
+          const db = r.result;
+          if (!db.objectStoreNames.contains("rooms")) return db.close(), done(0);
+          const q = db.transaction("rooms").objectStore("rooms").count();
+          q.onsuccess = () => (db.close(), done(q.result));
+        };
+      });
+    })()`)
+    ).toBe(0);
   });
 
   test("@agent from a commenter: their agent takes the thread and replies in it, and its edit of the text is refused", async () => {

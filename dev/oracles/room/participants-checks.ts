@@ -853,7 +853,8 @@ export async function checkParticipantsBoundaries(): Promise<void> {
     check(Boolean(onlyErr.message), "workspace() must honor opened(room, only) and refuse creating other files");
 
     // permissionsChanged():
-    // - owner stays open, viewer promoted to editor closes (4408, "role changed"), editor demoted to viewer closes (4408, "role changed")
+    // - owner stays open, viewer in the room promoted to editor closes (4409, "may edit now": its doc lacks the files for
+    //   editors only, and loads again), editor demoted to viewer closes (4408, "role changed")
     // - watcher with role="owner" and readOnly=true stays OPEN (NOT 4408!)
     // - role=null closes (4403, "not shared")
     // - server-only entries (`ghost` -> "owner", `srvEd` -> "editor", `srvVw` -> "viewer") updated, socket users NOT queried twice
@@ -880,8 +881,8 @@ export async function checkParticipantsBoundaries(): Promise<void> {
         tAdaWatch.closedCode === null &&
         tBobEv.closedCode === 4403 &&
         tBobEv.closedReason === "not shared" &&
-        tRoView.closedCode === 4408 &&
-        tRoView.closedReason === "role changed" &&
+        tRoView.closedCode === 4409 &&
+        tRoView.closedReason === "may edit now" &&
         ghostEntry.canEdit() === true &&
         srvEd.canEdit() === true &&
         srvVw.canEdit() === false &&

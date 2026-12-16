@@ -10,6 +10,7 @@
 
 import type { DocRow } from "../directory/index.ts";
 import { addressOf } from "../../document/model/names.ts";
+import { editorsOnly, readersFiles } from "../../document/model/editors-only.ts";
 import { addressesOf, REDIRECTS } from "./addresses.ts";
 import { renderSite } from "./render.ts";
 import { type Answer, isLivePage, kept, type LivePage, type Retired, tagOf } from "./snapshot.ts";
@@ -148,6 +149,8 @@ export class Publishing implements SiteObject {
   }
 
   async file(gen: string, path: string): Promise<{ bytes: Uint8Array; type: string } | null> {
+    // (Nor served from a snapshot made before the rule: editors-only.ts.)
+    if (editorsOnly(path)) return null;
     const bytes = await this.deps.storage.get<Uint8Array>(`${FILE}${gen}:${path}`);
     return bytes ? { bytes, type: this.deps.mimeOf(path) ?? "application/octet-stream" } : null;
   }
@@ -189,8 +192,10 @@ export class Publishing implements SiteObject {
   /** Renders the document as it is now and makes it the live snapshot. Null: the domain's document changed meanwhile. */
   private async render(epoch: number, docId: string): Promise<LivePage | null> {
     const doc = await this.deps.document(docId);
-    const now = doc ? await this.deps.current(doc.id) : null;
-    if (!doc || !now) throw new Error("The document has no files.");
+    const all = doc ? await this.deps.current(doc.id) : null;
+    if (!doc || !all) throw new Error("The document has no files.");
+    // A site is public: no file for editors only is ever in it, whoever publishes (document/model/editors-only.ts).
+    const now = { ...all, files: readersFiles(all.files) };
     const text = (path: string) => {
       const f = now.files[path];
       return f == null ? null : typeof f == "string" ? f : new TextDecoder().decode(f);

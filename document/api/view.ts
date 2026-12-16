@@ -3,13 +3,15 @@
 // and which file a page's address is. The app's viewer
 // (server/documents/view.ts) asks for it in one call (Document.view); the
 // answer is kept in the document's storage while no file changes, so a
-// viewer's request needn't open the room.
+// viewer's request needn't open the room. It holds no file for editors only (document/model/editors-only.ts): a reader
+// finds no such page, and its version doesn't change with them.
 
 import * as Effect from "effect/Effect";
 import type * as Y from "yjs";
 import type { DocName } from "../../contracts/http/document.ts";
 import { assets, texts, isTextPath as isTextFile } from "../model/content.ts";
-import { resolvePage } from "../model/pages.ts";
+import { cleanRel, resolvePage } from "../model/pages.ts";
+import { editorsOnly, forReaders } from "../model/editors-only.ts";
 import { headOf, type PageHead } from "../../shared/page-head.ts";
 import { digest, hashText } from "../room/room.ts";
 import { io, NoSuchDocument, type StoreError } from "../store/storage.ts";
@@ -62,7 +64,7 @@ const QUIET_MS = 60_000;
 const TELL_EVERY_MS = 2000;
 
 /** Where what viewers see is kept in the document's storage, while no file changes. */
-const VIEW = "view";
+const VIEW = "view-readers";
 
 /** What the document's view needs: its storage, and its room's shared doc (opened if it isn't; null: no document). */
 export interface ViewOptions {
@@ -131,6 +133,10 @@ export class DocumentView {
 
   /** Files changed (`paths`): what viewers see is worked out again. */
   changed(paths: string[]): void {
+    // (What viewers see has no file for editors only: a change there is none here. document/model/editors-only.ts)
+    const shown = forReaders(paths);
+    if (paths.length && !shown.length) return;
+    paths = shown;
     this.changeSeq++;
     if (this.touched) {
       for (const p of paths) this.touched.add(p);
@@ -174,7 +180,7 @@ export class DocumentView {
       const encoder = new TextEncoder();
       const entries: [string, string][] = [];
       const heads: Record<string, PageHead> = {};
-      for (const [path, text] of texts(doc)) {
+      for (const [path, text] of forReaders(texts(doc), ([p]) => p)) {
         const s = text.toString();
         entries.push([path, digest(encoder.encode(s))]);
         if (/\.html?$/i.test(path)) {
@@ -182,7 +188,7 @@ export class DocumentView {
           if (Object.keys(head).length) heads[path] = head;
         }
       }
-      entries.push(...assets(doc));
+      entries.push(...forReaders(assets(doc), ([p]) => p));
       entries.sort(([a], [b]) => (a < b ? -1 : 1));
       const state: ViewState = {
         ver: "l" + hashText(JSON.stringify([info.index, entries])),
@@ -223,6 +229,8 @@ export class DocumentView {
    */
   async stamp(request: Request, answer: Response): Promise<Response> {
     if (request.method != "GET" || !request.headers.has("x-erga-ver") || (answer.status != 200 && answer.status != 304)) return answer;
+    // (A file for editors only is in no version: its bytes are never kept as a version's.)
+    if (editorsOnly(cleanRel(new URL(request.url).pathname.replace(/^\/doc\//, "")) ?? "")) return answer;
     const ver = await this.current().catch(() => null);
     if (!ver) return answer;
     const headers = new Headers(answer.headers);

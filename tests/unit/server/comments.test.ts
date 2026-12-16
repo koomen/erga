@@ -31,6 +31,7 @@ async function world() {
   putText(room, "index.html", page);
   putText(room, "notes.html", new Y.Text("<p>Notes</p>"));
   putText(room, "main.typ", new Y.Text("= Trip\nWe fly to Lisbon."));
+  putText(room, "editors-only/plan.html", new Y.Text("<p>Surprise party</p>"));
   /** What each person's agent was asked (agentPrompt's arguments). */
   const asked: unknown[][] = [];
   /** The blobs (R2 in the Worker), by sha-256. */
@@ -47,7 +48,7 @@ async function world() {
     agentSettings: async () => ({ missing: "no API key" }),
     directory: dir,
     docs: {
-      paths: async () => ["index.html", "notes.html", "main.typ"],
+      paths: async () => ["index.html", "notes.html", "main.typ", "editors-only/plan.html"],
       comments: async (_d: unknown, call: Parameters<CommentTables["run"]>[0]) => {
         const placed = placeQuote(call, textAt(room, call.op == "add" ? call.page : "") ?? null);
         return "ok" in placed ? placed : tables.run(placed, fileNames(room));
@@ -243,6 +244,31 @@ test("a suggestion is a thread with a replacement for its words: a commenter's t
   await expect(di("comment", { action: "add", page: "index.html", text: "x", replace: "y" })).rejects.toThrow(/"replace" needs a quote/);
   const long = { action: "add", page: "index.html", quote: "warm", text: "x", replace: "y".repeat(10_001) };
   await expect(di("comment", long)).rejects.toThrow(/at most 10000 characters/);
+});
+
+test("a page for editors only: an editor's thread there is in no commenter's list, nor theirs by its id or its picture, and a commenter can't start one there", async () => {
+  const { as, person } = await world();
+  const ada = await as("ada"),
+    di = await as("di", true);
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 4, 5, 6]);
+  const { thread } = await ada("comment", {
+    action: "add",
+    page: "editors-only/plan.html",
+    quote: "Surprise party",
+    text: "Keep it quiet",
+    images: [{ base64: btoa(String.fromCharCode(...png)) }],
+  });
+  const image = (login: string) => Effect.runPromise(commentImage(person(login), "doc12345", thread.comments[0].images[0].id));
+  expect((await image("ada")).type).toBe("image/png");
+  await expect(image("di")).rejects.toThrow(/No comment/);
+  expect((await ada("comments")).threads.map((t: { page: string }) => t.page)).toEqual(["editors-only/plan.html"]);
+  // Its id, known from before: no reply, nor any other change, and no thread back.
+  await expect(di("comment", { action: "reply", thread: thread.id, text: "Tell me" })).rejects.toThrow(/There's no such thread here/);
+  await expect(di("comment", { action: "delete", comment: thread.comments[0].id })).rejects.toThrow(/There's no such thread here/);
+  expect((await di("comments")).threads).toEqual([]);
+  await expect(di("comment", { action: "add", page: "editors-only/plan.html", text: "x" })).rejects.toThrow(
+    /There's no page "editors-only\/plan.html" in this document/
+  );
 });
 
 test("a comment's pictures: stored as blobs by their bytes' type, shown to whoever may comment, and only while a comment has them", async () => {

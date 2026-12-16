@@ -22,6 +22,7 @@ import {
   type NotFound,
   organizationOf,
   type PageLlmWho,
+  roleMay,
   shareLogin,
 } from "../directory/index.ts";
 import {
@@ -38,6 +39,7 @@ import { GUIDE_BUNDLE, TEMPLATES, templateById } from "../pages/index.ts";
 import type { FileData } from "../../document/life/document.ts";
 import { cleanRel, pageCount } from "../../document/model/pages.ts";
 import { describeUnapplied } from "../../document/model/merge.ts";
+import { editorsOnly, readersFiles } from "../../document/model/editors-only.ts";
 import { DOCUMENT_TOOL_SPECS, type ToolResult } from "../../contracts/tools/index.ts";
 import type { DocumentBehind, Platform } from "../platform.ts";
 import {
@@ -552,9 +554,11 @@ export const DOCUMENT_OPERATIONS = byContract([
     run: (args, caller) =>
       Effect.gen(function* () {
         const platform = yield* platformOf(caller);
-        const doc = yield* findDocument(caller, args.document, "open");
-        const snap = yield* ofDocument(() => platform.docs.snapshot(doc));
-        if (!snap) return yield* new OperationError({ message: "There's no such document.", status: 404 });
+        const { doc, role } = yield* findWithRole(caller, args.document, "open");
+        const all = yield* ofDocument(() => platform.docs.snapshot(doc));
+        if (!all) return yield* new OperationError({ message: "There's no such document.", status: 404 });
+        // (Who may only read exports no file for editors only: document/model/editors-only.ts.)
+        const snap = roleMay(role, "edit") ? all : { ...all, files: readersFiles(all.files) };
         const base = caller.origin ?? "";
         if (args.format == "zip") {
           return {
@@ -972,6 +976,7 @@ const pageOf = Effect.fnUntraced(function* (files: Record<string, unknown>, name
       status: 400,
     });
   if (!/\.html?$/i.test(index)) return yield* new OperationError({ message: `The page must be an .html file, not ${index}.`, status: 400 });
+  if (editorsOnly(index)) return yield* new OperationError({ message: `The page can't be under editors-only/.`, status: 400 });
   if (!Object.hasOwn(files, index)) return yield* new OperationError({ message: `${index} isn't among the files.`, status: 400 });
   return index;
 });

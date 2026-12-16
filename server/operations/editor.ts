@@ -18,6 +18,7 @@ import { addressOf, nameOf } from "../../document/model/names.ts";
 import { forgetAddress, forgetDecisions, placeTemplatePage, startingFiles } from "../documents/index.ts";
 import { templateById } from "../pages/index.ts";
 import { pageAddress, type TreeOp } from "../../document/model/pages.ts";
+import { editorsOnly, forReaders, readersFiles } from "../../document/model/editors-only.ts";
 import { globToRegExp } from "../../shared/glob.ts";
 import { accessOf, cleanFilePath, viewersOf } from "./documents.ts";
 import { publishingOf } from "./publishing.ts";
@@ -75,8 +76,9 @@ const toOther = (args: Record<string, unknown>) => args.to_document != null && S
 
 /** The two documents of a cp or mv, as the caller may use them: `document`, and `to_document` (else the same one). */
 const endsOf = Effect.fnUntraced(function* (caller: Caller, args: Args, move: boolean) {
-  const src = yield* findDocument(caller, args.document, move || !toOther(args) ? "edit" : "open");
-  return { src, dst: toOther(args) ? yield* findDocument({ ...caller, here: undefined }, args.to_document, "edit") : src };
+  const { doc: src, role } = yield* findWithRole(caller, args.document, move || !toOther(args) ? "edit" : "open");
+  const dst = toOther(args) ? yield* findDocument({ ...caller, here: undefined }, args.to_document, "edit") : src;
+  return { src, dst, edits: roleMay(role, "edit") };
 });
 
 /**
@@ -85,12 +87,19 @@ const endsOf = Effect.fnUntraced(function* (caller: Caller, args: Args, move: bo
  * bytes go through the agent. A file at the destination is replaced (the old one stays in the versions). `to` that
  * ends with "/", or names a folder there, takes it inside. A move then deletes what it copied.
  */
-const copyFiles = Effect.fnUntraced(function* (caller: Caller, args: Args, move: boolean, { src, dst }: { src: DocRow; dst: DocRow }) {
+const copyFiles = Effect.fnUntraced(function* (
+  caller: Caller,
+  args: Args,
+  move: boolean,
+  { src, dst, edits }: { src: DocRow; dst: DocRow; edits: boolean }
+) {
   const platform = yield* platformOf(caller);
   const raw = String(args.from ?? "").trim();
   const from = raw == "." || raw == "./" ? "" : yield* cleanFilePath(raw);
-  const snap = yield* ofDocument(() => platform.docs.snapshot(src));
-  if (!snap) return yield* new OperationError({ message: "There's no such document.", status: 404 });
+  const all = yield* ofDocument(() => platform.docs.snapshot(src));
+  if (!all) return yield* new OperationError({ message: "There's no such document.", status: 404 });
+  // (A copy by someone who may only read the source has no file for editors only: document/model/editors-only.ts.)
+  const snap = edits ? all : { ...all, files: readersFiles(all.files) };
   const under = Object.keys(snap.files).filter((p) => !from || p == from || p.startsWith(`${from}/`));
   if (!under.length)
     return yield* new OperationError({ message: `There's no file or folder ${raw} in ${described(src, caller).address}.`, status: 404 });
@@ -197,15 +206,17 @@ export const EDITOR_OPERATIONS = byContract([
       );
       const canEdit = !tree?.single && edits;
       if (!tree || !list) return yield* new OperationError({ message: "There's no such document.", status: 404 });
+      // (Who may only read lists no file for editors only: document/model/editors-only.ts.)
+      const shown = edits ? tree.entries : forReaders(tree.entries, (e) => e.path);
       const trimmed = typeof args.path == "string" ? args.path.trim() : "";
       const raw = !trimmed || trimmed == "." || trimmed == "./" || /^\/+$/.test(trimmed) ? "" : trimmed.replace(/^\.\/+|^\/+|\/+$/g, "");
       const dir = raw ? `${yield* cleanFilePath(raw)}/` : "";
-      if (dir && !tree.entries.some((e) => e.path.startsWith(dir) || (e.type == "folder" && e.path == dir.slice(0, -1))))
+      if (dir && !shown.some((e) => e.path.startsWith(dir) || (e.type == "folder" && e.path == dir.slice(0, -1))))
         return yield* new OperationError({ message: `There's no folder ${dir.slice(0, -1)}.`, status: 404 });
       const only = typeof args.glob == "string" && args.glob ? globToRegExp(args.glob) : null;
       const stats = new Map(list.files.map((f) => [f.path, f]));
       const home = nameOf(doc).address;
-      const entries = tree.entries
+      const entries = shown
         .filter((e) => (!dir || e.path.startsWith(dir)) && (!only || only.test(e.path)))
         .map((e) => {
           const f = stats.get(e.path);
@@ -223,7 +234,7 @@ export const EDITOR_OPERATIONS = byContract([
         ...(canEdit && publishing ? { publishing } : {}),
         ...(access && (owner || canEdit) ? { access } : {}),
         entries,
-        moved: tree.moved,
+        moved: edits ? tree.moved : tree.moved.filter((m) => !editorsOnly(m.from) && !editorsOnly(m.to)),
       };
     }),
   },

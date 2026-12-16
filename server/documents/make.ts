@@ -4,6 +4,7 @@
 import * as Effect from "effect/Effect";
 import type { FileData } from "../../document/life/document.ts";
 import { pageCount, documentTitle } from "../../document/model/pages.ts";
+import { readersFiles } from "../../document/model/editors-only.ts";
 import { type DocRow, ID, newDocId, type Who } from "../directory/index.ts";
 import { addressOf, UNTITLED } from "../../document/model/names.ts";
 import { type Platform, whoOf } from "../platform.ts";
@@ -42,7 +43,10 @@ export async function startingFiles(
   if (!doc || !who || !((await platform.directory.lists.isStandard(doc.id)) || (await platform.directory.may(who, "open", doc))))
     return null;
   const snap = await platform.docs.snapshot(doc);
-  return snap ? { ...snap, starterTemplate: doc.starterTemplate } : null;
+  if (!snap) return null;
+  // (A copy by someone who may not edit the document has no file for editors only: document/model/editors-only.ts.)
+  const files = (await platform.directory.may(who, "edit", doc)) ? snap.files : readersFiles(snap.files);
+  return { ...snap, files, starterTemplate: doc.starterTemplate };
 }
 
 /** A new document for the signed-in person, at /<login>/<id>: blank, from a template (?template=<id>, server/pages/templates.ts), or a copy of a document (?from=<id>). */

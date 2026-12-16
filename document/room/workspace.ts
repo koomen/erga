@@ -26,6 +26,7 @@ import { describeUnapplied, rebaseWithDrops, withShared, type DroppedChange } fr
 import { applyChanges, assetAt, filePaths, folders, idAt, putText, textAt } from "../model/content";
 import { movesIn } from "../model/moves";
 import { cleanPath } from "../model/pages";
+import { editorsOnly, forReaders } from "../model/editors-only";
 import { aligned, type Change } from "./minimal";
 import { diffLists } from "../../shared/diff";
 import { aimEdits, type TextEdit } from "../../shared/text-edits";
@@ -125,10 +126,15 @@ export class Workspace {
     return this.room.doc;
   }
 
+  /** A file for editors only, to a participant who may not edit: no such file (document/model/editors-only.ts). */
+  private hides(path: string): boolean {
+    return editorsOnly(path) && !this.p.canEdit();
+  }
+
   private text(path: string): Effect.Effect<Y.Text, WorkspaceError> {
-    const t = textAt(this.doc, path);
+    const t = this.hides(path) ? undefined : textAt(this.doc, path);
     if (t) return Effect.succeed(t);
-    if (assetAt(this.doc, path) != null)
+    if (!this.hides(path) && assetAt(this.doc, path) != null)
       return fail(
         "binary",
         `${path} is a file kept whole (not text), so it can't be edited: read shows it, and write's content_base64 replaces it.`
@@ -137,7 +143,7 @@ export class Workspace {
   }
 
   isText(path: string): boolean {
-    return !!textAt(this.doc, path);
+    return !this.hides(path) && !!textAt(this.doc, path);
   }
 
   /** When the participant last saw the file (read or wrote it), as a timestamp; null if it hasn't. */
@@ -154,12 +160,13 @@ export class Workspace {
 
   /** Every path, text and binary, sorted. */
   paths(): string[] {
-    return filePaths(this.doc);
+    return this.p.canEdit() ? filePaths(this.doc) : forReaders(filePaths(this.doc));
   }
 
   /** The folders made as such (empty ones too), sorted; folders holding files are in `paths` too. */
   folders(): string[] {
-    return [...folders(this.doc).keys()].sort();
+    const all = [...folders(this.doc).keys()].sort();
+    return this.p.canEdit() ? all : forReaders(all);
   }
 
   read(path: string): Effect.Effect<string, WorkspaceError> {

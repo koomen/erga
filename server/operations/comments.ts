@@ -30,6 +30,7 @@ import type { Anchor, Comment, CommentAnswer, CommentCall, Picture, Thread } fro
 import { storeBlob } from "../../document/store/blobs.ts";
 import { COMMENT_IMAGE_MAX as IMAGE_MAX, COMMENT_IMAGES_MAX as IMAGES_MAX } from "../../shared/attach.ts";
 import { isTextPath } from "../../document/model/content.ts";
+import { editorsOnly, forReaders } from "../../document/model/editors-only.ts";
 import { addressOf } from "../../document/model/names.ts";
 import { asksAgent, namesEmptyLine } from "../../shared/agent-tag.ts";
 import { aboutOf } from "../../contracts/page/anchors.ts";
@@ -227,8 +228,19 @@ export const commentImage = Effect.fnUntraced(function* (
   if (!/^[0-9a-f]{64}$/.test(id)) return yield* refuse("A picture's id is its sha-256, in hex.", 404);
   const r = yield* ask(caller, doc, { op: "image", id });
   const image = "image" in r ? r.image : null;
-  if (!image) return yield* refuse("No comment of this document has that picture.", 404);
+  if (!image || !(yield* seenBy(caller, doc, (t) => t.comments.some((c) => c.images?.some((p) => p.id == id)))))
+    return yield* refuse("No comment of this document has that picture.", 404);
   return image;
+});
+
+/**
+ * Whether a thread that `has` holds is one the caller may see: any for an editor, else one on a page not for editors
+ * only (document/model/editors-only.ts), also by an id or a picture's hash known from before.
+ */
+const seenBy = Effect.fnUntraced(function* (caller: Caller, doc: DocRow, has: (t: Thread) => boolean) {
+  if (yield* Effect.promise(() => caller.dir.may(caller.who, "edit", doc))) return true;
+  const r = yield* ask(caller, doc, { op: "list", page: null, all: true });
+  return !("threads" in r) || !r.threads.some((t) => has(t) && editorsOnly(t.page));
 });
 
 /** An anchor as given: its positions must be base64. */
@@ -286,7 +298,9 @@ export const COMMENT_OPERATIONS = byContract([
       });
       // (The tables answer a list with the threads, and a change with its one thread: the other is a defect.)
       if (!("threads" in r)) return yield* Effect.die(new Error("comments: the tables' answer to a list has no threads."));
-      return { note: DATA, threads: r.threads };
+      // (Who may not edit sees no thread on a page for editors only: document/model/editors-only.ts.)
+      const edits = yield* Effect.promise(() => caller.dir.may(caller.who, "edit", doc));
+      return { note: DATA, threads: edits ? r.threads : forReaders(r.threads, (t) => t.page) };
     }),
   },
   {
@@ -299,11 +313,15 @@ export const COMMENT_OPERATIONS = byContract([
       const action = args.action as (typeof COMMENT_ACTIONS)[number];
       const by = caller.who.login.toLowerCase(),
         via = caller.who.via ?? null;
+      const edits = yield* Effect.promise(() => caller.dir.may(caller.who, "edit", doc));
+      const named = (t: Thread) => t.id == args.thread || t.comments.some((c) => c.id == args.comment);
+      if (action != "add" && !(yield* seenBy(caller, doc, named)))
+        return yield* new OperationError({ message: "There's no such thread here.", status: 404 });
       let call: CommentCall;
       if (action == "add") {
         const page = pageOf(yield* need(args, "page", action));
         const platform = yield* platformOf(caller);
-        if (!(yield* ofDocument(() => platform.docs.paths(doc))).includes(page))
+        if ((!edits && editorsOnly(page)) || !(yield* ofDocument(() => platform.docs.paths(doc))).includes(page))
           return yield* new OperationError({ message: `There's no page "${page}" in this document.`, status: 404 });
         const anchor = yield* anchorOf(args.anchor),
           quote = typeof args.quote == "string" && args.quote.trim() && !anchor ? args.quote : null;
@@ -339,7 +357,7 @@ export const COMMENT_OPERATIONS = byContract([
           op: action,
           thread: yield* need(args, "thread", action),
           by,
-          own: !(yield* Effect.promise(() => caller.dir.may(caller.who, "edit", doc))),
+          own: !edits,
         };
       else if (action == "edit")
         call = { op: "edit", comment: yield* need(args, "comment", action), text: yield* textOf(args, action), by };

@@ -27,6 +27,7 @@ import { githubRepo } from "../../shared/release-run.ts";
 import { fileOf, NOT_FOUND, redirectOf, REDIRECTS } from "./addresses.ts";
 import { localLibraries } from "../../shared/page-html.ts";
 import { pageAddress } from "../../document/model/pages.ts";
+import { forReaders } from "../../document/model/editors-only.ts";
 import { domainOf, ERGA } from "./domains.ts";
 
 /** What this isolate last had of each domain, and when it last asked whether it's still current. */
@@ -268,7 +269,8 @@ async function siteAnswer(request: Request, platform: Platform, domain: string, 
   const served = await live(platform, url, domain);
   if (!served) return null;
   const page = served.page;
-  const files = new Set(page.files);
+  // (A snapshot made before files for editors only were left out of it lists them: none is served. editors-only.ts)
+  const files = new Set(forReaders(page.files));
   const has = (p: string) => files.has(p);
   const redirect = redirectOf(page.site, url.pathname, url.search);
   const found = redirect ? null : fileOf(has, url.pathname);

@@ -26,7 +26,8 @@ import { Document, type DocumentDeps, type DocumentInfo, type FileData, type Ope
 import { personOf, viaOf, type Asker, type Person, type Role } from "../model/access.ts";
 import { filePaths, textAt } from "../model/content.ts";
 import { namingFor, type Naming } from "../model/names.ts";
-import { cleanRel, pageCandidates, resolvePage, documentTitle } from "../model/pages.ts";
+import { cleanPath, cleanRel, pageCandidates, resolvePage, documentTitle } from "../model/pages.ts";
+import { EDITORS_ONLY, editorsOnly } from "../model/editors-only.ts";
 import { openRoom, type Opened } from "../room/open.ts";
 import { Participants, type Sockets, type TabSocket } from "../room/participants.ts";
 import { blobPointer, isBlobRef, type BlobRef } from "../store/blobs.ts";
@@ -414,6 +415,15 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
   }
 
   private async serve(request: Request): Promise<Response> {
+    // Who may only read finds no file for editors only: not found, as for one that isn't there (editors-only.ts).
+    const reads = request.headers.get(DOC_HEADERS.access) != "edit";
+    if (reads && hiddenAt(new URL(request.url))) return hidden();
+    const answer = await this.served(request);
+    const to = answer.status == 302 && answer.headers.get("location");
+    return reads && to && hiddenAt(new URL(to, request.url)) ? hidden() : answer;
+  }
+
+  private async served(request: Request): Promise<Response> {
     // Someone viewing it: its files straight from storage while the room isn't open, without opening it
     // (once a room closing a moment ago has written them).
     await this.settled();
@@ -591,3 +601,22 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
     return this.history.currentFiles();
   }
 }
+
+/** Whether an address inside the document (/doc/<path>, /api/stored/<path>) names a file or folder for editors only. */
+function hiddenAt(url: URL): boolean {
+  const m = /^\/(?:doc|api\/stored)\/(.*)$/.exec(url.pathname);
+  // Decoded once, as /doc/* reads it, and again, as /api/stored/* does (its router decodes, then cleanRel): each
+  // spelling until decoding changes nothing.
+  const hides = (raw: string): boolean => {
+    let once: string;
+    try {
+      once = decodeURIComponent(raw);
+    } catch {
+      return false;
+    }
+    return (cleanPath(once) != EDITORS_ONLY && editorsOnly(once)) || (once != raw && hides(once));
+  };
+  return !!m && hides(m[1]);
+}
+const hidden = () =>
+  new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });

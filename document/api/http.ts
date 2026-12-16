@@ -57,6 +57,7 @@ import { aimEdits, applySpans } from "../../shared/text-edits";
 import type { RenderJob } from "../life/document";
 import { nextStart, startParts } from "../../contracts/room/socket";
 import { blobPointer } from "../store/blobs";
+import { forReaders, readersEvent, readersUpdate } from "../model/editors-only";
 import * as Y from "yjs";
 
 export interface HostOptions {
@@ -123,11 +124,12 @@ export function makeHttp(opts: HostOptions) {
   const sendAll = (msg: unknown) => participants.tellAll(msg);
   const own = (user: string) => participants.tabsOf(user);
   // Its pages, counted as it opens and at each change of the tree.
-  let pages = pageCount(room.paths());
+  // (A page for editors only is none to count: its readers' count. document/model/editors-only.ts)
+  let pages = pageCount(forReaders(room.paths()));
   opts.pagesChanged?.(pages);
   // The tree changed, by anyone (a person, an agent, a publish, disk): every open tab refetches it, and hears its pages.
   room.onTree(() => {
-    const now = pageCount(room.paths());
+    const now = pageCount(forReaders(room.paths()));
     if (now != pages) opts.pagesChanged?.((pages = now));
     sendAll({ type: "tree", pages, entries: entries() });
   });
@@ -166,16 +168,19 @@ export function makeHttp(opts: HostOptions) {
     return n ? Effect.orElseSucceed(n.get(), () => undefined) : Effect.succeed(undefined);
   };
 
+  /** The paths that a participant may see: who may only read sees none for editors only (document/model/editors-only.ts). */
+  const seen = (p: Participant, paths: string[]) => (p.canEdit() ? paths : forReaders(paths));
+
   // view_page and eval_in_page: the server's browser renders the page (opts.render), from the room's text, as it is
   // at that moment. It opens the page on the app's own address: the origin an operation's request came to.
   let origin: string | null = null;
   const render =
-    (user: string) =>
+    (user: string, p: Participant) =>
     async (req: ViewRequest): Promise<ViewResult> => {
       const fail = (error: string): ViewResult => ({ errors: [], error });
       if (!opts.render) return fail("This server has no browser to render the page with: it needs Cloudflare's browser binding (BROWSER).");
       if (!origin) return fail("The page couldn't be rendered: the server doesn't know its own address yet.");
-      const all = new Set(room.paths());
+      const all = new Set(seen(p, room.paths()));
       const asked = String(req.path ?? doc.path)
         .trim()
         .replace(/^\.?\/+/, "");
@@ -227,9 +232,9 @@ export function makeHttp(opts: HostOptions) {
   // pages (main.ts, { type: "open" }). With none open, nothing can: the tool
   // says so, and gives the page's address to pass on.
   const openFor =
-    (user: { id: string; name: string }) =>
+    (user: { id: string; name: string }, p: Participant) =>
     async (raw: string): Promise<OpenResult> => {
-      const all = new Set(room.paths());
+      const all = new Set(seen(p, room.paths()));
       const asked = String(raw ?? "")
         .trim()
         .replace(/^\.?\/+/, "")
@@ -285,9 +290,9 @@ export function makeHttp(opts: HostOptions) {
       user,
       ws: participants.workspace(p),
       canEdit: () => p.canEdit(),
-      view: render(user.id),
+      view: render(user.id, p),
       live: live(user.id),
-      open: openFor(user),
+      open: openFor(user, p),
       readAsset: (rel) => Effect.runPromise(Effect.orElseSucceed(files.read(rel), () => null)),
       edited: (path, at) => participants.edited(p, path, at),
       versions: opts.versions,
@@ -346,7 +351,11 @@ export function makeHttp(opts: HostOptions) {
             // What changed since the version before that turn; "" when nothing did, or there is no turn.
             const version = participants.undoable(user.id).turn?.version;
             const before = version ? await opts.versions.files(version) : null;
-            return { diff: before ? unifiedDiff(before, await opts.versions.current()).diff : "" };
+            if (!before) return { diff: "" };
+            // (Someone who may only read sees no file for editors only change: document/model/editors-only.ts.)
+            const edits = participants.of(user).canEdit();
+            const shown = (files: Map<string, Uint8Array>) => (edits ? files : new Map(forReaders(files, ([path]) => path)));
+            return { diff: unifiedDiff(shown(before), shown(await opts.versions.current())).diff };
           }).pipe(Effect.orElseSucceed(() => ({ diff: "" })))
         )
       )
@@ -416,18 +425,25 @@ export function makeHttp(opts: HostOptions) {
   /** What a tab hears first: the document's details as its person sees them, its tree (`canEdit`: theirs to change), and the room's epoch. */
   const helloFor = async (user: { id: string; name: string }, canEdit: boolean): Promise<Hello> => {
     const recent = opts.recentExternalSaves?.();
-    return {
+    const hello: Hello = {
       type: "hello",
       info: await infoFor(user),
       tree: { entries: entries(), canEdit: canEdit && opts.only == null, moved: moves, pages },
       epoch: room.epoch,
       ...(recent && Object.keys(recent).length ? { recentExternalSaves: recent } : {}),
     };
+    return canEdit ? hello : readersEvent(hello)!;
   };
   /** An answer of /api/start: `hello` (a later answer's: the room's epoch), and what a reader that holds `have` lacks of the room, as much as one answer holds. */
-  const startAnswer = (hello: Hello | { epoch: string }, have: Uint8Array) => {
+  const startAnswer = (hello: Hello | { epoch: string }, have: Uint8Array, reads: boolean) => {
     const { parts, next } = nextStart(room.doc, have);
-    return HttpServerResponse.stream(Stream.fromIteratorSucceed(startParts(hello, parts, next), 1), {
+    // (Someone who may only read gets the room without the files for editors only: document/model/editors-only.ts.)
+    const shown = reads
+      ? (function* () {
+          for (const part of parts) yield readersUpdate(room.doc, part);
+        })()
+      : parts;
+    return HttpServerResponse.stream(Stream.fromIteratorSucceed(startParts(hello, shown, next), 1), {
       contentType: "application/octet-stream",
       headers: { "Cache-Control": "no-store" },
     });
@@ -469,8 +485,9 @@ export function makeHttp(opts: HostOptions) {
       "/api/start",
       Effect.gen(function* () {
         const req = yield* HttpServerRequest.HttpServerRequest;
-        const hello = yield* Effect.promise(() => helloFor(opts.personOf(req), opts.mayPut?.(req) ?? true));
-        return startAnswer(hello, new Uint8Array());
+        const edits = opts.mayPut?.(req) ?? true;
+        const hello = yield* Effect.promise(() => helloFor(opts.personOf(req), edits));
+        return startAnswer(hello, new Uint8Array(), !edits);
       })
     ),
     HttpRouter.route(
@@ -484,7 +501,7 @@ export function makeHttp(opts: HostOptions) {
         const have = new Uint8Array(yield* Effect.orDie(req.arrayBuffer));
         if (have.length > 1 << 20) return tooLarge;
         return Result.isSuccess(Result.try(() => Y.decodeStateVector(have)))
-          ? startAnswer({ epoch: room.epoch }, have)
+          ? startAnswer({ epoch: room.epoch }, have, !(opts.mayPut?.(req) ?? true))
           : HttpServerResponse.text("Not a state vector", { status: 400 });
       })
     ),

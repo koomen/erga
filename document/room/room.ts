@@ -107,6 +107,7 @@ import { parentOf } from "../model/pages";
 import { NOTHING, nextWrites, retryIn, type Commit as Planned, type WriteEvent, type Writes } from "./writes";
 import type { Act } from "../../shared/attribution.ts";
 import { awarenessMessage, storedMessage, syncUpdate } from "./messages.ts";
+import { crossed, readersMessage } from "../model/editors-only";
 import { connectTab } from "./connect.ts";
 import { looseLeft, tookTag, type Taken } from "./loose.ts";
 import { Stored } from "./stored.ts";
@@ -166,6 +167,11 @@ export class Room {
    * keeps the participants sets it (participants.ts): the room has no list of them.
    */
   tell: (message: Uint8Array, except: unknown) => void = () => {};
+  /**
+   * A file came out of editors-only/ (document/model/editors-only.ts, crossed): the tabs that may only read lack its
+   * pieces, which they may have now, so they load again. Set as `tell`.
+   */
+  readersStale: () => void = () => {};
   /**
    * While the room takes a tab's update: the tab's connection and name tag, and the updates that the room made of it,
    * which wait here. The tab's own update and its name tags put right (`tags`) then reach the tabs as one.
@@ -251,6 +257,9 @@ export class Room {
           room.idsDirty = true;
           treeChanged(e);
         });
+      pathsById(room.doc).observe((e) => {
+        if (crossed(e)) room.readersStale();
+      });
       folders(room.doc).observe(treeChanged);
       room.awareness.on("update", ({ added, updated, removed }: AwarenessChange, origin: unknown) =>
         room.tell(awarenessMessage(room.awareness, [...added, ...updated, ...removed]), origin)
@@ -467,7 +476,8 @@ export class Room {
       const [first, more] = taking.updates;
       if (first) this.tell(syncUpdate(more ? Y.mergeUpdates(taking.updates) : first), more ? null : conn);
     };
-    const room = { epoch: this.epoch, doc: this.doc, awareness: this.awareness, filed: this.filed, log: this.log, sync };
+    const forReaders = (message: Uint8Array) => readersMessage(this.doc, message);
+    const room = { epoch: this.epoch, doc: this.doc, awareness: this.awareness, filed: this.filed, log: this.log, sync, forReaders };
     return connectTab(room, participant, send, opts);
   }
 

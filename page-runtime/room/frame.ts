@@ -414,7 +414,9 @@ function join(run: number) {
     onStatus: () => {},
     // (Standing by, the page stays: it leaves the room, and the viewer's next word joins it afresh.)
     onStale: () => (editing()?.mode == "edit" ? location.reload() : send({ type: "view" })),
-    ...(own ? { keep: m.doc, fresh: carrying(m.path) } : {}),
+    // (Not a commenter's: their room has no file for editors only, and kept, it would go on lacking them once they may
+    // edit. document/model/editors-only.ts)
+    ...(own && !m.comment ? { keep: m.doc, fresh: carrying(m.path) } : {}),
     ...(drafts ? { onDraft: drafts.keep } : {}),
   }));
   if (signedOut) c.signedOut();

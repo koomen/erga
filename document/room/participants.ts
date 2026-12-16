@@ -52,6 +52,7 @@ import type { StoreError } from "../store/storage.ts";
 import { Ends } from "./ends.ts";
 import { type Connection, type Participant, type Room } from "./room.ts";
 import { isAwareness, presenceAs } from "./messages.ts";
+import { editorsOnly, readersEvent, readersPresenceMessage } from "../model/editors-only";
 import { Workspace } from "./workspace.ts";
 
 /** How long a participant counts as working after its last call ends, unless its turn is said done. */
@@ -217,6 +218,10 @@ function presenceFromStates(entries: Iterable<[number, Record<string, unknown>]>
 
 const presenceOf = (awareness: Awareness): ShellPresence[] => presenceFromStates(awareness.getStates());
 
+/** The presence list as a tab gets it: one that only reads sees no caret in a file for editors only (document/model/editors-only.ts). */
+const presenceFor = (readOnly: boolean, list: ShellPresence[]): ShellPresence[] =>
+  readOnly ? list.map((p) => (p.cursorPath && editorsOnly(p.cursorPath) ? { ...p, cursorPath: null } : p)) : list;
+
 export interface TabSocket {
   send(message: string | Uint8Array): void;
   close(code?: number, reason?: string): void;
@@ -306,6 +311,13 @@ export class Participants<S extends TabSocket = TabSocket> {
     room.tell = (message, except) => {
       for (const e of this.all.values()) for (const conn of e.tabs.values()) if (conn !== except) conn.send(message);
     };
+    // (A tab that only reads and holds the room's doc loads again: document/model/editors-only.ts.)
+    room.readersStale = () => {
+      for (const socket of this.sockets.all()) {
+        const tab = this.sockets.tabOf(socket);
+        if (tab?.readOnly && this.connOf(tab)) quietly(() => socket.close(4409, "editors-only files moved"));
+      }
+    };
     room.awareness.on("update", () => this.broadcastPresence(room));
   }
 
@@ -335,7 +347,11 @@ export class Participants<S extends TabSocket = TabSocket> {
     if (!tab || !this.open || this.connOf(tab)) return true;
     const { room } = this.open;
     const send = (m: string | Uint8Array) => this.ends.say(socket, tab, m);
-    const json = (msg: unknown) => send(JSON.stringify(msg));
+    // (Who only reads hears each message without the files for editors only: document/model/editors-only.ts.)
+    const json = (msg: unknown) => {
+      const shown = tab.readOnly ? readersEvent(msg) : msg;
+      if (shown != null) send(JSON.stringify(shown));
+    };
     // A watcher (a viewer's page): first the version to show; it never joins the room.
     if (tab.watch) {
       this.host.greet((msg) => json({ type: "view", ...msg }));
@@ -348,7 +364,7 @@ export class Participants<S extends TabSocket = TabSocket> {
         this.sayHello(socket, tab, json);
         this.host.joined(json);
       }
-      json({ type: "presence", list: presenceOf(room.awareness) });
+      json({ type: "presence", list: presenceFor(tab.readOnly, presenceOf(room.awareness)) });
       return true;
     }
     if (tab.epoch && tab.epoch != room.epoch) return false;
@@ -360,7 +376,7 @@ export class Participants<S extends TabSocket = TabSocket> {
       this.sayHello(socket, tab, json);
       this.host.joined(json);
     }
-    if (tab.shell) json({ type: "presence", list: presenceOf(room.awareness) });
+    if (tab.shell) json({ type: "presence", list: presenceFor(tab.readOnly, presenceOf(room.awareness)) });
     const conn = room.connect(e, send, { epoch: tab.epoch, readOnly: tab.readOnly });
     if (!conn) return false;
     // From now on it holds this history: after a sleep, it may only join this epoch again.
@@ -396,7 +412,7 @@ export class Participants<S extends TabSocket = TabSocket> {
         // (Still closed: with no version kept, working it out opened the document.)
         if (!self.host.isOpen()) {
           const socket = accept();
-          self.ends.say(socket, tab, JSON.stringify({ type: "view", ...got }));
+          self.ends.say(socket, tab, JSON.stringify(tab.readOnly ? readersEvent({ type: "view", ...got }) : { type: "view", ...got }));
           return socket;
         }
       }
@@ -523,6 +539,9 @@ export class Participants<S extends TabSocket = TabSocket> {
       for (const e of this.mine(tab.person.id)) e.edits = edits;
       checked.add(tab.person.id);
       if (!role) quietly(() => socket.close(4403, "not shared"));
+      // A tab that holds the room without the files for editors only, and may edit now, loads again to have them: a
+      // join again would keep its doc, whose state already counts their pieces (document/model/editors-only.ts).
+      else if (edits && tab.readOnly && !tab.watch && this.connOf(tab)) quietly(() => socket.close(4409, "may edit now"));
       else if ((!tab.watch && edits == tab.readOnly) || (tab.comments && !mayComment(role)))
         quietly(() => socket.close(4408, "role changed"));
     }
@@ -569,9 +588,14 @@ export class Participants<S extends TabSocket = TabSocket> {
   /** A message for every tab that hears events, whoever's (a new version, a rename, its publishing state). Opens nothing. */
   tellAll(msg: unknown): void {
     const text = JSON.stringify(msg);
+    // (Who only reads hears it without the files for editors only, or not at all: document/model/editors-only.ts.)
+    const shown = readersEvent(msg);
+    const read = shown == null ? null : JSON.stringify(shown);
     for (const socket of this.sockets.all()) {
       const tab = this.sockets.tabOf(socket);
-      if (tab?.events) this.ends.say(socket, tab, text);
+      if (!tab?.events) continue;
+      if (!tab.readOnly) this.ends.say(socket, tab, text);
+      else if (read != null) this.ends.say(socket, tab, read);
     }
   }
 
@@ -625,14 +649,19 @@ export class Participants<S extends TabSocket = TabSocket> {
     const text = JSON.stringify({ type: "presence", list });
     if (text == this.lastShellPresence) return;
     this.lastShellPresence = text;
-    for (const socket of shells) this.ends.say(socket, this.sockets.tabOf(socket), text);
+    const shown = JSON.stringify({ type: "presence", list: presenceFor(true, list) });
+    for (const socket of shells) {
+      const tab = this.sockets.tabOf(socket);
+      this.ends.say(socket, tab, tab?.readOnly ? shown : text);
+    }
   }
 
   private relay(from: S, id: string, data: Uint8Array): void {
     for (const socket of this.sockets.all()) {
       if (socket === from) continue;
       const tab = this.sockets.tabOf(socket);
-      if (tab && tab.id != id && !tab.watch && (!tab.shell || tab.relay)) this.ends.say(socket, tab, data);
+      if (tab && tab.id != id && !tab.watch && (!tab.shell || tab.relay))
+        this.ends.say(socket, tab, tab.readOnly ? readersPresenceMessage(data) : data);
     }
   }
 

@@ -23,6 +23,7 @@ import { pictureSize, tooLarge } from "../../shared/picture";
 import { unifiedDiff, type Version, type VersionsState } from "../history/versions";
 import { EDITORS_READ_VERSIONS } from "../model/content";
 import { describeUnapplied, type DroppedChange } from "../model/merge";
+import { editorsOnly } from "../model/editors-only";
 import { WorkspaceError, modelPath, type Workspace } from "../room/workspace";
 import { PAGE_OPERATIONS } from "./page-operations";
 import { linesRead, readLines, type TextEdit } from "../../shared/text-edits";
@@ -449,7 +450,9 @@ export async function runOperation(c: Reach, name: string, args: unknown): Promi
     throw new Error(`Validation failed for tool "${name}":\n${(e as Error).message}`);
   }
   const path = pathOf(params);
-  return c.during({ activity: `${op.activity}${path ? ` ${path}` : ""}`, changes: !!op.changes }, () => op.run(c, params));
+  // (The activity is everyone's to see, readers' too: it never names a file for editors only. editors-only.ts)
+  const named = path && !editorsOnly(path) ? ` ${path}` : "";
+  return c.during({ activity: `${op.activity}${named}`, changes: !!op.changes }, () => op.run(c, params));
 }
 
 // ---------------------------------------------------------------- the tree: pages, folders and files, made, moved and deleted

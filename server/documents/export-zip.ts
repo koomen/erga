@@ -7,10 +7,11 @@ import { relativeUrl } from "../../document/api/http.ts";
 import { addressOf, HOME_OWNER } from "../../document/model/names.ts";
 import { cleanPath, ignored, resolvePage, slugify } from "../../document/model/pages.ts";
 import { isBlobRef } from "../../document/store/blobs.ts";
+import { readersFiles } from "../../document/model/editors-only.ts";
 import { LIBRARIES, SHARED_PREFIX } from "../../shared/assets.ts";
 import { esc, rewriteCss, rewriteSrcset } from "../../shared/html.ts";
 import { streamZip, type ZipStreamEntry } from "../../shared/zip.ts";
-import { ID } from "../directory/index.ts";
+import { ID, roleMay } from "../directory/index.ts";
 import { ASKS_FOR_TEXT, assetManifest, OWN_ACCOUNT, sharedParts, sharedText } from "../pages/index.ts";
 import { type Platform, type Session, whoOf } from "../platform.ts";
 import { reads } from "./link-reader.ts";
@@ -434,15 +435,18 @@ export async function authorizeExport(request: Request, id: string, session: Ses
   if (!ID.test(id)) return exportPlain("Not found", 404);
   const doc = await platform.directory.get(id);
   if (!doc) return exportPlain("Not found", 404);
+  let edits = false;
   if (session) {
     const role = await platform.directory.access(whoOf(session), doc);
     if (!role) return exportPlain("Not allowed", 403);
+    edits = roleMay(role, "edit");
   } else {
     if (doc.owner != HOME_OWNER && !(await reads(platform, request, doc.id))) return exportPlain("Sign in first", 401);
   }
-  const snap = await platform.docs.snapshot({ id: doc.id, owner: doc.owner });
-  if (!snap) return exportPlain("Not found", 404);
-  return { doc, snap };
+  const all = await platform.docs.snapshot({ id: doc.id, owner: doc.owner });
+  if (!all) return exportPlain("Not found", 404);
+  // (Who may only read exports no file for editors only: document/model/editors-only.ts.)
+  return { doc, snap: edits ? all : { ...all, files: readersFiles(all.files) } };
 }
 
 /**
