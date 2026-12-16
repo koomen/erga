@@ -15,7 +15,7 @@ import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { BRIDGE_UPDATING } from "../../../contracts/bridge/protocol.ts";
 import { encodeStart } from "../../../contracts/room/socket.ts";
 import { Decoder, Encoder, readSyncMessage, writeSyncStep1 } from "../../../contracts/room/yjs.ts";
-import { roomInfo, putText } from "../../../document/model/content.ts";
+import { DocSet, roomInfo, putText } from "../../../document/model/content.ts";
 import { until } from "../../helpers/until.ts";
 
 const noopWatch = (() => ({ close() {} })) as unknown as typeof watch;
@@ -24,7 +24,7 @@ const DOCS = ["big", "d2", "d3", "d4", "d5", "d6"];
 test("a restarted daemon re-attaches its agent before its slow document loads, loads documents three at a time, and closes as updating", async () => {
   const docs = new Map(
     DOCS.map((id) => {
-      const d = new Y.Doc();
+      const d = new DocSet();
       d.transact(() => {
         roomInfo(d).set("epoch", "ep-1");
         const t = new Y.Text();
@@ -41,7 +41,7 @@ test("a restarted daemon re-attaches its agent before its slow document loads, l
     most = 0;
   const fromBridge: Record<string, unknown>[] = [];
   const closed: number[] = [];
-  const server = Bun.serve<{ path: string; doc?: Y.Doc }>({
+  const server = Bun.serve<{ path: string; doc?: DocSet }>({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(req, srv) {
@@ -56,7 +56,7 @@ test("a restarted daemon re-attaches its agent before its slow document loads, l
         most = Math.max(most, ++loading);
         await (id == "big" ? bigGate : Bun.sleep(150));
         loading--;
-        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, Y.encodeStateAsUpdate(doc))));
+        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, ["", Y.encodeStateAsUpdate(doc.tree)])));
       }
       if ((doc && what == "room") || url.pathname == "/api/agent/bridge")
         if (srv.upgrade(req, { data: { path: url.pathname, doc } })) return undefined;
@@ -70,7 +70,7 @@ test("a restarted daemon re-attaches its agent before its slow document loads, l
         if (!ws.data.doc) return;
         const e = new Encoder();
         e.writeUint(0);
-        writeSyncStep1(e, ws.data.doc);
+        writeSyncStep1(e, ws.data.doc.tree);
         ws.send(e.toBytes());
       },
       message(ws, data) {
@@ -82,7 +82,7 @@ test("a restarted daemon re-attaches its agent before its slow document loads, l
         if (!ws.data.doc || d.readUint() != 0) return;
         const reply = new Encoder();
         reply.writeUint(0);
-        readSyncMessage(d, reply, ws.data.doc, ws);
+        readSyncMessage(d, reply, ws.data.doc.tree, ws);
         if (reply.length > 1) ws.send(reply.toBytes());
       },
     },

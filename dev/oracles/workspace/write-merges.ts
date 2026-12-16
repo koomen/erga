@@ -27,7 +27,7 @@
 import { Schema } from "effect";
 import * as Y from "yjs";
 import { type Reach, runOperation } from "../../../document/api/operations.ts";
-import { putText } from "../../../document/model/content.ts";
+import { DocSet, putText } from "../../../document/model/content.ts";
 import { withShared } from "../../../document/model/merge.ts";
 import type { Participant, Room } from "../../../document/room/room.ts";
 import { Workspace } from "../../../document/room/workspace.ts";
@@ -382,7 +382,7 @@ export const MERGE_FIXED: { name: string; history: MergeHistory }[] = [
 
 /** The same history on the real operations, on a real Workspace and Y.Doc: the agent's content comes from its own memory. */
 export async function driveMerges(h: MergeHistory): Promise<{ outcomes: MergeOutcome[]; text: string }> {
-  const doc = new Y.Doc();
+  const doc = new DocSet();
   const t = new Y.Text(render(START));
   doc.transact(() => putText(doc, "index.html", t));
   const p: Participant = {
@@ -664,8 +664,8 @@ export const SHARED_CASE_NAMES = Object.keys(SHARED_CASES) as [SharedCase, ...Sh
 export function agentOn(
   base: string,
   more: Record<string, string> = {}
-): { t: Y.Text; doc: Y.Doc; call: (op: string, args: Record<string, unknown>) => Promise<string> } {
-  const doc = new Y.Doc();
+): { t: Y.Text; doc: DocSet; call: (op: string, args: Record<string, unknown>) => Promise<string> } {
+  const doc = new DocSet();
   const t = new Y.Text(base);
   doc.transact(() => {
     putText(doc, "index.html", t);

@@ -46,7 +46,8 @@ import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, type AwarenessC
 import { MERGE_FELL_BACK, PING, PONG } from "../../contracts/room/socket.ts";
 import { later, stop } from "../life/later.ts";
 import { mayComment, type Asker, type Person, type Role } from "../model/access.ts";
-import { pathsById, textAt, textsById } from "../model/content.ts";
+import { textAt } from "../model/content.ts";
+import { SetUndo } from "./undo.ts";
 import { colorFor, sameAuthor, type Author } from "../../shared/author.ts";
 import type { StoreError } from "../store/storage.ts";
 import { Ends } from "./ends.ts";
@@ -138,7 +139,7 @@ interface Entry extends Participant {
   workspace: Workspace | null;
   /** With a `via`, once it has worked here. */
   presence: Awareness | null;
-  undo: Y.UndoManager | null;
+  undo: SetUndo | null;
   turn: Turn | null;
   /** The version the document was at when its last run of calls ended. */
   lastTurn: Promise<string | null>;
@@ -745,7 +746,7 @@ export class Participants<S extends TabSocket = TabSocket> {
     e.activity = call.activity;
     if (this.go(e, { on: "call", turn: call.turn }).includes("mark")) {
       // The turn begins: its place in the undo history ("Undo the turn"), and a version of the document before it.
-      const turn: Turn = { id: call.turn!, from: e.undo?.undoStack.length ?? 0, version: null, files: new Set() };
+      const turn: Turn = { id: call.turn!, from: e.undo?.count("undo") ?? 0, version: null, files: new Set() };
       e.turn = turn;
       this.seq++;
       turn.version = await this.host.cutVersion().catch(() => null);
@@ -774,7 +775,7 @@ export class Participants<S extends TabSocket = TabSocket> {
   /** A call changed a file, up to `at`: one undo step for each call, its turn's files, and its caret where it last wrote. */
   edited(p: Participant, path: string, at: number): void {
     const e = p as Entry;
-    e.undo?.stopCapturing();
+    e.undo?.settle();
     this.told(e);
     if (e.turn && e.turn.id == e.work.turn) e.turn.files.add(path);
     const t = textAt(this.room.doc, path);
@@ -794,10 +795,10 @@ export class Participants<S extends TabSocket = TabSocket> {
     const mine = this.histories(login);
     const e = this.turnOf(login);
     return {
-      count: mine.reduce((n, x) => n + x.undo!.undoStack.length, 0),
-      redo: mine.reduce((n, x) => n + x.undo!.redoStack.length, 0),
+      count: mine.reduce((n, x) => n + x.undo!.count("undo"), 0),
+      redo: mine.reduce((n, x) => n + x.undo!.count("redo"), 0),
       turn: e?.turn
-        ? { changes: Math.max(0, (e.undo?.undoStack.length ?? 0) - e.turn.from), files: [...e.turn.files].sort(), version: e.turn.version }
+        ? { changes: Math.max(0, (e.undo?.count("undo") ?? 0) - e.turn.from), files: [...e.turn.files].sort(), version: e.turn.version }
         : null,
     };
   }
@@ -807,10 +808,9 @@ export class Participants<S extends TabSocket = TabSocket> {
    * `why`: it can't now (another participant holds the lock for source edits, or the user may only view).
    */
   replay(login: string, which: "undo" | "redo"): { ok: boolean; why?: string } {
-    const stack = (e: Entry) => (which == "undo" ? e.undo!.undoStack : e.undo!.redoStack);
-    const at = (e: Entry) => (stack(e).at(-1)?.meta.get(STEP) as number | undefined) ?? -1;
+    const at = (e: Entry) => e.undo!.newest(which);
     const newest = this.histories(login)
-      .filter((e) => stack(e).length)
+      .filter((e) => at(e) >= 0)
       .sort((a, b) => at(b) - at(a))[0];
     if (!newest) return { ok: false };
     const no = this.room.refusal(newest);
@@ -821,7 +821,7 @@ export class Participants<S extends TabSocket = TabSocket> {
   undoTurn(login: string): number {
     const e = this.turnOf(login);
     let n = 0;
-    while (e?.turn && e.undo && e.undo.undoStack.length > e.turn.from && this.step(e, "undo")) n++;
+    while (e?.turn && e.undo && e.undo.count("undo") > e.turn.from && this.step(e, "undo")) n++;
     return n;
   }
 
@@ -835,16 +835,10 @@ export class Participants<S extends TabSocket = TabSocket> {
     return this.mine(login).find((e) => e.turn);
   }
 
-  private history(e: Entry): Y.UndoManager {
-    if (e.undo) return e.undo;
-    // One step for each call: its changes merge until the call ends (edited, stopCapturing).
+  private history(e: Entry): SetUndo {
+    // One step for each call: its changes merge until the call ends (edited, settle).
     // (A file that the participant made: its text and its path, so that Undo takes back both.)
-    const undo = (e.undo = new Y.UndoManager([textsById(this.room.doc), pathsById(this.room.doc)], {
-      trackedOrigins: new Set([e]),
-      captureTimeout: Infinity,
-    }));
-    undo.on("stack-item-added", ({ stackItem }) => void stackItem.meta.set(STEP, ++this.seq));
-    return undo;
+    return (e.undo ??= new SetUndo(this.room.doc, e, () => ++this.seq));
   }
 
   /**
@@ -855,19 +849,10 @@ export class Participants<S extends TabSocket = TabSocket> {
    */
   private step(e: Entry, which: "undo" | "redo"): boolean {
     const undo = e.undo!;
-    if (!(which == "undo" ? undo.undoStack : undo.redoStack).length || this.room.refusal(e)) return false;
-    this.room.as(
-      e,
-      () => {
-        undo[which]();
-        if (which == "undo") undo.undoing = true;
-        else undo.redoing = true;
-      },
-      undo
-    );
-    undo.undoing = undo.redoing = false;
+    if (undo.newest(which) < 0 || this.room.refusal(e)) return false;
+    this.room.as(e, () => undo.take(which), undo);
     // A call still under way goes on in a step of its own.
-    undo.stopCapturing();
+    undo.settle();
     this.told(e);
     return true;
   }
@@ -923,6 +908,3 @@ export class Participants<S extends TabSocket = TabSocket> {
     aw.setLocalState({ ...aw.getLocalState(), user: e.author, ...patch });
   }
 }
-
-/** Where an undo step keeps its place in the order of its user's steps. */
-const STEP = "step";

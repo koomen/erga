@@ -6,10 +6,10 @@ import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 import * as Y from "yjs";
 import { DOC_HEADERS, type Hello } from "../../../contracts/http/document.ts";
-import { applyStart, decodeStart } from "../../../contracts/room/socket.ts";
+import { applyStart, decodeStart, writeVectors } from "../../../contracts/room/socket.ts";
 import { DocumentHost } from "../../../document/api/host.ts";
 import { failed, makeHttp, relativeUrl, type HostOptions } from "../../../document/api/http.ts";
-import { hasFile } from "../../../document/model/content.ts";
+import { DocSet, hasFile } from "../../../document/model/content.ts";
 import { NameError, type Naming } from "../../../document/model/names.ts";
 import { Participants, type TabSocket } from "../../../document/room/participants.ts";
 import { digest, Room } from "../../../document/room/room.ts";
@@ -279,17 +279,15 @@ async function checkDirectHttpHelpers(): Promise<void> {
     assertTrue(!("recentExternalSaves" in dec2.hello), "start recentExternalSaves omitted when empty");
     // POST /api/start: the rest after the state vector in the body (none here: all of it), with the epoch; else 400.
     const rest = await handleFast(
-      h1.handler(
-        new Request("https://example.com/api/start", { method: "POST", body: Y.encodeStateVector(new Y.Doc()) as Uint8Array<ArrayBuffer> })
-      )
+      h1.handler(new Request("https://example.com/api/start", { method: "POST", body: writeVectors(new Map()) }))
     );
     const decRest = decodeStart<{ epoch?: string }>(new Uint8Array(await rest.arrayBuffer()));
-    const fromRest = new Y.Doc();
+    const fromRest = new DocSet();
     applyStart(fromRest, decRest.parts);
-    const fromStart = new Y.Doc();
+    const fromStart = new DocSet();
     applyStart(fromStart, dec2.parts);
     assertTrue(decRest.hello.epoch === dec2.hello.epoch && decRest.next === null, "start's rest: the epoch, nothing after it");
-    assertTrue(Y.equalSnapshots(Y.snapshot(fromRest), Y.snapshot(fromStart)), "start's rest: the whole state");
+    assertTrue(Y.equalSnapshots(Y.snapshot(fromRest.tree), Y.snapshot(fromStart.tree)), "start's rest: the whole state");
     const notVector = await handleFast(
       h1.handler(new Request("https://example.com/api/start", { method: "POST", body: new Uint8Array([200]) }))
     );
@@ -869,7 +867,7 @@ export async function checkHttpRoutesDeep(): Promise<void> {
   const decBo = decodeStart<Hello>(new Uint8Array(await startBo.arrayBuffer()));
   assertEq(decBo.hello.tree.canEdit, false, "start viewer tree.canEdit false");
   assertEq(decBo.hello.info.canEdit, false, "start viewer info.canEdit false");
-  const yCheck = new Y.Doc();
+  const yCheck = new DocSet();
   applyStart(yCheck, decBo.parts);
   assertTrue(hasFile(yCheck, "index.html"), "start state contains room doc");
 

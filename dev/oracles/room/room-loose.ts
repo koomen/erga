@@ -15,7 +15,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Y from "yjs";
 import { Awareness } from "../../../contracts/room/yjs.ts";
-import { textAt } from "../../../document/model/content.ts";
+import { DocSet, textAt } from "../../../document/model/content.ts";
 import { Room } from "../../../document/room/room.ts";
 import { StateStore } from "../../../document/store/storage.ts";
 import { looseRuns } from "../../../shared/syntax-check.ts";
@@ -83,15 +83,15 @@ async function drive(p: Plan) {
         return yield* Effect.promise(async () => {
           const tick = () => new Promise((r) => setTimeout(r, 0));
           const tab = (who: string) => {
-            const doc = new Y.Doc();
-            joinLocal(room, doc, new Awareness(doc), participant(who));
+            const doc = new DocSet();
+            joinLocal(room, doc, new Awareness(doc.tree), participant(who));
             return doc;
           };
           if (p.legacy)
             room.as(participant("cy", "an agent"), () => textAt(room.doc, "index.html")!.delete(LEGACY.length, "<p>x</p>\n".length));
           const [a, b] = [tab("ada"), tab("bo")];
           for (let i = 0; i < 3; i++) await tick();
-          const text = (d: Y.Doc) => textAt(d, "index.html")!;
+          const text = (d: DocSet) => textAt(d, "index.html")!;
           if (p.own)
             // (A word typed and taken out first: the room has taken out text that a tab typed, beside it.)
             for (const [by, f] of [

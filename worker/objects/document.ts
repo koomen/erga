@@ -152,6 +152,8 @@ export class DocumentObject extends DurableObject<Env> {
       blobs: blobsOf(env),
       // (This isolate's answers only: elsewhere a viewer's kept answer lasts its few seconds: server/documents/view.ts.)
       viewChanged: (docId) => forgetDecisions(docId),
+      // A document saved as one doc becomes split as it opens: its comments' positions move with it.
+      reanchor: (move) => this.commentTables.reanchor(move),
       log,
       pageTemplate: TEMPLATE || undefined,
       // Each person's picture, as the app sent it (their users row: shared/avatars.ts); none: their initial shows.

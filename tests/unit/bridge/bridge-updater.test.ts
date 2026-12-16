@@ -22,7 +22,7 @@ import {
   updateStep,
   writePinnedOrigin,
 } from "../../../bridge/core/updater.ts";
-import { roomInfo, putText } from "../../../document/model/content.ts";
+import { DocSet, roomInfo, putText } from "../../../document/model/content.ts";
 import { respond } from "../../../server/http.ts";
 import { serveBridgeBundle, serveBridgeInstaller, serveBridgeLatest, useAssets } from "../../../server/pages/index.ts";
 import { launcherScript } from "../../../shared/bridge-install.ts";
@@ -324,7 +324,7 @@ test("the server's installer installs the bridge: the program, its launcher, the
 });
 
 test("erga-bridge connect starts daemon when stopped, replaces stale legacy daemon, and never returns ok without a connection", async () => {
-  const serverDoc = new Y.Doc();
+  const serverDoc = new DocSet();
   serverDoc.transact(() => {
     roomInfo(serverDoc).set("epoch", "ep-1");
     const t = new Y.Text();
@@ -340,7 +340,7 @@ test("erga-bridge connect starts daemon when stopped, replaces stale legacy daem
       const url = new URL(req.url);
       if (url.pathname == "/d/doc1/api/doc") return Response.json({ docName: { id: "doc1", owner: "ada", slug: "demo", title: "Demo" } });
       if (url.pathname == "/d/doc1/api/start") {
-        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, Y.encodeStateAsUpdate(serverDoc))));
+        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, ["", Y.encodeStateAsUpdate(serverDoc.tree)])));
       }
       if (url.pathname == "/api/agent/bridge" && rejectBridgeWs) return new Response("unauthorized", { status: 401 });
       if (
@@ -356,7 +356,7 @@ test("erga-bridge connect starts daemon when stopped, replaces stale legacy daem
         if (ws.data.path != "/d/doc1/api/room") return;
         const e = new Encoder();
         e.writeUint(0);
-        writeSyncStep1(e, serverDoc);
+        writeSyncStep1(e, serverDoc.tree);
         ws.send(e.toBytes());
       },
       message(ws, data) {
@@ -365,7 +365,7 @@ test("erga-bridge connect starts daemon when stopped, replaces stale legacy daem
         if (d.readUint() != 0) return;
         const reply = new Encoder();
         reply.writeUint(0);
-        readSyncMessage(d, reply, serverDoc, ws);
+        readSyncMessage(d, reply, serverDoc.tree, ws);
         if (reply.length > 1) ws.send(reply.toBytes());
       },
     },

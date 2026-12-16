@@ -35,7 +35,7 @@ import * as Scope from "effect/Scope";
 import * as Y from "yjs";
 import { ShellRoom } from "../../../client/shell/shell-room.ts";
 import type { Hello } from "../../../contracts/http/document.ts";
-import { encodeStart } from "../../../contracts/room/socket.ts";
+import { encodeStart, type StartPart } from "../../../contracts/room/socket.ts";
 import { textAt } from "../../../document/model/content.ts";
 import { Participants, type Tab, type TabSocket } from "../../../document/room/participants.ts";
 import { Room } from "../../../document/room/room.ts";
@@ -597,7 +597,13 @@ const realTarget: OracleTarget<Plan> = {
         if (s.op == "serve") {
           if (served == null) {
             served = role == "none" ? "refused" : role;
-            answer = role == "none" ? null : encodeStart(helloOf(role == "editor"), Y.encodeStateAsUpdate(room.doc)).slice().buffer;
+            answer =
+              role == "none"
+                ? null
+                : encodeStart(
+                    helloOf(role == "editor"),
+                    ...[...room.doc.all()].map(([key, d]): StartPart => [key, Y.encodeStateAsUpdate(d)])
+                  ).slice().buffer;
           }
         } else if (s.op == "deliver") {
           if (served != null && !delivered) {
@@ -687,7 +693,7 @@ const realTarget: OracleTarget<Plan> = {
           await Effect.runPromise(Scope.close(scope, Exit.void));
           if (s.lose) {
             storage.data.clear();
-            for (const [k, v] of before) if (!k.startsWith(KEYS.room)) storage.data.set(k, v);
+            for (const [k, v] of before) if (!k.startsWith(KEYS.tree) && !k.startsWith(KEYS.text)) storage.data.set(k, v);
           }
           await open();
         } else if (s.op == "demote") {

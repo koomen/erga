@@ -114,7 +114,7 @@ export async function checkStorageBoundaries(): Promise<void> {
     await Effect.runPromise(
       Effect.gen(function* () {
         const ss = yield* StateStore;
-        yield* ss.commit({ update: null, write: [["a.txt", "ok"]], remove: ["missing.txt"], unwritten: [] });
+        yield* ss.commit({ updates: new Map(), write: [["a.txt", "ok"]], remove: ["missing.txt"], unwritten: [] });
       }).pipe(Effect.provide(StateStore.none), Effect.provideService(FileStore, minimalFs))
     );
     check(written.get("a.txt") === "ok", "StateStore.none must skip remove when FileStore has no remove");
@@ -458,16 +458,16 @@ export async function checkStorageBoundaries(): Promise<void> {
       check((await Effect.runPromise(ss.load)) === null, "stateStoreOf.load must return null when journal is empty");
 
       // Commit with update + unwritten only (write=[], remove=[]): MUST NOT call edited!
-      await Effect.runPromise(ss.commit({ update: enc.encode("u1"), write: [], remove: [], unwritten: ["u.txt"] }));
+      await Effect.runPromise(ss.commit({ updates: new Map([["", enc.encode("u1")]]), write: [], remove: [], unwritten: ["u.txt"] }));
       check(editedCount === 0, "stateStoreOf must not call edited when write and remove are both empty");
 
       // Custom journal has cutEntries=1 (default is 100): compact("cut") MUST return true (kills opts.journal ?? new Journal).
-      check((await Effect.runPromise(ss.compact(() => enc.encode("s1"), "cut"))) === true, "stateStoreOf must reuse opts.journal");
+      check((await Effect.runPromise(ss.compact(() => enc.encode("s1"), "cut", [""]))) === true, "stateStoreOf must reuse opts.journal");
 
       // Write at fakeNow = TIME_STEP - 1 (59_999): 59_999 - 0 < TIME_STEP -> must NOT write KEYS.at!
       // Also has no prior ref -> must NOT delete KEYS.ref!
       st.resetLog();
-      await Effect.runPromise(ss.commit({ update: null, write: [["t.txt", "v0"]], remove: [], unwritten: [] }));
+      await Effect.runPromise(ss.commit({ updates: new Map(), write: [["t.txt", "v0"]], remove: [], unwritten: [] }));
       check(
         editedCount === 1 &&
           (await st.inner.get(KEYS.at + "t.txt")) === undefined &&
@@ -477,7 +477,7 @@ export async function checkStorageBoundaries(): Promise<void> {
 
       // Write at fakeNow = TIME_STEP (60_000): exact boundary >= TIME_STEP -> MUST write KEYS.at and update sharedTimes!
       fakeNow = TIME_STEP;
-      await Effect.runPromise(ss.commit({ update: null, write: [["t.txt", "v1"]], remove: [], unwritten: [] }));
+      await Effect.runPromise(ss.commit({ updates: new Map(), write: [["t.txt", "v1"]], remove: [], unwritten: [] }));
       check(
         (await st.inner.get(KEYS.at + "t.txt")) === TIME_STEP && (await sharedTimes.load()).get("t.txt") === TIME_STEP,
         "stateStoreOf must write KEYS.at at exact TIME_STEP and reuse opts.times"
@@ -485,7 +485,7 @@ export async function checkStorageBoundaries(): Promise<void> {
 
       // Write at fakeNow = TIME_STEP * 2 - 1 (119_999): delta = TIME_STEP - 1 < TIME_STEP -> must NOT update KEYS.at!
       fakeNow = TIME_STEP * 2 - 1;
-      await Effect.runPromise(ss.commit({ update: null, write: [["t.txt", "v2"]], remove: [], unwritten: [] }));
+      await Effect.runPromise(ss.commit({ updates: new Map(), write: [["t.txt", "v2"]], remove: [], unwritten: [] }));
       check(
         (await st.inner.get(KEYS.at + "t.txt")) === TIME_STEP && (await sharedTimes.load()).get("t.txt") === TIME_STEP,
         "stateStoreOf must throttle KEYS.at when now - last < TIME_STEP"
@@ -493,21 +493,23 @@ export async function checkStorageBoundaries(): Promise<void> {
 
       // Write at fakeNow = TIME_STEP * 2 (120_000): exact +TIME_STEP -> MUST update KEYS.at!
       fakeNow = TIME_STEP * 2;
-      await Effect.runPromise(ss.commit({ update: null, write: [["t.txt", "v3"]], remove: [], unwritten: [] }));
+      await Effect.runPromise(ss.commit({ updates: new Map(), write: [["t.txt", "v3"]], remove: [], unwritten: [] }));
       check(
         (await st.inner.get(KEYS.at + "t.txt")) === TIME_STEP * 2 && (await sharedTimes.load()).get("t.txt") === TIME_STEP * 2,
         "stateStoreOf must update KEYS.at at exact +TIME_STEP boundary"
       );
 
       // Spill > OBJECT_MAX text updates sharedRefs instance!
-      await Effect.runPromise(ss.commit({ update: null, write: [["big.txt", "x".repeat(OBJECT_MAX + 1)]], remove: [], unwritten: [] }));
+      await Effect.runPromise(
+        ss.commit({ updates: new Map(), write: [["big.txt", "x".repeat(OBJECT_MAX + 1)]], remove: [], unwritten: [] })
+      );
       check(await sharedRefs.has("big.txt"), "stateStoreOf must reuse opts.refs on blob spill");
 
       // Remove a plain file with NO ref and NO time: deletes ONLY [KEYS.file + "plain.txt"] (no stray REF or AT delete) and calls edited!
       await st.inner.put(KEYS.file + "plain.txt", enc.encode("p"));
       st.resetLog();
       const beforeEdits = editedCount;
-      await Effect.runPromise(ss.commit({ update: null, write: [], remove: ["plain.txt"], unwritten: [] }));
+      await Effect.runPromise(ss.commit({ updates: new Map(), write: [], remove: ["plain.txt"], unwritten: [] }));
       check(
         editedCount === beforeEdits + 1 &&
           st.deletes.length === 1 &&

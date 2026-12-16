@@ -4,11 +4,19 @@
 
 import { expect, test } from "bun:test";
 import * as Y from "yjs";
-import { applyStart, nextStart, startParts, START_ANSWER, STATE_PAGE, wholeStart } from "../../../contracts/room/socket.ts";
-import { putText, texts } from "../../../document/model/content.ts";
+import {
+  applyStart,
+  nextDocsStart,
+  readVectors,
+  startParts,
+  START_ANSWER,
+  STATE_PAGE,
+  wholeStart,
+} from "../../../contracts/room/socket.ts";
+import { DocSet, putText, texts } from "../../../document/model/content.ts";
 
 test("a 21 MB start comes in answers of about 1 MB, in parts of about a page, and the reader gets every file", async () => {
-  const doc = new Y.Doc();
+  const doc = new DocSet();
   const line = "Ω a line of a report, with words in it — ".repeat(30);
   doc.transact(() => {
     for (let i = 0; i < 1757; i++) {
@@ -20,7 +28,7 @@ test("a 21 MB start comes in answers of about 1 MB, in parts of about a page, an
   const answers: number[] = [];
   let largest = 0;
   const ask = (have: Uint8Array) => {
-    const { parts, next } = nextStart(doc, have);
+    const { parts, next } = nextDocsStart(doc.all(), readVectors(have));
     const out = [...startParts(have.length ? {} : { type: "hello" }, parts, next)];
     largest = Math.max(largest, ...out.map((p) => p.length));
     const all = new Uint8Array(out.reduce((n, p) => n + p.length, 0));
@@ -34,7 +42,7 @@ test("a 21 MB start comes in answers of about 1 MB, in parts of about a page, an
   // At most one struct (a file's text here, about 12 KB) past each budget.
   expect(Math.max(...answers)).toBeLessThan(START_ANSWER + (64 << 10));
   expect(largest).toBeLessThan(STATE_PAGE + (64 << 10));
-  const reader = new Y.Doc();
+  const reader = new DocSet();
   applyStart(reader, parts);
   expect(texts(reader).length).toBe(1757);
   expect(new Map(texts(reader).map(([p, t]) => [p, t.toString()]))).toEqual(new Map(texts(doc).map(([p, t]) => [p, t.toString()])));

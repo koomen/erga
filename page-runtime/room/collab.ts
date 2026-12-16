@@ -40,6 +40,8 @@ import {
   MSG_QUERY_AWARENESS,
   MSG_STORED,
   MSG_SYNC,
+  docMessage,
+  docOfMessage,
   readVector,
   applyAwarenessUpdate,
   removeAwarenessStates,
@@ -62,12 +64,19 @@ import {
   stamp,
   stateVector,
   textAt,
-  textsById,
+  textIds,
+  textOf,
+  treeMaps,
+  holds,
+  DocSet,
+  applyDocs,
+  docsUpdate,
+  readDocs,
 } from "../../document/model/content";
 import type { Author } from "../../shared/author";
 import { changesBetween } from "../../document/model/changes";
 import { rebaseOnce } from "../../document/model/merge";
-import { applyStart, decodeStart, MERGE_FELL_BACK, PING, PONG } from "../../contracts/room/socket";
+import { applyStart, decodeStart, MERGE_FELL_BACK, PING, PONG, type StartPart } from "../../contracts/room/socket";
 import { base64, fromBase64 } from "../../shared/bytes";
 import { sleep } from "../../shared/time";
 import { claimKept, keepReplica, readKept, textHash, type Keeper, type Kept } from "./kept";
@@ -160,8 +169,8 @@ const PING_EVERY = 15_000,
 export type EarlySocket = WebSocket & { early?: (string | ArrayBuffer)[] };
 
 export class Collab {
-  readonly doc = new Y.Doc();
-  readonly awareness = new Awareness(this.doc);
+  readonly doc = new DocSet();
+  readonly awareness = new Awareness(this.doc.tree);
   private text: Y.Text | null = null;
   /** The origin of this tab's own transactions, which the observer skips. */
   private readonly local = { tab: true };
@@ -214,24 +223,25 @@ export class Collab {
    * ends at, until the files hold all of it. So the base is never ahead of the files: the room has an edit before it
    * stores it, and may never store it.
    */
-  private readonly base: Y.Doc | null;
+  private readonly base: DocSet | null;
   private readonly baseDirty = new Set<string>();
   private keptBaseHashes: Record<string, string> | null = null;
-  private keptSv: Uint8Array | null = null;
-  private readonly stored = new Map<number, number>();
-  private unstored: { update: Uint8Array; to: Map<number, number> }[] = [];
+  private keptSv: Map<string, Uint8Array> | null = null;
+  /** What the files hold of each doc, by its key. */
+  private readonly stored = new Map<string, Map<number, number>>();
+  private unstored: { key: string; update: Uint8Array; to: Map<number, number> }[] = [];
   /** The host's last hello, kept with the replica. */
   private lastHello: Hello | null = null;
 
   constructor(private opts: CollabOptions) {
-    this.base = opts.keep ? new Y.Doc() : null;
+    this.base = opts.keep ? new DocSet() : null;
     if (this.base) {
       this.baseLater = afterPause(() => this.keepBase());
       // (By the path that the files have it at: a room that lost its history starts from its files, by their paths.
       // Its maps are made before its first update: a transaction names the maps that were there when it ran.)
-      for (const map of [textsById, pathsById]) map(this.base);
-      this.base.on("afterTransaction", (tr: Y.Transaction) => {
-        for (const path of pathsTouched(this.base!, tr, false)) this.baseDirty.add(path);
+      treeMaps(this.base);
+      this.base.onTransaction((key, tr) => {
+        for (const path of pathsTouched(this.base!, key, tr, false)) this.baseDirty.add(path);
       });
     }
     this.hello.catch(() => {});
@@ -242,19 +252,20 @@ export class Collab {
       if ([...added, ...updated, ...removed].some((c) => c != this.doc.clientID)) opts.onPresence();
     });
     // What changes here goes to the room: this tab's edits and its presence (not what came from the room).
-    this.doc.on("update", (update: Uint8Array, origin: unknown) => {
+    this.doc.onUpdate((key, update, origin) => {
       if (this.base) {
-        this.unstored.push({ update, to: Y.parseUpdateMeta(update).to });
+        this.unstored.push({ key, update, to: Y.parseUpdateMeta(update).to });
         // (What the room sends may be in its files already. An edit of this tab's is not.)
         if (origin === this) this.nowStored();
         // While this tab is actively typing, defer any pending base write until typing pauses.
         else if (this.baseDirty.size) this.baseLater?.ask();
       }
-      if (origin === this || this.answerAfterSync) return;
+      // (A doc whose answer waits for the room's: its edits go with that answer. Every other doc's go now.)
+      if (origin === this || this.answerAfterSync.has(key)) return;
       const e = new Encoder();
       e.writeUint(MSG_SYNC);
       writeUpdate(e, update);
-      this.send(e.toBytes());
+      this.send(docMessage(key, e.toBytes()));
     });
     this.awareness.on(
       "update",
@@ -273,8 +284,15 @@ export class Collab {
       { signal }
     );
     // (The maps, before the first update: a transaction names the maps that were there when it ran.)
-    for (const map of [textsById, assetsById, pathsById]) map(this.doc);
-    this.doc.on("afterTransaction", (tr: Y.Transaction) => this.filesChanged(tr));
+    treeMaps(this.doc);
+    this.doc.onTransaction((key, tr) => {
+      this.filesChanged(key, tr);
+      // Its name tag in each text's own doc that it writes, once (the tree's: tag). Until then the room writes it.
+      if (key && tr.local && this.tagged && !this.taggedIn.has(key)) {
+        this.taggedIn.add(key);
+        queueMicrotask(() => introduce(tr.doc, this.me!));
+      }
+    });
     // The page's socket, if it opened one (and it's not closed); else one of its own.
     this.connect(opts.early);
     void this.start(opts.start ?? Promise.resolve(null));
@@ -284,7 +302,7 @@ export class Collab {
   private async start(answer: Promise<ArrayBuffer | null>): Promise<void> {
     const [bytes, kept] = await Promise.all([answer, this.opts.keep ? readKept(this.opts.keep) : null]);
     this.kept = kept;
-    let got: { hello: Hello; parts: Uint8Array[] } | null = null;
+    let got: { hello: Hello; parts: StartPart[] } | null = null;
     try {
       if (bytes) got = decodeStart<Hello>(new Uint8Array(bytes));
     } catch (e) {
@@ -338,15 +356,23 @@ export class Collab {
 
   /** Both reload paths may hold the last copy of an edit the server hasn't seen. Filter it before it
    * reaches the shared document. When the room already knows the local clocks no copy is needed. */
-  private mergeLocal(update: Uint8Array, origin: "kept" | "held", sv?: Uint8Array) {
+  private mergeLocal(update: Uint8Array, origin: "kept" | "held", sv?: Map<string, Uint8Array>) {
     const keep = this.opts.onDraft;
-    if (!keep || hasSeen(this.doc, base64(sv ?? Y.encodeStateVectorFromUpdate(update)))) return Y.applyUpdate(this.doc, update, origin);
-    const local = new Y.Doc();
+    const docs = readDocs(update);
+    const held = (key: string, u: Uint8Array) => {
+      const doc = this.doc.doc(key);
+      return !!doc && holds(doc, sv?.get(key) ?? Y.encodeStateVectorFromUpdate(u));
+    };
+    if (!keep || [...docs].every(([key, u]) => held(key, u))) return applyDocs(this.doc, docs, origin);
+    const local = new DocSet();
     try {
-      Y.applyUpdate(local, update);
-      const vector = Y.encodeStateVector(this.doc);
-      separateDrafts(local, Y.decodeStateVector(vector), Y.createDeleteSetFromStructStore(this.doc.store), keep, []);
-      Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(local, vector), origin);
+      applyDocs(local, docs);
+      for (const [key, doc] of local.all()) {
+        const into = this.doc.doc(key) ?? this.doc.textDoc(key);
+        const vector = Y.encodeStateVector(into);
+        separateDrafts(local, doc, Y.decodeStateVector(vector), Y.createDeleteSetFromStructStore(into.store), keep, []);
+        Y.applyUpdate(into, Y.encodeStateAsUpdate(doc, vector), origin);
+      }
     } finally {
       local.destroy();
     }
@@ -364,12 +390,13 @@ export class Collab {
   private async adopt(k: Kept): Promise<void> {
     const bases = this.opts.keep ? await claimKept(this.opts.keep, k.epoch) : null;
     if (!bases) return;
-    const was = new Y.Doc();
-    Y.applyUpdate(was, k.update);
+    const was = new DocSet();
+    applyDocs(was, readDocs(k.update));
     this.doc.transact(() => {
-      let inserted = false,
-        deleted = false;
-      for (const [id, text] of textsById(was)) {
+      let inserted = false;
+      const deleted = new Set<Y.Doc>();
+      for (const id of textIds(was)) {
+        const text = textOf(was, id)!;
         // The new history has other ids: the file is the one at the path it had, and its base is what the files
         // held at that path. (A replica kept before files had ids has no paths: a file's id was its path.)
         const path = pathsById(was).get(id) ?? id;
@@ -393,10 +420,10 @@ export class Collab {
           adopted(path, base, t.toString(), safe, () => (this.fellBack = true))
         );
         inserted ||= did.inserted;
-        deleted ||= did.deleted;
+        if (did.deleted) deleted.add(t.doc!);
       }
       // (An update that only deletes moves no clock: stamped, it has one, so the base takes it once the files do.)
-      if (deleted && !inserted) stamp(this.doc, this.me!);
+      if (!inserted) for (const doc of deleted) stamp(doc, this.me!);
     }, "kept");
     was.destroy();
     this.tellFellBack();
@@ -431,8 +458,9 @@ export class Collab {
   private nowStored(): void {
     const waits: typeof this.unstored = [];
     for (const u of this.unstored) {
-      if ([...u.to].some(([client, clock]) => clock > (this.stored.get(client) ?? 0))) waits.push(u);
-      else Y.applyUpdate(this.base!, u.update);
+      const stored = this.stored.get(u.key);
+      if ([...u.to].some(([client, clock]) => clock > (stored?.get(client) ?? 0))) waits.push(u);
+      else this.base!.apply(u.key, u.update);
     }
     if (waits.length == this.unstored.length) return;
     this.unstored = waits;
@@ -448,7 +476,7 @@ export class Collab {
     this.kept = null;
     this.keptSv = k.sv;
     if (k.baseHashes) this.keptBaseHashes = k.baseHashes;
-    Y.applyUpdate(this.doc, k.update, "kept");
+    applyDocs(this.doc, readDocs(k.update), "kept");
     this.startEpoch = k.epoch;
     const hello = k.extra as Hello | undefined;
     if (hello?.epoch == k.epoch) this.greet(hello);
@@ -457,10 +485,25 @@ export class Collab {
   /** What the room has that this tab doesn't (and, in the answer to the room's own step 1, the other way): once it has a state, on each socket. */
   private askForChanges(): void {
     if (!this.connected || this.replica.at == "starting") return;
+    this.asking.clear();
+    for (const [key, doc] of this.doc.all()) this.ask(key, doc);
+    this.askMissing();
+  }
+
+  /** Each text that the tree names and this tab holds no doc of (made since its start): asked for. */
+  private askMissing(): void {
+    if (!this.doc.split || !this.connected) return;
+    for (const id of textIds(this.doc)) if (!this.doc.doc(id)) this.ask(id, this.doc.textDoc(id));
+  }
+
+  /** The docs this tab asked the room for on this socket, until each one's answer is in: then it is synced. */
+  private readonly asking = new Set<string>();
+  private ask(key: string, doc: Y.Doc): void {
     const e = new Encoder();
     e.writeUint(MSG_SYNC);
-    writeSyncStep1(e, this.doc);
-    this.send(e.toBytes());
+    writeSyncStep1(e, doc);
+    this.asking.add(key);
+    this.send(docMessage(key, e.toBytes()));
   }
 
   /** Whether the socket is open now. */
@@ -505,10 +548,11 @@ export class Collab {
 
   /** Its name tag, into the document, one time. */
   private tagged = false;
+  private readonly taggedIn = new Set<string>();
   private tag(): void {
     if (this.tagged) return;
     this.tagged = true;
-    introduce(this.doc, this.me!);
+    introduce(this.doc.tree, this.me!);
   }
 
   /** Its presence leaves the room; the replica stays in it. */
@@ -636,7 +680,7 @@ export class Collab {
   /** The socket went (or was given up on): presence of everyone else goes with it, and a new one opens a little later. */
   private closed({ code, known }: RoomClose): void {
     // A reattached port may get a sync reply without a new request. Never answer the previous socket.
-    this.answerAfterSync = null;
+    this.answerAfterSync.clear();
     this.ws = null;
     clearInterval(this.pinger);
     removeAwarenessStates(
@@ -701,8 +745,8 @@ export class Collab {
     this.send(e.toBytes());
   }
 
-  /** On reconnect, see what disappeared before answering the room with our offline changes. */
-  private answerAfterSync: Uint8Array | null = null;
+  /** On reconnect, see what disappeared before answering the room with our offline changes: the room's state vector of each doc, by its key. */
+  private readonly answerAfterSync = new Map<string, Uint8Array>();
 
   private receive(data: string | ArrayBuffer): void {
     this.answered = true;
@@ -728,29 +772,38 @@ export class Collab {
       return;
     }
     noteBytes(data.byteLength);
-    const decoder = new Decoder(new Uint8Array(data));
+    const [key, message] = docOfMessage(new Uint8Array(data));
+    const decoder = new Decoder(message);
     switch (decoder.readUint()) {
       case MSG_SYNC: {
+        // (A text's message before the tree says the document is split: dropped, never put in the tree. The tab asks
+        // for that doc once it knows: askMissing.)
+        if (key && !this.doc.split) return;
         const reply = new Encoder();
         reply.writeUint(MSG_SYNC);
         const draft = this.opts.onDraft;
         if (draft && this.live && this.phase.at === "open" && !this.phase.ready && decoder.peekUint() === SYNC_STEP1) {
           decoder.readUint();
-          this.answerAfterSync = decoder.readBytes();
+          this.answerAfterSync.set(key, decoder.readBytes());
           return;
         }
-        const vector = this.answerAfterSync;
+        // (A text's doc that this tab doesn't hold yet: a file made since its start.)
+        const doc = this.doc.doc(key) ?? this.doc.textDoc(key);
+        const vector = this.answerAfterSync.get(key);
         const kind = decoder.peekUint();
         if (vector && draft && kind === SYNC_STEP2) {
           decoder.readUint();
           const update = decoder.readBytes();
-          takeAnswer(this.doc, Y.decodeStateVector(vector), update, draft, this);
-          this.answerAfterSync = null;
+          takeAnswer(this.doc, key, Y.decodeStateVector(vector), update, draft, this);
+          this.answerAfterSync.delete(key);
           reply.writeUint(SYNC_STEP2);
-          reply.writeBytes(Y.encodeStateAsUpdate(this.doc, vector));
-        } else readSyncMessage(decoder, reply, this.doc, this);
-        if (reply.length > 1) this.send(reply.toBytes());
-        if (kind == SYNC_STEP2 && this.phase.at == "open" && !this.phase.ready) {
+          reply.writeBytes(Y.encodeStateAsUpdate(doc, vector));
+        } else readSyncMessage(decoder, reply, doc, this);
+        if (reply.length > 1) this.send(docMessage(key, reply.toBytes()));
+        if (kind == SYNC_STEP2) this.asking.delete(key);
+        // (The tree may name texts it holds no doc of: synced once it has them too.)
+        if (!key) this.askMissing();
+        if (kind == SYNC_STEP2 && !this.asking.size && this.phase.at == "open" && !this.phase.ready) {
           this.go({ type: "ready" });
           void this.replicaGo({ type: "synced" });
         }
@@ -759,11 +812,14 @@ export class Collab {
       case MSG_AWARENESS:
         applyAwarenessUpdate(this.awareness, decoder.readBytes(), this);
         return;
-      case MSG_STORED:
+      case MSG_STORED: {
         if (!this.base) return;
-        for (const [client, clock] of readVector(decoder)) this.stored.set(client, clock);
+        const stored = this.stored.get(key) ?? new Map<number, number>();
+        this.stored.set(key, stored);
+        for (const [client, clock] of readVector(decoder)) stored.set(client, clock);
         this.nowStored();
         return;
+      }
       case MSG_QUERY_AWARENESS:
         this.sendAwareness([this.doc.clientID]);
         return;
@@ -786,9 +842,9 @@ export class Collab {
 
   /** The file it is on: the one it found, while the room has it; else the one at the path it joined at. */
   private bind(): void {
-    const held = this.file != null && pathOf(this.doc, this.file) != null ? textsById(this.doc).get(this.file) : undefined;
+    const held = this.file != null && pathOf(this.doc, this.file) != null ? textOf(this.doc, this.file) : undefined;
     const id = held ? this.file : (idAt(this.doc, this.joined) ?? null);
-    const t = held ?? (id != null ? textsById(this.doc).get(id) : undefined) ?? null;
+    const t = held ?? (id != null ? textOf(this.doc, id) : undefined) ?? null;
     this.file = t ? id : null;
     this.at = this.path;
     if (t == this.text) return;
@@ -806,7 +862,7 @@ export class Collab {
       else if (op.delete != null) deleted += op.delete;
     }
     const before = this.text!.length - inserted + deleted;
-    this.opts.onRemote(deltaToChanges(event.delta, before), authorOf(this.doc, tr));
+    this.opts.onRemote(deltaToChanges(event.delta, before), authorOf(tr.doc, tr));
   };
 
   /** The page's text as it was when its Y.Text went: what the editor holds until a new one comes. */
@@ -818,16 +874,16 @@ export class Collab {
    * transaction, or one each): the editor holds the text it had until then (`rebind`). Each other file that changed,
    * came, went or moved (the path it left too) is one that changed, for the page that shows it (a stylesheet, an image).
    */
-  private filesChanged(tr: Y.Transaction): void {
+  private filesChanged(key: string, tr: Y.Transaction): void {
     if (!this.live) return;
-    const others = pathsTouched(this.doc, tr);
+    const others = pathsTouched(this.doc, key, tr);
     if (!tr.local) noteFiles(others);
     const was = this.at;
-    if (tr.changed.has(textsById(this.doc) as Y.AbstractType<any>) || tr.changed.has(pathsById(this.doc) as Y.AbstractType<any>)) {
+    if (!key && treeMaps(this.doc).some((m) => m != assetsById(this.doc) && tr.changed.has(m as Y.AbstractType<any>))) {
       const text = this.text;
       if (text) this.lastText = text._item?.deleted ? textBefore(text) : text.toString();
       this.bind();
-      if (this.text && this.text != text) this.opts.onRemote(changesBetween(this.lastText, this.text.toString()), authorOf(this.doc, tr));
+      if (this.text && this.text != text) this.opts.onRemote(changesBetween(this.lastText, this.text.toString()), authorOf(tr.doc, tr));
       const cursor = this.awareness.getLocalState()?.cursor as { path: string } | null | undefined;
       if (cursor && cursor.path != this.path && !this.inFile) this.awareness.setLocalStateField("cursor", { ...cursor, path: this.path });
     }
@@ -841,9 +897,10 @@ export class Collab {
     if (!t || changes.empty) return;
     // Typing without keys (dictation, a paste from the menu) is using the tab too.
     this.activate();
-    this.doc.transact(() => {
+    const doc = t.doc!;
+    doc.transact(() => {
       const { inserted, deleted } = applyChanges(t, changes);
-      if (deleted && !inserted) stamp(this.doc, this.me!);
+      if (deleted && !inserted) stamp(doc, this.me!);
     }, this.local);
   }
 
@@ -966,7 +1023,8 @@ export class Collab {
       text = file?.text ?? this.text;
     if (!c || c.path != (file?.path ?? this.path) || !text) return null;
     const abs = (j: unknown) => {
-      const pos = Y.createAbsolutePositionFromRelativePosition(Y.createRelativePositionFromJSON(j), this.doc);
+      // (In the text's own doc: a split document's text has one.)
+      const pos = Y.createAbsolutePositionFromRelativePosition(Y.createRelativePositionFromJSON(j), text.doc!);
       return pos && pos.type === text ? pos.index : null;
     };
     const anchor = abs(c.anchor);
@@ -1008,7 +1066,7 @@ export class Collab {
    * otherwise). Null when it's too big to keep in the tab.
    */
   held(max = 1_500_000): { epoch: string; update: string } | null {
-    const u = Y.encodeStateAsUpdate(this.doc);
+    const u = docsUpdate(this.doc);
     if ((u.length * 4) / 3 > max) return null;
     return { epoch: String(roomInfo(this.doc).get("epoch") ?? ""), update: base64(u) };
   }
@@ -1034,16 +1092,16 @@ export class Collab {
     return new Promise((resolve) => {
       const check = () => {
         if (hasSeen(this.doc, vector)) {
-          this.doc.off("update", check);
+          stop();
           clearTimeout(timer);
           resolve(true);
         }
       };
       const timer = setTimeout(() => {
-        this.doc.off("update", check);
+        stop();
         resolve(false);
       }, timeoutMs);
-      this.doc.on("update", check);
+      const stop = this.doc.onUpdate(check);
     });
   }
 }

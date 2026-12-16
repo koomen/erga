@@ -6,7 +6,7 @@ import * as Y from "yjs";
 import { CommentTables, fileNames, placeQuote, type CommentAnswer, type CommentCall, type Thread } from "../../../document/api/comments.ts";
 import { inputProblem } from "../../../document/api/edit-input.ts";
 import { applyPageEdit, describePageApi, type Sandbox } from "../../../document/api/page-api.ts";
-import { putText, textAt } from "../../../document/model/content.ts";
+import { DocSet, putText, textAt } from "../../../document/model/content.ts";
 import { objectSql } from "../../../tests/helpers/memory-sql.ts";
 import { testSandbox } from "../../../tests/helpers/sandbox.ts";
 import { defineOracle, differs, pass, type OracleTarget } from "../index.ts";
@@ -128,7 +128,7 @@ function runCommentsTrace(h: CommentHistory, mode: "real" | "toy") {
   const sql = mode === "real" ? objectSql() : null;
   const realTables = sql ? new CommentTables(sql) : null;
   const toy = mode === "toy" ? new ToyComments(["index.html", "notes.html"]) : null;
-  const ydoc = mode === "real" ? new Y.Doc() : null;
+  const ydoc = mode === "real" ? new DocSet() : null;
   if (ydoc) {
     putText(ydoc, "index.html", new Y.Text(PAGE_BODY));
     putText(ydoc, "notes.html", new Y.Text("<p>Notes only</p>"));

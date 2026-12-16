@@ -55,7 +55,7 @@
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
 import { Awareness } from "../../../contracts/room/yjs.ts";
-import { authorOf, introduce, putText, textAt } from "../../../document/model/content.ts";
+import { authorOf, DocSet, introduce, putText, textAt } from "../../../document/model/content.ts";
 import { defineOracle, differs, type Observation, pass } from "../index.ts";
 import {
   answer,
@@ -253,7 +253,7 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       return new Promise((done) => w.__ergaCallQueue.push([edit, input, done]));
     };
     /** The viewer's word (edit, if no other), and the room's answer on a new port. */
-    const boot = async (room: Y.Doc, epoch: string, mode: Mode = {}) => {
+    const boot = async (room: DocSet, epoch: string, mode: Mode = {}) => {
       const port = new FakePort();
       harness.resetRun(port);
       await word(mode);
@@ -265,7 +265,7 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
     /** The page's presence, as the room has it from what the page sent. */
     const aw = new Awareness(new Y.Doc());
     const presence = () => [...aw.getStates().values()].find((s) => s.tab) ?? null;
-    const sync = async (port: FakePort, room: Y.Doc) => {
+    const sync = async (port: FakePort, room: DocSet) => {
       await flushMicrotasks(20);
       return port.take(room, aw);
     };
@@ -314,11 +314,11 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       ];
       // (What the script takes out of the file is this person's deletion, for the others.)
       const by: unknown[] = [];
-      const whose = (tr: Y.Transaction) => by.push(authorOf(room, tr)?.user ?? null);
-      room.on("afterTransaction", whose);
+      const whose = (tr: Y.Transaction) => by.push(authorOf(room.tree, tr)?.user ?? null);
+      room.tree.on("afterTransaction", whose);
       data?.replace(0, 1, "");
       await sync(port, room);
-      room.off("afterTransaction", whose);
+      room.tree.off("afterTransaction", whose);
       handle.push(textOf(room, "notes/data.txt"), by);
 
       // The key that follows a link is held: only the viewer's own word counts.
@@ -340,7 +340,7 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
 
       // An agent's edit shows on the page.
       remote(port, room, () => {
-        introduce(room, BOT);
+        introduce(room.tree, BOT);
         textAt(room, PAGE)!.insert(DOC_HTML.indexOf("Hello") + 5, " world");
       });
       await flushMicrotasks(20);

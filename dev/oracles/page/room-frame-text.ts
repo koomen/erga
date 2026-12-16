@@ -4,7 +4,7 @@
 
 import * as Y from "yjs";
 import { anchorOf, anchorToJSON } from "../../../contracts/page/anchors.ts";
-import { authors, textAt } from "../../../document/model/content.ts";
+import { authors, DocSet, textAt } from "../../../document/model/content.ts";
 import { isMac } from "../../../shared/browser/app-keys.ts";
 import { Awareness } from "../../../contracts/room/yjs.ts";
 import type { Author } from "../../../shared/author.ts";
@@ -161,9 +161,9 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
     const told = (type: string) => h().told(type);
     const at = (text: string, of = h().shown()!) => of.indexOf(text);
     /** The caret of the page's person, as the room shows it to the others: its place in the room's text. */
-    const caretInRoom = (room: Y.Doc) => {
+    const caretInRoom = (room: DocSet) => {
       const c = s.presence()?.cursor;
-      const abs = c && Y.createAbsolutePositionFromRelativePosition(Y.createRelativePositionFromJSON(c.anchor), room);
+      const abs = c && Y.createAbsolutePositionFromRelativePosition(Y.createRelativePositionFromJSON(c.anchor), room.tree);
       return abs ? abs.index : null;
     };
     /** What the page's own scripts heard on the window since the last time. */
@@ -330,12 +330,12 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
     }
 
     /** The people the room knows, a thread on a word of the page, and what the comments show. */
-    const people = (room: Y.Doc) =>
+    const people = (room: DocSet) =>
       room.transact(() => {
-        authors(room).set("101", { user: "bob", name: "Bob", kind: "person", color: "#111111" });
-        authors(room).set("102", { user: "cy", name: "Cy, via their agent", kind: "agent", color: "#222222", via: "their agent" });
+        authors(room.tree).set("101", { user: "bob", name: "Bob", kind: "person", color: "#111111" });
+        authors(room.tree).set("102", { user: "cy", name: "Cy, via their agent", kind: "agent", color: "#222222", via: "their agent" });
       });
-    const thread = (room: Y.Doc, id: string, by: string, word: string) => {
+    const thread = (room: DocSet, id: string, by: string, word: string) => {
       const from = at(word, textOf(room));
       const anchor = anchorToJSON(anchorOf(textAt(room, PAGE)!, from, from + word.length)!);
       return { id, quote: word, anchor, created_by: by, comments: [{ id: `${id}-1`, by, text: `On ${word}`, at: "2026-01-01T00:00:00Z" }] };

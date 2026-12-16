@@ -7,7 +7,18 @@ import { ChangeSet } from "@codemirror/state";
 import * as Y from "yjs";
 import { MERGE_FELL_BACK, PING, PONG } from "../../../contracts/room/socket.ts";
 import * as R from "../../../contracts/room/yjs.ts";
-import { authors, stateVector, dropFile, movePath, putAsset, putText, textAt, texts } from "../../../document/model/content.ts";
+import {
+  DocSet,
+  docsUpdate,
+  authors,
+  stateVector,
+  dropFile,
+  movePath,
+  putAsset,
+  putText,
+  textAt,
+  texts,
+} from "../../../document/model/content.ts";
 import { type CollabOptions, type EarlySocket } from "../../../page-runtime/room/collab.ts";
 import { flushMicrotasks } from "./room-timers.ts";
 import {
@@ -146,10 +157,10 @@ async function sync(host: Host) {
   await idle();
   c.join(ADA, PAGE, {});
   // Before the first sync its presence is in the room; its name tag is not, and no file is announced.
-  const beforeReady = [here()?.user?.name, authors(room.doc).get(String(me))?.name ?? null, t.files.length];
+  const beforeReady = [here()?.user?.name, authors(room.doc.tree).get(String(me))?.name ?? null, t.files.length];
   const text = (t.editor = await started(c));
   room.pump();
-  const tag = authors(room.doc).get(String(me))?.name;
+  const tag = authors(room.doc.tree).get(String(me))?.name;
   for (const m of ["not-json{", PONG, JSON.stringify({ type: "ping-ev" })]) ws.hears(m);
 
   const type = (next: string) => {
@@ -239,7 +250,7 @@ async function paths(_host: Host, timers: Timers) {
   c.join(ADA, "one.html", null);
   const who = c.awareness.getLocalState()?.user ?? null;
   const page1 = await started(c);
-  const tag = () => (room.pump(), authors(room.doc).get(String(c.doc.clientID))?.name ?? null);
+  const tag = () => (room.pump(), authors(room.doc.tree).get(String(c.doc.clientID))?.name ?? null);
   const tags = [tag(), (c.present(), tag())];
   c.setCursor(3, 5);
   const moved = [c.setPath("nope.html"), c.setPath("two.html"), c.pagePath, c.awareness.getLocalState()?.cursor === null];
@@ -261,7 +272,7 @@ async function paths(_host: Host, timers: Timers) {
   const down = w.c.status;
   await idle();
   w.socks[0].opens();
-  w.socks[0].hears(updateFrame(Y.encodeStateAsUpdate(room.doc)));
+  w.socks[0].hears(updateFrame(Y.encodeStateAsUpdate(room.doc.tree)));
   const ready = w.c.ready(250);
   await idle();
   timers.fireByDelay(250);
@@ -295,7 +306,7 @@ async function standby() {
       if (leaves) t.c.absent();
       room.pump();
       const heard = room.here.has(me) ? (room.here.get(me)?.user?.name ?? null) : "nothing";
-      out.push([authors(room.doc).get(String(me))?.name ?? null, heard]);
+      out.push([authors(room.doc.tree).get(String(me))?.name ?? null, heard]);
       t.c.close();
     }
   return out;
@@ -424,12 +435,12 @@ async function reload(_host: Host, timers: Timers) {
     c = t.c,
     ws = t.socks[0];
   // What the page holds goes to the next one, unless it is too big: its size in base64 against the limit.
-  const size = (Y.encodeStateAsUpdate(c.doc).length * 4) / 3;
+  const size = (docsUpdate(c.doc).length * 4) / 3;
   const held = [c.held()?.epoch, c.held(1) === null, c.held(size) !== null, c.held(size - 1) === null];
-  const was = new Y.Doc();
-  Y.applyUpdate(was, Y.encodeStateAsUpdate(room.doc));
+  const was = new DocSet();
+  Y.applyUpdate(was.tree, Y.encodeStateAsUpdate(room.doc.tree));
   textAt(was, PAGE)!.insert(7, "+Held");
-  const update = Buffer.from(Y.encodeStateAsUpdate(was)).toString("base64");
+  const update = Buffer.from(docsUpdate(was)).toString("base64");
   // Of another history, not an update at all, or nothing: ignored. Of this one: merged, and the room has it too.
   c.merge({ epoch: "wrong", update });
   c.merge({ epoch: "ep-1", update: "!!!not-base64!!!" });
@@ -437,15 +448,15 @@ async function reload(_host: Host, timers: Timers) {
   const merged = [agreed(t), (c.merge({ epoch: "ep-1", update }), agreed(t)), (room.pump(), room.text())];
 
   // waitFor: at once for what it has; when the edit comes, not at another one; false when the time is up.
-  const ahead = new Y.Doc(),
-    never = new Y.Doc();
-  Y.applyUpdate(ahead, Y.encodeStateAsUpdate(c.doc));
+  const ahead = new DocSet(),
+    never = new DocSet();
+  Y.applyUpdate(ahead.tree, Y.encodeStateAsUpdate(c.doc.tree));
   textAt(ahead, PAGE)!.insert(0, " ");
-  never.getText("x").insert(0, "z");
+  never.tree.getText("x").insert(0, "z");
   const future = c.waitFor(stateVector(ahead), 500),
     late = c.waitFor(stateVector(never), 300);
   const waited: unknown[] = [await settledOr(c.waitFor(c.vector(), 100), false), await now(future)];
-  ws.hears(updateFrame(Y.encodeStateAsUpdate(ahead)));
+  ws.hears(updateFrame(Y.encodeStateAsUpdate(ahead.tree)));
   waited.push(await now(future), await now(late));
   timers.fireByDelay(300);
   waited.push(await now(late));
@@ -566,11 +577,11 @@ async function offlineDraftSync(_host: Host, timers: Timers) {
     next.hears(JSON.stringify(makeHello(room.epoch)));
     return next;
   };
-  const ask = () => frame(R.MSG_SYNC, (e) => R.writeSyncStep1(e, room.doc));
+  const ask = () => frame(R.MSG_SYNC, (e) => R.writeSyncStep1(e, room.doc.tree));
   const answer = () =>
     frame(R.MSG_SYNC, (e) => {
       e.writeUint(R.SYNC_STEP2);
-      e.writeBytes(Y.encodeStateAsUpdate(room.doc));
+      e.writeBytes(Y.encodeStateAsUpdate(room.doc.tree));
     });
   const ws = reconnect(100);
   room.edit("<p>East</p>");
@@ -663,7 +674,7 @@ async function offlineDraft(host: Host, timers: Timers) {
     if (how !== "reconnect") await close();
     if (how === "reset" || how === "uncertain") room.begin();
     let seen = false;
-    room.doc.on("update", () => {
+    room.doc.tree.on("update", () => {
       seen ||= room.text().includes("creek");
     });
     if (how === "reconnect") {

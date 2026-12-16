@@ -23,7 +23,7 @@ import {
   roomMessage,
   writeUpdate,
 } from "../../../contracts/room/yjs.ts";
-import { authors, folders, roomInfo, TEXT_MAX, assetAt, putAsset, putText, textAt } from "../../../document/model/content.ts";
+import { authors, DocSet, folders, roomInfo, TEXT_MAX, assetAt, putAsset, putText, textAt } from "../../../document/model/content.ts";
 import { Room, digest, type Participant } from "../../../document/room/room.ts";
 import { isAwareness, presenceAs } from "../../../document/room/messages.ts";
 import { type BlobRef } from "../../../document/store/blobs.ts";
@@ -201,7 +201,7 @@ export function makeMemoryEnv(initialFiles: Record<string, Uint8Array>, initialF
   const ops: string[] = [];
   const commits: Commit[] = [];
   const compactReasons: string[] = [];
-  let loadState: { updates: Uint8Array[]; reconcile: boolean; unwritten: string[] } | null = null;
+  let loadState: { docs: Map<string, Uint8Array[]>; split: boolean; reconcile: boolean; unwritten: string[] } | null = null;
   let lazyFiles = true;
   let failCommitOnce = false;
   let failCompactOnce = false;
@@ -291,6 +291,7 @@ export function makeMemoryEnv(initialFiles: Record<string, Uint8Array>, initialF
           }
           return Effect.succeed(true);
         }),
+      split: () => false,
     });
 
   return {
@@ -336,7 +337,8 @@ export function decodeStoredFrame(frame: Uint8Array): Map<number, number> {
   return readVector(d);
 }
 
-export function captureLocalUpdate(doc: Y.Doc, fn: () => void): Uint8Array {
+export function captureLocalUpdate(set: DocSet, fn: () => void): Uint8Array {
+  const doc = set.tree;
   let out: Uint8Array | null = null;
   const onUp = (u: Uint8Array, origin: unknown) => {
     if (origin === "local") out = u;
@@ -362,14 +364,14 @@ async function checkDefaultsAndRestore(failures: string[]): Promise<void> {
   });
 
   // 2. reconcile=false with unwritten files: pending opens, filed stays empty, non-behind stored, behind written immediately.
-  const savedDoc = new Y.Doc();
+  const savedDoc = new DocSet();
   roomInfo(savedDoc).set("epoch", "ep-unwritten");
   putText(savedDoc, "synced.html", new Y.Text("SYNCED"));
   putText(savedDoc, "behind.html", new Y.Text("NEW_BEHIND"));
-  const savedUpdate = Y.encodeStateAsUpdate(savedDoc);
+  const savedUpdate = Y.encodeStateAsUpdate(savedDoc.tree);
 
   const envU = makeMemoryEnv({ "synced.html": enc("SYNCED"), "behind.html": enc("OLD_BEHIND") });
-  envU.setLoad({ updates: [savedUpdate], reconcile: false, unwritten: ["behind.html"] });
+  envU.setLoad({ docs: new Map([["", [savedUpdate]]]), split: false, reconcile: false, unwritten: ["behind.html"] });
   const mcU = boundedManualClock();
   await withRoom(Room.make({ writeDelay: 40, fileDelay: 8000 }).pipe(Effect.provide(envU.layer())), mcU.clock, async (room) => {
     check(failures, !room.saved, "unwritten files keep room.saved=false on open");
@@ -388,7 +390,7 @@ async function checkDefaultsAndRestore(failures: string[]): Promise<void> {
 
   // 3. reconcile=false with unwritten naming a file NOT in doc (waiting.length === 0) & no lock -> clean room, filed populated!
   const envClean = makeMemoryEnv({ "synced.html": enc("SYNCED") });
-  envClean.setLoad({ updates: [savedUpdate], reconcile: false, unwritten: ["ghost.html"] });
+  envClean.setLoad({ docs: new Map([["", [savedUpdate]]]), split: false, reconcile: false, unwritten: ["ghost.html"] });
   const mcClean = boundedManualClock();
   await withRoom(Room.make({ writeDelay: 40, fileDelay: 8000 }).pipe(Effect.provide(envClean.layer())), mcClean.clock, async (room) => {
     await mcClean.tick();
@@ -403,17 +405,16 @@ async function checkDefaultsAndRestore(failures: string[]): Promise<void> {
   // 4. reconcile=true: null read skipped, invalid UTF-8 -> asset (fatal:true), BOM stripped (ignoreBOM:false),
   //    TEXT_MAX exact text vs TEXT_MAX+1 asset, small .png -> asset, existing Y.Text merged preserving history,
   //    missing asset forgotten, compact failure caught & queued in unsaved.
-  const preDoc = new Y.Doc();
+  const preDoc = new DocSet();
   roomInfo(preDoc).set("epoch", "ep-rec");
   putText(preDoc, "index.html", new Y.Text("<p>base</p>"));
   putAsset(preDoc, "kept.png", "oldhash");
   putAsset(preDoc, "gone.png", "deadhash");
   folders(preDoc).set("stale-dir", true);
-  const preSnap = Y.encodeStateAsUpdate(preDoc);
+  const preSnap = Y.encodeStateAsUpdate(preDoc.tree);
   // Offline tab holds preDoc and inserts "TAB " at offset 0 while room is closed.
-  const tabDoc = new Y.Doc();
-  tabDoc.clientID = 505;
-  Y.applyUpdate(tabDoc, preSnap);
+  const tabDoc = new DocSet({ clientID: 505 });
+  Y.applyUpdate(tabDoc.tree, preSnap);
   const offlineUp = captureLocalUpdate(tabDoc, () => textAt(tabDoc, "index.html")!.insert(0, "TAB "));
 
   const envR = makeMemoryEnv(
@@ -428,7 +429,7 @@ async function checkDefaultsAndRestore(failures: string[]): Promise<void> {
     },
     ["fresh-dir"]
   );
-  envR.setLoad({ updates: [preSnap], reconcile: true, unwritten: [] });
+  envR.setLoad({ docs: new Map([["", [preSnap]]]), split: false, reconcile: true, unwritten: [] });
   envR.setReadNullPath("vanished.html");
   envR.setFailCompactOnce(true);
   const logsR: string[] = [];
@@ -470,10 +471,10 @@ async function checkDefaultsAndRestore(failures: string[]): Promise<void> {
   );
 
   // 5. docOf with valid Y.Doc that has NO epoch -> logs "no epoch" and starts a fresh epoch.
-  const noEpochDoc = new Y.Doc();
+  const noEpochDoc = new DocSet();
   putText(noEpochDoc, "index.html", new Y.Text("stale"));
   const envNoEp = makeMemoryEnv({ "index.html": enc("fresh") });
-  envNoEp.setLoad({ updates: [Y.encodeStateAsUpdate(noEpochDoc)], reconcile: false, unwritten: [] });
+  envNoEp.setLoad({ docs: new Map([["", [Y.encodeStateAsUpdate(noEpochDoc.tree)]]]), split: false, reconcile: false, unwritten: [] });
   const logsNoEp: string[] = [];
   await withRoom(
     Room.make({ writeDelay: 60_000, fileDelay: 60_000, log: (l) => logsNoEp.push(l) }).pipe(Effect.provide(envNoEp.layer())),
@@ -496,7 +497,7 @@ async function checkSyncTagsPresenceAndMadeBy(failures: string[]): Promise<void>
     check(failures, room.refusal(RO)?.why === "view" && room.refusal(ADA) === null, "refusal returns {why:'view'} or null");
 
     let authorWrites = 0;
-    authors(room.doc).observe(() => authorWrites++);
+    authors(room.doc.tree).observe(() => authorWrites++);
     room.as(ADA, () => textAt(room.doc, "index.html")!.insert(3, "1"));
     const firstWrites = authorWrites;
     authorWrites = 0;
@@ -518,16 +519,16 @@ async function checkSyncTagsPresenceAndMadeBy(failures: string[]): Promise<void>
         noopWrites === 0 &&
         deleteOnlyWrites === 1 &&
         diffAuthorWrites === 1 &&
-        authors(room.doc).get(String(room.doc.clientID))?.user === "bo",
+        authors(room.doc.tree).get(String(room.doc.clientID))?.user === "bo",
       "transact tags on first/different author and delete-only, skips same-author insert and no-op"
     );
 
     // 2. this.me author on disk fileChanged(null) vs actor on create(ada) + madeBy() across all 5 origins!
     const seenOrigins: unknown[] = [];
-    room.doc.on("afterTransaction", (tr: Y.Transaction) => seenOrigins.push(room.madeBy(tr.origin)));
+    room.doc.tree.on("afterTransaction", (tr: Y.Transaction) => seenOrigins.push(room.madeBy(tr.origin)));
     env.disk.set("disk.html", enc("from-disk"));
     await Effect.runPromise(room.fileChanged("disk.html"));
-    const diskTag = authors(room.doc).get(String(room.doc.clientID));
+    const diskTag = authors(room.doc.tree).get(String(room.doc.clientID));
     check(
       failures,
       diskTag?.user === "disk" && diskTag?.name === "On disk" && diskTag?.color === "#6b7280" && diskTag?.kind === "disk",
@@ -536,7 +537,7 @@ async function checkSyncTagsPresenceAndMadeBy(failures: string[]): Promise<void>
     check(failures, seenOrigins.at(-1) === null, "madeBy returns null for room disk change");
 
     await Effect.runPromise(room.create("by-ada.html", "from-ada", ADA));
-    const adaTag = authors(room.doc).get(String(room.doc.clientID));
+    const adaTag = authors(room.doc.tree).get(String(room.doc.clientID));
     check(failures, adaTag?.user === "ada" && adaTag?.name === "Ada", "create(ada) tags with actor author");
     check(failures, (seenOrigins.at(-1) as { login?: string } | null)?.login === "ada", "madeBy returns actor.act in inTurn");
 
@@ -616,11 +617,10 @@ async function checkSyncTagsPresenceAndMadeBy(failures: string[]): Promise<void>
     //    forged room.doc.clientID resets this.tagged!
     const ada2Inbox: Uint8Array[] = [];
     const ada2Conn = room.connect(ADA, (m) => ada2Inbox.push(m))!;
-    const tabA = new Y.Doc();
-    tabA.clientID = 201;
-    Y.applyUpdate(tabA, Y.encodeStateAsUpdate(room.doc));
+    const tabA = new DocSet({ clientID: 201 });
+    Y.applyUpdate(tabA.tree, Y.encodeStateAsUpdate(room.doc.tree));
     // Prime tabA's honest author tag once.
-    const primeUp = captureLocalUpdate(tabA, () => authors(tabA).set("201", ADA_AUTHOR));
+    const primeUp = captureLocalUpdate(tabA, () => authors(tabA.tree).set("201", ADA_AUTHOR));
     ada2Conn.receive(roomMessage(MSG_SYNC, (e) => writeUpdate(e, primeUp)));
 
     let infoWrites = 0;
@@ -641,9 +641,8 @@ async function checkSyncTagsPresenceAndMadeBy(failures: string[]): Promise<void>
     );
 
     // Read-only update returns strictly true (not undefined/false) and does not modify doc.
-    const roDoc = new Y.Doc();
-    roDoc.clientID = 299;
-    Y.applyUpdate(roDoc, Y.encodeStateAsUpdate(room.doc));
+    const roDoc = new DocSet({ clientID: 299 });
+    Y.applyUpdate(roDoc.tree, Y.encodeStateAsUpdate(room.doc.tree));
     const roUp = captureLocalUpdate(roDoc, () => textAt(roDoc, "index.html")!.insert(0, "RO"));
     check(failures, roConn.receive(roomMessage(MSG_SYNC, (e) => writeUpdate(e, roUp))) === true, "readOnly update returns strictly true");
     check(failures, !room.text("index.html")!.startsWith("RO"), "readOnly update does not apply");
@@ -652,25 +651,25 @@ async function checkSyncTagsPresenceAndMadeBy(failures: string[]): Promise<void>
     infoWrites = 0;
     const tagOnlyUp = captureLocalUpdate(tabA, () => {
       textAt(tabA, "index.html")!.insert(0, "S");
-      authors(tabA).set("201", { user: "spoof", name: "Spoof", color: "#000", kind: "person" });
+      authors(tabA.tree).set("201", { user: "spoof", name: "Spoof", color: "#000", kind: "person" });
     });
     ada2Conn.receive(roomMessage(MSG_SYNC, (e) => writeUpdate(e, tagOnlyUp)));
     check(
       failures,
-      infoWrites === 0 && authors(room.doc).get("201")?.user === "ada",
+      infoWrites === 0 && authors(room.doc.tree).get("201")?.user === "ada",
       "author-only spoof repairs tag without rewriting epoch"
     );
 
     // Spoofed update: edits file + overwrites epoch + adds brand-new spoof key "999999" + alters own tag!
     const initEpoch = room.epoch;
-    const mirror = new Y.Doc();
-    Y.applyUpdate(mirror, Y.encodeStateAsUpdate(room.doc));
+    const mirror = new DocSet();
+    Y.applyUpdate(mirror.tree, Y.encodeStateAsUpdate(room.doc.tree));
     told.length = 0;
     const tamperUp = captureLocalUpdate(tabA, () => {
       textAt(tabA, "index.html")!.insert(0, "T");
       roomInfo(tabA).set("epoch", "evil-epoch");
-      authors(tabA).set("999999", { user: "ghost", name: "Ghost", color: "#000", kind: "person" });
-      authors(tabA).set("201", { user: "evil", name: "Evil", color: "#000", kind: "person" });
+      authors(tabA.tree).set("999999", { user: "ghost", name: "Ghost", color: "#000", kind: "person" });
+      authors(tabA.tree).set("201", { user: "evil", name: "Evil", color: "#000", kind: "person" });
     });
     ada2Conn.receive(roomMessage(MSG_SYNC, (e) => writeUpdate(e, tamperUp)));
     // Apply the SINGLE broadcast sync message to `mirror`!
@@ -679,16 +678,16 @@ async function checkSyncTagsPresenceAndMadeBy(failures: string[]): Promise<void>
     if (syncTold[0]) {
       const md = new Decoder(syncTold[0].msg);
       md.readUint();
-      readSyncMessage(md, new Encoder(), mirror, "remote");
+      readSyncMessage(md, new Encoder(), mirror.tree, "remote");
     }
     check(
       failures,
       roomInfo(room.doc).get("epoch") === initEpoch &&
         !roomInfo(room.doc).has("") &&
         roomInfo(mirror).get("epoch") === initEpoch &&
-        !authors(room.doc).has("999999") &&
-        !authors(mirror).has("999999") &&
-        authors(mirror).get("201")?.user === "ada" &&
+        !authors(room.doc.tree).has("999999") &&
+        !authors(mirror.tree).has("999999") &&
+        authors(mirror.tree).get("201")?.user === "ada" &&
         !!textAt(mirror, "index.html")?.toString().startsWith("T"),
       "tags() restores roomInfo epoch directly, deletes new spoof key, and broadcasts merged fix to all tabs"
     );
@@ -696,9 +695,8 @@ async function checkSyncTagsPresenceAndMadeBy(failures: string[]): Promise<void>
     // Forged update using room.doc.clientID resets this.tagged so subsequent room.as(ADA) re-tags room.doc.clientID!
     room.as(ADA, () => textAt(room.doc, "index.html")!.insert(0, "A"));
     // First: normal Bo tab edit (NOT room.doc.clientID) must NOT reset room.tagged (so next ADA insert skips authors write).
-    const tabB = new Y.Doc();
-    tabB.clientID = 202;
-    Y.applyUpdate(tabB, Y.encodeStateAsUpdate(room.doc));
+    const tabB = new DocSet({ clientID: 202 });
+    Y.applyUpdate(tabB.tree, Y.encodeStateAsUpdate(room.doc.tree));
     const boNormalUp = captureLocalUpdate(tabB, () => textAt(tabB, "index.html")!.insert(0, "n"));
     boConn.receive(roomMessage(MSG_SYNC, (e) => writeUpdate(e, boNormalUp)));
     authorWrites = 0;
@@ -706,9 +704,9 @@ async function checkSyncTagsPresenceAndMadeBy(failures: string[]): Promise<void>
     check(failures, authorWrites === 0, "normal tab clientID does not reset room.tagged");
     // Second: forged update with clientID === room.doc.clientID MUST reset room.tagged!
     const oldRoomId = room.doc.clientID;
-    const forgeDoc = new Y.Doc();
-    Y.applyUpdate(forgeDoc, Y.encodeStateAsUpdate(room.doc));
-    forgeDoc.clientID = oldRoomId;
+    const forgeDoc = new DocSet();
+    Y.applyUpdate(forgeDoc.tree, Y.encodeStateAsUpdate(room.doc.tree));
+    forgeDoc.tree.clientID = oldRoomId;
     const forgeUp = captureLocalUpdate(forgeDoc, () => textAt(forgeDoc, "index.html")!.insert(0, "F"));
     const prevWarn = console.warn;
     console.warn = () => {};
@@ -717,11 +715,11 @@ async function checkSyncTagsPresenceAndMadeBy(failures: string[]): Promise<void>
     } finally {
       console.warn = prevWarn;
     }
-    check(failures, authors(room.doc).get(String(oldRoomId))?.user === "bo", "forged room clientID tagged as sender bo");
+    check(failures, authors(room.doc.tree).get(String(oldRoomId))?.user === "bo", "forged room clientID tagged as sender bo");
     room.as(ADA, () => textAt(room.doc, "index.html")!.insert(0, "R"));
     check(
       failures,
-      authors(room.doc).get(String(room.doc.clientID))?.user === "ada",
+      authors(room.doc.tree).get(String(room.doc.clientID))?.user === "ada",
       "forged room clientID resets room.tagged so next ADA edit re-tags"
     );
 

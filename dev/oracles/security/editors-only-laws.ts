@@ -23,7 +23,7 @@
 
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
-import { dropFile, filePaths, movePath, putText, textAt, texts } from "../../../document/model/content.ts";
+import { DocSet, dropFile, filePaths, movePath, putText, textAt, texts } from "../../../document/model/content.ts";
 import {
   crossed,
   readersEvent,
@@ -56,10 +56,10 @@ const HIDDEN = ["editors-only/a.txt", "editors-only/x/b.txt", "editors-only/x"];
 /** The rule, as the model has it: the top folder's name. */
 const hides = (path: string) => path.split("/")[0] == "editors-only";
 /** What a reader may see: each file not for editors only, with its text, and the room's title. */
-const shown = (doc: Y.Doc) => ({
+const shown = (doc: DocSet) => ({
   files: Object.fromEntries(texts(doc).flatMap(([p, t]) => (hides(p) ? [] : [[p, t.toString()]]))),
-  folders: [...doc.getMap<boolean>("folders").keys()].filter((p) => !hides(p)).sort(),
-  title: doc.getMap<string>("room").get("title") ?? null,
+  folders: [...doc.tree.getMap<boolean>("folders").keys()].filter((p) => !hides(p)).sort(),
+  title: doc.tree.getMap<string>("room").get("title") ?? null,
 });
 
 /** The JSON messages that every tab hears, about the paths of the room and of the step (participants.ts, tellAll). */
@@ -96,7 +96,7 @@ function heard(paths: string[], s: History[number]): unknown[] {
 }
 
 /** The carets of two tabs, one in the step's file and one in none, as a reader hears them (presence, readersMessage). */
-function carets(room: Y.Doc, path: string): (string | null)[] {
+function carets(room: DocSet, path: string): (string | null)[] {
   const states: (string | null)[] = [];
   const said = roomMessage(MSG_AWARENESS, (e) => {
     e.writeUint(2);
@@ -113,7 +113,7 @@ function carets(room: Y.Doc, path: string): (string | null)[] {
     readersMessage(
       room,
       roomMessage(MSG_AWARENESS, (e) => e.writeBytes(said.subarray(1)))
-    )
+    )!
   );
   d.readUint();
   mapAwarenessUpdate(d.readBytes(), (_, state) => (states.push((state?.cursor as { path: string } | null)?.path ?? null), state));
@@ -122,12 +122,12 @@ function carets(room: Y.Doc, path: string): (string | null)[] {
 }
 
 /** One step of the editor's, on `doc`: each in a transaction of its own, as a tab's update is. */
-function act(doc: Y.Doc, s: History[number], n: number): void {
+function act(doc: DocSet, s: History[number], n: number): void {
   if (s.act == "split") {
     // A file whose text comes in one update and its path in the next (a tab's, off the network).
     if (filePaths(doc).includes(s.path)) return;
-    doc.transact(() => doc.getMap<Y.Text>("files").set(`split${n}`, new Y.Text(`<split ${n}>`)));
-    doc.transact(() => doc.getMap<string>("paths").set(`split${n}`, s.path));
+    doc.transact(() => doc.tree.getMap<Y.Text>("files").set(`split${n}`, new Y.Text(`<split ${n}>`)));
+    doc.transact(() => doc.tree.getMap<string>("paths").set(`split${n}`, s.path));
     return;
   }
   doc.transact(() => {
@@ -139,8 +139,8 @@ function act(doc: Y.Doc, s: History[number], n: number): void {
     } else if (s.act == "type") textAt(doc, s.path)?.insert(0, `<typed ${n}>`);
     else if (s.act == "move" && !filePaths(doc).includes(s.to)) movePath(doc, s.path, s.to);
     else if (s.act == "drop") dropFile(doc, s.path);
-    else if (s.act == "folder") doc.getMap<boolean>("folders").set(s.to.replace(/\/?[^/]*$/, "") || "top", true);
-    else if (s.act == "title") doc.getMap<string>("room").set("title", `title ${n}`);
+    else if (s.act == "folder") doc.tree.getMap<boolean>("folders").set(s.to.replace(/\/?[^/]*$/, "") || "top", true);
+    else if (s.act == "title") doc.tree.getMap<string>("room").set("title", `title ${n}`);
   });
 }
 
@@ -178,7 +178,7 @@ defineOracle<History, History, Record<string, unknown>[]>({
     ],
   },
   model: (h) => {
-    const doc = new Y.Doc();
+    const doc = new DocSet();
     // Whether a file or folder for editors only was ever in the room, if only inside one transaction (a flash).
     let touched = false;
     return h.map((s, n) => {
@@ -190,7 +190,7 @@ defineOracle<History, History, Record<string, unknown>[]>({
       const named = s.act == "split" && !before.includes(s.path);
       const reload = (moved && hides(s.path) && !hides(s.to)) || (named && !hides(s.path));
       const flashed = s.act == "flash" && !before.includes(s.path) && !before.includes(s.to) && hides(s.path);
-      touched ||= flashed || filePaths(doc).some(hides) || [...doc.getMap("folders").keys()].some(hides);
+      touched ||= flashed || filePaths(doc).some(hides) || [...doc.tree.getMap("folders").keys()].some(hides);
       const paths = [...new Set([...filePaths(doc), s.path, s.to])];
       return {
         ...shown(doc),
@@ -209,26 +209,26 @@ defineOracle<History, History, Record<string, unknown>[]>({
       kind: "real",
       drive: (h, observe) => {
         // (Its deleted pieces kept, as each participant's undo keeps them: document/room/participants.ts.)
-        const room = new Y.Doc({ gc: false });
-        watchEditorsOnly(room);
-        let reader = new Y.Doc();
+        const room = new DocSet({ gc: false });
+        watchEditorsOnly(room.tree);
+        let reader = new DocSet();
         let stale = false,
           asIs = true;
         const sent: Uint8Array[] = [];
         // Each update as the room sends it to a reader: a sync message, the reader's (readersMessage).
         const take = (u: Uint8Array) => {
           const raw = roomMessage(MSG_SYNC, (e) => (e.writeUint(SYNC_UPDATE), e.writeBytes(u)));
-          const out = readersMessage(room, raw);
+          const out = readersMessage(room, raw)!;
           asIs &&= out === raw;
           const m = new Decoder(out);
           m.readUint();
           m.readUint();
           const shown = m.readBytes();
           sent.push(shown);
-          Y.applyUpdate(reader, shown);
+          Y.applyUpdate(reader.tree, shown);
         };
-        room.getMap<string>("paths").observe((e) => void (stale ||= crossed(e)));
-        room.on("update", (u: Uint8Array) => {
+        room.tree.getMap<string>("paths").observe((e) => void (stale ||= crossed(e)));
+        room.tree.on("update", (u: Uint8Array) => {
           if (!stale) take(u);
         });
         h.forEach((s, n) => {
@@ -237,8 +237,8 @@ defineOracle<History, History, Record<string, unknown>[]>({
           act(room, s, n);
           const reload = stale;
           if (stale) {
-            reader = new Y.Doc();
-            take(Y.encodeStateAsUpdate(room));
+            reader = new DocSet();
+            take(Y.encodeStateAsUpdate(room.tree));
             stale = false;
           }
           const paths = [...new Set([...filePaths(room), s.path, s.to])];
@@ -252,7 +252,7 @@ defineOracle<History, History, Record<string, unknown>[]>({
             },
             asIs,
             hidden: filePaths(reader).filter(hides),
-            inStep: Y.encodeStateVector(reader).join() == Y.encodeStateVector(room).join(),
+            inStep: Y.encodeStateVector(reader.tree).join() == Y.encodeStateVector(room.tree).join(),
             named: sent.some((u) => HIDDEN.some((name) => new TextDecoder().decode(u).includes(name))),
             // What this step sent holds no piece of a hidden file's text (each piece is marked: "<typed 3>").
             typed: filePaths(room)

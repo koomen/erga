@@ -2,14 +2,14 @@
 // of sign-out and check the actual panel, its stored rows and what reaches the room.
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
-import { textAt } from "../../../document/model/content";
+import { DocSet, docsUpdate, textAt } from "../../../document/model/content";
 import type { Collab } from "../../../page-runtime/room/collab";
 import type { Page } from "../../../page-runtime/room/page";
 import { readDrafts } from "../../../page-runtime/room/kept";
 import { base64 } from "../../../shared/bytes";
 import { defineOracle, differs, pass } from "../index";
 import { ADA, loadFrame, makeServerDoc, makeStage, PAGE, SHELL, textOf, type Timers } from "./room-frame-page";
-import { createFakeIndexedDB } from "./room-kept";
+import { createFakeIndexedDB } from "../../../tests/helpers/fake-indexeddb.ts";
 import { flushMicrotasks, saveGlobals, withFakeTimers } from "./room-timers";
 
 const html = "<!doctype html><html><head></head><body><p>East</p></body></html>";
@@ -24,16 +24,16 @@ async function drive({ word, reverse }: Scenario, timers: Timers) {
   const s = await makeStage(timers, html, { text: true });
   let h = s.harness;
   const room = makeServerDoc(epoch, { [PAGE]: html.replace("East", "East</p><p>old") });
-  const old = Y.encodeStateAsUpdate(room);
+  const old = Y.encodeStateAsUpdate(room.tree);
   const at = textOf(room).indexOf("<p>old");
   textAt(room, PAGE)!.delete(at, "<p>old</p>".length);
   // Each late copy contains a fresh insertion into the paragraph deleted above.
   const arrive = async (text: string) => {
-    const local = new Y.Doc();
-    Y.applyUpdate(local, old);
+    const local = new DocSet();
+    Y.applyUpdate(local.tree, old);
     textAt(local, PAGE)!.insert(at + 4, text);
     const c: Collab = h.win.ergaFrame.collab;
-    c.merge({ epoch, update: base64(Y.encodeStateAsUpdate(local)) });
+    c.merge({ epoch, update: base64(docsUpdate(local)) });
     local.destroy();
     await flushMicrotasks(80);
   };

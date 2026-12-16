@@ -21,7 +21,7 @@ import { encodeStart, PING, PONG } from "../../../contracts/room/socket.ts";
 import { Decoder, Encoder, MSG_SYNC, readSyncMessage, writeSyncStep1 } from "../../../contracts/room/yjs.ts";
 import { DocumentHost } from "../../../document/api/host.ts";
 import { decodeIncomingProblem, parseRenderError, ProblemTracker } from "../../../document/api/problems.ts";
-import { roomInfo, putText, textAt } from "../../../document/model/content.ts";
+import { DocSet, roomInfo, putText, textAt } from "../../../document/model/content.ts";
 import type { Participant, Room } from "../../../document/room/room.ts";
 import { Workspace } from "../../../document/room/workspace.ts";
 import { MemoryStorage } from "../../helpers/memory-store.ts";
@@ -42,7 +42,7 @@ async function waitFor(check: () => boolean, timeoutMs = 5_000, label = "conditi
 }
 
 function makeFakeServer(docId: string) {
-  const doc = new Y.Doc();
+  const doc = new DocSet();
   roomInfo(doc).set("epoch", "ep-prob");
   const idx = new Y.Text();
   idx.insert(0, '<!doctype html><html><body><p>Hello</p><script src="app.js"></script></body></html>');
@@ -60,7 +60,7 @@ function makeFakeServer(docId: string) {
         return Response.json({ docName: { id: docId, owner: "ada", slug: "demo", title: "Demo" } });
       }
       if (url.pathname == `/d/${docId}/api/start`) {
-        const bytes = encodeStart({ type: "hello", epoch: "ep-prob" }, Y.encodeStateAsUpdate(doc));
+        const bytes = encodeStart({ type: "hello", epoch: "ep-prob" }, ["", Y.encodeStateAsUpdate(doc.tree)]);
         return new Response(new Uint8Array(bytes), { headers: { "Content-Type": "application/octet-stream" } });
       }
       if (url.pathname == `/d/${docId}/api/room`) {
@@ -80,7 +80,7 @@ function makeFakeServer(docId: string) {
         roomClients.add(ws);
         const enc = new Encoder();
         enc.writeUint(MSG_SYNC);
-        writeSyncStep1(enc, doc);
+        writeSyncStep1(enc, doc.tree);
         ws.send(enc.toBytes());
       },
       message(ws, msg) {
@@ -94,7 +94,7 @@ function makeFakeServer(docId: string) {
         if (dec.readUint() != MSG_SYNC) return;
         const reply = new Encoder();
         reply.writeUint(MSG_SYNC);
-        readSyncMessage(dec, reply, doc, ws);
+        readSyncMessage(dec, reply, doc.tree, ws);
         if (reply.length > 1) ws.send(reply.toBytes());
       },
       close(ws) {
@@ -345,7 +345,7 @@ test("server ProblemTracker + PersonAgents: attributes to last agent writer, hol
 
 test("save checks return syntax errors without blocking on Workspace edit/write, Uploads.write, PUT /api/files/*, and PUT /api/stored/*", async () => {
   // 1. Workspace edit & write for .js, .mjs, .css, and .html with inline <script>.
-  const doc = new Y.Doc();
+  const doc = new DocSet();
   const js = new Y.Text();
   js.insert(0, "export const a = 1;\n");
   putText(doc, "app.js", js);
@@ -373,6 +373,7 @@ test("save checks return syntax errors without blocking on Workspace edit/write,
   const storage = new MemoryStorage();
   const host = new DocumentHost({
     storage,
+    reanchor: () => {},
     directory: {
       add: async (r) => ({ doc: { ...r, slug: r.slug ?? "d", title: r.title ?? "T", slugSet: false, titleSet: false } as never }),
       edited: async () => null,

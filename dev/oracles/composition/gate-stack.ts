@@ -44,6 +44,7 @@ export function buildFullStack() {
     const made = promised(
       new DocumentHost({
         storage,
+        reanchor: () => {},
         directory: dir,
         tabs: { count: () => 0, closeAll: () => {} },
         sandbox: testSandbox,

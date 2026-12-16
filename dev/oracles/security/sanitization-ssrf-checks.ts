@@ -3,7 +3,7 @@
 
 import * as Y from "yjs";
 import { address as mdAddress, markdown } from "../../../client/agent/markdown.ts";
-import { authors, dropFile, idAt, putText, textsById } from "../../../document/model/content.ts";
+import { authors, DocSet, dropFile, idAt, putText } from "../../../document/model/content.ts";
 import {
   baseName,
   checkNewName,
@@ -522,7 +522,7 @@ export function checkNetPathSsrfBoundaries(failures: string[]): void {
   );
 
   // 4. page-runtime/room/file-handle.ts: filePathOf edge cases + fileHandle (text, replace clamping, delete-only stamp, subscribe own vs remote delta & put).
-  const ydoc = new Y.Doc();
+  const ydoc = new DocSet();
   const yt = new Y.Text("hello world");
   putText(ydoc, "main.typ", yt);
   const adaAuthor = { user: "ada", name: "Ada", color: "#2f6fec", kind: "person" as const };
@@ -546,9 +546,9 @@ export function checkNetPathSsrfBoundaries(failures: string[]): void {
   fh.replace(-5, 5, "hi"); // clamped own edit -> listener skipped ("hi world")
   fh.replace(1, 3, "X"); // mid-string replace ("hXworld", checks exact b - a)
   const midText = fh.text;
-  const stampedBeforeDel = authors(ydoc).has(String(ydoc.clientID));
+  const stampedBeforeDel = authors(ydoc.tree).has(String(ydoc.clientID));
   fh.replace(2, 7, ""); // delete-only -> stamps author ("hX")
-  const stampedAfterDel = authors(ydoc).get(String(ydoc.clientID))?.user === "ada";
+  const stampedAfterDel = authors(ydoc.tree).get(String(ydoc.clientID))?.user === "ada";
   const ownEventsCount = events.length;
   // Unrelated sibling file must NOT notify main.typ subscriber
   ydoc.transact(() => {
@@ -563,7 +563,7 @@ export function checkNetPathSsrfBoundaries(failures: string[]): void {
   const yt2 = new Y.Text();
   yt2.insert(0, "replaced");
   ydoc.transact(() => {
-    textsById(ydoc).set(idAt(ydoc, "main.typ")!, yt2);
+    ydoc.tree.getMap("files").set(idAt(ydoc, "main.typ")!, yt2);
   }, "remote-put");
   const putEv = events[events.length - 1];
   unsub();

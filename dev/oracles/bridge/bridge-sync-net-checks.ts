@@ -16,7 +16,7 @@ import {
   applyAwarenessUpdate,
   encodeAwarenessUpdate,
 } from "../../../contracts/room/yjs.ts";
-import { roomInfo, putText, textAt } from "../../../document/model/content.ts";
+import { DocSet, roomInfo, putText, textAt } from "../../../document/model/content.ts";
 import { BRIDGE_GENERATED_MARKER } from "../../../shared/instructions.ts";
 import {
   createVirtualWatcher,
@@ -521,11 +521,11 @@ export async function runSyncNetworkAndEpochChecks(): Promise<void> {
 
                 // 1c. Epoch resolution precedence on fetchStart: (i) hello.epoch absent -> roomInfo epoch; (ii) hello.epoch wins over roomInfo; (iii) neither -> no ?epoch= param!
                 const makeStartRes = (hello: Record<string, unknown>, docEpoch?: string) => {
-                  const d = new Y.Doc();
+                  const d = new DocSet();
                   if (docEpoch !== undefined) roomInfo(d).set("epoch", docEpoch);
-                  const state = Y.encodeStateAsUpdate(d);
+                  const state = Y.encodeStateAsUpdate(d.tree);
                   d.destroy();
-                  return new Response(new Uint8Array(encodeStart(hello, state)), { status: 200 });
+                  return new Response(new Uint8Array(encodeStart(hello, ["", state])), { status: 200 });
                 };
                 for (const tc of [
                   { name: "doc-fallback", hello: {}, docEpoch: "ep-doc", expectEpoch: "ep-doc" },
@@ -665,13 +665,13 @@ export async function runSyncNetworkAndEpochChecks(): Promise<void> {
               });
             }
             if (startMode === "hello-override" || startMode === "doc-only" || startMode === "no-epoch") {
-              const d = new Y.Doc();
+              const d = new DocSet();
               putText(d, "keep.md", new Y.Text("line1\n"));
               if (startMode !== "no-epoch") roomInfo(d).set("epoch", "ep-from-doc");
               const hello = startMode === "hello-override" ? { epoch: "ep-from-hello" } : {};
-              const state = Y.encodeStateAsUpdate(d);
+              const state = Y.encodeStateAsUpdate(d.tree);
               d.destroy();
-              return new Response(new Uint8Array(encodeStart(hello, state)), { status: 200 });
+              return new Response(new Uint8Array(encodeStart(hello, ["", state])), { status: 200 });
             }
           }
           return room.handleFetch(input, init);

@@ -53,8 +53,9 @@ journey("typing on a page", () => {
     await expect.poll(() => ed.disk()).toContain("<h1>Launch notes v2</h1>");
   });
 
-  // Exact counts (tests/e2e/helpers/cost.ts); the bytes at most: an update names two peers by random ids.
-  test("a key in a paragraph styles 11 elements again and lays out 6, and sends the room 29 bytes at most", async () => {
+  // Exact counts (tests/e2e/helpers/cost.ts); the bytes at most: an update names two peers by random ids, and goes in
+  // its text's own doc, named by the file's id (MSG_DOC and the id: 12 bytes, contracts/room/yjs.ts, docMessage).
+  test("a key in a paragraph styles 11 elements again and lays out 6, and sends the room 41 bytes at most", async () => {
     await ed.clickEnd("p.lede");
     await ed.idle();
     const n = (await ed.textOf("p.lede")).length;
@@ -63,7 +64,7 @@ journey("typing on a page", () => {
     await cost("a key in a paragraph", await ed.pageFrame(), () => ed.type("!"), drawn, { styled: 11, laidOut: 6 });
     await expect.poll(() => ed.source()).toContain("<code>code</code>.!</p>");
     await ed.idle();
-    expect(socket.sent(), "bytes sent to the room").toBeLessThanOrEqual(29);
+    expect(socket.sent(), "bytes sent to the room").toBeLessThanOrEqual(41);
     await ed.clickEnd("h1");
   });
 

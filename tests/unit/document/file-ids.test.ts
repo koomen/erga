@@ -8,14 +8,14 @@ import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 import * as Y from "yjs";
 import { anchorFromJSON, anchorOf, anchorToJSON, resolveAnchor } from "../../../contracts/page/anchors";
-import { Encoder, MSG_SYNC, writeUpdate } from "../../../contracts/room/yjs";
 import { CommentTables, fileNames, type Thread } from "../../../document/api/comments";
-import { idAt, pathsById, putText, textAt, textsById } from "../../../document/model/content";
+import { DocSet, idAt, pathsById, putText, textAt } from "../../../document/model/content";
 import { Room, type Participant } from "../../../document/room/room";
 import { Workspace } from "../../../document/room/workspace";
 import { FileStore, fileStoreOf, KEYS, StateStore, stateStoreOf } from "../../../document/store/storage";
 import { objectSql } from "../../helpers/memory-sql";
 import { MemoryStorage } from "../../helpers/memory-store";
+import { exchange } from "../../helpers/join-local";
 
 const PAGE = "<body>\n<p>West: Bring boots.</p>\n<p>East: Bring boots.</p>\n</body>\n";
 const QUOTE = "Bring boots";
@@ -27,13 +27,13 @@ const ada: Participant = {
 const run = <A>(e: Effect.Effect<A, unknown>) => Effect.runPromise(e);
 const bytes = (s: string) => new TextEncoder().encode(s);
 
-/** A room on `storage`, with its journal; `close` writes everything. */
-async function open(storage: MemoryStorage) {
+/** A room on `storage`, with its journal (`migrated`: the comments' positions move with a migration); `close` writes everything. */
+async function open(storage: MemoryStorage, migrated?: (move: (id: string, pos: Uint8Array) => Uint8Array | null) => void) {
   const scope = Effect.runSync(Scope.make());
   const room = await Effect.runPromise(
     Room.make({ writeDelay: 60_000, fileDelay: 60_000 }).pipe(
       Effect.provideService(FileStore, fileStoreOf(storage, { touch: async () => {} })),
-      Effect.provideService(StateStore, stateStoreOf(storage)),
+      Effect.provideService(StateStore, stateStoreOf(storage, { migrated })),
       Scope.provide(scope)
     )
   );
@@ -41,17 +41,9 @@ async function open(storage: MemoryStorage) {
 }
 
 /** A tab's replica on a connection of the room's: `sync` sends what each has that the other has not. */
-function tabOf(room: Room, doc = new Y.Doc()) {
+function tabOf(room: Room, doc = new DocSet()) {
   const conn = room.connect(ada, () => {}, { epoch: room.epoch })!;
-  const sync = () => {
-    Y.applyUpdate(doc, Y.encodeStateAsUpdate(room.doc, Y.encodeStateVector(doc)), "room");
-    const e = new Encoder();
-    e.writeUint(MSG_SYNC);
-    writeUpdate(e, Y.encodeStateAsUpdate(doc, Y.encodeStateVector(room.doc)));
-    conn.receive(e.toBytes());
-    Y.applyUpdate(doc, Y.encodeStateAsUpdate(room.doc, Y.encodeStateVector(doc)), "room");
-  };
-  return { doc, sync };
+  return { doc, sync: () => exchange(room, conn, doc) };
 }
 
 /** A comment on the second "Bring boots" of the page at `path`; and where its anchor is in a text now. */
@@ -63,7 +55,7 @@ function comment(tables: CommentTables, room: Room, path: string) {
     fileNames(room.doc)
   ) as { thread: Thread };
   const anchor = anchorFromJSON(added.thread.anchor!);
-  return (doc: Y.Doc, at: string) => {
+  return (doc: DocSet, at: string) => {
     const t = textAt(doc, at);
     const r = t ? resolveAnchor(t, anchor) : null;
     return r?.kind == "found" ? { from: r.from, renewed: r.anchor != null } : null;
@@ -85,11 +77,11 @@ async function legacy() {
   await storage.put(KEYS.file + "routes.html", bytes(PAGE));
   await storage.put(KEYS.file + "trips/notes.md", bytes("# Notes\n"));
   await storage.put(KEYS.file + "map.png", new Uint8Array([1, 2, 3]));
-  await run(stateStoreOf(storage).compact(() => Y.encodeStateAsUpdate(doc), "always"));
+  await run(stateStoreOf(storage, { split: false }).compact(() => Y.encodeStateAsUpdate(doc), "always", [""]));
   return { storage, doc };
 }
 
-test("a document from before files had ids opens as it was: each file's id is its path, and a comment made then is on its words", async () => {
+test("a document from before files had ids opens as it was, a doc per text now: each file's id is its path, and a comment made then is on its words", async () => {
   const { storage, doc: old } = await legacy();
   // A comment as the code before ids kept it: its page is the path.
   const tables = new CommentTables(objectSql());
@@ -98,34 +90,30 @@ test("a document from before files had ids opens as it was: each file's id is it
   const anchor = anchorToJSON(anchorOf(before, from, from + QUOTE.length)!);
   tables.run({ op: "add", page: "routes.html", anchor, text: "Still flooded?", by: "ada" }, { idAt: (p) => p, pathOf: (id) => id });
 
-  const { room, close } = await open(storage);
+  const { room, close } = await open(storage, (move) => tables.reanchor(move));
   try {
-    expect(room.epoch).toBe("before-ids");
+    // (Its history became a doc per text as it opened: another history, so a tab of the old one adopts its edits.)
+    expect([room.epoch, room.doc.split]).toEqual(["before-ids~docs", true]);
     expect(room.paths()).toEqual(["map.png", "routes.html", "trips/notes.md"]);
     expect(room.paths().map((p) => idAt(room.doc, p))).toEqual(["map.png", "routes.html", "trips/notes.md"]);
     expect(room.text("routes.html")).toBe(PAGE);
     expect(listed(tables, room, "routes.html")).toEqual(["routes.html"]);
-
-    // What a tab typed off the network, on the history from before ids, reaches the file: after a rename too.
-    const tab = tabOf(room, old);
-    old.getMap<Y.Text>("files").get("routes.html")!.insert(PAGE.indexOf("</body>"), "<p>Typed off the network.</p>\n");
     await run(room.move("routes.html", "trips/hikes.html", ada));
-    tab.sync();
-    expect(room.text("trips/hikes.html")).toContain("<p>Typed off the network.</p>");
-    expect(textAt(tab.doc, "trips/hikes.html")?.toString()).toBe(room.text("trips/hikes.html")!);
     expect(room.paths()).toEqual(["map.png", "trips/hikes.html", "trips/notes.md"]);
 
     // The comment went with the file, on the second "Bring boots", by its positions (no search for the quote).
     expect(listed(tables, room)).toEqual(["trips/hikes.html"]);
     expect(listed(tables, room, "routes.html")).toEqual([]);
-    const r = resolveAnchor(textAt(room.doc, "trips/hikes.html")!, anchorFromJSON(anchor));
+    const thread = (tables.run({ op: "list", page: null }, fileNames(room.doc)) as { threads: Thread[] }).threads[0];
+    expect(thread.anchor).not.toEqual(anchor);
+    const r = resolveAnchor(textAt(room.doc, "trips/hikes.html")!, anchorFromJSON(thread.anchor!));
     expect(r.kind == "found" && { from: r.from, renewed: r.anchor != null }).toEqual({ from, renewed: false });
   } finally {
     await close();
   }
   // Storage has the file at its new path alone, and the next room opens with the same tree.
   expect(await storage.get(KEYS.file + "routes.html")).toBeUndefined();
-  expect(new TextDecoder().decode(await storage.get<Uint8Array>(KEYS.file + "trips/hikes.html"))).toContain("Typed off the network");
+  expect(new TextDecoder().decode(await storage.get<Uint8Array>(KEYS.file + "trips/hikes.html"))).toBe(PAGE);
   const again = await open(storage);
   expect(again.room.paths()).toEqual(["map.png", "trips/hikes.html", "trips/notes.md"]);
   expect(idAt(again.room.doc, "trips/hikes.html")).toBe("routes.html");
@@ -144,8 +132,12 @@ test("a room that lost its history gives each file its id again, so a comment st
   await first.close();
   expect(await storage.get<Record<string, string>>(KEYS.ids)).toEqual({ "hikes.html": id });
 
-  // The history goes (its snapshot and log), and the record of the ids stays: a new epoch from the files.
-  for (const key of (await storage.list({ prefix: KEYS.room })).keys()) if (key != KEYS.ids) await storage.delete(key);
+  // The history goes (its snapshots and logs), and the record of the ids stays: a new epoch from the files.
+  const lose = async (keep: string[]) => {
+    for (const prefix of [KEYS.tree, KEYS.text])
+      for (const key of (await storage.list({ prefix })).keys()) if (!keep.includes(key)) await storage.delete(key);
+  };
+  await lose([KEYS.ids]);
   const second = await open(storage);
   expect(second.room.epoch).not.toBe(first.room.epoch);
   expect(idAt(second.room.doc, "hikes.html")).toBe(id);
@@ -155,7 +147,7 @@ test("a room that lost its history gives each file its id again, so a comment st
   await second.close();
 
   // With no record of the ids either, a file's id is its path: a comment from before ids is still on its page.
-  for (const key of (await storage.list({ prefix: KEYS.room })).keys()) await storage.delete(key);
+  await lose([]);
   const third = await open(storage);
   expect(idAt(third.room.doc, "hikes.html")).toBe("hikes.html");
   await third.close();
@@ -189,8 +181,8 @@ test("a tab from before files had ids makes a file by its path, and deletes one:
     const tab = tabOf(room);
     tab.sync();
     tab.doc.transact(() => {
-      textsById(tab.doc).set("made.md", new Y.Text("made\n"));
-      textsById(tab.doc).delete(idAt(tab.doc, "old.md")!);
+      tab.doc.tree.getMap<Y.Text>("files").set("made.md", new Y.Text("made\n"));
+      tab.doc.tree.getMap<Y.Text>("files").delete(idAt(tab.doc, "old.md")!);
     });
     tab.sync();
     expect(room.paths()).toEqual(["made.md"]);

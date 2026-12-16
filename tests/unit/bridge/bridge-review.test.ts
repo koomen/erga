@@ -25,7 +25,7 @@ import { ErgaBridgeClient } from "../../../bridge/core/bridge-client.ts";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { daemonLockPath, daemonRpc, daemonSocketPath, isPidAlive } from "../../../bridge/core/daemon-io.ts";
 import { YjsDiskSync } from "../../../bridge/core/yjs-sync.ts";
-import { roomInfo, assetAt, putAsset, putText, textAt } from "../../../document/model/content.ts";
+import { DocSet, roomInfo, assetAt, putAsset, putText, textAt } from "../../../document/model/content.ts";
 import { digest } from "../../../document/room/room.ts";
 import { encodeStart } from "../../../contracts/room/socket.ts";
 import { Decoder, Encoder, readSyncMessage, writeSyncStep1, writeUpdate } from "../../../contracts/room/yjs.ts";
@@ -42,7 +42,7 @@ test("YjsDiskSync matches Erga's 16-char SHA-1 asset digest without upload/downl
   const gets: string[] = [];
   const puts: string[] = [];
 
-  const serverDoc = new Y.Doc();
+  const serverDoc = new DocSet();
   serverDoc.transact(() => {
     roomInfo(serverDoc).set("epoch", "ep-1");
     const t = new Y.Text();
@@ -52,7 +52,7 @@ test("YjsDiskSync matches Erga's 16-char SHA-1 asset digest without upload/downl
   });
 
   const sockets = new Set<Bun.ServerWebSocket<undefined>>();
-  serverDoc.on("update", (u, origin) => {
+  serverDoc.tree.on("update", (u, origin) => {
     const e = new Encoder();
     e.writeUint(0);
     writeUpdate(e, u);
@@ -66,7 +66,7 @@ test("YjsDiskSync matches Erga's 16-char SHA-1 asset digest without upload/downl
     async fetch(req, srv) {
       const url = new URL(req.url);
       if (url.pathname == "/d/doc1/api/start")
-        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, Y.encodeStateAsUpdate(serverDoc))));
+        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, ["", Y.encodeStateAsUpdate(serverDoc.tree)])));
       if (url.pathname == "/d/doc1/api/room" && srv.upgrade(req, { data: undefined })) return undefined;
       if (url.pathname.startsWith("/d/doc1/doc/") && req.method == "GET") {
         const p = decodeURIComponent(url.pathname.slice("/d/doc1/doc/".length));
@@ -89,7 +89,7 @@ test("YjsDiskSync matches Erga's 16-char SHA-1 asset digest without upload/downl
         sockets.add(ws);
         const e = new Encoder();
         e.writeUint(0);
-        writeSyncStep1(e, serverDoc);
+        writeSyncStep1(e, serverDoc.tree);
         ws.send(e.toBytes());
       },
       close(ws) {
@@ -101,7 +101,7 @@ test("YjsDiskSync matches Erga's 16-char SHA-1 asset digest without upload/downl
         if (d.readUint() != 0) return;
         const reply = new Encoder();
         reply.writeUint(0);
-        readSyncMessage(d, reply, serverDoc, ws);
+        readSyncMessage(d, reply, serverDoc.tree, ws);
         if (reply.length > 1) ws.send(reply.toBytes());
       },
     },
@@ -141,7 +141,7 @@ test("YjsDiskSync matches Erga's 16-char SHA-1 asset digest without upload/downl
 
 test("YjsDiskSync writes merged text back to disk after concurrent edits and preserves new local files across epoch reset", async () => {
   let epoch = "ep-1";
-  let serverDoc = new Y.Doc();
+  let serverDoc = new DocSet();
   serverDoc.transact(() => {
     roomInfo(serverDoc).set("epoch", epoch);
     const t = new Y.Text();
@@ -156,7 +156,7 @@ test("YjsDiskSync writes merged text back to disk after concurrent edits and pre
     fetch(req, srv) {
       const url = new URL(req.url);
       if (url.pathname == "/d/doc1/api/start")
-        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch }, Y.encodeStateAsUpdate(serverDoc))));
+        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch }, ["", Y.encodeStateAsUpdate(serverDoc.tree)])));
       if (url.pathname == "/d/doc1/api/room" && srv.upgrade(req, { data: undefined })) return undefined;
       return new Response("not found", { status: 404 });
     },
@@ -165,7 +165,7 @@ test("YjsDiskSync writes merged text back to disk after concurrent edits and pre
         sockets.add(ws);
         const e = new Encoder();
         e.writeUint(0);
-        writeSyncStep1(e, serverDoc);
+        writeSyncStep1(e, serverDoc.tree);
         ws.send(e.toBytes());
       },
       close(ws) {
@@ -177,7 +177,7 @@ test("YjsDiskSync writes merged text back to disk after concurrent edits and pre
         if (d.readUint() != 0) return;
         const reply = new Encoder();
         reply.writeUint(0);
-        readSyncMessage(d, reply, serverDoc, ws);
+        readSyncMessage(d, reply, serverDoc.tree, ws);
         if (reply.length > 1) ws.send(reply.toBytes());
       },
     },
@@ -211,7 +211,7 @@ test("YjsDiskSync writes merged text back to disk after concurrent edits and pre
     await sync.flush();
     const oldServerDoc = serverDoc;
     epoch = "ep-2";
-    serverDoc = new Y.Doc();
+    serverDoc = new DocSet();
     serverDoc.transact(() => {
       roomInfo(serverDoc).set("epoch", epoch);
       const t = new Y.Text();
@@ -382,7 +382,7 @@ test("bridge reconnect preserves explicit switch to an embedded model and sets r
 });
 
 test("ErgaDaemon deduplicates concurrent mounts and restricts bridge.sock permissions to 0600", async () => {
-  const serverDoc = new Y.Doc();
+  const serverDoc = new DocSet();
   serverDoc.transact(() => {
     roomInfo(serverDoc).set("epoch", "ep-1");
     const t = new Y.Text();
@@ -397,7 +397,7 @@ test("ErgaDaemon deduplicates concurrent mounts and restricts bridge.sock permis
       const url = new URL(req.url);
       if (url.pathname == "/d/doc1/api/doc") return Response.json({ docName: { id: "doc1", owner: "pete", slug: "demo", title: "Demo" } });
       if (url.pathname == "/d/doc1/api/start")
-        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, Y.encodeStateAsUpdate(serverDoc))));
+        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, ["", Y.encodeStateAsUpdate(serverDoc.tree)])));
       if ((url.pathname == "/d/doc1/api/room" || url.pathname == "/api/agent/bridge") && srv.upgrade(req, { data: { path: url.pathname } }))
         return undefined;
       return new Response("not found", { status: 404 });
@@ -407,7 +407,7 @@ test("ErgaDaemon deduplicates concurrent mounts and restricts bridge.sock permis
         if (ws.data.path != "/d/doc1/api/room") return;
         const e = new Encoder();
         e.writeUint(0);
-        writeSyncStep1(e, serverDoc);
+        writeSyncStep1(e, serverDoc.tree);
         ws.send(e.toBytes());
       },
       message(ws, data) {
@@ -416,7 +416,7 @@ test("ErgaDaemon deduplicates concurrent mounts and restricts bridge.sock permis
         if (d.readUint() != 0) return;
         const reply = new Encoder();
         reply.writeUint(0);
-        readSyncMessage(d, reply, serverDoc, ws);
+        readSyncMessage(d, reply, serverDoc.tree, ws);
         if (reply.length > 1) ws.send(reply.toBytes());
       },
     },

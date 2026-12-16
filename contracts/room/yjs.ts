@@ -76,6 +76,10 @@ export class Decoder {
   readString(): string {
     return new TextDecoder().decode(this.readBytes());
   }
+  /** The bytes not yet read. */
+  rest(): Uint8Array {
+    return this.arr.subarray(this.pos, (this.pos = this.arr.length));
+  }
   /** Whether every byte was read. */
   done(): boolean {
     return this.pos == this.arr.length;
@@ -121,6 +125,29 @@ export const MSG_QUERY_AWARENESS = 3;
 // Stored (Erga's own, not of y-protocols; a peer that does not know it ignores it): what the room's files hold of the
 // history, as a state vector (document/room/room.ts, sayStored).
 export const MSG_STORED = 4;
+// Doc (Erga's own): a sync or stored message of one text's doc, in a document whose texts each have one
+// (document/model/content.ts, DocSet): the text's id, then the message as for the tree. The tree's go bare.
+export const MSG_DOC = 5;
+
+/** A sync or stored message for the doc under `key` ("" the tree's: the message itself). */
+export function docMessage(key: string, message: Uint8Array): Uint8Array {
+  if (key == "") return message;
+  const e = new Encoder();
+  e.writeUint(MSG_DOC);
+  e.writeString(key);
+  e.writeRaw(message);
+  return e.toBytes();
+}
+
+/** A message's doc key and the message for it ("" and the message itself for one that is not MSG_DOC). */
+export function docOfMessage(message: Uint8Array): [key: string, message: Uint8Array] {
+  if (message[0] != MSG_DOC) return ["", message];
+  const d = new Decoder(message);
+  d.readUint();
+  const key = d.readString();
+  if (key == "") throw new Error("A doc message without a key");
+  return [key, d.rest()];
+}
 
 /** Encodes a single room wire frame prefixed with its message type tag. */
 export function roomMessage(type: number, write: (e: Encoder) => void): Uint8Array {

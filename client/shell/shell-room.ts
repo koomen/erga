@@ -82,6 +82,21 @@ const roomStep = socketStep({ final: { 4404: "gone", 4403: "reload", 4409: "relo
 /** Wire tags (contracts/room/yjs.ts) kept as plain constants so the shell bundle stays free of yjs. */
 const MSG_QUERY_AWARENESS = 3;
 const MSG_STORED = 4;
+const MSG_DOC = 5;
+
+/** Which doc a stored message is of: "" the tree's (MSG_STORED), else the text's id that MSG_DOC carries; null for another message. */
+function storedOf(b: Uint8Array): string | null {
+  if (b[0] == MSG_STORED) return "";
+  if (b[0] != MSG_DOC) return null;
+  // (The key's length, a varint, then its bytes, then the message.)
+  let n = 0,
+    i = 1;
+  for (let mult = 1; ; mult *= 128) {
+    n += (b[i] & 127) * mult;
+    if (b[i++] < 128) break;
+  }
+  return b[i + n] == MSG_STORED ? new TextDecoder().decode(b.subarray(i, i + n)) : null;
+}
 const waitFor = (tries: number) => Math.min(2500, 100 * 2 ** tries) * (0.75 + Math.random() * 0.5);
 const statusOf = (p: SocketPhase): RoomStatus => (p.at == "open" ? "up" : p.at == "ended" && p.why == "gone" ? "gone" : "down");
 
@@ -106,7 +121,8 @@ export class ShellRoom {
   private livePort: MessagePort | null = null;
   private roomPort: MessagePort | null = null;
   private earlyBinary: ArrayBuffer[] = [];
-  private lastStored: ArrayBuffer | null = null;
+  /** The last stored message of each doc, by its key: a frame that attaches hears them. */
+  private readonly lastStored = new Map<string, ArrayBuffer>();
   /** The start's answer is in (or there is none to wait for): each port hears of it one time. */
   private startKnown: boolean;
   /** The start's answer, for the frame's editor, from when this opened from its hello until a socket's hello names the same history. */
@@ -193,8 +209,8 @@ export class ShellRoom {
     if (this.earlyBinary.length) {
       for (const buf of this.earlyBinary.splice(0)) port.postMessage(buf, [buf]);
     } else {
-      if (this.lastStored) {
-        const copy = this.lastStored.slice(0);
+      for (const stored of this.lastStored.values()) {
+        const copy = stored.slice(0);
         port.postMessage(copy, [copy]);
       }
       try {
@@ -464,7 +480,7 @@ export class ShellRoom {
     clearTimeout(this.ponger);
     this.failTitleWaits();
     this.earlyBinary = [];
-    this.lastStored = null;
+    this.lastStored.clear();
     // (It was open, and never the frame's: the trap above.)
     if (this.roomPort && unheard) this.roomPort.postMessage({ type: "open" });
     // The shell may have heard its hello and lost the socket before the frame attached. Without that news
@@ -516,7 +532,8 @@ export class ShellRoom {
     if (data instanceof ArrayBuffer) {
       noteBytes(data.byteLength);
       if (!this.opts.relay) return;
-      if (new Uint8Array(data)[0] == MSG_STORED) this.lastStored = data.slice(0);
+      const stored = storedOf(new Uint8Array(data));
+      if (stored != null) this.lastStored.set(stored, data.slice(0));
       if (this.roomPort && this.joined) this.roomPort.postMessage(data, [data]);
       else if (this.earlyBinary.length < 128) this.earlyBinary.push(data);
       return;

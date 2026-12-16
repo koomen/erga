@@ -8,7 +8,7 @@ import { agentTools, toolsFor } from "../../../agents/tools";
 import { toolOf } from "../../../contracts/tools/index";
 import * as Y from "yjs";
 import { CommentTables, fileNames, placeQuote } from "../../../document/api/comments";
-import { movePath, putText, textAt } from "../../../document/model/content";
+import { DocSet, movePath, putText, textAt } from "../../../document/model/content";
 import { anchorFromJSON, resolveAnchor } from "../../../contracts/page/anchors";
 import { Directory } from "../../../server/directory/index.ts";
 import { commentImage, type Caller } from "../../../server/operations/index.ts";
@@ -28,7 +28,7 @@ async function world() {
   /** What the tables answer a list with, in place of theirs (a defect's answer), while set. */
   const listing: { answer: unknown } = { answer: null };
   // The room's pages, as the document's object has them: an add with a quote finds its place there.
-  const room = new Y.Doc();
+  const room = new DocSet();
   const page = new Y.Text("<p>We go to Lisbon in May. Lisbon is warm.</p>");
   putText(room, "index.html", page);
   putText(room, "notes.html", new Y.Text("<p>Notes</p>"));

@@ -20,6 +20,7 @@ import {
   assetAt,
   assets,
   assetsById,
+  DocSet,
   dropFile,
   fileIds,
   filePaths,
@@ -34,7 +35,7 @@ import {
   putText,
   textAt,
   texts,
-  textsById,
+  treeMaps,
 } from "../../../document/model/content.ts";
 import { defineOracle, differs, type Observation, pass } from "../index.ts";
 
@@ -203,7 +204,7 @@ function planOf(h: TreeHistory): Plan {
 // ------------------------------------------------------------ the real one
 
 /** What the model's functions say of the doc. */
-function seen(doc: Y.Doc, did: Seen["did"]): Seen {
+function seen(doc: DocSet, did: Seen["did"]): Seen {
   const entries = <V>(m: Y.Map<V>, of: (v: V) => string) =>
     [...m].map(([id, v]) => [id, of(v)]).sort(([a], [b]) => (a! < b! ? -1 : 1)) as string[][];
   return {
@@ -214,7 +215,7 @@ function seen(doc: Y.Doc, did: Seen["did"]): Seen {
     texts: texts(doc).map(([p, t]) => [p, t.toString()]),
     assets: assets(doc).map(([p, h]) => [p, h]),
     comesBack: PATHS.map((p) => idFor(doc, p, SAID) ?? null),
-    maps: [entries(textsById(doc), String), entries(assetsById(doc), String), entries(pathsById(doc), String)],
+    maps: treeMaps(doc).map((m) => entries(m, String)),
     did,
   };
 }
@@ -224,9 +225,9 @@ const drive =
   (forgetful = false) =>
   (plan: Plan, observe: (checkpoint: string, value: unknown) => void) =>
     Effect.sync(() => {
-      const doc = new Y.Doc(),
-        tab = new Y.Doc();
-      for (const d of [doc, tab]) textsById(d), assetsById(d), pathsById(d);
+      const doc = new DocSet(),
+        tab = new DocSet();
+      for (const d of [doc, tab]) treeMaps(d);
       const one = (s: Step, i: number): Seen["did"] => {
         switch (s.op) {
           case "text":
@@ -245,7 +246,7 @@ const drive =
             nameFiles(doc, null)?.();
             return null;
           case "rawText":
-            textsById(doc).set(s.id, new Y.Text(`R${i}`));
+            doc.tree.getMap("files").set(s.id, new Y.Text(`R${i}`));
             return null;
           case "rawHash":
             assetsById(doc).set(s.id, `r${i}`);
@@ -254,7 +255,7 @@ const drive =
             pathsById(doc).set(s.id, s.path);
             return null;
           case "cutText":
-            textsById(doc).delete(s.id);
+            doc.tree.getMap("files").delete(s.id);
             return null;
           case "cutHash":
             assetsById(doc).delete(s.id);
@@ -264,15 +265,15 @@ const drive =
             return null;
           case "tab": {
             // A tab that has all the room has makes a file, and the room puts the tree right as the update comes in.
-            Y.applyUpdate(tab, Y.encodeStateAsUpdate(doc, Y.encodeStateVector(tab)));
-            const had = Y.encodeStateVector(tab);
+            Y.applyUpdate(tab.tree, Y.encodeStateAsUpdate(doc.tree, Y.encodeStateVector(tab.tree)));
+            const had = Y.encodeStateVector(tab.tree);
             tab.transact(() => {
-              textsById(tab).set(s.id, new Y.Text(`tab${i}`));
+              tab.tree.getMap("files").set(s.id, new Y.Text(`tab${i}`));
               pathsById(tab).set(s.id, s.path);
             });
             let fix: (() => void) | null = null;
-            doc.once("afterTransaction", (tr: Y.Transaction) => void (fix = nameFiles(doc, tr)));
-            Y.applyUpdate(doc, Y.encodeStateAsUpdate(tab, had));
+            doc.tree.once("afterTransaction", (tr: Y.Transaction) => void (fix = nameFiles(doc, tr)));
+            Y.applyUpdate(doc.tree, Y.encodeStateAsUpdate(tab.tree, had));
             if (fix) doc.transact(fix);
             return null;
           }

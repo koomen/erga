@@ -671,6 +671,7 @@ function makeHistoryHarness(opts: {
   };
   const deps: DocumentDeps = {
     storage,
+    reanchor: () => {},
     directory,
     tabs: { count: () => 0, closeAll: () => {} },
     sandbox: async () => null,

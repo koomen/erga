@@ -567,19 +567,26 @@ defineOracle<JournalHistory, JournalHistory, JournalExpected>({
         await stStorage.put(KEYS.ref + "dead.bin", seedRef);
         await stStorage.put(KEYS.at + "dead.bin", 500_000);
         await Effect.runPromise(
-          st.commit({ update: enc.encode("s1"), write: [["index.html", "<h1>hi</h1>"]], remove: ["dead.bin"], unwritten: ["index.html"] })
+          st.commit({
+            updates: new Map([["", enc.encode("s1")]]),
+            write: [["index.html", "<h1>hi</h1>"]],
+            remove: ["dead.bin"],
+            unwritten: ["index.html"],
+          })
         );
         if ((await stStorage.get(KEYS.ref + "index.html")) !== undefined) throw new Error("stateStoreOf must drop overwritten blob ref");
         if ((await stStorage.get(KEYS.ref + "dead.bin")) !== undefined) throw new Error("stateStoreOf must drop removed blob ref");
         if ((await stStorage.get(KEYS.at + "dead.bin")) !== undefined) throw new Error("stateStoreOf must drop removed KEYS.at");
         if ((await stStorage.get(KEYS.at + "index.html")) === undefined) throw new Error("stateStoreOf must write KEYS.at on first write");
-        await Effect.runPromise(st.commit({ update: enc.encode("s2"), write: [], remove: ["index.html"], unwritten: [] }));
+        await Effect.runPromise(
+          st.commit({ updates: new Map([["", enc.encode("s2")]]), write: [], remove: ["index.html"], unwritten: [] })
+        );
         if ((await stStorage.get(KEYS.unwritten)) !== undefined) throw new Error("Journal must delete KEYS.unwritten when emptied");
         if ((await stStorage.get(KEYS.at + "index.html")) !== undefined) throw new Error("stateStoreOf must delete KEYS.at on remove");
-        if ((await Effect.runPromise(st.compact(() => enc.encode("nope"), "log"))) !== false) {
+        if ((await Effect.runPromise(st.compact(() => enc.encode("nope"), "log", [""]))) !== false) {
           throw new Error("stateStoreOf.compact must return false when wants=false");
         }
-        const compacted = await Effect.runPromise(st.compact(() => enc.encode("snap"), "always"));
+        const compacted = await Effect.runPromise(st.compact(() => enc.encode("snap"), "always", [""]));
         const stLoaded = await Effect.runPromise(st.load);
         if (!compacted || !stLoaded || stLoaded.reconcile !== plan.reconcile || editedCalls !== 2) {
           throw new Error("stateStoreOf invariant failed");
@@ -604,12 +611,16 @@ defineOracle<JournalHistory, JournalHistory, JournalExpected>({
         const rbSt = stateStoreOf(rbStorage, { blobs: rbBlobs, refs: rbRefs });
         let rbFailed = false;
         try {
-          await Effect.runPromise(rbSt.commit({ update: enc.encode("u"), write: [["notes.txt", "NEW TEXT"]], remove: [], unwritten: [] }));
+          await Effect.runPromise(
+            rbSt.commit({ updates: new Map([["", enc.encode("u")]]), write: [["notes.txt", "NEW TEXT"]], remove: [], unwritten: [] })
+          );
         } catch {
           rbFailed = true;
         }
         if (!rbFailed) throw new Error("expected injected put failure");
-        await Effect.runPromise(rbSt.commit({ update: enc.encode("u"), write: [["notes.txt", "NEW TEXT"]], remove: [], unwritten: [] }));
+        await Effect.runPromise(
+          rbSt.commit({ updates: new Map([["", enc.encode("u")]]), write: [["notes.txt", "NEW TEXT"]], remove: [], unwritten: [] })
+        );
         const freshFs = fileStoreOf(rbBase, { touch: async () => {} }, { blobs: rbBlobs });
         const rollbackReadBack = dec.decode((await Effect.runPromise(freshFs.read("notes.txt")))!);
 
@@ -621,8 +632,8 @@ defineOracle<JournalHistory, JournalHistory, JournalExpected>({
           Effect.gen(function* () {
             const ss = yield* StateStore;
             const l = yield* ss.load;
-            yield* ss.commit({ update: null, write: [["a.txt", "ok"]], remove: ["b.txt"], unwritten: [] });
-            const c = yield* ss.compact(() => enc.encode("x"), "always");
+            yield* ss.commit({ updates: new Map(), write: [["a.txt", "ok"]], remove: ["b.txt"], unwritten: [] });
+            const c = yield* ss.compact(() => enc.encode("x"), "always", [""]);
             return { l, c, lazy: ss.lazyFiles };
           }).pipe(Effect.provide(StateStore.none), Effect.provideService(FileStore, fsService))
         );
@@ -685,7 +696,7 @@ defineOracle<JournalHistory, JournalHistory, JournalExpected>({
           const bigSt = stateStoreOf(bigStorage, { blobs: bigBlobs });
           await Effect.runPromise(
             bigSt.commit({
-              update: null,
+              updates: new Map(),
               write: [
                 ["at-max.txt", "a".repeat(2_000_000)],
                 ["over-max.txt", "b".repeat(2_000_001)],
@@ -707,7 +718,7 @@ defineOracle<JournalHistory, JournalHistory, JournalExpected>({
 
         observe("stateStoreCheck", {
           lazyFiles: st.lazyFiles,
-          loaded: stLoaded.updates.length === 1 && dec.decode(stLoaded.updates[0]!) === "snap",
+          loaded: stLoaded.docs.get("")?.length === 1 && dec.decode(stLoaded.docs.get("")![0]!) === "snap",
           noneCompact: noneRes.c,
           kvMatch,
           timeThrottle: [t1, t2, t3],

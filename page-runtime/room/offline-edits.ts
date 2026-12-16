@@ -1,7 +1,7 @@
 // Take an insertion out of the outgoing update only when the room has removed its place. Never guess by
 // searching for the words. The room's clocks say which characters it already knows, even in repeated lines.
 import * as Y from "yjs";
-import { pathsById, textsById } from "../../document/model/content";
+import { pathsById, textIds, textOf, type DocSet } from "../../document/model/content";
 import { changesBetween } from "../../document/model/changes";
 import { goesAlong, movesComing, type Move } from "../../document/model/moves";
 
@@ -12,6 +12,7 @@ export type Draft = (path: string, source: string) => void;
  * Words typed in an element that moved since (`moves`: document/model/moves.ts) have a place, the moved element: they stay.
  * (A tab that opens again from what the browser kept gives no moves: its words there are drafts.) */
 export function separateDrafts(
+  set: DocSet,
   doc: Y.Doc,
   known: Map<number, number>,
   gone: ReturnType<typeof Y.createDeleteSetFromStructStore>,
@@ -19,9 +20,12 @@ export function separateDrafts(
   moves: Move[]
 ) {
   if (!gone.clients.size) return;
-  for (const [id, t] of textsById(doc)) {
+  for (const id of textIds(set)) {
+    // (The texts in `doc`: each of a set that is one doc, else the one whose doc it is.)
+    const t = textOf(set, id);
+    if (!t || t.doc !== doc) continue;
     // (For the person, the file's path: its id's, from before files had ids, where the replica has none.)
-    const path = pathsById(doc).get(id) ?? id;
+    const path = pathsById(set).get(id) ?? id;
     const spans: { from: number; to: number }[] = [];
     let pos = 0;
     for (let item = t._start; item; item = item.right) {
@@ -55,11 +59,12 @@ export function separateDrafts(
  * what the tab typed meanwhile where the room took the place out is out of it (separateDrafts). `known`: what the
  * room has of the tab's.
  */
-export function takeAnswer(doc: Y.Doc, known: Map<number, number>, update: Uint8Array, keep: Draft, origin: unknown): void {
+export function takeAnswer(set: DocSet, key: string, known: Map<number, number>, update: Uint8Array, keep: Draft, origin: unknown): void {
+  const doc = set.doc(key) ?? set.textDoc(key);
   doc.transact(() => {
     if ([...doc.store.clients.keys()].some((client) => Y.getState(doc.store, client) > (known.get(client) ?? 0))) {
       const got = Y.decodeUpdate(update);
-      separateDrafts(doc, known, got.ds, keep, movesComing(got.structs));
+      separateDrafts(set, doc, known, got.ds, keep, movesComing(got.structs));
     }
     Y.applyUpdate(doc, update, origin);
   }, origin);

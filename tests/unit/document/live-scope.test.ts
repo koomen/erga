@@ -12,7 +12,7 @@ import {
   usedChangedPaths,
 } from "../../../shared/browser/live-scope";
 import { DocumentView } from "../../../document/api/view";
-import { putText } from "../../../document/model/content";
+import { DocSet, putText } from "../../../document/model/content";
 import { MemoryStorage } from "../../helpers/memory-store";
 
 test("isPageDoc, isStaticResourceInitiator, and normalizePagePath classify files and initiators", () => {
@@ -113,7 +113,7 @@ test("usedChangedPaths skips unused & fetched data assets, restyles used CSS, re
 
 test("DocumentView keeps paths & incremental digests while current() is awaiting and serves currentGreet digests", async () => {
   const storage = new MemoryStorage();
-  const doc = new Y.Doc();
+  const doc = new DocSet();
   const a = new Y.Text();
   a.insert(0, "<h1>A</h1>");
   const b = new Y.Text();

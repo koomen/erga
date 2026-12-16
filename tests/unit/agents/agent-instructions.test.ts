@@ -14,7 +14,7 @@ import { writePinnedOrigin } from "../../../bridge/core/updater.ts";
 import { DriverEvents, type AgentDriver, type AgentHandle, type OpenSessionOptions } from "../../../bridge/drivers/stdio.ts";
 import { encodeStart } from "../../../contracts/room/socket.ts";
 import { Decoder, Encoder, readSyncMessage, writeSyncStep1, writeUpdate } from "../../../contracts/room/yjs.ts";
-import { dropFile, putText, roomInfo, textAt } from "../../../document/model/content.ts";
+import { DocSet, dropFile, putText, roomInfo, textAt } from "../../../document/model/content.ts";
 import { MCP_GUIDE_TTL_MS } from "../../../server/api.ts";
 import { BRIDGE_GENERATED_MARKER } from "../../../shared/instructions.ts";
 import { pageUsesTextEditor, resolvePageKind } from "../../../shared/page-editor.ts";
@@ -354,15 +354,15 @@ test("built-in page and non-doc agents deliver right guides at startup and injec
 });
 
 test("bridge ACP delivers first-turn-only notes (and re-delivers on reset for non-Antigravity, never for agy alias) and updates disk guides on live rewrite", async () => {
-  const docs = new Map<string, { id: string; slug: string; title: string; template: string; ydoc: Y.Doc }>();
+  const docs = new Map<string, { id: string; slug: string; title: string; template: string; ydoc: DocSet }>();
   const roomSockets = new Map<string, Set<Bun.ServerWebSocket<{ docId: string | null }>>>();
   const makeYDoc = (id: string, html: string) => {
-    const d = new Y.Doc();
+    const d = new DocSet();
     d.transact(() => {
       roomInfo(d).set("epoch", "ep-1");
       putText(d, "index.html", new Y.Text(html));
     });
-    d.on("update", (u: Uint8Array, origin: unknown) => {
+    d.tree.on("update", (u: Uint8Array, origin: unknown) => {
       const e = new Encoder();
       e.writeUint(0);
       writeUpdate(e, u);
@@ -401,7 +401,7 @@ test("bridge ACP delivers first-turn-only notes (and re-delivers on reset for no
           });
         }
         if (m[2] == "start") {
-          return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, Y.encodeStateAsUpdate(entry.ydoc))));
+          return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, ["", Y.encodeStateAsUpdate(entry.ydoc.tree)])));
         }
         if (m[2] == "room" && srv.upgrade(req, { data: { docId: entry.id } })) return undefined;
       }
@@ -417,7 +417,7 @@ test("bridge ACP delivers first-turn-only notes (and re-delivers on reset for no
         const entry = docs.get(ws.data.docId)!;
         const e = new Encoder();
         e.writeUint(0);
-        writeSyncStep1(e, entry.ydoc);
+        writeSyncStep1(e, entry.ydoc.tree);
         ws.send(e.toBytes());
       },
       close(ws) {
@@ -430,7 +430,7 @@ test("bridge ACP delivers first-turn-only notes (and re-delivers on reset for no
         if (d.readUint() != 0) return;
         const reply = new Encoder();
         reply.writeUint(0);
-        readSyncMessage(d, reply, entry.ydoc, ws);
+        readSyncMessage(d, reply, entry.ydoc.tree, ws);
         if (reply.length > 1) ws.send(reply.toBytes());
       },
     },

@@ -7,9 +7,8 @@
 // finds no such page, and its version doesn't change with them.
 
 import * as Effect from "effect/Effect";
-import type * as Y from "yjs";
 import type { DocName } from "../../contracts/http/document.ts";
-import { assets, texts, isTextPath as isTextFile } from "../model/content.ts";
+import { assets, texts, isTextPath as isTextFile, type DocSet } from "../model/content.ts";
 import { cleanRel, resolvePage } from "../model/pages.ts";
 import { editorsOnly, forReaders } from "../model/editors-only.ts";
 import { headOf, type PageHead } from "../../shared/page-head.ts";
@@ -74,7 +73,7 @@ export interface ViewOptions {
   /** The room closing: its last writes land first. */
   closing: () => Promise<void>;
   /** The room's shared doc, opened if it isn't (null: there's no such document). */
-  doc: () => Effect.Effect<Y.Doc | null, StoreError>;
+  doc: () => Effect.Effect<DocSet | null, StoreError>;
   /** The first change after a quiet while: a viewer's answer kept meanwhile is out of date. */
   changedAfterQuiet?: () => void;
   /** The document's page and where it is, now (null: no document): the version viewers see is worked out from it. */

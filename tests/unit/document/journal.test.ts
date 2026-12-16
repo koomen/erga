@@ -1,6 +1,6 @@
 // The room's journal (document/store/storage.ts, `Journal`) under a real room
 // (document/room/room.ts): a room opens again from its snapshot and log as it
-// was, in one read of storage; the log becomes a snapshot when it grows; a
+// was, in two reads of storage (the tree's journal, the texts'); the log becomes a snapshot when it grows; a
 // compaction stopped half way, or a write cut short, leaves a history that
 // still loads whole; big states are cut into parts; files the room hadn't
 // written yet are written when it opens again.
@@ -14,8 +14,8 @@ import { Awareness } from "../../../contracts/room/yjs";
 import { Room } from "../../../document/room/room";
 import { FileStore, StateStore } from "../../../document/store/storage";
 import { fileStoreOf, Journal, KEYS, PART, stateStoreOf, type Storage } from "../../../document/store/storage";
-import { MemoryStorage } from "../../helpers/memory-store";
-import { introduce, textAt } from "../../../document/model/content";
+import { MemoryStorage, savedSet } from "../../helpers/memory-store";
+import { DocSet, introduce, textAt } from "../../../document/model/content";
 import { joinLocal } from "../../helpers/join-local";
 import { sleep } from "../../../shared/time";
 import { until } from "../../helpers/until";
@@ -76,12 +76,12 @@ async function open(storage: Storage, opts: { journal?: Journal; writeDelay?: nu
       Scope.provide(scope)
     )
   );
-  const doc = new Y.Doc(),
-    aw = new Awareness(doc);
+  const doc = new DocSet(),
+    aw = new Awareness(doc.tree);
   aw.setLocalState({ user: ada });
   const { leave } = joinLocal(room, doc, aw);
   await tick();
-  introduce(doc, ada);
+  introduce(doc.tree, ada);
   await tick();
   return {
     room,
@@ -90,10 +90,13 @@ async function open(storage: Storage, opts: { journal?: Journal; writeDelay?: nu
     text: (p = "index.html") => textAt(doc, p)!,
     /** Whether the journal holds every edit made here: the room's writer wrote them (`writeDelay` after an edit). */
     written: async () => {
-      const kept = new Y.Doc();
-      for (const u of (await new Journal(storage).load())?.updates ?? []) Y.applyUpdate(kept, u);
-      const have = Y.decodeStateVector(Y.encodeStateVector(kept));
-      return [...Y.decodeStateVector(Y.encodeStateVector(doc))].every(([client, clock]) => have.get(client) == clock);
+      const kept = opts.journal ? null : await savedSet(storage);
+      if (!kept) {
+        const one = new Y.Doc();
+        for (const u of (await opts.journal!.load())?.updates ?? []) Y.applyUpdate(one, u);
+        return covers(one, doc.tree);
+      }
+      return [...doc.all()].every(([key, d]) => covers(kept.doc(key) ?? new Y.Doc(), d));
     },
     /** Closes it as it closes normally: everything written. */
     close: async () => {
@@ -112,8 +115,14 @@ async function open(storage: Storage, opts: { journal?: Journal; writeDelay?: nu
 
 const text = (s: Storage, p: string) => s.get<Uint8Array>(KEYS.file + p).then((b) => (b ? new TextDecoder().decode(b) : null));
 const roomKeys = (s: MemoryStorage) => [...s.data.keys()].filter((k) => k.startsWith("room/")).sort();
+const textKeys = (s: MemoryStorage) => [...s.data.keys()].filter((k) => k.startsWith(KEYS.text)).sort();
+/** Whether `kept` has every edit of `doc`, each client's as far as it went. */
+function covers(kept: Y.Doc, doc: Y.Doc) {
+  const have = Y.decodeStateVector(Y.encodeStateVector(kept));
+  return [...Y.decodeStateVector(Y.encodeStateVector(doc))].every(([client, clock]) => have.get(client) == clock);
+}
 
-test("a room opens again as it was: its snapshot and log in one read of storage, no file read", async () => {
+test("a room opens again as it was: its snapshots and logs in two reads of storage, no file read", async () => {
   const s = new Shaky();
   await s.put(KEYS.file + "index.html", new TextEncoder().encode("<p>Hello</p>"));
   await s.put(KEYS.file + "notes.md", new TextEncoder().encode("# Notes"));
@@ -124,20 +133,20 @@ test("a room opens again as it was: its snapshot and log in one read of storage,
   }
   textAt(a.doc, "notes.md")!.insert(7, ", more");
   await tick();
-  const before = Y.encodeStateVector(a.room.doc),
+  const before = Y.encodeStateVector(a.room.doc.tree),
     want = a.room.text("index.html");
   await a.close();
   expect(await text(s, "index.html")).toBe(want);
 
   s.reads = 0;
   const b = await open(s);
-  // The journal (one list), and nothing else: no file was read.
-  expect(s.reads).toBe(1);
+  // The journals (a list of the tree's, one of the texts'), and nothing else: no file was read.
+  expect(s.reads).toBe(2);
   expect(b.room.text("index.html")).toBe(want);
   expect(b.room.text("notes.md")).toBe("# Notes, more");
   expect(b.room.epoch).toBe(a.room.epoch);
   // Every edit it had, each client's as far as it went (the new peer adds its own).
-  const after = Y.decodeStateVector(Y.encodeStateVector(b.room.doc));
+  const after = Y.decodeStateVector(Y.encodeStateVector(b.room.doc.tree));
   for (const [client, clock] of Y.decodeStateVector(before)) expect(after.get(client)).toBe(clock);
   await b.close();
 });
@@ -173,8 +182,9 @@ test("the log becomes a snapshot when it grows, and the history still loads whol
 test("a compaction stopped half way, or a write cut short, leaves a history that loads whole", async () => {
   const s = new Shaky();
   await s.put(KEYS.file + "index.html", new TextEncoder().encode("<p></p>"));
-  const journal = new Journal(s, { logEntries: 1000, logBytes: 1 << 30, cutEntries: 1, cutBytes: 1 << 30 });
-  const a = await open(s, { journal });
+  // (A history that is one doc: its journal's limits. A split one's journals are the same code under other keys.)
+  const one = (on: Storage) => ({ journal: new Journal(on, { logEntries: 1000, logBytes: 1 << 30, cutEntries: 1, cutBytes: 1 << 30 }) });
+  const a = await open(s, one(s));
   a.text().insert(3, "one ");
   await until(a.written);
 
@@ -186,7 +196,8 @@ test("a compaction stopped half way, or a write cut short, leaves a history that
   // (The compaction goes on after the version: wait for its head.)
   await until(() => s.puts.includes("room/head"));
   s.failPut = null;
-  let b = await open(cloneOf(s));
+  const first = cloneOf(s);
+  let b = await open(first, one(first));
   expect(b.room.text("index.html")).toBe("<p>two one </p>");
   b.drop();
 
@@ -201,7 +212,7 @@ test("a compaction stopped half way, or a write cut short, leaves a history that
   s.failDelete = false;
   const left = cloneOf(s);
   expect(roomKeys(left).filter((k) => k.startsWith("room/s/")).length).toBeGreaterThan(1);
-  b = await open(left);
+  b = await open(left, one(left));
   expect(b.room.text("index.html")).toBe("<p>three two one </p>");
   b.text().insert(3, "four ");
   await until(() => roomKeys(left).filter((k) => k.startsWith("room/s/")).length == 1);
@@ -217,7 +228,7 @@ test("a compaction stopped half way, or a write cut short, leaves a history that
   // Stopped before closing: what the journal has is what a new room finds.
   const after = cloneOf(s);
   a.drop();
-  b = await open(after);
+  b = await open(after, one(after));
   expect(b.room.text("index.html")).toBe("<p>five three two one </p>");
   await b.close();
 });
@@ -230,13 +241,14 @@ test("a state bigger than a stored value is cut into parts, each under the limit
   await s.put(KEYS.file + "big2.html", new TextEncoder().encode(big));
   const a = await open(s);
   await a.close();
-  const parts = roomKeys(s).filter((k) => k.startsWith("room/s/"));
-  expect(parts.length).toBe(3);
+  // Each file's text in a journal of its own: its snapshot in two parts.
+  const parts = textKeys(s).filter((k) => k.includes("/s/"));
+  expect(parts.length).toBe(4);
   for (const k of parts) expect((s.data.get(k) as Uint8Array).length).toBeLessThanOrEqual(PART);
   // A huge edit is one log entry in parts too.
   const b = await open(s);
   textAt(b.doc, "big.html")!.insert(0, "y".repeat(PART + 10));
-  const entries = () => roomKeys(s).filter((k) => k.startsWith("room/u/") && k.endsWith("-0002"));
+  const entries = () => textKeys(s).filter((k) => k.includes("/u/") && k.endsWith("-0002"));
   await until(() => entries().length > 0);
   const entry = entries();
   expect(entry.length).toBe(2);
@@ -407,6 +419,75 @@ test("a snapshot written while a write goes on takes no key that a compaction st
   expect(await new Journal(s).load()).toMatchObject({ updates: [enc("snap two"), enc("two")] });
 });
 
+// Per-text storage (projects/version-cut-stall, the 18:45Z design): each text's history is a journal of its own,
+// `text/<id>/`, beside the tree's. A write that changes one text writes that text's entry only; a write that changes
+// several writes each one's, in one transaction; a compaction of one rewrites that one only.
+test("journals under one prefix: a write to one text writes its own entry, a compaction its own keys, and each loads its own history", async () => {
+  const storage = new Shaky();
+  const docs = { tree: new Y.Doc(), a: new Y.Doc(), b: new Y.Doc() };
+  const tree = new Journal(storage, undefined, "tree/");
+  const a = new Journal(storage, undefined, "text/a/"),
+    b = new Journal(storage, undefined, "text/b/");
+  const big = "x".repeat(200_000);
+  docs.b.getText("text").insert(0, big);
+  await Journal.commitAll(storage, [[b, Y.encodeStateAsUpdate(docs.b)]]);
+  // One write of the tree and of a's text, together.
+  const since = (d: Y.Doc, f: () => void) => {
+    const sv = Y.encodeStateVector(d);
+    f();
+    return Y.encodeStateAsUpdate(d, sv);
+  };
+  const tu = since(docs.tree, () => docs.tree.getMap("paths").set("a", "index.html"));
+  const au = since(docs.a, () => docs.a.getText("text").insert(0, "<h1>Hi</h1>"));
+  // Stopped at its put (one transaction), it has written neither entry; tried again, both.
+  const entries = async () => [
+    (await tree.load())?.updates.length ?? 0,
+    (await Journal.loadEach(storage, "text/")).get("a")?.updates.length ?? 0,
+  ];
+  storage.failPut = () => true;
+  await expect(
+    Journal.commitAll(storage, [
+      [tree, tu],
+      [a, au],
+    ])
+  ).rejects.toThrow();
+  storage.failPut = null;
+  expect(await entries()).toEqual([0, 0]);
+  storage.puts = [];
+  await Journal.commitAll(storage, [
+    [tree, tu],
+    [a, au],
+  ]);
+  expect(await entries()).toEqual([1, 1]);
+  expect(storage.puts.every((k) => k.startsWith("tree/u/") || k.startsWith("text/a/u/"))).toBe(true);
+  // A change of a's text alone writes a's entry alone: its bytes, not b's 200 KB.
+  storage.puts = [];
+  const au2 = since(docs.a, () => docs.a.getText("text").insert(4, "!"));
+  await Journal.commitAll(storage, [[a, au2]]);
+  expect(storage.puts.every((k) => k.startsWith("text/a/u/"))).toBe(true);
+  const written = [...(await storage.list<Uint8Array>({ prefix: "text/a/" })).values()].reduce((n, v) => n + v.length, 0);
+  expect(written).toBeLessThan(1000);
+  // A compaction of a's journal writes and deletes a's keys only.
+  const before = await storage.list({ prefix: "text/b/" });
+  await a.compact(Y.encodeStateAsUpdate(docs.a));
+  expect([...(await storage.list({ prefix: "text/b/" })).keys()]).toEqual([...before.keys()]);
+  // Each loads its own history: from one list of text/, and the tree's from its own.
+  const each = await Journal.loadEach(storage, "text/");
+  const textOf = (updates: Uint8Array[]) => {
+    const d = new Y.Doc();
+    for (const u of updates) Y.applyUpdate(d, u);
+    return d.getText("text").toString();
+  };
+  expect([...each.keys()].sort()).toEqual(["a", "b"]);
+  expect(textOf(each.get("a")!.updates)).toBe("<h1>!Hi</h1>");
+  expect(textOf(each.get("b")!.updates)).toBe(big);
+  const t = new Y.Doc();
+  for (const u of (await new Journal(storage, undefined, "tree/").load())!.updates) Y.applyUpdate(t, u);
+  expect(t.getMap("paths").get("a")).toBe("index.html");
+  // And the room's journal (room/) sees none of them.
+  expect(await new Journal(storage).load()).toBeNull();
+});
+
 test("a commit that storage makes durable only after 250 ms or more is logged with its size, and the room doesn't wait for it", async () => {
   let durable = () => {};
   class Slow extends MemoryStorage {
@@ -417,7 +498,7 @@ test("a commit that storage makes durable only after 250 ms or more is logged wi
   const lines: string[] = [];
   const store = stateStoreOf(new Slow(), { log: (l) => lines.push(l) });
   const commit = (text: string) =>
-    Effect.runPromise(store.commit({ update: new Uint8Array(10), write: [["a.html", text]], remove: [], unwritten: [] }));
+    Effect.runPromise(store.commit({ updates: new Map([["", new Uint8Array(10)]]), write: [["a.html", text]], remove: [], unwritten: [] }));
   try {
     setSystemTime(new Date("2026-12-15T20:00:00Z"));
     await commit("fast");

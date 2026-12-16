@@ -212,7 +212,7 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
 
         const ok = (passCond: boolean, detail: string) => observe("check", { ok: passCond, detail: passCond ? "ok" : detail });
         const startBuf = (h: Hello) => {
-          const b = encodeStart(h, new Uint8Array([1, 2]));
+          const b = encodeStart(h, ["", new Uint8Array([1, 2])]);
           return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
         };
         const makeRoom = (

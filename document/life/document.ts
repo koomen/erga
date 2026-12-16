@@ -168,6 +168,8 @@ export interface DocumentDeps {
     holdMs?: number;
     viewTellMs?: number;
   };
+  /** Moves each comment's anchored positions (document/api/comments.ts, reanchor): a migration's (storage.ts, stateStoreOf). */
+  reanchor: (move: (id: string, pos: Uint8Array) => Uint8Array | null) => void;
   /** Work that outlives the request (a version's description). */
   background: (work: Promise<unknown>) => void;
   log: (line: string) => void;

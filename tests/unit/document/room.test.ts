@@ -15,7 +15,7 @@ import { joinLocal } from "../../helpers/join-local";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import { Workspace, type Cursor, type WorkspaceError } from "../../../document/room/workspace";
-import { applyChanges, assetAt, authorOf, introduce, pathsById, textAt, textsById } from "../../../document/model/content";
+import { DocSet, TREE, applyChanges, assetAt, authorOf, introduce, textAt, undoScope } from "../../../document/model/content";
 import { takeAnswer } from "../../../page-runtime/room/offline-edits";
 import type { Author } from "../../../shared/author";
 import { virtualClock } from "../../helpers/clock";
@@ -62,13 +62,13 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 const person = (name: string): Author => ({ user: name.toLowerCase(), name, color: "#2f6fec", kind: "person" });
 
 async function peer(room: Room, me: Author) {
-  const doc = new Y.Doc();
-  const aw = new Awareness(doc);
+  const doc = new DocSet();
+  const aw = new Awareness(doc.tree);
   aw.setLocalState({ user: me });
   const participant: Participant = { act: { login: me.user }, author: me, canEdit: () => true };
   const joined = joinLocal(room, doc, aw, participant);
   await tick();
-  introduce(doc, me);
+  introduce(doc.tree, me);
   await tick();
   return { doc, aw, joined, participant, text: (p = "index.html") => textAt(doc, p)! };
 }
@@ -204,7 +204,7 @@ test("every edit is attributed, deletions included", async () => {
     const ws = new Workspace(room, agentOf("bo", "Bo’s agent"));
     // What a tab reads: the name tag of the Yjs client. What the server reads: where the change came in.
     const seen: (string | undefined)[] = [];
-    ada.text().observe((_e, tr) => seen.push(authorOf(ada.doc, tr)?.name));
+    ada.text().observe((_e, tr) => seen.push(authorOf(ada.doc.tree, tr)?.name));
     const named: unknown[] = [];
     textAt(room.doc, "index.html")!.observe((_e, tr) => named.push(room.madeBy(tr.origin)));
 
@@ -263,18 +263,18 @@ test("an agent's edit lands at once, in one undo step, keeps others' edits, and 
   await withRoom(memoryStore({ "index.html": start }), async (room) => {
     const ada = await peer(room, person("Ada"));
     const agent = agentOf("ada", "Ada’s agent");
-    const undo = new Y.UndoManager([textsById(room.doc), pathsById(room.doc)], {
+    const undo = new Y.UndoManager(undoScope(room.doc), {
       trackedOrigins: new Set([agent]),
       captureTimeout: Infinity,
     });
-    const abs = (r: Y.RelativePosition) => Y.createAbsolutePositionFromRelativePosition(r, room.doc)!.index;
+    const abs = (r: Y.RelativePosition) => Y.createAbsolutePositionFromRelativePosition(r, room.doc.tree)!.index;
     const carets: number[] = [];
     const cursor: Cursor = (_path, anchor) => carets.push(abs(anchor));
     const ws = new Workspace(room, agent, null, cursor);
     ada.text().insert(ada.text().length, "<p>Ada's line.</p>\n");
     await tick();
     const seen: string[] = [];
-    ada.doc.on("update", () => seen.push(ada.text().toString()));
+    ada.doc.tree.on("update", () => seen.push(ada.text().toString()));
     const r = await Effect.runPromise(ws.edit("index.html", edits));
     await tick();
     const done =
@@ -472,8 +472,15 @@ test("a word typed in a block while someone else moves it is in the block at its
       if (who == "away") {
         // As a tab does when it is back (page-runtime/room/collab.ts, receive): the word is no draft, and is sent.
         const drafts: string[] = [];
-        const update = Y.encodeStateAsUpdate(room.doc, Y.encodeStateVector(b.doc));
-        takeAnswer(b.doc, Y.decodeStateVector(Y.encodeStateVector(room.doc)), update, (_path, text) => void drafts.push(text), null);
+        const update = Y.encodeStateAsUpdate(room.doc.tree, Y.encodeStateVector(b.doc.tree));
+        takeAnswer(
+          b.doc,
+          TREE,
+          Y.decodeStateVector(Y.encodeStateVector(room.doc.tree)),
+          update,
+          (_path, text) => void drafts.push(text),
+          null
+        );
         joinLocal(room, b.doc, b.aw, b.participant);
         await settle();
         expect(drafts).toEqual([]);

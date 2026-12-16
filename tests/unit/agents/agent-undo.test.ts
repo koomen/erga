@@ -4,8 +4,7 @@
 // (tests/helpers/files-fixture.ts); the agents' calls come as the server sends them.
 
 import { expect, test } from "bun:test";
-import * as Y from "yjs";
-import { authorOf, introduce, nameFiles, textAt } from "../../../document/model/content";
+import { DocSet, authorOf, introduce, nameFiles, textAt } from "../../../document/model/content";
 import type { Author } from "../../../shared/author";
 import type { Room } from "../../../document/room/room";
 import { joinLocal } from "../../helpers/join-local";
@@ -47,15 +46,15 @@ test("undo takes back exactly the agent's last change, then the one before", asy
 
   // Bo, in the room: his own replica, which hears each change and who made it.
   const { room } = await (doc as unknown as { room(): Promise<{ room: Room }> }).room();
-  const bo = new Y.Doc();
+  const bo = new DocSet();
   const me: Author = { user: "bo", name: "Bo", color: "#2f6fec", kind: "person" };
-  joinLocal(room, bo, new Awareness(bo));
+  joinLocal(room, bo, new Awareness(bo.tree));
   const text = () => textAt(bo, "index.html");
   await until(() => text()?.toString() == PAGE);
-  introduce(bo, me);
+  introduce(bo.tree, me);
   const seen: (string | undefined)[] = [];
   text()!.observe((_e, tr) => {
-    if (!tr.local) seen.push(authorOf(bo, tr)?.name);
+    if (!tr.local) seen.push(authorOf(tr.doc, tr)?.name);
   });
   const str = () => text()!.toString();
 

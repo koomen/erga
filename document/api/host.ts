@@ -485,9 +485,9 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
       const candidates = pageCandidates(raw, info.index);
       if (!candidates.length) return notFound();
       const keys = candidates.flatMap((c) => [FILE + c, REF + c]);
-      if (unwritten === undefined) keys.push(KEYS.unwritten);
+      if (unwritten === undefined) keys.push(KEYS.unwritten, KEYS.roomUnwritten);
       const got = await this.storage.get<unknown>(keys);
-      const pending = unwritten ?? (got.get(KEYS.unwritten) as string[] | undefined);
+      const pending = unwritten ?? ((got.get(KEYS.unwritten) ?? got.get(KEYS.roomUnwritten)) as string[] | undefined);
       if (candidates.some((c) => pending?.includes(c))) return null;
       const found = resolvePage((p) => got.has(FILE + p) || isBlobRef(got.get(REF + p)), raw, info.index);
       if (!found || found.file == rel) return notFound();
@@ -505,8 +505,9 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
     if (!rel) return redirectPage();
     // The file (its bytes, or its ref if it's a blob), and the files whose latest text storage doesn't have yet (the room
     // stopped before writing them): one read.
-    const got = await this.storage.get<unknown>([FILE + rel, REF + rel, KEYS.unwritten]);
-    const unwritten = got.get(KEYS.unwritten) as string[] | undefined;
+    // (A document saved as one doc, not opened since: its list is under room/ until it is, content.ts migrate.)
+    const got = await this.storage.get<unknown>([FILE + rel, REF + rel, KEYS.unwritten, KEYS.roomUnwritten]);
+    const unwritten = (got.get(KEYS.unwritten) ?? got.get(KEYS.roomUnwritten)) as string[] | undefined;
     if (unwritten?.includes(rel)) return null;
     const ref = got.get(REF + rel);
     if (isBlobRef(ref)) return this.deps.blobs ? blobPointer(ref, typeOf(rel), { "Cache-Control": "no-cache" }) : null;

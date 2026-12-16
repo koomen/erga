@@ -3,7 +3,7 @@
 
 import { expect, test } from "bun:test";
 import * as Y from "yjs";
-import { authors, dropFile, isTextPath, movePath, putText, textAt } from "../../../document/model/content";
+import { DocSet, authors, dropFile, isTextPath, movePath, putText, textAt } from "../../../document/model/content";
 import { readersUpdate, watchEditorsOnly } from "../../../document/model/editors-only";
 import { mimeOf } from "../../../document/api/view";
 import { fileHandle, filePathOf } from "../../../page-runtime/room/file-handle";
@@ -26,7 +26,7 @@ test("a Typst or LaTeX source is a text file, served as text", () => {
 });
 
 test("the handle edits the file's own text as the person, and hears every change but its own", () => {
-  const doc = new Y.Doc();
+  const doc = new DocSet();
   const me = { user: "ada", name: "Ada" } as Author;
   // The room, for the carets: what the handle says of this person's, and the others' as the room has them.
   const said: unknown[][] = [];
@@ -53,7 +53,7 @@ test("the handle edits the file's own text as the person, and hears every change
   expect(file.text).toBe("= Paper\nText!");
   // A delete alone names its person (an insert carries the client's own id).
   file.replace(12, 13, "");
-  expect([file.text, authors(doc).get(String(doc.clientID))]).toEqual(["= Paper\nText", me]);
+  expect([file.text, authors(doc.tree).get(String(doc.clientID))]).toEqual(["= Paper\nText", me]);
   // Someone else's edit, and the file put there again (an agent's write of the whole file): both are heard.
   doc.transact(() => textAt(doc, "main.typ")!.insert(0, "// by Bo\n"), "remote");
   putText(doc, "main.typ", new Y.Text("= New"));
@@ -114,7 +114,7 @@ test("the handle edits the file's own text as the person, and hears every change
 });
 
 test("a file made by a handle takes no id that a file had: notes moved away keep their text, and a file made again reaches a reader", () => {
-  const doc = new Y.Doc();
+  const doc = new DocSet();
   const me = { user: "ada", name: "Ada" } as Author;
   const NO_ROOM = { setCursor() {}, peers: () => [], awareness: { on() {}, off() {} } };
   const make = (path: string, text: string) => fileHandle(doc, () => me, path, NO_ROOM, true)!.replace(0, 0, text);
@@ -127,10 +127,10 @@ test("a file made by a handle takes no id that a file had: notes moved away keep
     textAt(doc, "editors-only/notes/index/slide-1.txt")?.toString(),
   ]).toEqual(["Old talk", "New talk"]);
   // A public file made so, moved into the folder, deleted and made again: a reader who had each update has it.
-  const reader = new Y.Doc();
-  watchEditorsOnly(doc);
-  doc.on("update", (u: Uint8Array) => Y.applyUpdate(reader, readersUpdate(doc, u)));
-  Y.applyUpdate(reader, readersUpdate(doc, Y.encodeStateAsUpdate(doc)));
+  const reader = new DocSet();
+  watchEditorsOnly(doc.tree);
+  doc.tree.on("update", (u: Uint8Array) => Y.applyUpdate(reader.tree, readersUpdate(doc.tree, u)));
+  Y.applyUpdate(reader.tree, readersUpdate(doc.tree, Y.encodeStateAsUpdate(doc.tree)));
   make("a.txt", "First");
   movePath(doc, "a.txt", "editors-only/a.txt");
   dropFile(doc, "editors-only/a.txt");

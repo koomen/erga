@@ -28,7 +28,9 @@ const s = await servers.main();
 // the reason, in the diff. Smaller by 1 KB or more: lower it to 16 KB above the new size.
 // Held at 642 (2026-12-15), 2.6 KB above the size rather than 16, as the merge's manager asked: the "/" menu became a
 // chunk that loads once the editor is up (templates/shared/text/ui/text.ts), 659,904 bytes to 654,583.
-const BEFORE_TYPING_KB = 642;
+// Raised to 648 (2026-12-16), 3 KB above the size: a doc for each text (page-runtime/room/collab.ts syncs each doc,
+// asks for the texts it lacks and keeps a base for each), 655,258 bytes to 660,478.
+const BEFORE_TYPING_KB = 648;
 const ROOM_KB = 16;
 
 test(`the editor's scripts before it takes typing are at most ${BEFORE_TYPING_KB} KB, and that is ${ROOM_KB} KB above them`, () => {

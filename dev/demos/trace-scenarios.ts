@@ -16,7 +16,7 @@ import { ErgaDaemon } from "../../bridge/core/daemon.ts";
 import { sha256Hex, writePinnedOrigin } from "../../bridge/core/updater.ts";
 import { DriverEvents, type AgentDriver, type AgentHandle, type OpenSessionOptions } from "../../bridge/drivers/stdio.ts";
 import { PAGE_OPERATIONS } from "../../document/api/page-operations.ts";
-import { roomInfo, putText } from "../../document/model/content.ts";
+import { DocSet, roomInfo, putText } from "../../document/model/content.ts";
 import { encodeStart } from "../../contracts/room/socket.ts";
 import { Encoder, MSG_STORED, writeSyncStep1 } from "../../contracts/room/yjs.ts";
 import { withTrace, type TraceEvent } from "./trace.ts";
@@ -111,10 +111,10 @@ class TracedAcpHandle extends DriverEvents implements AgentHandle {
 }
 
 function makeYjsDocBytes(): Uint8Array {
-  const ydoc = new Y.Doc();
+  const ydoc = new DocSet();
   roomInfo(ydoc).set("epoch", "ep1");
   putText(ydoc, "index.html", new Y.Text("<h1>Launch Notes</h1><p>Initial draft.</p>"));
-  return encodeStart({ type: "hello", epoch: "ep1" }, Y.encodeStateAsUpdate(ydoc));
+  return encodeStart({ type: "hello", epoch: "ep1" }, ["", Y.encodeStateAsUpdate(ydoc.tree)]);
 }
 
 function makeFakeServer(opts: {

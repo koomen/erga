@@ -6,7 +6,6 @@
 import { expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Y from "yjs";
 import { Awareness } from "../../../contracts/room/yjs";
 import { Room } from "../../../document/room/room";
 import { FileStore, StateStore } from "../../../document/store/storage";
@@ -24,7 +23,7 @@ import {
   TreeError,
   treeEntries,
 } from "../../../document/model/pages";
-import { filePaths, folders, dropFile, textAt } from "../../../document/model/content";
+import { DocSet, filePaths, folders, dropFile, textAt } from "../../../document/model/content";
 import { person, server, tool as overHttp } from "../../helpers/app";
 import { until } from "../../helpers/until";
 
@@ -197,8 +196,8 @@ test("tree operations change storage and the room together, and everyone hears",
   const m = memoryStore({ "index.html": "<h1>Home</h1>", "style.css": "body{}", "img/logo.png": "\u0089PNG\u0000" }, ["empty"]);
   await withRoom(m, async (room) => {
     // A peer's replica sees the same tree, empty folders included.
-    const doc = new Y.Doc();
-    joinLocal(room, doc, new Awareness(doc));
+    const doc = new DocSet();
+    joinLocal(room, doc, new Awareness(doc.tree));
     await tick();
     expect(tree(room)).toEqual(["empty/", "img/", "img/logo.png*", "index.html", "style.css*"]);
     expect([...folders(doc).keys()]).toEqual(["empty"]);
@@ -287,8 +286,8 @@ test("tree operations change storage and the room together, and everyone hears",
 test("a file a participant deletes from the room is deleted from storage too", async () => {
   const m = memoryStore({ "index.html": "<h1>Home</h1>", "extra.html": "<p>x</p>" });
   await withRoom(m, async (room) => {
-    const doc = new Y.Doc();
-    joinLocal(room, doc, new Awareness(doc));
+    const doc = new DocSet();
+    joinLocal(room, doc, new Awareness(doc.tree));
     await tick();
     dropFile(doc, "extra.html");
     await until(() => m.text("extra.html") === null);

@@ -72,6 +72,7 @@ function makeDocHost(dir: Directory, blobs: MemoryBlobs) {
     new DocumentHost<ServerTabSocket>(
       {
         storage,
+        reanchor: () => {},
         directory: dir,
         tabs: {
           count: () => tabs.size,

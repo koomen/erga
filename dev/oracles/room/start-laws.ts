@@ -11,8 +11,8 @@
 
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
-import { applyStart, decodeStart, encodeStart, nextStart, startParts, wholeStart } from "../../../contracts/room/socket.ts";
-import { pathsById, putText, textsById } from "../../../document/model/content.ts";
+import { applyStart, decodeStart, encodeStart, nextStart, startParts, wholeStart, type StartPart } from "../../../contracts/room/socket.ts";
+import { DocSet, putText } from "../../../document/model/content.ts";
 import { defineOracle, differs, pass, type OracleTarget } from "../index.ts";
 
 const Op = Schema.Struct({
@@ -42,21 +42,22 @@ const FILES = ["index.html", "a.css", "notes/b.md", "c.js"];
  * An update with `hold` stays away (the updates after it that need it wait in the server's doc: pending): it is given
  * back, for the reader to have it later.
  */
-function play(server: Y.Doc, clients: Y.Doc[], ops: readonly Op[], held: Uint8Array[] = []): Uint8Array[] {
+function play(server: Y.Doc, clients: DocSet[], ops: readonly Op[], held: Uint8Array[] = []): Uint8Array[] {
   for (const op of ops) {
-    const c = clients[op.client];
+    const set = clients[op.client];
+    const c = set.tree;
     if (op.sync) Y.applyUpdate(c, Y.encodeStateAsUpdate(server, Y.encodeStateVector(c)));
     const before = Y.encodeStateVector(c);
     c.transact(() => {
       const path = FILES[op.file];
-      const files = textsById(c);
+      const files = c.getMap<Y.Text>("files");
       let id = [...c.getMap<string>("paths")].find(([, p]) => p == path)?.[0];
       if (op.drop && id != null) {
         files.delete(id);
         c.getMap<string>("paths").delete(id);
         return;
       }
-      if (id == null) id = putText(c, path, new Y.Text(), `${op.file}@${c.clientID}`);
+      if (id == null) id = putText(set, path, new Y.Text(), `${op.file}@${c.clientID}`);
       const t = files.get(id)!;
       const at = Math.floor((t.length * op.at) / 100);
       t.delete(at, Math.min(op.del, t.length - at));
@@ -76,24 +77,25 @@ function play(server: Y.Doc, clients: Y.Doc[], ops: readonly Op[], held: Uint8Ar
  */
 const roomDoc = (undo: boolean) => {
   const doc = new Y.Doc();
-  if (undo) new Y.UndoManager([textsById(doc), pathsById(doc)], { captureTimeout: 0 });
+  if (undo) new Y.UndoManager([doc.getMap("files"), doc.getMap("paths")], { captureTimeout: 0 });
   return doc;
 };
 
-const newClients = () => [1, 2, 3].map((n) => Object.assign(new Y.Doc(), { clientID: n * 1000 + 7 }));
+const newClients = () => [1, 2, 3].map((n) => new DocSet({ clientID: n * 1000 + 7 }));
 
 /** Each file by its id (two clients may make a file at one path): its path and its text. */
 const textsOf = (doc: Y.Doc) =>
   Object.fromEntries(
     [...doc.getMap<string>("paths")]
       .sort(([a], [b]) => (a < b ? -1 : 1))
-      .map(([id, p]) => [id, `${p}: ${textsById(doc).get(id)?.toString() ?? null}`])
+      .map(([id, p]) => [id, `${p}: ${doc.getMap<Y.Text>("files").get(id)?.toString() ?? null}`])
   );
 
 /** A new doc from a state, and then the updates that were held. */
-const freshFrom = (state: readonly Uint8Array[], held: readonly Uint8Array[]) => {
+const freshFrom = (state: readonly StartPart[], held: readonly Uint8Array[]) => {
   const d = new Y.Doc();
-  applyStart(d, state);
+  // (One doc: every part is the tree's.)
+  applyStart({ transact: (f, origin) => d.transact(f, origin), apply: (_, u, origin) => Y.applyUpdate(d, u, origin) }, state);
   for (const u of held) Y.applyUpdate(d, u);
   return d;
 };
@@ -111,7 +113,10 @@ type Out = {
 /** An answer of the room's, as the host gives it (document/api/http.ts): what a reader holding `have` lacks. */
 const answerOf = (doc: Y.Doc, have: Uint8Array, plan: Plan) => {
   const { parts, next } = nextStart(doc, have, plan.answer, plan.budget);
-  return [...startParts(have.length ? { epoch: "e1" } : { type: "hello", epoch: "e1" }, parts, next)];
+  const tree = (function* () {
+    for (const p of parts) yield ["", p] as StartPart;
+  })();
+  return [...startParts(have.length ? { epoch: "e1" } : { type: "hello", epoch: "e1" }, tree, next)];
 };
 const joined = (parts: readonly Uint8Array[]) => Uint8Array.from(parts.flatMap((p) => [...p]));
 
@@ -157,7 +162,7 @@ const realTarget: OracleTarget<Plan> = {
       }
     };
     // An answer of another history after the first (the room started a new epoch between the two) is refused.
-    const otherHistory = encodeStart({ epoch: "e2" }, Y.encodeStateAsUpdate(server));
+    const otherHistory = encodeStart({ epoch: "e2" }, ["", Y.encodeStateAsUpdate(server)]);
     const firstOfMore = joined([...startParts({ type: "hello", epoch: "e1" }, [], () => Y.encodeStateVector(new Y.Doc()))]);
     const refusesOtherHistory = await wholeStart(firstOfMore, async () => otherHistory).then(
       () => false,
@@ -181,7 +186,7 @@ const realTarget: OracleTarget<Plan> = {
     play(moving, movers, plan.between.slice(i), heldMoving);
     for (const u of heldMoving) Y.applyUpdate(late, u);
     Y.applyUpdate(late, Y.encodeStateAsUpdate(moving, Y.encodeStateVector(late)));
-    const whole = freshFrom([Y.encodeStateAsUpdate(moving)], heldMoving);
+    const whole = freshFrom([["", Y.encodeStateAsUpdate(moving)]], heldMoving);
     const convergedHistory = Y.equalSnapshots(Y.snapshot(late), Y.snapshot(whole));
     observe("out", {
       texts: textsOf(reader),
@@ -272,10 +277,10 @@ defineOracle<Plan, Plan, Out>({
     const movers = newClients();
     const heldMoving = play(moving, movers, [...plan.ops, ...plan.between]);
     return {
-      texts: textsOf(freshFrom([Y.encodeStateAsUpdate(server)], held)),
+      texts: textsOf(freshFrom([["", Y.encodeStateAsUpdate(server)]], held)),
       sameHistory: true,
       caughtUp: true,
-      converged: textsOf(freshFrom([Y.encodeStateAsUpdate(moving)], heldMoving)),
+      converged: textsOf(freshFrom([["", Y.encodeStateAsUpdate(moving)]], heldMoving)),
       convergedHistory: true,
       answersBounded: true,
       refusesBadEnds: true,

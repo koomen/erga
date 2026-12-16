@@ -9,12 +9,11 @@
 // Imported by dev/oracles/room/host-uploads-laws.ts.
 
 import * as Effect from "effect/Effect";
-import * as Y from "yjs";
 import { DOC_HEADERS, type Hello } from "../../../contracts/http/document.ts";
 import { applyStart, decodeStart } from "../../../contracts/room/socket.ts";
 import { DocumentHost } from "../../../document/api/host.ts";
 import type { DocumentDeps, DocumentDirectory } from "../../../document/life/document.ts";
-import { textAt } from "../../../document/model/content.ts";
+import { DocSet, textAt } from "../../../document/model/content.ts";
 import type { Sockets, Tab, TabSocket } from "../../../document/room/participants.ts";
 import { KEYS } from "../../../document/store/storage.ts";
 import type { DeliveredProblem } from "../../../shared/problem-hold.ts";
@@ -101,6 +100,7 @@ function makeDeps(
   };
   return {
     storage,
+    reanchor: () => {},
     blobs,
     directory,
     tabs: { count: () => 0, closeAll: () => {} },
@@ -206,7 +206,7 @@ defineOracle<{ scenario: HttpProtoScenario }, { scenario: HttpProtoScenario }, n
           //    and includes recentExternalSaves right after an external save!
           const startAda = await handleFast(host, new Request("https://example.com/api/start", { headers: adaHdrs }));
           const decodedAda = decodeStart<Hello>(new Uint8Array(await startAda.arrayBuffer()));
-          const startDoc = new Y.Doc();
+          const startDoc = new DocSet();
           applyStart(startDoc, decodedAda.parts);
           const startBo = await handleFast(host, new Request("https://example.com/api/start", { headers: boHdrs }));
           const decodedBo = decodeStart<Hello>(new Uint8Array(await startBo.arrayBuffer()));

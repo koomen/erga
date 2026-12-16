@@ -20,7 +20,8 @@
 // answers a handle for a file not there yet too: its text is empty until someone makes it, and its first edit makes it.
 
 import * as Y from "yjs";
-import { assetsById, idAt, pathOf, pathsById, putText, stamp, textsById } from "../../document/model/content";
+import { idAt, pathOf, putText, stamp, textOf, textsTouched, treeMaps, type DocSet } from "../../document/model/content";
+
 import type { Author } from "../../shared/author";
 
 /** One replacement in a file's text: the characters from `from` to `to` became `insert`. */
@@ -102,22 +103,22 @@ const decodePart = (part: string) => {
  * (a new id) once any file has had that id: a file moved away from `path` keeps it, and a file made there again would
  * take its text; and the pieces of one deleted (Yjs keeps each key's last item) would make the new one a reader's GC.
  */
-function madeId(doc: Y.Doc, path: string): string | undefined {
+function madeId(doc: DocSet, path: string): string | undefined {
   let a = 0x811c9dc5,
     b = 0x01000193;
   for (const ch of path) (a = Math.imul(a ^ ch.charCodeAt(0), 16777619)), (b = Math.imul(b ^ ch.charCodeAt(0), 2246822519));
   const id = `f_${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`;
-  return [textsById(doc), assetsById(doc), pathsById(doc)].some((m) => m._map.has(id)) ? undefined : id;
+  return treeMaps(doc).some((m) => m._map.has(id)) ? undefined : id;
 }
 
 /**
  * The handle of the text file at `path` in the room's `doc`, whose edits are `me`'s; null: the document has no such text
  * file (with `make`, only when another kind of file is there).
  */
-export function fileHandle(doc: Y.Doc, me: () => Author | null, path: string, room: CaretRoom, make = false): FileHandle | null {
+export function fileHandle(doc: DocSet, me: () => Author | null, path: string, room: CaretRoom, make = false): FileHandle | null {
   let id = idAt(doc, path);
   // (A file still to make is the first one at `path`: someone else's, or this handle's first edit.)
-  const now = () => ((id ??= make ? idAt(doc, path) : undefined) == null ? null : (textsById(doc).get(id) ?? null));
+  const now = () => ((id ??= make ? idAt(doc, path) : undefined) == null ? null : (textOf(doc, id) ?? null));
   if (!now() && !(make && id == null)) return null;
   /** The file's path now, for a caret's place (the room's `cursor.path`, as for an agent's caret in the file). */
   const where = () => pathOf(doc, id!) ?? path;
@@ -140,22 +141,28 @@ export function fileHandle(doc: Y.Doc, me: () => Author | null, path: string, ro
         if (added) t.insert(a, added);
         // (A transaction that only deleted names nobody: content.ts, stamp.)
         const by = me();
-        if (b > a && !added && by) stamp(doc, by);
+        if (b > a && !added && by) stamp(t.doc!, by);
       }, own);
     },
     subscribe(listener) {
-      const heard = (events: Y.YEvent<Y.AbstractType<unknown>>[], tr: Y.Transaction) => {
-        if (tr.origin === own) return;
-        const t: unknown = now();
-        const all: unknown = textsById(doc);
-        // The file's own text changed, or the file itself was put there again.
-        const put = events.some((e) => e.target === all && (e as Y.YMapEvent<Y.Text>).keysChanged.has(id!));
-        const changed = events.filter((e) => e.target === t) as Y.YTextEvent[];
-        if (!t || (!put && !changed.length)) return;
-        listener(String(t), put ? undefined : changed.flatMap((e) => changesOf(e.delta)));
+      // The file's own text changed (its changes), or the file itself was put there again (its text, whole).
+      let held = now();
+      const heard = (e: Y.YTextEvent, tr: Y.Transaction) => {
+        if (tr.origin !== own) listener(String(e.target), changesOf(e.delta));
       };
-      textsById(doc).observeDeep(heard);
-      return () => textsById(doc).unobserveDeep(heard);
+      held?.observe(heard);
+      const stop = doc.onTransaction((_key, tr) => {
+        const t = now();
+        if (t === held) return;
+        held?.unobserve(heard);
+        held = t;
+        t?.observe(heard);
+        if (t && tr.origin !== own) listener(String(t), undefined);
+      });
+      return () => {
+        stop();
+        held?.unobserve(heard);
+      };
     },
     caret(from, to) {
       const t = now();
@@ -178,11 +185,13 @@ export function fileHandle(doc: Y.Doc, me: () => Author | null, path: string, ro
       };
       // (A caret moves when its person moves it, and when the text before it changes.)
       room.awareness.on("change", say);
-      textsById(doc).observeDeep(say);
+      const stop = doc.onTransaction((key, tr) => {
+        if (id != null && textsTouched(doc, key, tr).has(id)) say();
+      });
       say();
       return () => {
         room.awareness.off("change", say);
-        textsById(doc).unobserveDeep(say);
+        stop();
       };
     },
   };

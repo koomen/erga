@@ -17,7 +17,7 @@ export async function joinRoom(address: string, name: string) {
   const seen: Seen[] = [];
   r.text()!.observe((ev, tr) => {
     if (tr.origin === r.local) return;
-    const a = authorOf(r.ydoc, tr);
+    const a = authorOf(tr.doc, tr);
     seen.push({
       author: a?.name ?? null,
       kind: a?.kind ?? null,

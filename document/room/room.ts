@@ -71,12 +71,11 @@ import * as Latch from "effect/Latch";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Y from "yjs";
-import { type Encoder, type Decoder, Awareness, type AwarenessChange, readSyncMessage } from "../../contracts/room/yjs.ts";
+import { type Encoder, type Decoder, Awareness, type AwarenessChange, docMessage, readSyncMessage } from "../../contracts/room/yjs.ts";
 import { rebaseWithDrops, withShared, type DroppedChange } from "../model/merge";
 import {
   applyChanges,
   assetAt,
-  assetsById,
   authors,
   docOf,
   dropFile,
@@ -97,9 +96,14 @@ import {
   TEXT_MAX,
   textAt,
   texts,
-  textsById,
+  treeMaps,
+  asAuthor,
+  DocSet,
+  TREE,
+  mergeByKey,
+  DOCS,
+  reshape,
 } from "../model/content";
-import { follow } from "../model/moves";
 import type { Author } from "../../shared/author.ts";
 import { type BlobRef } from "../store/blobs";
 import { FileStore, StateStore, StoreError } from "../store/storage";
@@ -109,7 +113,7 @@ import type { Act } from "../../shared/attribution.ts";
 import { awarenessMessage, storedMessage, syncUpdate } from "./messages.ts";
 import { crossed, readersMessage, watchEditorsOnly } from "../model/editors-only";
 import { connectTab } from "./connect.ts";
-import { looseLeft, tookTag, type Taken } from "./loose.ts";
+import { tidy, tookTag, type Taken } from "./loose.ts";
 import { Stored } from "./stored.ts";
 
 /** One tab of a participant, joined to the room (its socket). Its participant's record keeps it: the room has no list. */
@@ -150,11 +154,19 @@ export class Room {
    * files are behind since the room opened). A new epoch starts from the files, so a page takes this, and nothing
    * that the room only has in memory or in its journal, as the base of its edits (page-runtime/room/collab.ts, adopt).
    */
-  private filed = new Map<number, number>();
+  private filed = new Map<string, Map<number, number>>();
+  /** The docs changed since the files last held all of the history. */
+  private unfiled = new Set<string>();
   /** What it must still write of each file (writes.ts). */
   private writes: Writes = NOTHING;
   /** The Yjs updates made since the last write, for the journal. */
-  private unsaved: Uint8Array[] = [];
+  private unsaved: [key: string, update: Uint8Array][] = [];
+  /** A doc's whole state, by its key. */
+  private stateOf = (key: string): Uint8Array => Y.encodeStateAsUpdate(this.doc.doc(key) ?? this.doc.tree);
+  /** The keys of every doc the room holds. */
+  private keys(): string[] {
+    return [...this.doc.all()].map(([key]) => key);
+  }
   /** Open while there are edits to write: the writer waits on it. */
   private pending = Latch.makeUnsafe(false);
   /** Writes and merges, one at a time. */
@@ -176,10 +188,10 @@ export class Room {
    * While the room takes a tab's update: the tab's connection and name tag, and the updates that the room made of it,
    * which wait here. The tab's own update and its name tags put right (`tags`) then reach the tabs as one.
    */
-  private taking: { conn: Connection; author: Author; updates: Uint8Array[] } | null = null;
+  private taking: { conn: Connection; author: Author; updates: [key: string, update: Uint8Array][] } | null = null;
   /** The name tag that the shared doc has now for the room's Yjs client: every change made here shares that client. */
-  private tagged: Author | null = null;
-  private blocksOut: Taken[] = [];
+  private tagged = new Map<string, Author>();
+  private blocksOut: [key: string, Taken][] = [];
   private readonly me: Author = { user: "disk", name: "On disk", color: "#6b7280", kind: "disk" };
   private decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
   /** Who hears that the tree changed (a file or folder added, removed or moved). */
@@ -193,14 +205,14 @@ export class Room {
   private idsDirty = false;
 
   private constructor(
-    readonly doc: Y.Doc,
+    readonly doc: DocSet,
     private store: FileStore["Service"],
     private state: StateStore["Service"],
     private log: (line: string) => void,
     readonly writeDelay: number,
     fileDelay: number
   ) {
-    this.awareness = new Awareness(doc);
+    this.awareness = new Awareness(doc.tree);
     // The room itself is not a visible participant.
     this.awareness.setLocalState(null);
     this.fileDelay = state.lazyFiles ? fileDelay : 0;
@@ -222,38 +234,50 @@ export class Room {
       const writeDelay = opts.writeDelay ?? 400;
       // A history that fails to load fails the open (the next request tries again): it's never written over.
       const saved = yield* state.load;
-      const doc = saved && saved.updates.length ? docOf(saved.updates, log) : null;
-      const room = new Room(doc ?? new Y.Doc(), store, state, log, writeDelay, Math.max(writeDelay, opts.fileDelay ?? 2000));
-      watchEditorsOnly(room.doc);
-      // Every change from here on goes to the journal with the next write.
-      room.doc.on("update", (update: Uint8Array) => {
-        room.unsaved.push(update);
+      const doc = saved && saved.docs.get(TREE)?.length ? docOf(saved.docs, saved.split, log) : null;
+      const room = new Room(
+        doc ?? new DocSet({ split: state.split() }),
+        store,
+        state,
+        log,
+        writeDelay,
+        Math.max(writeDelay, opts.fileDelay ?? 2000)
+      );
+      watchEditorsOnly(room.doc.tree);
+      // Every change from here on goes to its doc's journal with the next write.
+      room.doc.onUpdate((key, update) => {
+        room.unsaved.push([key, update]);
+        room.unfiled.add(key);
         room.pending.openUnsafe();
       });
       yield* room.restore(!doc || saved!.reconcile, saved?.unwritten ?? [], doc ? null : (saved?.ids ?? {}));
       // A lock from before the room closed has no holder now.
       if (roomInfo(room.doc).has("lock")) room.note(() => roomInfo(room.doc).delete("lock"));
       // The files are as the room is, unless the journal names some that wait.
-      if (!room.writes.paths.size) room.filed = Y.decodeStateVector(Y.encodeStateVector(room.doc));
-      room.doc.on("update", (update: Uint8Array, origin: unknown) => {
-        if (room.taking) room.taking.updates.push(update);
-        else room.tell(syncUpdate(update), origin);
+      if (!room.writes.paths.size) room.sayStored(room.filing(room.keys()));
+      room.doc.onUpdate((key, update, origin) => {
+        if (room.taking) room.taking.updates.push([key, update]);
+        else room.tell(docMessage(key, syncUpdate(update)), origin);
       });
-      room.doc.on("afterTransaction", (tr: Y.Transaction) => {
-        room.noteDirty(tr);
+      room.doc.onTransaction((key, tr) => {
+        room.noteDirty(key, tr);
         // (The last changes that took out a tag: loose text beside what they took out is a block's: tidy.)
-        if (tookTag(tr)) room.blocksOut = [...room.blocksOut.slice(-31), tr.deleteSet];
+        if (tookTag(tr)) room.blocksOut = [...room.blocksOut.slice(-31), [key, tr.deleteSet]];
         if (room.taking && tr.origin === room.taking.conn) {
           room.tags(tr, room.taking.author);
-          room.nameFiles(tr);
-          room.tidy(tr, room.taking.author);
+          if (key == TREE) room.nameFiles(tr);
+          // (A tab or bridge of the layout before writes a text into the tree: it gets a doc of its own.)
+          const old = key == TREE && reshape(room.doc, tr);
+          if (old) room.transact(room.taking.author, room, old);
+          const author = room.taking.author;
+          tidy(room.doc, tr, room.blocksOut, (f) => room.transact(author, room, f));
         }
       });
       // The tree changed: files or folders came or went (a file's text changing isn't one).
       const treeChanged = (e: { keysChanged: Set<string> }) => {
         if (e.keysChanged.size) room.treeChanged();
       };
-      for (const map of [textsById(room.doc), assetsById(room.doc), pathsById(room.doc)])
+      for (const map of treeMaps(room.doc))
         map.observe((e) => {
           room.idsDirty = true;
           treeChanged(e);
@@ -318,7 +342,7 @@ export class Room {
 
   /** A change of the room's own facts (its epoch, the lock's name): no file changes, so it has no name tag. */
   private note(f: () => void): void {
-    this.doc.transact(f, this);
+    this.doc.tree.transact(f, this);
   }
 
   /**
@@ -356,17 +380,7 @@ export class Room {
    * one, and again for a change that only deletes (which moves no clock). The server itself reads the origin.
    */
   private transact<A>(author: Author, origin: object, f: () => A): A {
-    return this.doc.transact((tr) => {
-      const clock = () => Y.getState(this.doc.store, this.doc.clientID);
-      const before = clock();
-      const a = f();
-      const inserted = clock() != before;
-      if (inserted ? this.tagged !== author : tr.deleteSet.clients.size > 0) {
-        authors(this.doc).set(String(this.doc.clientID), author);
-        this.tagged = author;
-      }
-      return a;
-    }, origin);
+    return asAuthor(this.doc, author, this.tagged, origin, f);
   }
 
   /** The room's epoch: which history it holds (see the top of this file). */
@@ -384,7 +398,12 @@ export class Room {
   private restore(reconcile: boolean, unwritten: string[], ids: Record<string, string> | null): Effect.Effect<void, StoreError> {
     const self = this;
     return Effect.gen(function* () {
-      if (!roomInfo(self.doc).get("epoch")) self.note(() => roomInfo(self.doc).set("epoch", crypto.randomUUID()));
+      // (A split room's tree says so: the tabs and the bridge read it, content.ts DocSet.split.)
+      if (!roomInfo(self.doc).get("epoch"))
+        self.note(() => {
+          roomInfo(self.doc).set("epoch", crypto.randomUUID());
+          if (self.doc.split) roomInfo(self.doc).set("layout", DOCS);
+        });
       self.initialEpoch = roomInfo(self.doc).get("epoch") as string;
       self.nameFiles();
       if (!reconcile) {
@@ -406,15 +425,13 @@ export class Room {
       self.forgetMissing(paths);
       yield* self.syncFolders;
       self.unsaved = [];
-      yield* Effect.catch(
-        self.state.compact(() => Y.encodeStateAsUpdate(self.doc), "always"),
-        (e) =>
-          Effect.sync(() => {
-            self.log(`  could not save the room's state: ${e.message}`);
-            // The next write takes it all instead.
-            self.unsaved.push(Y.encodeStateAsUpdate(self.doc));
-            self.pending.openUnsafe();
-          })
+      yield* Effect.catch(self.state.compact(self.stateOf, "always", self.keys()), (e) =>
+        Effect.sync(() => {
+          self.log(`  could not save the room's state: ${e.message}`);
+          // The next write takes it all instead.
+          for (const key of self.keys()) self.unsaved.push([key, self.stateOf(key)]);
+          self.pending.openUnsafe();
+        })
       );
     });
   }
@@ -466,19 +483,19 @@ export class Room {
     send: (message: Uint8Array) => void,
     opts: { epoch?: string | null; readOnly?: boolean } = {}
   ): Connection | null {
-    const sync = (conn: Connection, decoder: Decoder, reply: Encoder) => {
+    const sync = (conn: Connection, doc: Y.Doc, decoder: Decoder, reply: Encoder) => {
       const taking = (this.taking = { conn, author: participant.author, updates: [] });
       try {
-        this.by(participant, () => readSyncMessage(decoder, reply, this.doc, conn));
+        this.by(participant, () => readSyncMessage(decoder, reply, doc, conn));
       } finally {
         this.taking = null;
       }
       // The tab's update alone goes to the others; with more (its name tags put right), to the tab itself too.
-      const [first, more] = taking.updates;
-      if (first) this.tell(syncUpdate(more ? Y.mergeUpdates(taking.updates) : first), more ? null : conn);
+      const alone = taking.updates.length == 1;
+      for (const [key, u] of mergeByKey(taking.updates)) this.tell(docMessage(key, syncUpdate(u)), alone ? conn : null);
     };
     const forReaders = (message: Uint8Array) => readersMessage(this.doc, message);
-    const room = { epoch: this.epoch, doc: this.doc, awareness: this.awareness, filed: this.filed, log: this.log, sync, forReaders };
+    const room = { epoch: this.epoch, docs: this.doc, awareness: this.awareness, filed: this.filed, log: this.log, sync, forReaders };
     return connectTab(room, participant, send, opts);
   }
 
@@ -489,41 +506,18 @@ export class Room {
    * and nothing is written.
    */
   private tags(tr: Y.Transaction, author: Author): void {
-    const tags = authors(this.doc);
-    const { right, wrote } = rightTags(this.doc, tr, author);
+    const key = this.doc.key(tr.doc)!,
+      tags = authors(tr.doc);
+    const { right, wrote } = rightTags(tr.doc, tr, author);
     // (It wrote as the room's own client: the room's next change writes its tag again.)
-    if (wrote.has(String(this.doc.clientID))) this.tagged = null;
+    if (wrote.has(String(this.doc.clientID))) this.tagged.delete(key);
     const info = roomInfo(this.doc);
-    const epochTampered = !!this.initialEpoch && info.get("epoch") !== this.initialEpoch;
-    if (right.size || epochTampered)
-      this.note(() => {
-        right.forEach((tag, key) => (tag ? tags.set(key, tag) : tags.delete(key)));
-        if (epochTampered) info.set("epoch", this.initialEpoch);
-      });
-  }
-
-  /**
-   * Text that a tab's change left loose beside blocks, where it changed and beside text taken out (a paragraph that one
-   * took out while another typed in it: Yjs keeps the words and takes out the tags around them), put in a paragraph of
-   * its own in the same update, so that people can edit it. The room does it, and only it: two tabs that did it each
-   * would make two. (Loose text that a tab typed as such, with nothing taken out beside it, stays: a source's own.)
-   */
-  private tidy(tr: Y.Transaction, author: Author): void {
-    for (const [path, text] of texts(this.doc)) {
-      if (!tr.changed.has(text as Y.AbstractType<any>)) continue;
-      this.transact(author, this, () => follow(text));
-      if (!/\.html?$/i.test(path)) continue;
-      const src = text.toString(),
-        runs = looseLeft(text, this.blocksOut);
-      this.transact(author, this, () => {
-        for (const r of runs.reverse()) {
-          // (Beside items of a list, an item of its own; with a line break after it, unless the text has one there.)
-          const tag = r.beside == "li" ? "li" : "p";
-          text.insert(r.to, `</${tag}>${src.slice(r.to, r.node[1]).includes("\n") ? "" : "\n"}`);
-          text.insert(r.from, `<${tag}>`);
-        }
-      });
-    }
+    const epochTampered =
+      (!!this.initialEpoch && info.get("epoch") !== this.initialEpoch) || info.get("layout") !== (this.doc.split ? DOCS : undefined);
+    // (In the doc that the update wrote: a split document's text has its own tags.)
+    if (right.size) tr.doc.transact(() => right.forEach((tag, key) => (tag ? tags.set(key, tag) : tags.delete(key))), this);
+    if (epochTampered)
+      this.note(() => (info.set("epoch", this.initialEpoch), this.doc.split ? info.set("layout", DOCS) : info.delete("layout")));
   }
 
   /** As the room opens, and after a tab's update (content.ts, nameFiles). */
@@ -563,15 +557,30 @@ export class Room {
     return this.actor ? this.actor.act : origin === this ? null : undefined;
   }
 
-  /** The files hold the history up to `vector` (a state vector) now: every participant hears what is new in it. */
-  private sayStored(vector: Uint8Array): void {
-    const news = new Map<number, number>();
-    for (const [client, clock] of Y.decodeStateVector(vector)) {
-      if (this.filed.get(client) == clock) continue;
-      this.filed.set(client, clock);
-      news.set(client, clock);
+  /** Each doc under `keys` as it is now (its state vector), taken out of those the files lack: what a commit writes. */
+  private filing(keys: Iterable<string>): [key: string, vector: Uint8Array][] {
+    const out: [string, Uint8Array][] = [];
+    for (const key of keys) {
+      this.unfiled.delete(key);
+      const doc = this.doc.doc(key);
+      if (doc) out.push([key, Y.encodeStateVector(doc)]);
     }
-    if (news.size) this.tell(storedMessage(news), null);
+    return out;
+  }
+
+  /** The files hold each doc as far as its vector (`filing`): every participant hears what is new of each. */
+  private sayStored(vectors: [key: string, vector: Uint8Array][]): void {
+    for (const [key, vector] of vectors) {
+      const filed = this.filed.get(key) ?? new Map<number, number>();
+      this.filed.set(key, filed);
+      const news = new Map<number, number>();
+      for (const [client, clock] of Y.decodeStateVector(vector)) {
+        if (filed.get(client) == clock) continue;
+        filed.set(client, clock);
+        news.set(client, clock);
+      }
+      if (news.size) this.tell(docMessage(key, storedMessage(news)), null);
+    }
   }
 
   // ------------------------------------------------------------ storage
@@ -582,8 +591,8 @@ export class Room {
   }
 
   /** The paths whose file storage may not have as the room does, after a change. */
-  private noteDirty(tr: Y.Transaction): void {
-    const edited = pathsTouched(this.doc, tr, false);
+  private noteDirty(key: string, tr: Y.Transaction): void {
+    const edited = pathsTouched(this.doc, key, tr, false);
     for (const path of edited) {
       const t = textAt(this.doc, path);
       if (t) this.stored.edited(path, t, tr);
@@ -678,14 +687,14 @@ export class Room {
       const updates = this.unsaved;
       if (!updates.length && !c.write.length && !c.remove.length && c.later.length == before.paths.size) return Effect.void;
       this.unsaved = [];
-      const update = updates.length == 0 ? null : updates.length == 1 ? updates[0] : Y.mergeUpdates(updates);
+      const merged = mergeByKey(updates);
       const write = c.write.map((path) => [path, this.text(path)!] as [string, string]);
-      // With no file left for later, the files are the room as it is at this moment.
-      const filed = c.later.length ? null : Y.encodeStateVector(this.doc);
+      // With no file left for later, the files are the room as it is at this moment (not as it is once they are written).
+      const filed = c.later.length ? null : this.filing(this.filed.size ? [...this.unfiled] : this.keys());
       // (The files' ids: a room that loses its history gives each file its own again, restore.)
       const ids = this.idsDirty ? fileIds(this.doc) : undefined;
       this.idsDirty = false;
-      return this.state.commit({ update, write, remove: c.remove, unwritten: c.later, ...(ids ? { ids } : {}) }).pipe(
+      return this.state.commit({ updates: merged, write, remove: c.remove, unwritten: c.later, ...(ids ? { ids } : {}) }).pipe(
         Effect.map(() => {
           this.step({ on: "committed" });
           for (const [path, text] of write) this.stored.set(path, text, this.text(path));
@@ -698,6 +707,7 @@ export class Room {
             // Tried again with the next write, a little later each time: nothing is lost.
             this.log(`  could not write the room's edits: ${e.message}`);
             this.unsaved = [...updates, ...this.unsaved];
+            for (const [key] of filed ?? []) this.unfiled.add(key);
             if (ids) this.idsDirty = true;
             this.step({ on: "failed", commit: c });
             this.pending.openUnsafe();
@@ -723,12 +733,10 @@ export class Room {
 
   private compact(when: "log" | "cut"): Effect.Effect<unknown> {
     const started = Date.now();
-    return this.state
-      .compact(() => Y.encodeStateAsUpdate(this.doc), when)
-      .pipe(
-        Effect.map((done) => done && this.log(`  the room's history is one snapshot (${when}): ${Date.now() - started} ms`)),
-        Effect.catch((e) => Effect.sync(() => this.log(`  could not compact the room's history: ${e.message}`)))
-      );
+    return this.state.compact(this.stateOf, when, this.keys()).pipe(
+      Effect.map((done) => done && this.log(`  the room's history is one snapshot (${when}): ${Date.now() - started} ms`)),
+      Effect.catch((e) => Effect.sync(() => this.log(`  could not compact the room's history: ${e.message}`)))
+    );
   }
 
   /**

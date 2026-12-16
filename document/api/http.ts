@@ -55,10 +55,9 @@ import type { ViewRequest, ViewResult } from "../../shared/view-page";
 import { liveWait, type LiveAnswer, type LiveRequest } from "../../shared/live-page";
 import { aimEdits, applySpans } from "../../shared/text-edits";
 import type { RenderJob } from "../life/document";
-import { nextStart, startParts } from "../../contracts/room/socket";
+import { nextDocsStart, readVectors, startParts, type StartPart } from "../../contracts/room/socket";
 import { blobPointer } from "../store/blobs";
-import { forReaders, readersEvent, readersUpdate } from "../model/editors-only";
-import * as Y from "yjs";
+import { forReaders, readerSees, readersEvent, readersUpdate } from "../model/editors-only";
 
 export interface HostOptions {
   readonly room: Room;
@@ -435,12 +434,16 @@ export function makeHttp(opts: HostOptions) {
     return canEdit ? hello : readersEvent(hello)!;
   };
   /** An answer of /api/start: `hello` (a later answer's: the room's epoch), and what a reader that holds `have` lacks of the room, as much as one answer holds. */
-  const startAnswer = (hello: Hello | { epoch: string }, have: Uint8Array, reads: boolean) => {
-    const { parts, next } = nextStart(room.doc, have);
+  const startAnswer = (hello: Hello | { epoch: string }, have: Map<string, Uint8Array>, reads: boolean) => {
+    const { parts, next } = nextDocsStart(room.doc.all(), have);
     // (Someone who may only read gets the room without the files for editors only: document/model/editors-only.ts.)
     const shown = reads
       ? (function* () {
-          for (const part of parts) yield readersUpdate(room.doc, part);
+          for (const [key, part] of parts) {
+            // (A text's own doc: all of it, or none for a file for editors only, or one with no path.)
+            if (!key) yield [key, readersUpdate(room.doc.tree, part)] as StartPart;
+            else if (readerSees(room.doc, key)) yield [key, part] as StartPart;
+          }
         })()
       : parts;
     return HttpServerResponse.stream(Stream.fromIteratorSucceed(startParts(hello, shown, next), 1), {
@@ -487,7 +490,7 @@ export function makeHttp(opts: HostOptions) {
         const req = yield* HttpServerRequest.HttpServerRequest;
         const edits = opts.mayPut?.(req) ?? true;
         const hello = yield* Effect.promise(() => helloFor(opts.personOf(req), edits));
-        return startAnswer(hello, new Uint8Array(), !edits);
+        return startAnswer(hello, new Map(), !edits);
       })
     ),
     HttpRouter.route(
@@ -495,14 +498,15 @@ export function makeHttp(opts: HostOptions) {
       "/api/start",
       Effect.gen(function* () {
         const req = yield* HttpServerRequest.HttpServerRequest;
-        // A state vector is a few bytes for each who ever edited: one larger than this is none (the object has 128 MB).
+        // A doc's state vector is a few bytes for each who ever edited: more than this is none (the object has 128 MB).
         const tooLarge = HttpServerResponse.text("Too large", { status: 413 });
         if (Number(req.headers["content-length"] ?? 0) > 1 << 20) return tooLarge;
-        const have = new Uint8Array(yield* Effect.orDie(req.arrayBuffer));
-        if (have.length > 1 << 20) return tooLarge;
-        return Result.isSuccess(Result.try(() => Y.decodeStateVector(have)))
-          ? startAnswer({ epoch: room.epoch }, have, !(opts.mayPut?.(req) ?? true))
-          : HttpServerResponse.text("Not a state vector", { status: 400 });
+        const bytes = new Uint8Array(yield* Effect.orDie(req.arrayBuffer));
+        if (bytes.length > 1 << 20) return tooLarge;
+        const have = Result.try(() => readVectors(bytes));
+        return Result.isSuccess(have)
+          ? startAnswer({ epoch: room.epoch }, have.success, !(opts.mayPut?.(req) ?? true))
+          : HttpServerResponse.text("Not state vectors", { status: 400 });
       })
     ),
     // What storage holds (not the room): lets a test see the room's writes

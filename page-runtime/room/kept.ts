@@ -13,7 +13,7 @@
 // One database per origin: the viewer's (the app's) keeps the shell's replica, a document's pages origin its page's.
 // Sign-out deletes it, and nothing opens it again until the next sign-in (shared/browser/offline.ts, keepWrite).
 
-import * as Y from "yjs";
+import { docsUpdate, docsVectors, mergeByKey, mergeDocs, readDocs, writeDocs, type DocSet } from "../../document/model/content";
 import { COALESCE_DEBOUNCE_MS, COALESCE_MAX_WAIT_MS, createCoalescer } from "../../shared/coalesce";
 import { KEPT_DB } from "../../shared/offline";
 import { deleteKept, keepWrite } from "../../shared/browser/offline";
@@ -23,9 +23,10 @@ import { keepStep, type Keeping } from "./keeper-state";
 /** What the browser keeps of a replica: the room's history it is of (its epoch), and everything in it. */
 export interface Kept {
   epoch: string;
+  /** Each doc's update, by its key (document/model/content.ts, writeDocs). */
   update: Uint8Array;
-  /** State vector of `update`, so a reload of the same epoch writes only the delta since what is already in IDB. */
-  sv: Uint8Array;
+  /** Each doc's state vector in `update`, so a reload of the same epoch writes only the delta since what is already in IDB. */
+  sv: Map<string, Uint8Array>;
   /** What the replica's owner keeps beside it (the shell: the host's hello). */
   extra?: unknown;
   /** Compact hash of each file's stored base text (`textHash`), so matching-epoch reloads skip reading or rewriting `bases`. */
@@ -52,7 +53,8 @@ const ROOMS = "rooms",
 
 let opened: Promise<IDBDatabase | null> | null = null;
 function db(): Promise<IDBDatabase | null> {
-  opened ??= new Promise((resolve) => {
+  if (opened) return opened;
+  const opening = (opened = new Promise((resolve) => {
     try {
       const r = indexedDB.open(KEPT_DB, 3);
       r.onupgradeneeded = (e) => {
@@ -97,8 +99,12 @@ function db(): Promise<IDBDatabase | null> {
     } catch {
       resolve(null);
     }
+  }));
+  // (A database that didn't open, or a page with none: the next call tries again.)
+  void opening.then((d) => {
+    if (!d && opened === opening) opened = null;
   });
-  return opened;
+  return opening;
 }
 
 const done = (tx: IDBTransaction) =>
@@ -113,6 +119,7 @@ const result = <T>(r: IDBRequest<T>) =>
   });
 
 type Room = { name: string; epoch: string; extra?: unknown; at: number };
+type Row = { name: string; update: Uint8Array; docs?: true };
 type BaseRow = { name: string; path: string; text?: string; hashes?: Record<string, string> };
 
 /** `f` on the database, while signed in (else, or if it fails: null). */
@@ -134,16 +141,18 @@ export function readKept(name: string): Promise<Kept | null> {
       bases = tx.objectStore(BASES);
     const room = (await result(rooms.get(name))) as Room | undefined;
     const keys = await result(updates.index("name").getAllKeys(name));
-    const parts = ((await result(updates.index("name").getAll(name))) as { update: Uint8Array }[]).map((u) => u.update);
+    // (A row kept before a set had docs, unmarked, is the tree's update: `docs` marks a row of writeDocs.)
+    const rows = (await result(updates.index("name").getAll(name))) as Row[];
+    const parts = rows.map((u) => (u.docs ? u.update : writeDocs([["", u.update]])));
     const indexRow = (await result(bases.get([name, HASH_PATH]))) as BaseRow | undefined;
     if (!room || !parts.length) return null;
-    const update = parts.length == 1 ? parts[0] : Y.mergeUpdates(parts);
-    if (parts.length > 1) {
+    const update = mergeDocs(parts);
+    if (rows.length > 1) {
       for (const k of keys) updates.delete(k);
-      updates.add({ name, update });
+      updates.add({ name, update, docs: true } satisfies Row);
     }
     await done(tx);
-    return { epoch: room.epoch, update, sv: Y.encodeStateVectorFromUpdate(update), extra: room.extra, baseHashes: indexRow?.hashes };
+    return { epoch: room.epoch, update, sv: docsVectors(update), extra: room.extra, baseHashes: indexRow?.hashes };
   });
 }
 
@@ -181,8 +190,8 @@ export interface Keeper {
  * `initialSv` when IDB already holds `epoch`), then coalesced updates as they come. A replica of another history kept
  * there before is replaced; if another replaces this one, it stops (keeper-state.ts).
  */
-export function keepReplica(name: string, doc: Y.Doc, epoch: string, extra?: unknown, initialSv?: Uint8Array): Keeper {
-  let pending: Uint8Array[] = [],
+export function keepReplica(name: string, set: DocSet, epoch: string, extra?: unknown, initialSv?: Map<string, Uint8Array>): Keeper {
+  let pending: [key: string, update: Uint8Array][] = [],
     pendingBase: Record<string, string | null> | null = null,
     state: Keeping = "fresh";
   const isHidden = () => typeof document != "undefined" && document.hidden;
@@ -207,11 +216,11 @@ export function keepReplica(name: string, doc: Y.Doc, epoch: string, extra?: unk
         // Capture the doc's state synchronously right after checking `was`: any edits during the tx go into `pending`.
         cleared = step.effects.includes("clear");
         pending = [];
-        const encoded = cleared || !initialSv ? Y.encodeStateAsUpdate(doc) : Y.encodeStateAsUpdate(doc, initialSv);
-        // Empty Yjs update is 2 zero bytes: skip writing a redundant empty row when IDB already holds this epoch.
-        if (cleared || !initialSv || encoded.length > 2) toAdd = encoded;
+        const encoded = docsUpdate(set, cleared ? undefined : initialSv);
+        // Skip writing a redundant empty row (no doc in it) when IDB already holds this epoch.
+        if (cleared || !initialSv || readDocs(encoded).size) toAdd = encoded;
       } else if (parts?.length) {
-        toAdd = parts.length == 1 ? parts[0] : Y.mergeUpdates(parts);
+        toAdd = writeDocs(mergeByKey(parts));
       }
       for (const effect of step.effects) {
         if (effect == "clear") {
@@ -237,7 +246,7 @@ export function keepReplica(name: string, doc: Y.Doc, epoch: string, extra?: unk
             bases.put({ name, path: HASH_PATH, hashes });
           }
         }
-        if (effect == "add" && toAdd) updates.add({ name, update: toAdd });
+        if (effect == "add" && toAdd) updates.add({ name, update: toAdd, docs: true } satisfies Row);
       }
       // (Storage full or off: the replica stays in this tab only.)
       if (await done(tx)) state = step.state;
@@ -253,17 +262,14 @@ export function keepReplica(name: string, doc: Y.Doc, epoch: string, extra?: unk
     write,
   });
 
-  const onUpdate = (u: Uint8Array) => {
-    pending.push(u);
-    coalescer.dirty();
-  };
+  let unwatch = () => {};
   // (The tab going away or hidden: what waits goes now; IndexedDB finishes a transaction it has begun.)
   const away = () => void coalescer.flush();
   const onVis = () => {
     if (isHidden()) void coalescer.flush();
   };
   const detach = () => {
-    doc.off("update", onUpdate);
+    unwatch();
     removeEventListener("pagehide", away);
     if (typeof document != "undefined") document.removeEventListener("visibilitychange", onVis);
   };
@@ -273,7 +279,10 @@ export function keepReplica(name: string, doc: Y.Doc, epoch: string, extra?: unk
     pendingBase = null;
     coalescer.discard();
   };
-  doc.on("update", onUpdate);
+  unwatch = set.onUpdate((key, u) => {
+    pending.push([key, u]);
+    coalescer.dirty();
+  });
   addEventListener("pagehide", away);
   if (typeof document != "undefined") document.addEventListener("visibilitychange", onVis);
   coalescer.dirty(true);

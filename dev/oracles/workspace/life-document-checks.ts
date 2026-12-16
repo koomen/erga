@@ -219,6 +219,7 @@ function makeHarness(opts?: { closeIdleMs?: number; withBlobs?: boolean; withDis
 
   const deps: DocumentDeps = {
     storage,
+    reanchor: () => {},
     directory,
     tabs: {
       count: () => tabsCount,

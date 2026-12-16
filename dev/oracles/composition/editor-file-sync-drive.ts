@@ -4,7 +4,7 @@
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { Schema } from "effect";
 import * as Y from "yjs";
-import { applyChanges as applyYjs, deltaToChanges, putText } from "../../../document/model/content.ts";
+import { applyChanges as applyYjs, deltaToChanges, DocSet, putText } from "../../../document/model/content.ts";
 import { rebaseWithDrops } from "../../../document/model/merge.ts";
 import { differ } from "../../../page-runtime/room/check.ts";
 import { elOf, posFromDOM, shows } from "../../../page-runtime/room/core.ts";
@@ -123,7 +123,7 @@ function domDiffAgainstFresh(liveDoc: SimDocument, savedBytes: string, page: Pag
 
 export function driveEditorFileSync(plan: SyncHistory, observe: (cp: string, val: unknown) => void): void {
   // Authoritative Yjs "saved file" replica (models server room + bridge whole-file saves)
-  const yDoc = new Y.Doc();
+  const yDoc = new DocSet();
   const yText = new Y.Text();
   yText.insert(0, INITIAL_HTML);
   putText(yDoc, "index.html", yText);

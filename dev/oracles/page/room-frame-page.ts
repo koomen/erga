@@ -19,7 +19,7 @@ import {
   roomMessage,
   writeUpdate,
 } from "../../../contracts/room/yjs.ts";
-import { roomInfo, putText, textAt } from "../../../document/model/content.ts";
+import { DocSet, roomInfo, putText, textAt } from "../../../document/model/content.ts";
 import type { Author } from "../../../shared/author.ts";
 import { sourceDigest } from "../../../shared/page-html.ts";
 // (Loaded here, ahead of the page: frame.ts imports the text editor's half as the page starts, and waits for it.)
@@ -39,8 +39,8 @@ function toBuf(b: Uint8Array): ArrayBuffer {
   return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
 }
 
-export function makeServerDoc(epoch: string, pageFiles: Record<string, string>): Y.Doc {
-  const doc = new Y.Doc();
+export function makeServerDoc(epoch: string, pageFiles: Record<string, string>): DocSet {
+  const doc = new DocSet();
   doc.transact(() => {
     roomInfo(doc).set("epoch", epoch);
     for (const [k, v] of Object.entries(pageFiles)) {
@@ -52,11 +52,11 @@ export function makeServerDoc(epoch: string, pageFiles: Record<string, string>):
   return doc;
 }
 
-export const encodeStep2 = (doc: Y.Doc) =>
+export const encodeStep2 = (doc: DocSet) =>
   toBuf(
     roomMessage(MSG_SYNC, (e) => {
       e.writeUint(SYNC_STEP2);
-      e.writeBytes(Y.encodeStateAsUpdate(doc));
+      e.writeBytes(Y.encodeStateAsUpdate(doc.tree));
     })
   );
 const encodeUpd = (upd: Uint8Array) => toBuf(roomMessage(MSG_SYNC, (e) => writeUpdate(e, upd)));
@@ -73,7 +73,7 @@ export class FakePort {
     this.onmessage?.({ data });
   }
   /** The room's side: the edits the page sent go into the room's document, its presence into `aw`; the port's words are answered. */
-  take(room: Y.Doc, aw?: Awareness): string[] {
+  take(room: DocSet, aw?: Awareness): string[] {
     const words: string[] = [];
     for (const m of this.sent.splice(0)) {
       if (!(m instanceof ArrayBuffer)) {
@@ -82,27 +82,27 @@ export class FakePort {
       }
       const d = new Decoder(new Uint8Array(m));
       const kind = d.readUint();
-      if (kind === MSG_SYNC) readSyncMessage(d, new Encoder(), room, this);
+      if (kind === MSG_SYNC) readSyncMessage(d, new Encoder(), room.tree, this);
       else if (kind === MSG_AWARENESS && aw) applyAwarenessUpdate(aw, d.readBytes(), this);
     }
     return words;
   }
 }
 
-export const textOf = (room: Y.Doc, path = PAGE) => textAt(room, path)!.toString();
+export const textOf = (room: DocSet, path = PAGE) => textAt(room, path)!.toString();
 
 /** The room's answer on the port: its start, then the first sync. */
-export function answer(port: FakePort, room: Y.Doc, epoch: string) {
-  port.deliver({ type: "start", bytes: toBuf(encodeStart({ type: "hello", epoch } as Hello, Y.encodeStateAsUpdate(room))) });
+export function answer(port: FakePort, room: DocSet, epoch: string) {
+  port.deliver({ type: "start", bytes: toBuf(encodeStart({ type: "hello", epoch } as Hello, ["", Y.encodeStateAsUpdate(room.tree)])) });
   port.deliver({ type: "open" });
   port.deliver(encodeStep2(room));
 }
 
 /** A change that someone else made in the room, sent to the page. */
-export function remote(port: FakePort, room: Y.Doc, change: () => void) {
-  const before = Y.encodeStateVector(room);
+export function remote(port: FakePort, room: DocSet, change: () => void) {
+  const before = Y.encodeStateVector(room.tree);
   room.transact(change);
-  port.deliver(encodeUpd(Y.encodeStateAsUpdate(room, before)));
+  port.deliver(encodeUpd(Y.encodeStateAsUpdate(room.tree, before)));
 }
 
 export type Mode = Partial<EditMode & { mode: "edit" | "standby" }>;
@@ -132,7 +132,7 @@ export type Handle = {
     domAtPos(pos: number): { node: SimNode; offset: number } | null;
     readSelection(): { main: { head: number; anchor: number } } | null;
   } | null;
-  collab: { current(): string; doc: Y.Doc } | null;
+  collab: { current(): string; doc: DocSet } | null;
   zoom: number;
   reloading: boolean;
 };
@@ -485,7 +485,7 @@ export async function makeStage(timers: Timers, pageHtml: string, o: { text?: bo
       await flushMicrotasks(24);
     },
     /** The viewer's word (edit, if no other), and the room's answer on a new port, once the page is at it. */
-    async boot(room: Y.Doc, epoch: string, mode: Mode = {}, held: unknown[] = []) {
+    async boot(room: DocSet, epoch: string, mode: Mode = {}, held: unknown[] = []) {
       const port = new FakePort();
       harness.resetRun(port, held);
       await stage.word(mode);
@@ -499,7 +499,7 @@ export async function makeStage(timers: Timers, pageHtml: string, o: { text?: bo
       return port;
     },
     /** What the page sent goes to the room; the port's words are returned. */
-    async sync(port: FakePort, room: Y.Doc) {
+    async sync(port: FakePort, room: DocSet) {
       await flushMicrotasks(20);
       return port.take(room, aw);
     },

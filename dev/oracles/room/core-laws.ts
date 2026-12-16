@@ -8,7 +8,7 @@ import * as Scope from "effect/Scope";
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
 import { Encoder, MSG_AWARENESS, MSG_QUERY_AWARENESS, roomMessage } from "../../../contracts/room/yjs.ts";
-import { roomInfo, putText, textAt } from "../../../document/model/content.ts";
+import { DocSet, roomInfo, putText, textAt } from "../../../document/model/content.ts";
 import { Room, digest, type Participant } from "../../../document/room/room.ts";
 import { isAwareness, presenceAs } from "../../../document/room/messages.ts";
 import { NOTHING, nextWrites, retryIn, type Commit, type Look, type Writes } from "../../../document/room/writes.ts";
@@ -659,7 +659,12 @@ const realRoomTreeTarget: OracleTarget<RoomTreePlan> = {
     });
     const stateLayer = Layer.succeed(StateStore, {
       lazyFiles: true,
-      load: Effect.sync(() => ({ updates: savedDocUpdates, reconcile: loadReconcile, unwritten: ["index.html"] })),
+      load: Effect.sync(() => ({
+        docs: new Map([["", savedDocUpdates]]),
+        split: false,
+        reconcile: loadReconcile,
+        unwritten: ["index.html"],
+      })),
       commit: (c) =>
         Effect.suspend(() => {
           if (failNextCommit) {
@@ -674,6 +679,7 @@ const realRoomTreeTarget: OracleTarget<RoomTreePlan> = {
           return Effect.void;
         }),
       compact: () => Effect.succeed(false),
+      split: () => false,
     });
 
     const scope = Effect.runSync(Scope.make());
@@ -727,12 +733,12 @@ const realRoomTreeTarget: OracleTarget<RoomTreePlan> = {
       const noMoveBinRes = await Effect.runPromise(Effect.result(room.move("bin.dat", "bin2.dat", ada)));
 
       // Reopen with saved doc that has a stale "lock" and a missing file on disk (reconcile=true clears lock & forgets missing).
-      const lockDoc = new Y.Doc();
+      const lockDoc = new DocSet();
       roomInfo(lockDoc).set("epoch", "ep-lock");
       roomInfo(lockDoc).set("lock", "stale-holder");
       const ghostT = new Y.Text("<p>ghost</p>");
       putText(lockDoc, "ghost.html", ghostT);
-      savedDocUpdates = [Y.encodeStateAsUpdate(lockDoc)];
+      savedDocUpdates = [Y.encodeStateAsUpdate(lockDoc.tree)];
       loadReconcile = true;
       const scopeLock = Effect.runSync(Scope.make());
       let lockAndGhostCleared = false;

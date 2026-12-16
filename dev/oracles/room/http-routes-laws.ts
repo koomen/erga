@@ -65,6 +65,7 @@ function makeDeps(
   };
   return {
     storage,
+    reanchor: () => {},
     blobs,
     directory,
     tabs: { count: () => 0, closeAll: () => {} },

@@ -6,7 +6,7 @@ import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
 import * as Y from "yjs";
 import { Encoder } from "../../../contracts/room/yjs";
-import { filePaths, movePath, putText, textAt } from "../../../document/model/content";
+import { DocSet, filePaths, movePath, putText, textAt } from "../../../document/model/content";
 import { applyStart, decodeStart } from "../../../contracts/room/socket";
 import { editorsOnly, readersEvent, readersUpdate, watchEditorsOnly } from "../../../document/model/editors-only";
 import { Directory } from "../../../server/directory/index.ts";
@@ -45,13 +45,13 @@ test("a reader's tab holds the room without the files for editors only, and stay
   textAt(editor.doc, "editors-only/notes.json")!.insert(0, "MORE ");
   editor.type(3, "there ");
   editor.doc.transact(() => putText(editor.doc, "editors-only/b.txt", new Y.Text(SECRET)));
-  editor.doc.getMap<boolean>("folders").set("editors-only/drafts", true);
+  editor.doc.tree.getMap<boolean>("folders").set("editors-only/drafts", true);
   await w.settle();
   expect(reader.text()).toBe("<p>there Hi</p>");
   expect(filePaths(reader.doc)).toEqual(["index.html"]);
   expect(textAt(editor.doc, "editors-only/notes.json")!.toString()).toContain("MORE");
   // Its doc is in step: all that the room has, it has, as pieces taken out.
-  expect(Y.encodeStateVector(reader.doc)).toEqual(Y.encodeStateVector(editor.doc));
+  expect(Y.encodeStateVector(reader.doc.tree)).toEqual(Y.encodeStateVector(editor.doc.tree));
   // A caret in the notes shows to the reader with no file.
   const e = new Encoder();
   e.writeUint(1);
@@ -80,7 +80,7 @@ test("a reader's tab holds the room without the files for editors only, and stay
       )
     );
     const bytes = new Uint8Array(await r.arrayBuffer());
-    const fresh = new Y.Doc();
+    const fresh = new DocSet();
     applyStart(fresh, decodeStart(bytes).parts);
     return { text: new TextDecoder().decode(bytes), paths: filePaths(fresh) };
   };
@@ -130,8 +130,8 @@ test("what a reader hears names no file for editors only, however it is spelled:
 });
 
 test("a room that opens with a file for editors only is filtered from its first update", () => {
-  const opened = new Y.Doc();
+  const opened = new DocSet();
   opened.transact(() => putText(opened, "editors-only/n.txt", new Y.Text(SECRET)));
-  watchEditorsOnly(opened);
-  expect(new TextDecoder().decode(readersUpdate(opened, Y.encodeStateAsUpdate(opened)))).not.toContain(SECRET);
+  watchEditorsOnly(opened.tree);
+  expect(new TextDecoder().decode(readersUpdate(opened.tree, Y.encodeStateAsUpdate(opened.tree)))).not.toContain(SECRET);
 });

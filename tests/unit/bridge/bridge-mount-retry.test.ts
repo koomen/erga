@@ -21,7 +21,7 @@ import { managedDocDir } from "../../../bridge/core/doc-paths.ts";
 import { GONE_TEXT, Refused, retryStep } from "../../../bridge/core/mount-retry.ts";
 import { encodeStart } from "../../../contracts/room/socket.ts";
 import { Decoder, Encoder, readSyncMessage, writeSyncStep1 } from "../../../contracts/room/yjs.ts";
-import { roomInfo, putText } from "../../../document/model/content.ts";
+import { DocSet, roomInfo, putText } from "../../../document/model/content.ts";
 import { until } from "../../helpers/until.ts";
 
 const noopWatch = (() => ({ close() {} })) as unknown as typeof watch;
@@ -54,7 +54,7 @@ async function restarted(
 }
 
 function harness(answer: () => number | Promise<number>, waits: number[], agents: boolean) {
-  const doc = new Y.Doc();
+  const doc = new DocSet();
   doc.transact(() => {
     roomInfo(doc).set("epoch", "ep-1");
     const t = new Y.Text();
@@ -81,7 +81,7 @@ function harness(answer: () => number | Promise<number>, waits: number[], agents
         asked.push(Date.now());
         const status = await answer();
         if (status != 200) return new Response("no", { status });
-        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, Y.encodeStateAsUpdate(doc))));
+        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, ["", Y.encodeStateAsUpdate(doc.tree)])));
       }
       if (p == "/d/big/api/room" || p == "/api/agent/bridge")
         if (srv.upgrade(req, { data: { room: p != "/api/agent/bridge" } })) return undefined;
@@ -92,7 +92,7 @@ function harness(answer: () => number | Promise<number>, waits: number[], agents
         if (!ws.data.room) return;
         const e = new Encoder();
         e.writeUint(0);
-        writeSyncStep1(e, doc);
+        writeSyncStep1(e, doc.tree);
         ws.send(e.toBytes());
       },
       message(ws, data) {
@@ -104,7 +104,7 @@ function harness(answer: () => number | Promise<number>, waits: number[], agents
         if (!ws.data.room || d.readUint() != 0) return;
         const reply = new Encoder();
         reply.writeUint(0);
-        readSyncMessage(d, reply, doc, ws);
+        readSyncMessage(d, reply, doc.tree, ws);
         if (reply.length > 1) ws.send(reply.toBytes());
       },
     },

@@ -4,7 +4,7 @@
 import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
-import { folders as yFolders, roomInfo as yRoomInfo, putAsset, putText, textAt, texts } from "../../../document/model/content.ts";
+import { DocSet, folders as yFolders, roomInfo as yRoomInfo, putAsset, putText, textAt, texts } from "../../../document/model/content.ts";
 import { broke } from "../../../document/room/faults.ts";
 import { filesNote, nearestLine, nearestNote } from "../../../document/room/nearest.ts";
 import { openRoom } from "../../../document/room/open.ts";
@@ -74,7 +74,7 @@ const WsHistorySchema = Schema.Struct({
 type WsHistory = typeof WsHistorySchema.Type;
 
 function makeStubRoom(initFiles: Record<string, string>, initAssets: string[], initFolders: string[]) {
-  const doc = new Y.Doc();
+  const doc = new DocSet();
   doc.transact(() => {
     for (const [k, v] of Object.entries(initFiles)) {
       const t = new Y.Text();
@@ -191,7 +191,7 @@ function driveRealWorkspace(h: WsHistory, observe: (cp: string, val: unknown) =>
   const ws = new Workspace(room, p, h.only === "none" ? null : h.only, (path, anchor) => {
     cursorMoves++;
     lastCursorPath = path;
-    const abs = Y.createAbsolutePositionFromRelativePosition(anchor, doc);
+    const abs = Y.createAbsolutePositionFromRelativePosition(anchor, doc.tree);
     lastCursorPos = abs ? abs.index : null;
   });
 

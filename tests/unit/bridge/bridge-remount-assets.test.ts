@@ -16,7 +16,7 @@ import { YjsDiskSync } from "../../../bridge/core/yjs-sync.ts";
 import { encodeStart } from "../../../contracts/room/socket.ts";
 import { Decoder, Encoder, readSyncMessage, writeSyncStep1, writeUpdate } from "../../../contracts/room/yjs.ts";
 import { until } from "../../helpers/until.ts";
-import { roomInfo, assetAt, dropFile, putAsset, putText, textAt } from "../../../document/model/content.ts";
+import { DocSet, roomInfo, assetAt, dropFile, putAsset, putText, textAt } from "../../../document/model/content.ts";
 
 /** What one file's answer takes from erga.dev, about: the server's answer time at the remount (not a pause of the test's). */
 const ANSWER_MS = 20;
@@ -35,7 +35,7 @@ interface Erga {
   mount: (log?: (line: string) => void) => YjsDiskSync;
   dir: string;
   base: string;
-  doc: Y.Doc;
+  doc: DocSet;
   blobs: Map<string, Uint8Array>;
   asked: { fetched: number; put: number; far: boolean; held?: { rel: string; until: Promise<void> } };
   /** The document puts `bytes` at `rel`, as a blob (null: drops it). */
@@ -43,7 +43,7 @@ interface Erga {
 }
 
 async function withErga(images: number, run: (t: Erga) => Promise<void>) {
-  const doc = new Y.Doc();
+  const doc = new DocSet();
   const blobs = new Map<string, Uint8Array>();
   doc.transact(() => {
     roomInfo(doc).set("epoch", "ep-1");
@@ -59,7 +59,7 @@ async function withErga(images: number, run: (t: Erga) => Promise<void>) {
   });
   const asked: Erga["asked"] = { fetched: 0, put: 0, far: false };
   const sockets = new Set<Bun.ServerWebSocket<unknown>>();
-  doc.on("update", (u: Uint8Array, origin: unknown) => {
+  doc.tree.on("update", (u: Uint8Array, origin: unknown) => {
     const e = new Encoder();
     e.writeUint(0);
     writeUpdate(e, u);
@@ -71,7 +71,7 @@ async function withErga(images: number, run: (t: Erga) => Promise<void>) {
     async fetch(req, srv) {
       const p = decodeURIComponent(new URL(req.url).pathname);
       if (p == "/d/big/api/start")
-        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, Y.encodeStateAsUpdate(doc))));
+        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, ["", Y.encodeStateAsUpdate(doc.tree)])));
       if (p == "/d/big/api/room" && srv.upgrade(req)) return undefined;
       if (req.method == "PUT" && p.startsWith("/d/big/api/files/")) {
         const rel = p.slice("/d/big/api/files/".length);
@@ -93,7 +93,7 @@ async function withErga(images: number, run: (t: Erga) => Promise<void>) {
         sockets.add(ws);
         const e = new Encoder();
         e.writeUint(0);
-        writeSyncStep1(e, doc);
+        writeSyncStep1(e, doc.tree);
         ws.send(e.toBytes());
       },
       message(ws, data) {
@@ -102,7 +102,7 @@ async function withErga(images: number, run: (t: Erga) => Promise<void>) {
         if (d.readUint() != 0) return;
         const r = new Encoder();
         r.writeUint(0);
-        readSyncMessage(d, r, doc, ws);
+        readSyncMessage(d, r, doc.tree, ws);
         if (r.length > 1) ws.send(r.toBytes());
       },
       close(ws) {

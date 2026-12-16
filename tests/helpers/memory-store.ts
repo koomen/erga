@@ -4,7 +4,9 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import { type BlobBody, BlobMismatch, type BlobStore } from "../../document/store/blobs.ts";
 import * as Layer from "effect/Layer";
-import { FileStore, type Storage } from "../../document/store/storage.ts";
+import { FileStore, Journal, KEYS, type Storage } from "../../document/store/storage.ts";
+import * as Y from "yjs";
+import { DocSet } from "../../document/model/content.ts";
 import { sha256Hex } from "../../shared/bytes.ts";
 
 /** Blobs in memory, for tests. */
@@ -104,3 +106,11 @@ export const memoryFiles = (data: Map<string, Uint8Array>) =>
     read: (path: string) => Effect.sync(() => data.get(path) ?? null),
     write: (path: string, s: string) => Effect.sync(() => void data.set(path, new TextEncoder().encode(s))),
   } as never);
+
+/** The document a split history in `storage` keeps (the tree's journal, then each text's), read as a new room reads it. */
+export async function savedSet(storage: Storage): Promise<DocSet> {
+  const set = new DocSet();
+  for (const u of (await new Journal(storage, undefined, KEYS.tree).load())?.updates ?? []) Y.applyUpdate(set.tree, u);
+  for (const [id, { updates }] of await Journal.loadEach(storage, KEYS.text)) for (const u of updates) Y.applyUpdate(set.textDoc(id), u);
+  return set;
+}

@@ -157,6 +157,7 @@ export function makeRichDeps(storage: MemoryStorage, blobs: MemoryBlobs | undefi
   };
   return {
     storage,
+    reanchor: () => {},
     ...(opts.noBlobs ? {} : blobs ? { blobs } : {}),
     directory,
     tabs: { count: () => 0, closeAll: () => {} },

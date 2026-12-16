@@ -6,7 +6,7 @@
 
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
-import { authors, putText, textAt } from "../../../document/model/content.ts";
+import { authors, DocSet, putText, textAt } from "../../../document/model/content.ts";
 import { fileHandle, filePathOf } from "../../../page-runtime/room/file-handle.ts";
 import {
   step as frameStep,
@@ -124,7 +124,7 @@ defineOracle({
         const resolved = filePathOf(h.page, h.raw);
         if (resolved === null) observe("reach", "path-traversal-rejected");
         else observe("reach", "path-accepted");
-        const doc = new Y.Doc();
+        const doc = new DocSet();
         const me = { user: "ada", name: "Ada" } as Author;
         // (No carets here: the room says none.)
         const NO_ROOM = { setCursor() {}, peers: () => [], awareness: { on() {}, off() {} } };
@@ -140,7 +140,7 @@ defineOracle({
         selfEcho = deltas.length;
         observe("reach", "replace-clamped");
         const after = handle.text;
-        const stamped = authors(doc).get(String(doc.clientID))?.user === "ada";
+        const stamped = authors(doc.tree).get(String(doc.clientID))?.user === "ada";
         doc.transact(() => textAt(doc, "main.typ")!.insert(0, "!"), "remote");
         putText(doc, "main.typ", new Y.Text("reset"));
         stop();
@@ -150,11 +150,11 @@ defineOracle({
         made.replace(h.from, h.to, "");
         const unmade = textAt(doc, "new.txt")?.toString() ?? null;
         made.replace(h.from, h.to, h.insert);
-        const two = [new Y.Doc(), new Y.Doc()];
+        const two = [new DocSet(), new DocSet()];
         two.forEach((d, i) => fileHandle(d, () => me, "n.txt", NO_ROOM, true)!.replace(0, 0, h.insert && h.insert + i));
-        Y.applyUpdate(two[0]!, Y.encodeStateAsUpdate(two[1]!));
-        Y.applyUpdate(two[1]!, Y.encodeStateAsUpdate(two[0]!));
-        const at = (d: Y.Doc) => [...d.getMap<string>("paths").values()].filter((p) => p == "n.txt").length;
+        Y.applyUpdate(two[0]!.tree, Y.encodeStateAsUpdate(two[1]!.tree));
+        Y.applyUpdate(two[1]!.tree, Y.encodeStateAsUpdate(two[0]!.tree));
+        const at = (d: DocSet) => [...d.tree.getMap<string>("paths").values()].filter((p) => p == "n.txt").length;
         observe("out", {
           resolved,
           after,

@@ -24,7 +24,7 @@ import {
   writeVector,
 } from "../../../contracts/room/yjs.ts";
 import { docFile, DocumentView, MIME, mimeOf, typeOf } from "../../../document/api/view.ts";
-import { putAsset, putText } from "../../../document/model/content.ts";
+import { DocSet, putAsset, putText } from "../../../document/model/content.ts";
 import { aligned, type Change } from "../../../document/room/minimal.ts";
 import { MemoryStorage } from "../../../tests/helpers/memory-store.ts";
 import { defineOracle, differs, pass, violation, type OracleTarget } from "../index.ts";
@@ -276,7 +276,7 @@ const realWireTarget: OracleTarget<WirePlan> = {
 
     // 2. encodeStart / decodeStart round-trip + roomMessage tag
     const hello = { type: "hello", str: plan.str, nums: plan.nums };
-    const decodedStart = decodeStart<typeof hello>(encodeStart(hello, bytes));
+    const decodedStart = decodeStart<typeof hello>(encodeStart(hello, ["", bytes]));
     const tagged = roomMessage(7, (enc) => enc.writeUint(9));
     const roomMsgOk = tagged[0] === 7 && tagged[1] === 9;
 
@@ -426,7 +426,8 @@ const realWireTarget: OracleTarget<WirePlan> = {
       // An empty state comes back as no part, anything else as one part, byte for byte.
       startRoundTrip:
         JSON.stringify(decodedStart.hello) === JSON.stringify(hello) &&
-        JSON.stringify(decodedStart.parts.map(String)) === JSON.stringify(bytes.length ? [String(bytes)] : []),
+        JSON.stringify(decodedStart.parts.map(([key, part]) => [key, String(part)])) ===
+          JSON.stringify(bytes.length ? [["", String(bytes)]] : []),
       syncMatches,
       peerSawInitial,
       removedCleanly,
@@ -549,7 +550,7 @@ const realViewTarget: OracleTarget<ViewPlan> = {
             : 200;
 
     const st = new MemoryStorage();
-    const ydoc = new Y.Doc();
+    const ydoc = new DocSet();
     const t = new Y.Text();
     t.insert(0, "<!doctype html><head><title>T1</title></head><body>hi</body>");
     putText(ydoc, "index.html", t);
@@ -669,7 +670,7 @@ const realViewTarget: OracleTarget<ViewPlan> = {
       defaultThrottled = told.length === 1;
     }
     // >200 files omits digests in currentGreet.
-    const manyDoc = new Y.Doc();
+    const manyDoc = new DocSet();
     for (let i = 0; i < 205; i++) putText(manyDoc, `f${i}.txt`, new Y.Text("x"));
     const viewMany = new DocumentView({
       storage: new MemoryStorage(),

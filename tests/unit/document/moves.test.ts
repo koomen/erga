@@ -8,7 +8,7 @@ import { ChangeSet } from "@codemirror/state";
 import * as Effect from "effect/Effect";
 import * as Y from "yjs";
 import { anchorOf, resolveAnchor } from "../../../contracts/page/anchors";
-import { applyChanges, putText } from "../../../document/model/content";
+import { DocSet, applyChanges, putText } from "../../../document/model/content";
 import { follow, goesAlong, movesIn, movesOf, type Move } from "../../../document/model/moves";
 import type { Participant, Room } from "../../../document/room/room";
 import { Workspace } from "../../../document/room/workspace";
@@ -109,7 +109,7 @@ test("an agent's page edit that moves one block and changes a word of another ke
   ];
   const src = `<body>\n${lines.join("\n")}\n</body>\n`;
   const at = (line: number) => src.indexOf(lines[line]);
-  const doc = new Y.Doc(),
+  const doc = new DocSet(),
     t = new Y.Text(src);
   doc.transact(() => putText(doc, "index.html", t));
   const p: Participant = {
@@ -130,7 +130,7 @@ test("an agent's page edit that moves one block and changes a word of another ke
   expect(t.toString()).toBe(
     `<body>\n${[lines[1], lines[2].replace("Lisbon", "Faro"), lines[3], lines[0], lines[4]].join("\n")}\n</body>\n`
   );
-  expect(movesOf(doc).size).toBe(1);
+  expect(movesOf(doc.tree).size).toBe(1);
   const r = resolveAnchor(t, anchor);
   expect(r.kind == "found" && { quote: t.toString().slice(r.from, r.to), renewed: r.anchor != null }).toEqual({
     quote: "before the crowds",
@@ -145,5 +145,5 @@ test("an agent's page edit that moves one block and changes a word of another ke
       { from: last, to: last + lines[4].length, insert: lines[1] },
     ])
   );
-  expect(movesOf(doc).size).toBe(2);
+  expect(movesOf(doc.tree).size).toBe(2);
 });

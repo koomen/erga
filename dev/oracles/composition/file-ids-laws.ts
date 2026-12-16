@@ -12,16 +12,15 @@
 // typing off the network) or shows a comment on a page it was never written on.
 
 import { Arbitrary, Effect, Exit, Scope, Schema } from "effect";
-import * as Y from "yjs";
 import { anchorFromJSON, anchorOf, anchorToJSON, resolveAnchor } from "../../../contracts/page/anchors.ts";
-import { Encoder, MSG_SYNC, writeUpdate } from "../../../contracts/room/yjs.ts";
 import { CommentTables, fileNames, type Thread } from "../../../document/api/comments.ts";
-import { textAt } from "../../../document/model/content.ts";
+import { DocSet, textAt } from "../../../document/model/content.ts";
 import { Room, type Participant } from "../../../document/room/room.ts";
 import { Workspace } from "../../../document/room/workspace.ts";
 import { FileStore, fileStoreOf, StateStore, stateStoreOf } from "../../../document/store/storage.ts";
 import { objectSql } from "../../../tests/helpers/memory-sql.ts";
 import { MemoryStorage } from "../../../tests/helpers/memory-store.ts";
+import { exchange } from "../../../tests/helpers/join-local.ts";
 import { defineOracle, differs, type Observation, pass } from "../index.ts";
 
 const LAW = "a-file-keeps-its-text-and-comments";
@@ -118,15 +117,8 @@ function tabSaw(steps: Step[]): string[] {
   return last ? [...last.text.matchAll(/<p>Agent \d+\.<\/p>/g)].map((m) => m[0]) : [];
 }
 
-const frame = (update: Uint8Array) => {
-  const e = new Encoder();
-  e.writeUint(MSG_SYNC);
-  writeUpdate(e, update);
-  return e.toBytes();
-};
-
 /** The room's text of the file at `path`. */
-const yText = (doc: Y.Doc, path: string) => textAt(doc, path) ?? null;
+const yText = (doc: DocSet, path: string) => textAt(doc, path) ?? null;
 
 /**
  * Drives the history through the real room, comments, workspace and journal. `recreate`: a move makes the file again
@@ -170,14 +162,10 @@ const drive =
         const thread = (added as { thread: Thread }).thread;
         const anchor = anchorFromJSON(thread.anchor!);
         // The tab: a replica on a connection of the room's, with the file's text as it found it.
-        const tab = new Y.Doc();
+        const tab = new DocSet();
         let online = true,
           conn = room.connect(ada, () => {})!;
-        const sync = () => {
-          Y.applyUpdate(tab, Y.encodeStateAsUpdate(room.doc, Y.encodeStateVector(tab)), "room");
-          conn.receive(frame(Y.encodeStateAsUpdate(tab, Y.encodeStateVector(room.doc))));
-          Y.applyUpdate(tab, Y.encodeStateAsUpdate(room.doc, Y.encodeStateVector(tab)), "room");
-        };
+        const sync = () => exchange(room, conn, tab);
         sync();
         let mine = yText(tab, FIRST)!;
         const move = async (from: string, to: string) => {

@@ -19,6 +19,7 @@ export async function setup(o: { blobs?: boolean } = {}) {
   const log: string[] = [];
   const deps: DocumentDeps = {
     storage,
+    reanchor: () => {},
     directory: dir,
     tabs: { count: () => 0, closeAll: () => {} },
     sandbox: testSandbox,

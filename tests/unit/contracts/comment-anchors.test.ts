@@ -3,7 +3,7 @@
 // text back as new characters), and a file made again at another path (new characters there).
 import { expect, test } from "bun:test";
 import * as Y from "yjs";
-import { applyChanges, dropFile, putText, textAt } from "../../../document/model/content";
+import { DocSet, applyChanges, dropFile, putText, textAt } from "../../../document/model/content";
 import { changesBetween } from "../../../document/model/changes";
 import { anchorFromJSON, anchorOf, anchorToJSON, resolveAnchor, type Anchor } from "../../../contracts/page/anchors";
 
@@ -12,7 +12,7 @@ const TEXT = "<p>We go to Lisbon in May, before the crowds.</p>";
 
 /** A document with one page, and an anchor on QUOTE. */
 function setup(text = TEXT) {
-  const doc = new Y.Doc();
+  const doc = new DocSet();
   const t = new Y.Text();
   doc.transact(() => {
     t.insert(0, text);
@@ -116,11 +116,11 @@ test("Y.UndoManager's undo: its link to the text it put back stays in its own re
   t.delete(t.toString().indexOf(QUOTE), QUOTE.length);
   undo.undo();
   // The server's replica, which never undid.
-  const server = new Y.Doc();
-  Y.applyUpdate(server, Y.encodeStateAsUpdate(doc));
+  const server = new DocSet();
+  Y.applyUpdate(server.tree, Y.encodeStateAsUpdate(doc.tree));
   const st = textAt(server, "index.html")!;
-  expect(Y.createAbsolutePositionFromRelativePosition(Y.decodeRelativePosition(anchor.start), server, true)!.index).toBe(
-    Y.createAbsolutePositionFromRelativePosition(Y.decodeRelativePosition(anchor.end), server, true)!.index
+  expect(Y.createAbsolutePositionFromRelativePosition(Y.decodeRelativePosition(anchor.start), server.tree, true)!.index).toBe(
+    Y.createAbsolutePositionFromRelativePosition(Y.decodeRelativePosition(anchor.end), server.tree, true)!.index
   );
   // Both replicas decide the same.
   expect(shown(st, anchor)).toEqual({ text: QUOTE, renewed: true });
@@ -143,7 +143,7 @@ test("a file made again at another path loses the positions: the quote finds the
 
 test("lost positions and no quote in the text give deleted", () => {
   const { anchor } = setup();
-  const other = new Y.Doc();
+  const other = new DocSet();
   const t = new Y.Text();
   putText(other, "index.html", t);
   t.insert(0, "<p>A new room, other text.</p>");

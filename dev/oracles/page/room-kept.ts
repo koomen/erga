@@ -20,11 +20,13 @@
 
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
+import { applyDocs, DocSet, readDocs } from "../../../document/model/content.ts";
 import { claimKept, keepReplica, readKept, textHash, readDrafts, writeDraft } from "../../../page-runtime/room/kept.ts";
 import { COALESCE_DEBOUNCE_MS, COALESCE_MAX_WAIT_MS } from "../../../shared/coalesce.ts";
-import { KEPT_DB, SIGNED_OUT } from "../../../shared/offline.ts";
+import { KEPT_DB } from "../../../shared/offline.ts";
 import { defineOracle, differs, type Observation, pass } from "../index.ts";
 import { flushMicrotasks, saveGlobals, withFakeTimers } from "./room-timers.ts";
+import { createFakeIndexedDB, FakeIDBOpenReq } from "../../../tests/helpers/fake-indexeddb.ts";
 
 const obsOf = (trace: readonly Observation[], checkpoint: string) => trace.find((o) => o.checkpoint === checkpoint)?.value;
 
@@ -43,365 +45,6 @@ function referenceTextHash(text: string): string {
   return `${text.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
 }
 
-function cloneVal<T>(v: T): T {
-  if (v instanceof Uint8Array) return new Uint8Array(v) as unknown as T;
-  if (Array.isArray(v)) return v.map(cloneVal) as unknown as T;
-  if (v && typeof v === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [k, val] of Object.entries(v as Record<string, unknown>)) out[k] = cloneVal(val);
-    return out as T;
-  }
-  return v;
-}
-
-function encodeKey(k: unknown): string {
-  return Array.isArray(k) ? JSON.stringify(k) : String(k);
-}
-
-class FakeIDBOpenReq {
-  result: unknown = undefined;
-  error: unknown = null;
-  transaction: unknown = null;
-  onsuccess: ((e?: unknown) => void) | null = null;
-  onerror: ((e?: unknown) => void) | null = null;
-  onblocked: ((e?: unknown) => void) | null = null;
-  onupgradeneeded: ((e: { oldVersion: number; newVersion: number }) => void) | null = null;
-}
-
-interface FakeStoreDef {
-  keyPath?: string | string[];
-  autoIncrement?: boolean;
-  indexes: Map<string, string>;
-  rows: Map<string, { rawKey: unknown; value: unknown }>;
-  nextAuto: number;
-}
-
-interface FakeDbState {
-  version: number;
-  stores: Map<string, FakeStoreDef>;
-  activeDb: { onversionchange: (() => void) | null; close: () => void; closed: boolean } | null;
-}
-
-export function createFakeIndexedDB() {
-  const dbs = new Map<string, FakeDbState>();
-  const txStoreLog: string[][] = [];
-  let abortNextTx = false;
-  let failNextReq = false;
-  let onBeforeTxComplete: (() => void) | null = null;
-
-  function makeReq<T>(run: () => T) {
-    const req: { result?: T; error?: unknown; onsuccess: (() => void) | null; onerror: (() => void) | null } = {
-      onsuccess: null,
-      onerror: null,
-    };
-    queueMicrotask(() => {
-      if (failNextReq) {
-        failNextReq = false;
-        req.error = new Error("injected idb req error");
-        req.onerror?.();
-        return;
-      }
-      try {
-        req.result = run();
-        req.onsuccess?.();
-      } catch (err) {
-        req.error = err;
-        req.onerror?.();
-      }
-    });
-    return req;
-  }
-
-  function extractKey(store: FakeStoreDef, value: Record<string, unknown>): unknown {
-    if (store.autoIncrement) return store.nextAuto++;
-    if (Array.isArray(store.keyPath)) return store.keyPath.map((k) => value[k]);
-    if (typeof store.keyPath === "string") return value[store.keyPath];
-    return store.nextAuto++;
-  }
-
-  function wrapStore(store: FakeStoreDef, upgradeCounter?: { n: number }) {
-    return {
-      createIndex(name: string, keyPath: string) {
-        store.indexes.set(name, keyPath);
-        return { name, keyPath };
-      },
-      get(key: unknown) {
-        return makeReq(() => {
-          const hit = store.rows.get(encodeKey(key));
-          return hit ? cloneVal(hit.value) : undefined;
-        });
-      },
-      put(value: Record<string, unknown>) {
-        const rawKey = extractKey(store, value);
-        const cloned = cloneVal(value);
-        store.rows.set(encodeKey(rawKey), { rawKey, value: cloned });
-        return makeReq(() => rawKey);
-      },
-      add(value: Record<string, unknown>) {
-        const rawKey = extractKey(store, value);
-        const cloned = cloneVal(value);
-        store.rows.set(encodeKey(rawKey), { rawKey, value: cloned });
-        return makeReq(() => rawKey);
-      },
-      delete(key: unknown) {
-        store.rows.delete(encodeKey(key));
-        return makeReq(() => undefined);
-      },
-      index(indexName: string) {
-        const keyPath = store.indexes.get(indexName);
-        if (!keyPath) throw new Error(`Missing index ${indexName}`);
-        const matching = (q: unknown) => [...store.rows.values()].filter((r) => (r.value as Record<string, unknown>)[keyPath] === q);
-        return {
-          getAll(q: unknown) {
-            return makeReq(() => matching(q).map((r) => cloneVal(r.value)));
-          },
-          getAllKeys(q: unknown) {
-            return makeReq(() => matching(q).map((r) => cloneVal(r.rawKey)));
-          },
-        };
-      },
-      openCursor() {
-        const entries = [...store.rows.entries()];
-        let idx = 0;
-        const req: { result: unknown; onsuccess: (() => void) | null; onerror: (() => void) | null } = {
-          result: null,
-          onsuccess: null,
-          onerror: null,
-        };
-        if (upgradeCounter) upgradeCounter.n++;
-        const step = () => {
-          queueMicrotask(() => {
-            if (idx >= entries.length) {
-              req.result = null;
-              req.onsuccess?.();
-              if (upgradeCounter) upgradeCounter.n--;
-              return;
-            }
-            const [encKey, entry] = entries[idx++];
-            req.result = {
-              key: entry.rawKey,
-              value: cloneVal(entry.value),
-              update(nextVal: unknown) {
-                store.rows.set(encKey, { rawKey: entry.rawKey, value: cloneVal(nextVal) });
-              },
-              continue() {
-                step();
-              },
-            };
-            req.onsuccess?.();
-          });
-        };
-        step();
-        return req;
-      },
-    };
-  }
-
-  function snapshotStores(state: FakeDbState) {
-    const snap = new Map<string, { rows: Map<string, { rawKey: unknown; value: unknown }>; nextAuto: number }>();
-    for (const [k, s] of state.stores) {
-      const rows = new Map<string, { rawKey: unknown; value: unknown }>();
-      for (const [rk, rv] of s.rows) rows.set(rk, { rawKey: cloneVal(rv.rawKey), value: cloneVal(rv.value) });
-      snap.set(k, { rows, nextAuto: s.nextAuto });
-    }
-    return snap;
-  }
-
-  function restoreStores(state: FakeDbState, snap: ReturnType<typeof snapshotStores>) {
-    for (const [k, s] of snap) {
-      const target = state.stores.get(k);
-      if (target) {
-        target.rows = s.rows;
-        target.nextAuto = s.nextAuto;
-      }
-    }
-  }
-
-  function buildDbHandle(state: FakeDbState) {
-    const handle = {
-      onversionchange: null as (() => void) | null,
-      closed: false,
-      objectStoreNames: {
-        contains: (name: string) => state.stores.has(name),
-      },
-      createObjectStore(name: string, opts?: { keyPath?: string | string[]; autoIncrement?: boolean }) {
-        if (state.stores.has(name)) throw new Error(`Store ${name} already exists`);
-        const s: FakeStoreDef = {
-          keyPath: opts?.keyPath,
-          autoIncrement: opts?.autoIncrement,
-          indexes: new Map(),
-          rows: new Map(),
-          nextAuto: 1,
-        };
-        state.stores.set(name, s);
-        return wrapStore(s);
-      },
-      close() {
-        this.closed = true;
-      },
-      transaction(names: string[], mode?: string) {
-        if (mode !== "readwrite" && mode !== "readonly") throw new Error(`Bad tx mode ${mode}`);
-        txStoreLog.push([...names]);
-        const allowed = new Set(names);
-        const snap = snapshotStores(state);
-        let oncompleteCb: (() => void) | null = null;
-        let onerrorCb: (() => void) | null = null;
-        let onabortCb: (() => void) | null = null;
-        let settled = false;
-        const scheduleSettle = () => {
-          if (settled) return;
-          settled = true;
-          queueMicrotask(() => {
-            if (abortNextTx) {
-              abortNextTx = false;
-              restoreStores(state, snap);
-              (onabortCb ?? onerrorCb)?.();
-              return;
-            }
-            if (onBeforeTxComplete) {
-              const hook = onBeforeTxComplete;
-              onBeforeTxComplete = null;
-              hook();
-            }
-            oncompleteCb?.();
-          });
-        };
-        return {
-          objectStore(name: string) {
-            if (!allowed.has(name)) throw new Error(`Store ${name} not in tx scope`);
-            const s = state.stores.get(name);
-            if (!s) throw new Error(`Missing store ${name}`);
-            return wrapStore(s);
-          },
-          get oncomplete() {
-            return oncompleteCb;
-          },
-          set oncomplete(fn: (() => void) | null) {
-            oncompleteCb = fn;
-            if (fn) scheduleSettle();
-          },
-          get onerror() {
-            return onerrorCb;
-          },
-          set onerror(fn: (() => void) | null) {
-            onerrorCb = fn;
-          },
-          get onabort() {
-            return onabortCb;
-          },
-          set onabort(fn: (() => void) | null) {
-            onabortCb = fn;
-          },
-        };
-      },
-    };
-    state.activeDb = handle;
-    return handle;
-  }
-
-  const indexedDB = {
-    open(name: string, version = 1) {
-      const req = new FakeIDBOpenReq();
-      queueMicrotask(async () => {
-        let state = dbs.get(name);
-        const oldVersion = state?.version ?? 0;
-        if (!state) {
-          state = { version: 0, stores: new Map(), activeDb: null };
-          dbs.set(name, state);
-        }
-        const handle = buildDbHandle(state);
-        req.result = handle;
-        if (version > oldVersion) {
-          const upgradeCounter = { n: 0 };
-          req.transaction = {
-            objectStore(storeName: string) {
-              const s = state!.stores.get(storeName);
-              if (!s) throw new Error(`Missing store ${storeName}`);
-              return wrapStore(s, upgradeCounter);
-            },
-          };
-          state.version = version;
-          try {
-            req.onupgradeneeded?.({ oldVersion, newVersion: version });
-          } catch (err) {
-            req.error = err;
-            req.onerror?.();
-            return;
-          }
-          for (let i = 0; i < 40 && upgradeCounter.n > 0; i++) await Promise.resolve();
-          req.transaction = null;
-        }
-        req.onsuccess?.();
-      });
-      return req;
-    },
-    deleteDatabase(name: string) {
-      const req = new FakeIDBOpenReq();
-      queueMicrotask(() => {
-        const state = dbs.get(name);
-        state?.activeDb?.onversionchange?.();
-        dbs.delete(name);
-        req.onsuccess?.();
-      });
-      return req;
-    },
-    async databases() {
-      return [...dbs.keys()].map((name) => ({ name }));
-    },
-  };
-
-  return {
-    indexedDB,
-    dbs,
-    txStoreLog,
-    setAbortNextTx(v: boolean) {
-      abortNextTx = v;
-    },
-    setFailNextReq(v: boolean) {
-      failNextReq = v;
-    },
-    setOnBeforeTxComplete(fn: (() => void) | null) {
-      onBeforeTxComplete = fn;
-    },
-    seedV1(roomName: string, extraRoomName: string, base: Record<string, string>, update: Uint8Array) {
-      const rooms: FakeStoreDef = { keyPath: "name", indexes: new Map(), rows: new Map(), nextAuto: 1 };
-      rooms.rows.set(encodeKey(roomName), {
-        rawKey: roomName,
-        value: { name: roomName, epoch: "e0", extra: { host: "v1" }, at: 1, base: cloneVal(base) },
-      });
-      rooms.rows.set(encodeKey(extraRoomName), {
-        rawKey: extraRoomName,
-        value: { name: extraRoomName, epoch: "other", at: 1 },
-      });
-      const updates: FakeStoreDef = { autoIncrement: true, indexes: new Map([["name", "name"]]), rows: new Map(), nextAuto: 2 };
-      updates.rows.set("1", { rawKey: 1, value: { name: roomName, update: cloneVal(update) } });
-      dbs.set(KEPT_DB, {
-        version: 1,
-        stores: new Map([
-          ["rooms", rooms],
-          ["updates", updates],
-        ]),
-        activeDb: null,
-      });
-    },
-    markSignedOut(signedOut: boolean) {
-      if (signedOut) dbs.set(SIGNED_OUT, { version: 1, stores: new Map(), activeDb: null });
-      else dbs.delete(SIGNED_OUT);
-    },
-    resetKeptConnection() {
-      dbs.get(KEPT_DB)?.activeDb?.onversionchange?.();
-    },
-    updateCount(roomName: string) {
-      const s = dbs.get(KEPT_DB)?.stores.get("updates");
-      if (!s) return 0;
-      return [...s.rows.values()].filter((r) => (r.value as { name: string }).name === roomName).length;
-    },
-    rawRoom(roomName: string) {
-      return dbs.get(KEPT_DB)?.stores.get("rooms")?.rows.get(encodeKey(roomName))?.value as Record<string, unknown> | undefined;
-    },
-  };
-}
-
 const KeptCaseSchema = Schema.Struct({
   room: Schema.Literals(["doc-a", "doc-b"]),
   initialText: Schema.Literals(["hello", "world"]),
@@ -411,14 +54,19 @@ const KeptCaseSchema = Schema.Struct({
   extraTag: Schema.Literals(["shell-v1", "page-v2"]),
 });
 
-function docText(doc: Y.Doc): string {
-  return doc.getText("main").toString();
+function docText(doc: DocSet): string {
+  return doc.tree.getText("main").toString();
+}
+
+/** A set with a kept replica's docs in it (document/model/content.ts, writeDocs). */
+function setOf(update: Uint8Array): DocSet {
+  const d = new DocSet();
+  applyDocs(d, readDocs(update));
+  return d;
 }
 
 function applyUpdateToText(update: Uint8Array): string {
-  const d = new Y.Doc();
-  Y.applyUpdate(d, update);
-  return docText(d);
+  return docText(setOf(update));
 }
 
 defineOracle({
@@ -616,8 +264,8 @@ defineOracle({
 
           // 3. Full keepReplica lifecycle under deterministic fake timers
           const lifecycle = await withFakeTimers(async (timers) => {
-            const doc1 = new Y.Doc();
-            doc1.getText("main").insert(0, h.initialText);
+            const doc1 = new DocSet();
+            doc1.tree.getText("main").insert(0, h.initialText);
             const k1 = keepReplica(h.room, doc1, "e1", { tag: h.extraTag });
             k1.base({ "index.html": h.initialText });
             k1.base({ "keep.txt": "k" });
@@ -626,11 +274,11 @@ defineOracle({
 
             // Single-edit debounce & multi-edit coalescing without touching BASES store
             const txLogIdx = idb.txStoreLog.length;
-            doc1.getText("main").insert(doc1.getText("main").length, h.edit1);
+            doc1.tree.getText("main").insert(doc1.tree.getText("main").length, h.edit1);
             const pendingAfterEdit1 = timers.pending();
             const debounceDelay = pendingAfterEdit1[0]?.delay ?? -1;
             const maxWaitDelay = pendingAfterEdit1[1]?.delay ?? -1;
-            doc1.getText("main").insert(doc1.getText("main").length, h.edit2);
+            doc1.tree.getText("main").insert(doc1.tree.getText("main").length, h.edit2);
             timers.fireByDelay(debounceDelay);
             await flushMicrotasks(24);
             const editTxStores = idb.txStoreLog.slice(txLogIdx);
@@ -655,7 +303,7 @@ defineOracle({
 
             // Stop k1 cleanly: an edit after that is not kept
             await k1.stop(true);
-            doc1.getText("main").insert(doc1.getText("main").length, "+late");
+            doc1.tree.getText("main").insert(doc1.tree.getText("main").length, "+late");
             timers.fireAll();
             await flushMicrotasks(24);
             const stoppedRead = await readKept(h.room);
@@ -663,8 +311,7 @@ defineOracle({
 
             // Reload same epoch with matching initialSv -> empty delta skipped (updateCount stays 1!)
             const beforeReloadRows = idb.updateCount(h.room);
-            const docReload = new Y.Doc();
-            Y.applyUpdate(docReload, mergedRead!.update);
+            const docReload = setOf(mergedRead!.update);
             const kReload = keepReplica(h.room, docReload, "e1", { tag: h.extraTag }, mergedRead!.sv);
             await flushMicrotasks(24);
             const sameEpochEmptyDeltaSkipped = idb.updateCount(h.room) === beforeReloadRows;
@@ -672,23 +319,22 @@ defineOracle({
             await kReload.stop(false);
 
             // Reload same epoch with extra unsaved local edit -> delta > 2 bytes IS added!
-            const docDelta = new Y.Doc();
-            Y.applyUpdate(docDelta, mergedRead!.update);
-            docDelta.getText("main").insert(docDelta.getText("main").length, "+d");
+            const docDelta = setOf(mergedRead!.update);
+            docDelta.tree.getText("main").insert(docDelta.tree.getText("main").length, "+d");
             const kDelta = keepReplica(h.room, docDelta, "e1", { tag: h.extraTag }, mergedRead!.sv);
             await flushMicrotasks(24);
             const sameEpochNonEmptyDeltaAdded = idb.updateCount(h.room) === beforeReloadRows + 1;
 
             // Hidden tab flushes immediately without waiting for debounce timer
             fakeDoc.hidden = true;
-            docDelta.getText("main").insert(docDelta.getText("main").length, "+h");
+            docDelta.tree.getText("main").insert(docDelta.tree.getText("main").length, "+h");
             await flushMicrotasks(24);
             const hiddenRead = await readKept(h.room);
             const hiddenImmediateWritten = Boolean(hiddenRead && applyUpdateToText(hiddenRead.update).endsWith("+h"));
             fakeDoc.hidden = false;
 
             // pagehide flushes pending update
-            docDelta.getText("main").insert(docDelta.getText("main").length, "+p");
+            docDelta.tree.getText("main").insert(docDelta.tree.getText("main").length, "+p");
             emitWin("pagehide");
             await flushMicrotasks(24);
             const pagehideRead = await readKept(h.room);
@@ -702,13 +348,13 @@ defineOracle({
             const idleFlushWritesNothing = idb.updateCount(h.room) === rowsBeforeIdleFlush && idb.txStoreLog.length === txBeforeIdleFlush;
 
             // flush() writes what waits now, before the page loads again in this one's place (frame.ts)
-            docDelta.getText("main").insert(docDelta.getText("main").length, "+f");
+            docDelta.tree.getText("main").insert(docDelta.tree.getText("main").length, "+f");
             await kDelta.flush();
             const flushRead = await readKept(h.room);
             const flushWritten = Boolean(flushRead && applyUpdateToText(flushRead.update).endsWith("+f"));
 
             // visibilitychange: visible does NOT flush, hidden DOES flush
-            docDelta.getText("main").insert(docDelta.getText("main").length, "+v");
+            docDelta.tree.getText("main").insert(docDelta.tree.getText("main").length, "+v");
             fakeDoc.hidden = false;
             emitDoc("visibilitychange");
             await flushMicrotasks(12);
@@ -722,33 +368,30 @@ defineOracle({
             fakeDoc.hidden = false;
 
             // stop(false) discards pending edits; stop(true) flushes pending edits
-            docDelta.getText("main").insert(docDelta.getText("main").length, "+drop");
+            docDelta.tree.getText("main").insert(docDelta.tree.getText("main").length, "+drop");
             await kDelta.stop(false);
             await flushMicrotasks(16);
             const afterDrop = await readKept(h.room);
             const stopFalseDiscarded = Boolean(afterDrop && !applyUpdateToText(afterDrop.update).endsWith("+drop"));
 
-            const docSave = new Y.Doc();
-            Y.applyUpdate(docSave, afterDrop!.update);
+            const docSave = setOf(afterDrop!.update);
             const kSave = keepReplica(h.room, docSave, "e1", undefined, afterDrop!.sv);
             await flushMicrotasks(24);
-            docSave.getText("main").insert(docSave.getText("main").length, "+saved");
+            docSave.tree.getText("main").insert(docSave.tree.getText("main").length, "+saved");
             await kSave.stop(true);
             const afterSave = await readKept(h.room);
             const stopTrueFlushed = Boolean(afterSave && applyUpdateToText(afterSave.update).endsWith("+saved"));
             observe("reach", "kept-stop-discard-and-save");
 
             // Epoch replacement clears old updates/bases + refuses older keeper
-            const docOld = new Y.Doc();
-            Y.applyUpdate(docOld, afterSave!.update);
+            const docOld = setOf(afterSave!.update);
             keepReplica(h.room, docOld, "e1", undefined, afterSave!.sv);
             await flushMicrotasks(24);
 
             // The new history's document has the old one's edits in it, and comes with the old state vector: the
             // replica must hold all of it, not only what is new since that vector.
-            const docNew = new Y.Doc();
-            Y.applyUpdate(docNew, afterSave!.update);
-            docNew.getText("main").insert(0, "epoch2-");
+            const docNew = setOf(afterSave!.update);
+            docNew.tree.getText("main").insert(0, "epoch2-");
             const e2Text = docText(docNew);
             const kNew = keepReplica(h.room, docNew, "e2", { tag: "e2" }, afterSave!.sv);
             kNew.base({ "new.html": "<p>e2</p>" });
@@ -761,10 +404,10 @@ defineOracle({
               e2Read.baseHashes?.["new.html"] === referenceTextHash("<p>e2</p>");
 
             // Now kOld writes -> refused -> stops keeping -> further edits ignored
-            docOld.getText("main").insert(0, "stale-");
+            docOld.tree.getText("main").insert(0, "stale-");
             timers.fireAll();
             await flushMicrotasks(24);
-            docOld.getText("main").insert(0, "more-stale-");
+            docOld.tree.getText("main").insert(0, "more-stale-");
             timers.fireAll();
             await flushMicrotasks(24);
             const afterRefused = await readKept(h.room);
@@ -775,13 +418,13 @@ defineOracle({
 
             // A file that the room deleted has no base text left to come back at a claim; stop() with no argument saves.
             const claimRoom = `${h.room}-claim`;
-            const docClaim = new Y.Doc();
-            docClaim.getText("main").insert(0, "c");
+            const docClaim = new DocSet();
+            docClaim.tree.getText("main").insert(0, "c");
             const kClaim = keepReplica(claimRoom, docClaim, "ec");
             kClaim.base({ "a.txt": "1", "b.txt": "2" });
             for (let i = 0; i < 50 && !(await readKept(claimRoom))?.baseHashes?.["b.txt"]; i++) await flushMicrotasks(4);
             kClaim.base({ "b.txt": null, "c.txt": "3" });
-            docClaim.getText("main").insert(1, "+last");
+            docClaim.tree.getText("main").insert(1, "+last");
             await kClaim.stop();
             const claimRead = await readKept(claimRoom);
             const stopDefaultSavedText = claimRead ? applyUpdateToText(claimRead.update) : "";
@@ -789,13 +432,13 @@ defineOracle({
 
             // A first write that the browser refuses (storage full) keeps nothing; the next write is the whole state again.
             const retryRoom = `${h.room}-retry`;
-            const docRetry = new Y.Doc();
-            docRetry.getText("main").insert(0, "whole");
+            const docRetry = new DocSet();
+            docRetry.tree.getText("main").insert(0, "whole");
             idb.setAbortNextTx(true);
             const kRetry = keepReplica(retryRoom, docRetry, "er");
             await flushMicrotasks(24);
             const nothingKeptAfterRefusedWrite = (await readKept(retryRoom)) === null;
-            docRetry.getText("main").insert(5, "+more");
+            docRetry.tree.getText("main").insert(5, "+more");
             timers.fireAll();
             await flushMicrotasks(24);
             const retryRead = await readKept(retryRoom);
@@ -817,8 +460,8 @@ defineOracle({
             idb.markSignedOut(false);
 
             idb.setOnBeforeTxComplete(() => idb.markSignedOut(true));
-            const docUndo = new Y.Doc();
-            docUndo.getText("main").insert(0, "undo-me");
+            const docUndo = new DocSet();
+            docUndo.tree.getText("main").insert(0, "undo-me");
             const kUndo = keepReplica("undo-room", docUndo, "eu");
             await flushMicrotasks(32);
             await kUndo.stop(false);

@@ -10,8 +10,7 @@
 // Trap: what the page says is its authors' code. It is read as a file's name, two numbers, ranges and true, and no
 // more.
 
-import type * as Y from "yjs";
-import { textAt } from "../../document/model/content";
+import { textAt, type DocSet } from "../../document/model/content";
 import type { CommentsOptions, CommentsPage } from "./comments";
 import { filePathOf } from "./file-handle";
 
@@ -22,7 +21,7 @@ import { filePathOf } from "./file-handle";
 export function fileComments(
   said: unknown,
   path: string,
-  doc: () => Y.Doc | null | undefined,
+  doc: () => DocSet | null | undefined,
   call: CommentsOptions["call"],
   box: CommentsOptions["box"]
 ): { page: CommentsPage; options: Pick<CommentsOptions, "text" | "call" | "box" | "button" | "replace"> } | null {

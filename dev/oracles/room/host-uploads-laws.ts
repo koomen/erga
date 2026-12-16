@@ -5,12 +5,12 @@ import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
 import { DOC_HEADERS } from "../../../contracts/http/document.ts";
-import { MSG_SYNC, roomMessage, writeUpdate } from "../../../contracts/room/yjs.ts";
+import { MSG_SYNC, docMessage, roomMessage, writeUpdate } from "../../../contracts/room/yjs.ts";
 import { DocumentHost } from "../../../document/api/host.ts";
 import { failed, relativeUrl } from "../../../document/api/http.ts";
 import { isArrival, isUpload, unwait, uploadsNow } from "../../../document/api/uploads.ts";
 import type { DocumentDeps, DocumentDirectory } from "../../../document/life/document.ts";
-import { TEXT_MAX, textAt } from "../../../document/model/content.ts";
+import { DocSet, TEXT_MAX, textAt } from "../../../document/model/content.ts";
 import type { Sockets, Tab, TabSocket } from "../../../document/room/participants.ts";
 import { type BlobRef } from "../../../document/store/blobs.ts";
 import { KEYS } from "../../../document/store/storage.ts";
@@ -85,6 +85,7 @@ function makeHostDeps(
   };
   return {
     storage,
+    reanchor: () => {},
     blobs,
     directory,
     tabs: { count: () => 0, closeAll: () => {} },
@@ -320,14 +321,19 @@ const realHostHttpTarget: OracleTarget<HostHttpPlan> = {
     };
     socks.set(ws, tab);
     host.participants.join(ws);
-    const tabDoc = new Y.Doc();
-    Y.applyUpdate(tabDoc, Y.encodeStateAsUpdate(opened.room.doc));
-    const sv = Y.encodeStateVector(tabDoc);
-    tabDoc.transact(() => textAt(tabDoc, "index.html")!.insert(3, "bridge "));
+    const tabDoc = new DocSet();
+    for (const [key, d] of opened.room.doc.all()) Y.applyUpdate(tabDoc.doc(key) ?? tabDoc.textDoc(key), Y.encodeStateAsUpdate(d));
+    // (The page's text, in its doc: a split document's, under its key.)
+    const page = textAt(tabDoc, "index.html")!;
+    const sv = Y.encodeStateVector(page.doc!);
+    tabDoc.transact(() => page.insert(3, "bridge "));
     await Effect.runPromise(
       host.participants.message(
         ws,
-        roomMessage(MSG_SYNC, (e) => writeUpdate(e, Y.encodeStateAsUpdate(tabDoc, sv)))
+        docMessage(
+          tabDoc.key(page.doc!)!,
+          roomMessage(MSG_SYNC, (e) => writeUpdate(e, Y.encodeStateAsUpdate(page.doc!, sv)))
+        )
       )
     );
     const beforeVer = (await Effect.runPromise(host.versionsState()))!.current.n;

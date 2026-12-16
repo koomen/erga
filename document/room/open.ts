@@ -12,7 +12,7 @@ import type * as Y from "yjs";
 import { byLine, SYSTEM, type Act } from "../../shared/attribution.ts";
 import type { Open } from "../history/history.ts";
 import type { DocumentDeps, DocumentInfo } from "../life/document.ts";
-import { fileIds, filePaths, folders, idAt, pathOf, pathsTouched, textAt } from "../model/content.ts";
+import { DocSet, fileIds, filePaths, folders, idAt, pathOf, pathsTouched, textAt } from "../model/content.ts";
 import type { BlobRef } from "../store/blobs.ts";
 import { fileStoreOf, FileStore, RefIndex, StateStore, stateStoreOf, TimeIndex } from "../store/storage.ts";
 import type { Participants } from "./participants.ts";
@@ -59,7 +59,15 @@ export async function openRoom(h: RoomHost): Promise<Opened> {
   const files = fileStoreOf(storage, { touch: () => h.touch() }, { blobs, refs, times });
   // Its history, with its files written in the same transaction (and its record, as touch notes the edit).
   // On disk the files change while it's closed, so it reads them all as it opens.
-  const state = stateStoreOf(storage, { reconcile: !!info.disk, edited: () => h.touch(), blobs, refs, times, log: deps.log });
+  const state = stateStoreOf(storage, {
+    reconcile: !!info.disk,
+    edited: () => h.touch(),
+    blobs,
+    refs,
+    times,
+    log: deps.log,
+    migrated: deps.reanchor,
+  });
 
   // The room's scope lasts until the document closes (idle, deleted, replaced): closing it writes what's left.
   const scope = Effect.runSync(Scope.make());
@@ -75,8 +83,8 @@ export async function openRoom(h: RoomHost): Promise<Opened> {
   });
   participants.opened(room, info.disk?.only ? info.index : null);
   // Every edit to the files, and who made it: a version is cut once a burst of them ends (History.noteEdit).
-  room.doc.on("afterTransaction", (tr: Y.Transaction) => {
-    const paths = filesTouched(room.doc, tr);
+  room.doc.onTransaction((key, tr) => {
+    const paths = filesTouched(room.doc, key, tr);
     if (!paths) return;
     // Its name comes from where the change came in: a tab can't put another user's name on its edit.
     const by = room.madeBy(tr.origin);
@@ -86,7 +94,7 @@ export async function openRoom(h: RoomHost): Promise<Opened> {
   const versioned = new WeakMap<Y.AbstractType<any>, string>();
   // A text read for a cut under way; a change forgets it too.
   const reading = new WeakSet<Y.AbstractType<any>>();
-  room.doc.on("afterTransaction", (tr: Y.Transaction) => {
+  room.doc.onTransaction((_key, tr) => {
     for (const t of [...tr.changed.keys(), ...tr.changedParentTypes.keys()]) {
       versioned.delete(t);
       reading.delete(t);
@@ -195,7 +203,7 @@ export async function openRoom(h: RoomHost): Promise<Opened> {
  * The files a transaction changed: each text whose content changed, and each file added, taken away or replaced
  * (texts and other files: images). Null if it changed none, nor the list of folders.
  */
-function filesTouched(doc: Y.Doc, tr: Y.Transaction): string[] | null {
-  const paths = pathsTouched(doc, tr);
+function filesTouched(doc: DocSet, key: string, tr: Y.Transaction): string[] | null {
+  const paths = pathsTouched(doc, key, tr);
   return paths.size || tr.changed.has(folders(doc) as Y.AbstractType<any>) ? [...paths] : null;
 }

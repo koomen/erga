@@ -130,7 +130,7 @@ journey("an owner shares a document with a reader", () => {
       viewer = await joinRoom(host, ada);
     /** Whether any byte of the replica's whole state holds the file's name or its text. */
     const holds = (r: Awaited<ReturnType<typeof joinRoom>>) => {
-      const all = new TextDecoder().decode(Y.encodeStateAsUpdate(r.ydoc));
+      const all = [...r.ydoc.all()].map(([, d]) => new TextDecoder().decode(Y.encodeStateAsUpdate(d))).join("");
       return all.includes(notes) || all.includes("editors read");
     };
     try {

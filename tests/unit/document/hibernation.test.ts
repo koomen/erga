@@ -10,7 +10,7 @@ import { expect, spyOn, test } from "bun:test";
 import * as Y from "yjs";
 import { Awareness, Encoder, Decoder, applyAwarenessUpdate, encodeAwarenessUpdate } from "../../../contracts/room/yjs";
 import { KEYS } from "../../../document/store/storage";
-import { authorOf, authors, introduce, textAt } from "../../../document/model/content";
+import { DocSet, authorOf, authors, introduce, textAt } from "../../../document/model/content";
 import { colorFor, type Author } from "../../../shared/author";
 import { applyStart, decodeStart } from "../../../contracts/room/socket";
 import { Directory } from "../../../server/directory/index.ts";
@@ -63,7 +63,7 @@ test("idle, the document closes and tabs stay; presence passes between them with
   );
   const { hello, parts } = decodeStart<{ type: string; epoch: string }>(new Uint8Array(await started.arrayBuffer()));
   expect(hello).toMatchObject({ type: "hello", epoch: a.tab.epoch! });
-  const fresh = new Y.Doc();
+  const fresh = new DocSet();
   applyStart(fresh, parts);
   expect(textAt(fresh, "index.html")?.toString()).toBe("<p>one Hi</p>");
 
@@ -358,7 +358,7 @@ test("the server names each edit from its socket: a tab that writes another user
   const versions = async () => (await Effect.runPromise(w.document.versionsState()))!;
   const bo = await w.connect(false, { id: "bo", name: "Bo" });
   // Bo's tab says that it is Ada: a tab writes its own entry of the authors map.
-  introduce(bo.doc, { user: "ada", name: "Ada", color: "#2f6fec", kind: "person" });
+  introduce(bo.doc.tree, { user: "ada", name: "Ada", color: "#2f6fec", kind: "person" });
   bo.type(3, "forged ");
   await w.settle();
   await until(async () => (await versions()).total == 2);
@@ -378,16 +378,16 @@ test("the server names each tab's presence and name tag from its socket: a tab t
   const forged: Author = { user: "ada", name: "Ada", color: colorFor("ada"), kind: "person" };
   const real: Author = { user: "bo", name: "Bo", color: colorFor("bo"), kind: "person" };
   // An honest tab's name tag is right already: the room writes nothing.
-  const others = () => [...Y.decodeStateVector(Y.encodeStateVector(ada.doc))].filter(([client]) => client != ada.doc.clientID);
+  const others = () => [...Y.decodeStateVector(Y.encodeStateVector(ada.doc.tree))].filter(([client]) => client != ada.doc.clientID);
   const was = others();
-  introduce(ada.doc, forged);
+  introduce(ada.doc.tree, forged);
   ada.type(3, "Ada ");
   await w.settle();
   expect(others()).toEqual(was);
   expect(bo.text()).toBe("<p>Ada Hi</p>");
 
   // Bo's tab says in its presence that it is Ada: the others see Bo, with Bo's colour.
-  const aw = new Awareness(bo.doc);
+  const aw = new Awareness(bo.doc.tree);
   const present = (n: number) => {
     aw.setLocalState({ user: forged, cursor: null, n });
     w.deliver(bo, awareness([...encodeAwarenessUpdate(aw, [bo.doc.clientID])]));
@@ -406,25 +406,25 @@ test("the server names each tab's presence and name tag from its socket: a tab t
 
   // Its name tag says Ada too: the mark on its edit, as Ada's tab shows it, has Bo's name, and so has the tag after.
   const marks: (string | undefined)[] = [];
-  textAt(ada.doc, "index.html")!.observe((_e, tr) => marks.push(authorOf(ada.doc, tr)?.name));
-  introduce(bo.doc, forged);
+  textAt(ada.doc, "index.html")!.observe((_e, tr) => marks.push(authorOf(tr.doc, tr)?.name));
+  introduce(bo.doc.tree, forged);
   bo.type(3, "forged ");
   await w.settle();
   expect(ada.text()).toBe("<p>forged Ada Hi</p>");
   expect(marks).toEqual(["Bo"]);
-  expect(authors(ada.doc).get(String(bo.doc.clientID))).toEqual(real);
+  expect(authors(ada.doc.tree).get(String(bo.doc.clientID))).toEqual(real);
   // Bo's own tab hears what the room made of its tag.
-  expect(authors(bo.doc).get(String(bo.doc.clientID))).toEqual(real);
+  expect(authors(bo.doc.tree).get(String(bo.doc.clientID))).toEqual(real);
   // It can't write Ada's tag, nor take it away.
-  authors(bo.doc).set(String(ada.doc.clientID), { ...forged, name: "Nobody" });
+  authors(bo.doc.tree).set(String(ada.doc.clientID), { ...forged, name: "Nobody" });
   await w.settle();
-  expect(authors(ada.doc).get(String(ada.doc.clientID))).toEqual(forged);
-  authors(bo.doc).delete(String(ada.doc.clientID));
+  expect(authors(ada.doc.tree).get(String(ada.doc.clientID))).toEqual(forged);
+  authors(bo.doc.tree).delete(String(ada.doc.clientID));
   await w.settle();
-  expect(authors(ada.doc).get(String(ada.doc.clientID))).toEqual(forged);
-  expect(authors(bo.doc).get(String(ada.doc.clientID))).toEqual(forged);
+  expect(authors(ada.doc.tree).get(String(ada.doc.clientID))).toEqual(forged);
+  expect(authors(bo.doc.tree).get(String(ada.doc.clientID))).toEqual(forged);
   // Nor can its presence speak for Ada's tab: Ada's caret stays hers.
-  const adas = new Awareness(ada.doc);
+  const adas = new Awareness(ada.doc.tree);
   adas.setLocalState({ user: forged, cursor: null });
   w.deliver(ada, awareness([...encodeAwarenessUpdate(adas, [ada.doc.clientID])]));
   await w.settle();
@@ -484,7 +484,7 @@ test("a shell tab (?shell=1) gets zero binary Yjs frames, receives hello, JSON p
   expect(shell.binary).toEqual([]);
 
   // Awareness updates on the room broadcast plain JSON presence snapshots to the shell tab.
-  const boAw = new Awareness(bo.doc);
+  const boAw = new Awareness(bo.doc.tree);
   boAw.setLocalState({
     user: { user: "bo", name: "Bo", color: colorFor("bo"), kind: "person" },
     cursor: { path: "index.html", anchor: { type: null, tname: "files" }, head: null },

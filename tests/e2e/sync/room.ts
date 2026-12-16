@@ -85,14 +85,14 @@ export class Person extends Replica {
       const check = () => {
         if (!this.str().includes(s)) return;
         clearTimeout(limit);
-        this.ydoc.off("update", check);
+        stop();
         done();
       };
       const limit = setTimeout(() => {
-        this.ydoc.off("update", check);
+        stop();
         fail(new Error(`${this.name} did not get "${s}" within ${ms} ms`));
       }, ms);
-      this.ydoc.on("update", check);
+      const stop = this.ydoc.onUpdate(check);
       check();
     });
   }

@@ -3,14 +3,14 @@
 
 import { expect, test } from "bun:test";
 import * as Y from "yjs";
-import { putText } from "../../../document/model/content";
+import { DocSet, putText } from "../../../document/model/content";
 import { fileComments } from "../../../page-runtime/room/comments-file";
 
 class FakeRange {}
 (globalThis as { Range?: unknown }).Range ??= FakeRange;
 
 test("a page's threads are on the file it names: Erga lists them, and the box adds them, there", () => {
-  const doc = new Y.Doc();
+  const doc = new DocSet();
   putText(doc, "paper/main.typ", new Y.Text("= Title"));
   const calls: unknown[] = [];
   const boxes: unknown[] = [];

@@ -17,6 +17,8 @@ import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { isBlobRef, OBJECT_MAX, storeBlob, type BlobRef, type BlobStore } from "./blobs.ts";
+import * as Y from "yjs";
+import { migrate } from "../model/content.ts";
 
 /** Storage failed: a file couldn't be listed, read or written. */
 export class StoreError extends Schema.TaggedError<StoreError>()("StoreError", { message: Schema.String }) {}
@@ -64,9 +66,12 @@ export class FileStore extends Context.Service<
   }
 >()("erga/FileStore") {}
 
-/** What a room saved: its history (a snapshot, then the updates after it, in order). */
+/** What a room saved: each doc's history (a snapshot, then the updates after it, in order). */
 export interface Saved {
-  updates: Uint8Array[];
+  /** By the doc's key (document/model/content.ts, DocSet): "" the tree, else a text's file id. */
+  docs: Map<string, Uint8Array[]>;
+  /** Whether each text has a doc (and a journal) of its own. */
+  split: boolean;
   /** Storage's files may differ from the history (changed while the room was closed): read and merge each one. */
   reconcile: boolean;
   /** Files whose latest text storage doesn't have yet: the room writes them. */
@@ -75,9 +80,9 @@ export interface Saved {
   ids?: Record<string, string>;
 }
 
-/** One write: the Yjs update since the last one, the text files written with it, and the files deleted. */
+/** One write: each doc's Yjs update since the last one (by its key), the text files written with it, and the files deleted. */
 export interface Commit {
-  update: Uint8Array | null;
+  updates: Map<string, Uint8Array>;
   write: [path: string, text: string][];
   remove: string[];
   /** Files whose latest text storage still lacks after this commit (written later). */
@@ -98,11 +103,17 @@ export class StateStore extends Context.Service<
     /** Writes one commit: in one transaction where storage has them. */
     readonly commit: (c: Commit) => Effect.Effect<void, StoreError>;
     /**
-     * Makes the whole state (`state()`, asked only if needed) the snapshot in
-     * place of the log, if `when` calls for it: "log" when the log is long,
-     * "cut" (a version) when it's long for the snapshot, "always". Whether it did.
+     * Makes each doc's whole state (`state(key)`, asked only if needed) its journal's snapshot in place of its log, if
+     * `when` calls for it: "log" when the log is long, "cut" (a version) when it's long for the snapshot, "always".
+     * `keys`: every doc the room holds. Whether it did, for any.
      */
-    readonly compact: (state: () => Uint8Array, when: "log" | "cut" | "always") => Effect.Effect<boolean, StoreError>;
+    readonly compact: (
+      state: (key: string) => Uint8Array,
+      when: "log" | "cut" | "always",
+      keys: Iterable<string>
+    ) => Effect.Effect<boolean, StoreError>;
+    /** Whether the history loaded (or, with none, a new one) has a doc for each text (document/model/content.ts, DocSet). */
+    readonly split: () => boolean;
     /** Its files may be written after the journal (lazily): it keeps the history, and nothing else changes them. */
     readonly lazyFiles: boolean;
   }
@@ -120,6 +131,7 @@ export class StateStore extends Context.Service<
             if (files.remove) for (const path of c.remove) yield* files.remove(path);
           }),
         compact: () => Effect.succeed(false),
+        split: () => false,
         lazyFiles: false,
       });
     })
@@ -170,9 +182,19 @@ export const KEYS = {
   at: "at/",
   dir: "folders/",
   meta: "info",
+  /** A document saved as one doc, before its migration (stateStoreOf): its journal. */
   room: "room/",
-  unwritten: "room/unwritten",
-  ids: "room/ids",
+  /** Its files whose latest text storage doesn't have yet: read where a closed document's file is (host.ts). */
+  roomUnwritten: "room/unwritten",
+  /** The tree's journal (document/model/content.ts, DocSet), and each text's under its id. */
+  tree: "tree/",
+  text: "text/",
+  unwritten: "tree/unwritten",
+  ids: "tree/ids",
+  /** Put with the migrated tree's first entry, or a new document's first write: its history is under tree/ and text/. */
+  layout: "tree/layout",
+  /** Put with the migrated tree's first entry, and taken out once the old journal (room/) is: a load that finds it takes out the rest. */
+  migrating: "tree/migrating",
   wait: "waits/",
 } as const;
 
@@ -363,6 +385,19 @@ export const PART = 1 << 20;
 /** A Durable Object's storage takes at most 128 keys in one put or delete. */
 const BATCH = 128;
 
+/** What KEYS.layout holds: the layout's number (the one before it, one doc under room/, had no key). */
+const LAYOUT = 2;
+
+/** Takes every key under `prefix` out of storage, a batch at a time. */
+async function dropAll(storage: Storage, prefix: string): Promise<void> {
+  for (;;) {
+    const keys = [...(await storage.list({ prefix, limit: BATCH })).keys()];
+    if (!keys.length) return;
+    await storage.delete(keys);
+    await storage.sync();
+  }
+}
+
 /**
  * When the log becomes a snapshot. As the room writes ("log"): once it has
  * `logEntries` entries, or more bytes than the snapshot (and `logBytes`).
@@ -370,9 +405,11 @@ const BATCH = 128;
  */
 export const COMPACT = { logEntries: 500, logBytes: 1 << 20, cutEntries: 100, cutBytes: 64 << 10 };
 
-const HEAD = "room/head",
-  SNAP = "room/s/",
-  LOG = "room/u/";
+/**
+ * Where a text's journal is: `text/<id>/`, its id escaped (an id from before files had ids is a path, with its "/").
+ */
+export const textPrefix = (id: string) => `${KEYS.text}${encodeURIComponent(id)}/`;
+
 /** A part's key after its record's prefix: `<record>/<part>-<parts>`. */
 const PART_KEY = /^(\d{12})\/(\d{4})-(\d{4})$/;
 const pad = (n: number, width: number) => String(n).padStart(width, "0");
@@ -411,6 +448,8 @@ function concat(parts: Uint8Array[]): Uint8Array {
  * Puts and deletes in one turn: a Durable Object's storage commits the
  * writes asked for in one turn as one transaction. `also`: more writes for
  * the same transaction (the document's record).
+ * Trap: every put and delete is asked for before the first await. An await of other I/O between them (R2, D1, a
+ * fetch) would split the transaction, and a commit across journals (commitAll) would no longer load all or none.
  */
 async function writeAll(storage: Storage, put: Record<string, unknown>, del: string[], also?: () => Promise<void>): Promise<void> {
   const keys = Object.keys(put),
@@ -422,20 +461,21 @@ async function writeAll(storage: Storage, put: Record<string, unknown>, del: str
 }
 
 /**
- * The room's history in a Storage: a snapshot and the log after it.
+ * One Yjs doc's history in a Storage, under its `prefix` (the room's: `room/`; a text's: `text/<id>/`): a snapshot and
+ * the log after it.
  *
- *   room/head                         which snapshot is current, and the last log entry it holds
- *   room/s/<gen>/<part>-<parts>       the snapshot: the whole Yjs state, in parts
- *   room/u/<seq>/<part>-<parts>       a log entry: one write's Yjs update (one part, unless it's huge)
- *   room/unwritten                    the files whose latest text storage doesn't have yet
- *   room/ids                          each file's id by its path (document/model/content.ts), as of the last change of the tree
+ *   <prefix>head                      which snapshot is current, and the last log entry it holds
+ *   <prefix>s/<gen>/<part>-<parts>    the snapshot: the whole Yjs state, in parts
+ *   <prefix>u/<seq>/<part>-<parts>    a log entry: one write's Yjs update (one part, unless it's huge)
+ *   <prefix>unwritten                 the files whose latest text storage doesn't have yet (the tree's journal: room/ or tree/)
+ *   <prefix>ids                       each file's id by its path (document/model/content.ts), as of the last change of the tree
  *
  * A write appends one entry, in the same transaction as the files it
- * writes. A compaction writes the new snapshot's parts, then the head that
- * points at them, then deletes what they replace: stopped after any of
+ * writes, and as the entries of the other journals it changed (`commitAll`). A compaction writes the new snapshot's
+ * parts, then the head that points at them, then deletes what they replace, its own keys only: stopped after any of
  * those steps, the history still loads whole (parts no head points at, and
  * entries the head already holds, are skipped and deleted later). Loading
- * is one list of `room/`.
+ * is one list of the prefix (`loadEach`: one list for every journal under a prefix).
  */
 export class Journal {
   private head: Head = { gen: 0, parts: 0, through: 0, bytes: 0 };
@@ -449,18 +489,63 @@ export class Journal {
   /** The unwritten files as stored. */
   private unwritten = "";
 
+  private readonly HEAD: string;
+  private readonly SNAP: string;
+  private readonly LOG: string;
+
   constructor(
     private storage: Storage,
-    private limits = COMPACT
-  ) {}
+    readonly limits = COMPACT,
+    /** Where its keys are: each ends with "/". */
+    readonly prefix: string = KEYS.room
+  ) {
+    this.HEAD = prefix + "head";
+    this.SNAP = prefix + "s/";
+    this.LOG = prefix + "u/";
+    this.tree = prefix == KEYS.room || prefix == KEYS.tree;
+  }
+
+  /** Whether it is the tree's journal (one doc's, room/; a split document's tree, tree/): it keeps the unwritten files and the ids. */
+  private readonly tree: boolean;
 
   /**
    * The history, in order (the snapshot, then each log entry), and the files
    * storage doesn't have the latest text of; null if there's none.
    */
-  async load(): Promise<{ updates: Uint8Array[]; unwritten: string[]; ids?: Record<string, string> } | null> {
-    const all = await this.storage.list<unknown>({ prefix: KEYS.room });
-    if (!all.size) return null;
+  async load(listed?: Map<string, unknown>): Promise<{ updates: Uint8Array[]; unwritten: string[]; ids?: Record<string, string> } | null> {
+    const all = listed ?? (await this.storage.list<unknown>({ prefix: this.prefix }));
+    return all.size ? this.from(all) : null;
+  }
+
+  /**
+   * Every journal under `root` (`text/`: one for each id, at `text/<id>/`), each loaded, from one list of storage.
+   * A journal whose keys are all stale loads with no updates.
+   */
+  static async loadEach(
+    storage: Storage,
+    root: string,
+    limits = COMPACT
+  ): Promise<Map<string, { journal: Journal; updates: Uint8Array[] }>> {
+    const byId = new Map<string, Map<string, unknown>>();
+    for (const [key, value] of await storage.list<unknown>({ prefix: root })) {
+      const slash = key.indexOf("/", root.length);
+      if (slash < 0) continue;
+      const id = decodeURIComponent(key.slice(root.length, slash));
+      const keys = byId.get(id) ?? new Map<string, unknown>();
+      keys.set(key, value);
+      byId.set(id, keys);
+    }
+    const out = new Map<string, { journal: Journal; updates: Uint8Array[] }>();
+    for (const [id, keys] of byId) {
+      const journal = new Journal(storage, limits, `${root}${encodeURIComponent(id)}/`);
+      out.set(id, { journal, updates: journal.from(keys).updates });
+    }
+    return out;
+  }
+
+  /** Loads from the journal's keys, as listed. */
+  private from(all: Map<string, unknown>): { updates: Uint8Array[]; unwritten: string[]; ids?: Record<string, string> } {
+    const { HEAD, SNAP, LOG } = this;
     const head = (all.get(HEAD) as Head | undefined) ?? { gen: 0, parts: 0, through: 0, bytes: 0 };
     const snap: Uint8Array[] = [],
       snapKeys: string[] = [],
@@ -497,7 +582,7 @@ export class Journal {
       }
     }
     const missing = head.parts && Array.from({ length: head.parts }, (_, i) => snap[i]).some((p) => !p);
-    if (missing) throw new Error(`the room's snapshot ${head.gen} is missing parts`);
+    if (missing) throw new Error(`the journal ${this.prefix}'s snapshot ${head.gen} is missing parts`);
     const updates = head.parts ? [concat(snap)] : [];
     const log: Journal["log"] = [];
     for (const [seq, e] of [...entries].sort(([a], [b]) => a - b)) {
@@ -510,7 +595,7 @@ export class Journal {
       updates.push(bytes);
       log.push({ seq, keys: e.keys, bytes: bytes.length });
     }
-    const unwritten = (all.get(KEYS.unwritten) as string[] | undefined) ?? [];
+    const unwritten = this.tree ? ((all.get(this.prefix + "unwritten") as string[] | undefined) ?? []) : [];
     Object.assign(this, {
       head,
       snapKeys,
@@ -519,14 +604,47 @@ export class Journal {
       seq: Math.max(head.through, ...log.map((e) => e.seq)),
       unwritten: [...unwritten].sort().join("\n"),
     });
-    const ids = all.get(KEYS.ids) as Record<string, string> | undefined;
+    const ids = this.tree ? (all.get(this.prefix + "ids") as Record<string, string> | undefined) : undefined;
     return { updates, unwritten, ...(ids ? { ids } : {}) };
+  }
+
+  /** The keys and values of a log entry for `update` (none for null), and what to note once they are written. */
+  private entry(update: Uint8Array | null): { put: Record<string, unknown>; del: string[]; done: () => void } {
+    const del = [...this.stale];
+    const done = (entry: Journal["log"][number] | null) => () => {
+      if (entry) {
+        this.seq = entry.seq;
+        this.log.push(entry);
+      }
+      // (Only those it deleted: a compaction under way may have named more.)
+      const gone = new Set(del);
+      this.stale = this.stale.filter((k) => !gone.has(k));
+    };
+    if (!update) return { put: {}, del, done: done(null) };
+    const seq = this.seq + 1;
+    const parts = [...partsOf(this.LOG + pad(seq, 12), update)];
+    return { put: Object.fromEntries(parts), del, done: done({ seq, keys: parts.map(([k]) => k), bytes: update.length }) };
+  }
+
+  /**
+   * One write to several journals: each one's update as its log entry, and `put` and `del` besides, in one
+   * transaction: they load all or none.
+   */
+  static async commitAll(
+    storage: Storage,
+    entries: [journal: Journal, update: Uint8Array][],
+    put: Record<string, unknown> = {},
+    del: string[] = []
+  ): Promise<void> {
+    const made = entries.map(([j, u]) => j.entry(u));
+    await writeAll(storage, Object.assign({}, put, ...made.map((m) => m.put)), [...del, ...made.flatMap((m) => m.del)]);
+    for (const m of made) m.done();
   }
 
   /**
    * One write: `files` (keys and values) and the log entry for `update`, the
-   * files deleted (and other keys: `drop`), and the unwritten list if it
-   * changed, in one transaction.
+   * files deleted (and other keys: `drop`), the unwritten list if it
+   * changed, and each of `others`' entries (a split document's texts), in one transaction.
    */
   async commit(
     c: {
@@ -537,32 +655,21 @@ export class Journal {
       drop?: string[];
       ids?: Record<string, string>;
     },
-    also?: () => Promise<void>
+    also?: () => Promise<void>,
+    others: [journal: Journal, update: Uint8Array][] = []
   ): Promise<void> {
-    const put: Record<string, unknown> = { ...c.files };
-    if (c.ids) put[KEYS.ids] = c.ids;
-    const del = [...c.remove.map((p) => KEYS.file + p), ...(c.drop ?? []), ...this.stale];
-    let entry: Journal["log"][number] | null = null;
-    if (c.update) {
-      const seq = this.seq + 1;
-      const parts = [...partsOf(LOG + pad(seq, 12), c.update)];
-      for (const [k, v] of parts) put[k] = v;
-      entry = { seq, keys: parts.map(([k]) => k), bytes: c.update.length };
-    }
+    const made = [this.entry(c.update), ...others.map(([j, u]) => j.entry(u))];
+    const put: Record<string, unknown> = Object.assign({ ...c.files }, ...made.map((m) => m.put));
+    if (c.ids) put[this.prefix + "ids"] = c.ids;
+    const del = [...c.remove.map((p) => KEYS.file + p), ...(c.drop ?? []), ...made.flatMap((m) => m.del)];
     const unwritten = [...c.unwritten].sort().join("\n");
     if (unwritten != this.unwritten) {
-      if (unwritten) put[KEYS.unwritten] = [...c.unwritten].sort();
-      else del.push(KEYS.unwritten);
+      if (unwritten) put[this.prefix + "unwritten"] = [...c.unwritten].sort();
+      else del.push(this.prefix + "unwritten");
     }
     await writeAll(this.storage, put, del, also);
-    if (entry) {
-      this.seq = entry.seq;
-      this.log.push(entry);
-    }
+    for (const m of made) m.done();
     this.unwritten = unwritten;
-    // (Only those it deleted: a compaction under way may have named more.)
-    const gone = new Set(del);
-    this.stale = this.stale.filter((k) => !gone.has(k));
   }
 
   /** Whether the log is long enough to become a snapshot: at a write ("log"), at a version ("cut"), or "always". */
@@ -585,6 +692,7 @@ export class Journal {
   async compact(state: Uint8Array): Promise<void> {
     const through = this.seq;
     // After any snapshot a compaction stopped half way left (its keys are stale): none of its keys is written again.
+    const { SNAP } = this;
     const gens = this.stale.map((k) => (k.startsWith(SNAP) ? Number(PART_KEY.exec(k.slice(SNAP.length))?.[1] ?? 0) : 0));
     const gen = Math.max(this.head.gen, ...gens) + 1;
     const snapKeys: string[] = [];
@@ -594,7 +702,7 @@ export class Journal {
       snapKeys.push(key);
     }
     const head: Head = { gen, parts: snapKeys.length, through, bytes: state.length };
-    await this.storage.put(HEAD, head);
+    await this.storage.put(this.HEAD, head);
     const replaced = [...this.snapKeys, ...this.log.filter((e) => e.seq <= through).flatMap((e) => e.keys), ...this.stale];
     Object.assign(this, { head, snapKeys, log: this.log.filter((e) => e.seq > through), stale: replaced });
     for (let i = 0; i < replaced.length; i += BATCH) {
@@ -628,21 +736,128 @@ export function stateStoreOf(
   opts: {
     reconcile?: boolean;
     edited?: () => Promise<void>;
+    /** The journal of a history that is one doc (the tests': with their limits, which every journal then has). */
     journal?: Journal;
+    /** When each journal's log becomes a snapshot (the tests': sooner). */
+    limits?: typeof COMPACT;
+    /** A new history (none saved) has a doc and a journal for each text: so unless `journal` is given. */
+    split?: boolean;
+    /**
+     * A document saved as one doc becomes a split one as it loads (content.ts, migrate): before its tree is written,
+     * each position anchored to an old text (a comment's) is moved to the new one (`move`; null: leave it).
+     */
+    migrated?: (move: (id: string, pos: Uint8Array) => Uint8Array | null) => void;
     blobs?: BlobStore;
     refs?: RefIndex;
     times?: TimeIndex;
     log?: (line: string) => void;
   } = {}
 ): StateStore["Service"] {
-  const journal = opts.journal ?? new Journal(storage);
+  const limits = opts.journal?.limits ?? opts.limits ?? COMPACT;
+
+  let split = opts.split ?? !opts.journal;
+  /** Whether storage has the layout's key (KEYS.layout): the first write of a new split history puts it. */
+  let marked = false;
+  /** The tree's journal: one doc's (room/), or a split document's tree (tree/). */
+  let journal = opts.journal ?? new Journal(storage, limits, split ? KEYS.tree : KEYS.room);
+  /** A split document's texts' journals, by file id: made as a text's first update or snapshot comes. */
+  const texts = new Map<string, Journal>();
+  const journalOf = (key: string): Journal => {
+    if (key == "") return journal;
+    let j = texts.get(key);
+    if (!j) texts.set(key, (j = new Journal(storage, limits, textPrefix(key))));
+    return j;
+  };
   const refs = opts.refs ?? new RefIndex(storage);
   const times = opts.times ?? new TimeIndex(storage);
   const encoder = new TextEncoder();
+
+  /** The old journal goes, then the key that says it is still there. */
+  const dropOld = async () => {
+    await dropAll(storage, KEYS.room);
+    await storage.delete([KEYS.migrating]);
+    await storage.sync();
+  };
+  /** A split document: the tree's journal, then each text's, from two lists of storage. */
+  const loadSplit = async (listed: Map<string, unknown>): Promise<Saved | null> => {
+    const tree = new Journal(storage, limits, KEYS.tree);
+    const saved = await tree.load(listed);
+    if (!saved) return null;
+    split = true;
+    journal = tree;
+    const docs = new Map<string, Uint8Array[]>([["", saved.updates]]);
+    for (const [id, each] of await Journal.loadEach(storage, KEYS.text, limits)) {
+      texts.set(id, each.journal);
+      if (each.updates.length) docs.set(id, each.updates);
+    }
+    return { docs, split, unwritten: saved.unwritten, ...(saved.ids ? { ids: saved.ids } : {}), reconcile: !!opts.reconcile };
+  };
+
+  /**
+   * The migration of a document saved as one doc (`old`, its journal's history) to a split one (content.ts,
+   * migrate), as it loads. First the anchored positions move (`migrated`); then each text's journal, one
+   * transaction each; then the tree's journal with the layout's key, in one transaction: from then on the document is
+   * split. Then the old journal goes. A migration that stops before the tree is written starts again at the next
+   * load, from the old journal, and makes the same texts (whatever it wrote of them goes first); one that stops after
+   * it loads split, and takes out what is left of the old journal.
+   */
+  const migrateFrom = async (old: { updates: Uint8Array[]; unwritten: string[]; ids?: Record<string, string> }): Promise<Saved | null> => {
+    await dropAll(storage, KEYS.tree);
+    await dropAll(storage, KEYS.text);
+    // (Held as little as can be, for the largest documents: a Durable Object has 128 MB. The old history's bytes go
+    // as they are read, each text as it is written, and the texts come back from storage as a split load reads them.)
+    const doc = new Y.Doc();
+    for (let u = old.updates.shift(); u; u = old.updates.shift()) Y.applyUpdate(doc, u);
+    const m = migrate(doc, `${doc.getMap<string>("room").get("epoch") ?? ""}~docs`);
+    // The comments first, while the old texts are there (`move` reads them). Made again after a stop, it moves
+    // nothing: a position in a new doc names no old character.
+    opts.migrated?.(m.move);
+    for (const [id, state] of m.texts()) {
+      await new Journal(storage, limits, textPrefix(id)).commit({ update: state, files: {}, remove: [], unwritten: [] });
+      await storage.sync();
+    }
+    const tree = new Journal(storage, limits, KEYS.tree);
+    await tree.commit({
+      update: m.tree,
+      files: { [KEYS.layout]: LAYOUT, [KEYS.migrating]: true },
+      remove: [],
+      unwritten: old.unwritten,
+      ...(old.ids ? { ids: old.ids } : {}),
+    });
+    await storage.sync();
+    doc.destroy();
+    await dropOld();
+    const saved = await loadSplit(await storage.list<unknown>({ prefix: KEYS.tree }));
+    marked = true;
+    opts.log?.(`  the history is a doc per text now: ${texts.size} texts`);
+    return saved;
+  };
+
   return StateStore.of({
     load: io(async () => {
-      const saved = await journal.load();
-      return saved && { ...saved, reconcile: !!opts.reconcile };
+      // The tests' history that is one doc, kept so.
+      if (opts.journal) {
+        const saved = await opts.journal.load();
+        return (
+          saved && {
+            docs: new Map([["", saved.updates]]),
+            split,
+            unwritten: saved.unwritten,
+            ...(saved.ids ? { ids: saved.ids } : {}),
+            reconcile: !!opts.reconcile,
+          }
+        );
+      }
+      const listed = await storage.list<unknown>({ prefix: KEYS.tree });
+      if (listed.has(KEYS.layout)) {
+        marked = true;
+        // (A migration that stopped as it took the old history out: the rest of it goes now.)
+        if (listed.has(KEYS.migrating)) await dropOld();
+        return loadSplit(listed);
+      }
+      const old = await new Journal(storage, limits, KEYS.room).load();
+      if (!old) return loadSplit(listed);
+      return migrateFrom(old);
     }),
     commit: (c) =>
       io(async () => {
@@ -688,14 +903,24 @@ export function stateStoreOf(
             timeDrop.push(path);
           }
         }
+        const others: [Journal, Uint8Array][] = [];
+        for (const [key, update] of c.updates) if (key != "") others.push([journalOf(key), update]);
+        // A new split history's first write says what layout it is.
+        const marking = split && !marked;
+        if (marking) files[KEYS.layout] = LAYOUT;
         await journal.commit(
-          { update: c.update, files, remove: c.remove, unwritten: c.unwritten, drop, ...(c.ids ? { ids: c.ids } : {}) },
-          c.write.length || c.remove.length ? opts.edited : undefined
+          { update: c.updates.get("") ?? null, files, remove: c.remove, unwritten: c.unwritten, drop, ...(c.ids ? { ids: c.ids } : {}) },
+          c.write.length || c.remove.length ? opts.edited : undefined,
+          others
         );
+        if (marking) marked = true;
         const { log } = opts;
         if (log) {
           const wrote = Date.now();
-          const bytes = Object.values(files).reduce<number>((n, v) => n + (v instanceof Uint8Array ? v.length : 0), c.update?.length ?? 0);
+          const bytes = Object.values(files).reduce<number>(
+            (n, v) => n + (v instanceof Uint8Array ? v.length : 0),
+            [...c.updates.values()].reduce((n, u) => n + u.length, 0)
+          );
           // (A sync that fails: the next write fails as well, and the room says so.)
           storage.sync().then(
             () => {
@@ -710,12 +935,24 @@ export function stateStoreOf(
         for (const path of refDrop) knownRefs.delete(path);
         for (const path of timeDrop) knownTimes.delete(path);
       }),
-    compact: (state, when) =>
+    compact: (state, when, keys) =>
       io(async () => {
-        if (!journal.wants(when)) return false;
-        await journal.compact(state());
-        return true;
+        let did = false;
+        // (One journal at a time: a split document compacts only those whose log has grown.)
+        for (const key of split ? keys : [""]) {
+          const j = journalOf(key);
+          if (!j.wants(when)) continue;
+          await j.compact(state(key));
+          did = true;
+        }
+        // (A new history's first snapshots: the layout's key goes with them. A tree/ without it loads split too.)
+        if (did && split && !marked) {
+          await storage.put(KEYS.layout, LAYOUT);
+          marked = true;
+        }
+        return did;
       }),
+    split: () => split,
     lazyFiles: !opts.reconcile,
   });
 }

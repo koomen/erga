@@ -6,13 +6,15 @@
 // replica waits for it (until).
 
 import * as Y from "yjs";
-import { introduce, roomInfo, stamp, textAt } from "../../../document/model/content";
+import { DocSet, introduce, roomInfo, stamp, textAt, textIds } from "../../../document/model/content";
 import { colorFor, type Author } from "../../../shared/author";
 import {
   applyAwarenessUpdate,
   Awareness,
   type AwarenessChange,
   Decoder,
+  docMessage,
+  docOfMessage,
   Encoder,
   encodeAwarenessUpdate,
   MSG_AWARENESS,
@@ -20,6 +22,7 @@ import {
   MSG_SYNC,
   readSyncMessage,
   removeAwarenessStates,
+  roomMessage,
   SYNC_STEP2,
   writeSyncStep1,
   writeUpdate,
@@ -29,13 +32,18 @@ import { until } from "./fixtures";
 /** The address of the room's WebSocket, for the document at `address`. */
 export const roomUrl = (address: string) => `${address.replace(/^http/, "ws")}/api/room/doc`;
 
-/** A replica's socket to the room: the sync and awareness messages, as a tab sends them. It connects again after a close. */
+/**
+ * A replica's socket to the room: the sync and awareness messages, as a tab sends them, for each doc of its set (the
+ * tree, and each text the tree names: collab.ts, askMissing). It connects again after a close.
+ */
 class RoomSocket {
   readonly awareness: Awareness;
   ws: WebSocket | null = null;
   connected = false;
-  /** The room's answer to this replica's state vector is in. */
+  /** The room's answer to this replica's state vector is in, for the tree and each text that it asked for. */
   synced = false;
+  /** The docs asked for whose answer is not in yet. */
+  private waiting = new Set<string>();
   /** The room refused this replica (its history is not the room's). */
   refused = false;
   shouldConnect = true;
@@ -44,29 +52,41 @@ class RoomSocket {
 
   constructor(
     private readonly url: string,
-    private readonly doc: Y.Doc,
+    private readonly set: DocSet,
     readonly params: Record<string, string>,
     private readonly headers: Record<string, string>
   ) {
-    this.awareness = new Awareness(doc);
+    this.awareness = new Awareness(set.tree);
     // Not shown to the others, until the replica says so (Replica.present).
     this.awareness.setLocalState(null);
-    doc.on("update", this.onUpdate);
+    this.stop = set.onUpdate(this.onUpdate);
     this.awareness.on("update", this.onAwareness);
     this.connect();
   }
 
-  private onUpdate = (update: Uint8Array, origin: unknown) => {
-    if (origin === this) return;
-    const e = new Encoder();
-    e.writeUint(MSG_SYNC);
-    writeUpdate(e, update);
-    this.send(e.toBytes());
+  private readonly stop: () => void;
+  private onUpdate = (key: string, update: Uint8Array, origin: unknown) => {
+    if (origin !== this)
+      this.send(
+        docMessage(
+          key,
+          roomMessage(MSG_SYNC, (e) => writeUpdate(e, update))
+        )
+      );
   };
+  private ask(key: string, doc: Y.Doc) {
+    this.waiting.add(key);
+    this.send(
+      docMessage(
+        key,
+        roomMessage(MSG_SYNC, (e) => writeSyncStep1(e, doc))
+      )
+    );
+  }
   private onAwareness = ({ added, updated, removed }: AwarenessChange) => this.sendAwareness([...added, ...updated, ...removed]);
 
-  private send(bytes: Uint8Array<ArrayBuffer>) {
-    if (this.connected && this.ws?.readyState == WebSocket.OPEN) this.ws.send(bytes);
+  private send(bytes: Uint8Array) {
+    if (this.connected && this.ws?.readyState == WebSocket.OPEN) this.ws.send(bytes as Uint8Array<ArrayBuffer>);
   }
   private sendAwareness(clients: number[]) {
     const e = new Encoder();
@@ -85,25 +105,27 @@ class RoomSocket {
     this.ws = ws;
     ws.onopen = () => {
       this.connected = true;
-      const e = new Encoder();
-      e.writeUint(MSG_SYNC);
-      writeSyncStep1(e, this.doc);
-      this.send(e.toBytes());
-      if (this.awareness.getLocalState()) this.sendAwareness([this.doc.clientID]);
+      this.waiting.clear();
+      for (const [key, doc] of this.set.all()) this.ask(key, doc);
+      if (this.awareness.getLocalState()) this.sendAwareness([this.set.clientID]);
     };
     ws.onmessage = (m) => {
       // (A text frame is an event for a tab: not the room's.)
       if (typeof m.data == "string") return;
-      const d = new Decoder(new Uint8Array(m.data as ArrayBuffer));
+      const [key, inner] = docOfMessage(new Uint8Array(m.data as ArrayBuffer));
+      const d = new Decoder(inner);
       const type = d.readUint();
       if (type == MSG_SYNC) {
         const reply = new Encoder();
         reply.writeUint(MSG_SYNC);
-        if (readSyncMessage(d, reply, this.doc, this) == SYNC_STEP2) {
+        const step = readSyncMessage(d, reply, this.set.doc(key) ?? this.set.textDoc(key), this);
+        if (reply.length > 1) this.send(docMessage(key, reply.toBytes()));
+        if (!key && this.set.split) for (const id of textIds(this.set)) if (!this.set.doc(id)) this.ask(id, this.set.textDoc(id));
+        if (step == SYNC_STEP2) this.waiting.delete(key);
+        if (step == SYNC_STEP2 && !this.waiting.size) {
           this.synced = true;
           this.failures = 0;
         }
-        if (reply.length > 1) this.send(reply.toBytes());
       } else if (type == MSG_AWARENESS) applyAwarenessUpdate(this.awareness, d.readBytes(), this);
       else if (type == MSG_QUERY_AWARENESS) this.sendAwareness([...this.awareness.getStates().keys()]);
     };
@@ -121,7 +143,7 @@ class RoomSocket {
     if (this.connected)
       removeAwarenessStates(
         this.awareness,
-        [...this.awareness.getStates().keys()].filter((c) => c != this.doc.clientID),
+        [...this.awareness.getStates().keys()].filter((c) => c != this.set.clientID),
         this
       );
     this.connected = this.synced = false;
@@ -141,19 +163,20 @@ class RoomSocket {
 
   destroy() {
     this.disconnect();
-    this.doc.off("update", this.onUpdate);
+    this.stop();
     this.awareness.off("update", this.onAwareness);
     this.awareness.destroy();
   }
 }
 
 export class Replica {
-  readonly ydoc = new Y.Doc();
+  readonly ydoc = new DocSet();
   readonly socket: RoomSocket;
   readonly me: Author;
   /** The origin of this replica's own edits: a change with another origin came from the room. */
   readonly local = {};
   private gone = false;
+  private readonly introduced = new Set<Y.Doc>();
 
   /**
    * `url`: the room's WebSocket (roomUrl). `name`: who it is (local development's ?user=). `path`: the file that it
@@ -183,7 +206,7 @@ export class Replica {
   async joined(ms = 10_000): Promise<this> {
     await until(() => this.synced || this.refused, ms, `${this.name} joins the room`);
     if (this.refused) return this;
-    introduce(this.ydoc, this.me);
+    introduce(this.ydoc.tree, this.me);
     this.socket.params.epoch = this.epoch ?? "";
     return this;
   }
@@ -214,11 +237,17 @@ export class Replica {
   edit(f: (t: Y.Text) => void, path = this.path): void {
     const t = this.text(path);
     if (!t) throw new Error(`${this.name} has no ${path}`);
+    const doc = t.doc!;
+    // (A text's own doc gets this person's name at its first edit, as a tab's: collab.ts.)
+    if (doc != this.ydoc.tree && !this.introduced.has(doc)) {
+      this.introduced.add(doc);
+      introduce(doc, this.me);
+    }
     this.ydoc.transact(() => {
-      const before = Y.getState(this.ydoc.store, this.ydoc.clientID);
+      const before = Y.getState(doc.store, this.ydoc.clientID);
       f(t);
-      // Deletions alone carry no client id: stamp them.
-      if (Y.getState(this.ydoc.store, this.ydoc.clientID) == before) stamp(this.ydoc, this.me);
+      // Deletions alone carry no client id: stamp them (in the text's own doc, as a tab does).
+      if (Y.getState(doc.store, this.ydoc.clientID) == before) stamp(doc, this.me);
     }, this.local);
   }
   insert(pos: number, s: string) {

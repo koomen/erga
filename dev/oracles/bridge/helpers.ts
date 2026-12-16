@@ -15,7 +15,7 @@ import type {
   ModelOption,
   OpenSessionOptions,
 } from "../../../bridge/drivers/stdio.ts";
-import { nextStart, PING, PONG, startParts } from "../../../contracts/room/socket.ts";
+import { nextDocsStart, PING, PONG, readVectors, startParts } from "../../../contracts/room/socket.ts";
 import {
   Decoder,
   Encoder,
@@ -26,7 +26,7 @@ import {
   writeSyncStep1,
   writeUpdate,
 } from "../../../contracts/room/yjs.ts";
-import { isTextPath, roomInfo, assetAt, dropFile, putAsset, putText, textAt, texts } from "../../../document/model/content.ts";
+import { DocSet, isTextPath, roomInfo, assetAt, dropFile, putAsset, putText, textAt, texts } from "../../../document/model/content.ts";
 import { isText } from "../../../document/store/blobs.ts";
 
 /** Yields `turns` macrotask turns (zero fixed timer pauses). */
@@ -272,7 +272,7 @@ export const sha256Hex = (bytes: Uint8Array) => createHash("sha256").update(byte
 
 /** In-memory Erga document room supporting GET /api/start, /api/files/*, and WS /api/room. */
 export class VirtualYjsRoom {
-  doc = new Y.Doc();
+  doc = new DocSet();
   epoch: string;
   readonly binaryFiles = new Map<string, Uint8Array>();
   readonly sockets = new Set<VirtualWebSocket>();
@@ -293,8 +293,8 @@ export class VirtualYjsRoom {
     this.attachDocListener(this.doc);
   }
 
-  private attachDocListener(doc: Y.Doc): void {
-    doc.on("update", (update: Uint8Array, origin: unknown) => {
+  private attachDocListener(doc: DocSet): void {
+    doc.tree.on("update", (update: Uint8Array, origin: unknown) => {
       if (origin === "ws-client") return;
       const e = new Encoder();
       e.writeUint(MSG_SYNC);
@@ -332,7 +332,7 @@ export class VirtualYjsRoom {
 
   resetEpoch(newEpoch: string, initialFiles: Record<string, string>): void {
     this.doc.destroy();
-    this.doc = new Y.Doc();
+    this.doc = new DocSet();
     this.epoch = newEpoch;
     roomInfo(this.doc).set("epoch", newEpoch);
     this.attachDocListener(this.doc);
@@ -361,7 +361,7 @@ export class VirtualYjsRoom {
       if (status != 200) return new Response(`start error ${status}`, { status });
       // As the host answers (document/api/http.ts), in answers of a few structs: a start of many answers.
       const have = method == "POST" ? (init!.body as Uint8Array) : new Uint8Array();
-      const { parts, next } = nextStart(this.doc, have, 64, 16);
+      const { parts, next } = nextDocsStart(this.doc.all(), readVectors(have), 64, 16);
       const e = new Encoder();
       for (const bytes of startParts({ epoch: this.epoch }, parts, next)) e.writeRaw(bytes);
       return new Response(e.toBytes(), { status: 200 });
@@ -448,7 +448,7 @@ export class VirtualYjsRoom {
         ws.serverOpen();
         const e = new Encoder();
         e.writeUint(MSG_SYNC);
-        writeSyncStep1(e, this.doc);
+        writeSyncStep1(e, this.doc.tree);
         ws.serverSendBinary(e.toBytes());
       });
     }
@@ -464,7 +464,7 @@ export class VirtualYjsRoom {
     if (kind == MSG_SYNC) {
       const enc = new Encoder();
       enc.writeUint(MSG_SYNC);
-      readSyncMessage(dec, enc, this.doc, "ws-client");
+      readSyncMessage(dec, enc, this.doc.tree, "ws-client");
       if (enc.toBytes().length > 1) ws.serverSendBinary(enc.toBytes());
       return;
     }

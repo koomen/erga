@@ -3,10 +3,9 @@
 // never read, and a person's own file, take the place of the text. Used by host-uploads-laws.ts.
 
 import * as Effect from "effect/Effect";
-import type * as Y from "yjs";
 import { DOC_HEADERS } from "../../../contracts/http/document.ts";
 import { DocumentHost } from "../../../document/api/host.ts";
-import { applyChanges, textAt } from "../../../document/model/content.ts";
+import { applyChanges, type DocSet, textAt } from "../../../document/model/content.ts";
 import { changesBetween } from "../../../document/model/changes.ts";
 import { MemoryBlobs, MemoryStorage } from "../../../tests/helpers/memory-store.ts";
 import { adaHdrs, handleFast, makeRichDeps } from "./room-http-harness.ts";
@@ -142,7 +141,7 @@ export async function driveFiles(name: FilesCase): Promise<{ text: string; writt
         headers: { [DOC_HEADERS.person]: JSON.stringify({ id: "ada", name: "Ada" }), [DOC_HEADERS.access]: "edit" },
       })
     )
-  )) as unknown as { room: { doc: Y.Doc } };
+  )) as unknown as { room: { doc: DocSet } };
   const t = textAt(opened.room.doc, "index.html")!;
   opened.room.doc.transact(() => applyChanges(t, changesBetween(t.toString(), t.toString().replace("edit.", c.typed ?? "edit. WORD"))));
   const from = c.from == "none" ? undefined : c.from == "now" ? { "index.html": t.toString() } : c.from ? { "index.html": BASE } : "seen";

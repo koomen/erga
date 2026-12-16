@@ -216,7 +216,7 @@ window.addEventListener("message", (e: MessageEvent) => {
           const at = elementOf(text.toString(), "../".repeat(pg.split("/").length - 1) + encodePath(path));
           if (!at) continue;
           text.delete(at.from, at.to - at.from);
-          stamp(doc, me);
+          stamp(text.doc!, me);
         }
       });
     }
@@ -778,9 +778,10 @@ function sayOnPage(message: string) {
   setTimeout(noteOnPage(window, message), 5000);
 }
 
-/** Who a login is, for a comment: their name as the room knows it (each editor introduces themself), and their colour. */
+/** Who a login is, for a comment: their name as a doc's tags have it (each editor introduces themself), and their colour. */
 function person(login: string) {
-  const known = collab && [...authors(collab.doc).values()].find((a) => a.user == login && a.kind != "agent");
+  const known =
+    collab && [...collab.doc.all()].flatMap(([, d]) => [...authors(d).values()]).find((a) => a.user == login && a.kind != "agent");
   return { name: known?.name ?? login, color: colorFor(login) };
 }
 

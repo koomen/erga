@@ -7,13 +7,24 @@
 // for one that isn't there. The room's shared doc goes whole to an editor's tab; a tab that may only read gets it
 // without these files (`readersUpdate`): each piece of their text, their entry in the three maps of files and their
 // folders' entries is a GC struct of the same length, as Yjs sends a piece taken out and collected. The tab's doc
-// stays in step (the clocks are all there), and holds no byte or name of them.
+// stays in step (the clocks are all there), and holds no byte or name of them. In a document whose texts each have a
+// doc (document/model/content.ts, DocSet), such a text's doc never goes to the tab at all (`readersMessage`).
 //
 // Trap: a file that moves out of editors-only/ is one that the readers' tabs hold as GC structs, and Yjs gives a GC
 // struct no content later: each such tab is told to load again (`crossed`; document/room/room.ts, `readersStale`).
 
 import * as Y from "yjs";
-import { Decoder, Encoder, MSG_AWARENESS, MSG_SYNC, SYNC_STEP2, SYNC_UPDATE, mapAwarenessUpdate } from "../../contracts/room/yjs.ts";
+import {
+  Decoder,
+  Encoder,
+  MSG_AWARENESS,
+  MSG_SYNC,
+  SYNC_STEP2,
+  SYNC_UPDATE,
+  docOfMessage,
+  mapAwarenessUpdate,
+} from "../../contracts/room/yjs.ts";
+import { type DocSet, pathsById } from "./content.ts";
 import { cleanPath } from "./pages.ts";
 
 /** The folder, at the top of the document. */
@@ -200,11 +211,22 @@ export function readersPresence<S extends Record<string, unknown> | null>(state:
   return typeof cursor?.path == "string" && editorsOnly(cursor.path) ? { ...state, cursor: null } : state;
 }
 
+/** Whether someone who may only read sees text `id`'s own doc: a file with a path, not one for editors only. */
+export function readerSees(set: DocSet, id: string): boolean {
+  const path = pathsById(set).get(id);
+  return path != null && !editorsOnly(path);
+}
+
 /**
  * One of the room's messages (contracts/room/yjs.ts) as a reader may have it: an update or the answer to its sync
- * without the pieces for editors only (`readersUpdate`), presence without a caret there. The same bytes otherwise.
+ * without the pieces for editors only (`readersUpdate`), presence without a caret there. The same bytes otherwise. A
+ * message of a text's own doc (split: MSG_DOC) is the reader's whole, or none (null) for a file for editors only, or
+ * one with no path.
  */
-export function readersMessage(doc: Y.Doc, message: Uint8Array): Uint8Array {
+export function readersMessage(set: DocSet, message: Uint8Array): Uint8Array | null {
+  const [key] = docOfMessage(message);
+  if (key) return readerSees(set, key) ? message : null;
+  const doc = set.tree;
   const d = new Decoder(message);
   const type = d.readUint();
   const e = new Encoder();

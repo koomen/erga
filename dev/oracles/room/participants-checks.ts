@@ -11,7 +11,7 @@ import * as Y from "yjs";
 import { MERGE_FELL_BACK, PING } from "../../../contracts/room/socket.ts";
 import { Decoder, Encoder, MSG_AWARENESS, MSG_SYNC, roomMessage, writeUpdate } from "../../../contracts/room/yjs.ts";
 import type { Role } from "../../../document/model/access.ts";
-import { textAt } from "../../../document/model/content.ts";
+import { DocSet, textAt } from "../../../document/model/content.ts";
 import { Participants, type ParticipantsHost, type ShellPresence, type Tab, type TabSocket } from "../../../document/room/participants.ts";
 import { Room } from "../../../document/room/room.ts";
 import { FileStore, StateStore } from "../../../document/store/storage.ts";
@@ -232,6 +232,7 @@ async function makeRoom(scope: Scope.Closeable, initial: Record<string, string> 
         for (const k of c.remove) storeData.delete(k);
       }),
     compact: () => Effect.succeed(false),
+    split: () => false,
     lazyFiles: false,
   });
   const room = await Effect.runPromise(
@@ -564,7 +565,7 @@ export async function checkParticipantsBoundaries(): Promise<void> {
       await Effect.runPromise(
         wakeH.p.message(
           wakeWs,
-          roomMessage(MSG_SYNC, (w) => writeUpdate(w, Y.encodeStateAsUpdate(wakeRoom.room.doc)))
+          roomMessage(MSG_SYNC, (w) => writeUpdate(w, Y.encodeStateAsUpdate(wakeRoom.room.doc.tree)))
         )
       );
       check(wakeWs.closedCode === null && wakeWs.tab!.epoch === wakeRoom.room.epoch, "closed binary sync must wake room and join tab");
@@ -768,11 +769,11 @@ export async function checkParticipantsBoundaries(): Promise<void> {
       "room.tell must broadcast awareness to other tabs only without bumping activity"
     );
 
-    const yClient = new Y.Doc();
-    Y.applyUpdate(yClient, Y.encodeStateAsUpdate(r1.room.doc));
-    const svBefore = Y.encodeStateVector(r1.room.doc);
+    const yClient = new DocSet();
+    Y.applyUpdate(yClient.tree, Y.encodeStateAsUpdate(r1.room.doc.tree));
+    const svBefore = Y.encodeStateVector(r1.room.doc.tree);
     textAt(yClient, "index.html")!.insert(0, "!");
-    const upd = Y.encodeStateAsUpdate(yClient, svBefore);
+    const upd = Y.encodeStateAsUpdate(yClient.tree, svBefore);
     const bobBinBeforeSync = tBobEv.sent.filter((m) => m instanceof Uint8Array).length;
     const actBeforeSync = h.activities;
     const reopenBeforeSync = h.reopenCalls;

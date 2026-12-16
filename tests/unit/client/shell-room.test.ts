@@ -344,7 +344,7 @@ test("a socket that never says hello is given up at its first ping, and tried ag
 
 const STATE = new Uint8Array([1, 2, 3, 4, 5]);
 const startOf = (hello: Hello) => {
-  const b = encodeStart(hello, STATE);
+  const b = encodeStart(hello, ["", STATE]);
   return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
 };
 /** A port as the frame's editor holds it: what the shell said on it, in order. */
@@ -422,5 +422,25 @@ test("a socket that fails before its hello is opened again with the start's hist
   sockets[0].close(1006);
   await until(() => sockets.length == 2, 2000);
   expect(sockets[1].url).toContain("epoch=ep1");
+  room.close();
+});
+
+test("a frame's editor that attaches again hears what the files hold of each doc: the tree's and each text's last stored message", () => {
+  const { room, sockets } = makeRoom({ relay: true });
+  const frame = framePortNow(room);
+  const bytesOf = (m: unknown) => (m instanceof ArrayBuffer ? [...new Uint8Array(m)] : m);
+  sockets[0].open();
+  sockets[0].receive(JSON.stringify(HELLO));
+  // The tree's stored message (MSG_STORED, 4), two of text "ab"'s (MSG_DOC, 5, then its key, then 4), and a sync.
+  for (const m of [
+    [4, 1, 7, 1],
+    [5, 2, 97, 98, 4, 1, 7, 2],
+    [5, 2, 97, 98, 4, 1, 7, 3],
+    [0, 0, 9],
+  ])
+    sockets[0].receive(new Uint8Array(m).buffer);
+  const before = frame.heard.length;
+  frame.attach();
+  expect(frame.heard.slice(before).map(bytesOf)).toEqual([{ type: "open" }, [4, 1, 7, 1], [5, 2, 97, 98, 4, 1, 7, 3]]);
   room.close();
 });

@@ -7,7 +7,18 @@ import type { SyncProblem } from "../../../bridge/core/problems.ts";
 import { YjsDiskSync } from "../../../bridge/core/yjs-sync.ts";
 import { managedBaseDir, managedDocDir } from "../../../bridge/core/doc-paths.ts";
 import { encodeStart } from "../../../contracts/room/socket.ts";
-import { assetsById, folders, idAt, TEXT_MAX, assetAt, dropFile, putAsset, putText, textAt } from "../../../document/model/content.ts";
+import {
+  DocSet,
+  assetsById,
+  folders,
+  idAt,
+  TEXT_MAX,
+  assetAt,
+  dropFile,
+  putAsset,
+  putText,
+  textAt,
+} from "../../../document/model/content.ts";
 import { settleTurns, waitFsHops, withControlledIntervals } from "./bridge-sync-net-checks.ts";
 import {
   createVirtualWatcher,
@@ -151,11 +162,11 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
               if (failStartOnce) return new Response("err", { status: 500 });
               if (staleStartRemaining > 0) {
                 staleStartRemaining--;
-                const d = new Y.Doc();
+                const d = new DocSet();
                 putText(d, "a.md", new Y.Text("STALE-SNAPSHOT"));
-                const state = Y.encodeStateAsUpdate(d);
+                const state = Y.encodeStateAsUpdate(d.tree);
                 d.destroy();
-                return new Response(new Uint8Array(encodeStart({ epoch: room.epoch }, state)), { status: 200 });
+                return new Response(new Uint8Array(encodeStart({ epoch: room.epoch }, ["", state])), { status: 200 });
               }
             }
             if (url.includes("/doc/")) {

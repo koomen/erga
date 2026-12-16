@@ -25,35 +25,48 @@ export const MERGE_FELL_BACK = "merge-fell-back";
 /** What a page says once its document's socket closed with 4404: the document was deleted, and it never comes back. */
 export const DELETED_NOTE = "This document was deleted.";
 
+/** A part of a start: a Yjs update of the doc under `key` ("" the tree; else a text's own doc: document/model/content.ts, DocSet). */
+export type StartPart = [key: string, update: Uint8Array];
+
+/** The docs that a start goes into (document/model/content.ts, DocSet). */
+export interface StartDocs {
+  transact(f: () => void, origin?: unknown): void;
+  apply(key: string, update: Uint8Array, origin?: unknown): void;
+}
+
+/** What a version of the start's answer says after its hello: a reader of another version stops there (the Trap below). */
+const VERSION = new TextEncoder().encode("docs");
+
 /**
- * An answer of /api/start: the hello (JSON; a later answer's: only the room's epoch), an empty part, some of the room's state as parts
- * (Yjs updates), an empty part, and `next`: the state vector to ask with for the rest (POST /api/start, `nextStart`),
- * empty when the answer holds the rest. Each is a length and its bytes.
- * Trap: the empty part after the hello is there for a reader of the one-state answer before it (a bridge that has not
- * updated itself yet). It reads an empty state and fails its start, and tries again later. Without it, it would take
- * the first page for the whole state, and reconcile its folder with a document that lacks most of its files. (A reader
- * of the answer in pages before this one fails at `next`, which every answer has, as "bytes after its end".)
+ * An answer of /api/start: the hello (JSON; a later answer's: only the room's epoch), the version ("docs"), some of
+ * the room's state as parts (each a Yjs update, then the key of its doc), an empty part, and `next`: the state vectors
+ * to ask with for the rest (POST /api/start, `nextDocsStart`, `writeVectors`), empty when the answer holds the rest.
+ * Each is a length and its bytes.
+ * Trap: the version after the hello is there for a reader of an answer before it (a bridge that has not updated
+ * itself yet), which wants an empty part there: it fails its start, and tries again later. Without it, it would take
+ * the parts for the tree's alone, and reconcile its folder with a document that lacks most of its files.
  */
-export function encodeStart(hello: unknown, ...states: Uint8Array[]): Uint8Array<ArrayBuffer> {
+export function encodeStart(hello: unknown, ...parts: StartPart[]): Uint8Array<ArrayBuffer> {
   const e = new Encoder();
-  for (const bytes of startParts(hello, states)) e.writeRaw(bytes);
+  for (const bytes of startParts(hello, parts)) e.writeRaw(bytes);
   return e.toBytes();
 }
 
 /** An answer of /api/start, in its parts, each written when it is asked for; `next` once they are out. */
 export function* startParts(
   hello: unknown,
-  parts: Iterable<Uint8Array>,
+  parts: Iterable<StartPart>,
   next: () => Uint8Array = () => new Uint8Array()
 ): Generator<Uint8Array> {
   const e = new Encoder();
   e.writeString(JSON.stringify(hello));
-  e.writeUint(0);
+  e.writeBytes(VERSION);
   yield e.toBytes();
-  for (const part of parts) {
+  for (const [key, part] of parts) {
     if (!part.length) continue;
     const p = new Encoder();
     p.writeBytes(part);
+    p.writeString(key);
     yield p.toBytes();
   }
   const end = new Encoder();
@@ -62,16 +75,41 @@ export function* startParts(
   yield end.toBytes();
 }
 
-/** Reads an answer of /api/start: the hello, the state's parts (applyStart), and the state vector to ask on with (null: none). A cut answer throws. */
-export function decodeStart<H>(bytes: Uint8Array): { hello: H; parts: Uint8Array[]; next: Uint8Array | null } {
+/** Reads an answer of /api/start: the hello, the state's parts (applyStart), and the state vectors to ask on with (null: none). A cut answer throws. */
+export function decodeStart<H>(bytes: Uint8Array): { hello: H; parts: StartPart[]; next: Uint8Array | null } {
   const d = new Decoder(bytes);
   const hello = JSON.parse(d.readString()) as H;
-  if (d.readBytes().length) throw new Error("Not a start answer of this version");
-  const parts: Uint8Array[] = [];
-  for (let part = d.readBytes(); part.length; part = d.readBytes()) parts.push(part);
+  const version = d.readBytes();
+  if (version.length != VERSION.length || version.some((b, i) => b != VERSION[i])) throw new Error("Not a start answer of this version");
+  const parts: StartPart[] = [];
+  for (let part = d.readBytes(); part.length; part = d.readBytes()) parts.push([d.readString(), part]);
   const next = d.readBytes();
   if (!d.done()) throw new Error("A start answer with bytes after its end");
   return { hello, parts, next: next.length ? next : null };
+}
+
+/** Each doc's state vector, by its key (a reader's `have`, an answer's `next`). */
+export function writeVectors(vectors: Map<string, Uint8Array>): Uint8Array<ArrayBuffer> {
+  const e = new Encoder();
+  e.writeUint(vectors.size);
+  for (const [key, sv] of vectors) {
+    e.writeString(key);
+    e.writeBytes(sv);
+  }
+  return e.toBytes();
+}
+
+/** What writeVectors wrote (empty: none). Throws on bytes that are not that. */
+export function readVectors(bytes: Uint8Array): Map<string, Uint8Array> {
+  const vectors = new Map<string, Uint8Array>();
+  if (!bytes.length) return vectors;
+  const d = new Decoder(bytes);
+  for (let n = d.readUint(); n > 0; n--) {
+    const key = d.readString();
+    vectors.set(key, Y.encodeStateVector(Y.decodeStateVector(d.readBytes())));
+  }
+  if (!d.done()) throw new Error("State vectors with bytes after their end");
+  return vectors;
 }
 
 /**
@@ -83,7 +121,7 @@ export function decodeStart<H>(bytes: Uint8Array): { hello: H; parts: Uint8Array
 export async function wholeStart<H extends { epoch?: string }>(
   first: Uint8Array,
   more: (next: Uint8Array) => Promise<Uint8Array>
-): Promise<{ hello: H; parts: Uint8Array[] }> {
+): Promise<{ hello: H; parts: StartPart[] }> {
   const { hello, parts, next } = decodeStart<H>(first);
   for (let at = next; at; ) {
     const got = decodeStart<{ epoch?: string }>(await more(at));
@@ -95,13 +133,48 @@ export async function wholeStart<H extends { epoch?: string }>(
 }
 
 /**
- * Applies a start's parts to `doc`, in one transaction. Not merged first: Y.mergeUpdates would put its code in the
- * editor's scripts before it takes typing (tests/e2e/shell/release.e2e.ts holds their size).
+ * Applies a start's parts to `docs`, each to the doc under its key, in one change. Not merged first: Y.mergeUpdates
+ * would put its code in the editor's scripts before it takes typing (tests/e2e/shell/release.e2e.ts holds their size).
  */
-export function applyStart(doc: Y.Doc, parts: readonly Uint8Array[], origin?: unknown): void {
-  doc.transact(() => {
-    for (const part of parts) Y.applyUpdate(doc, part, origin);
+export function applyStart(docs: StartDocs, parts: readonly StartPart[], origin?: unknown): void {
+  docs.transact(() => {
+    for (const [key, part] of parts) docs.apply(key, part, origin);
   }, origin);
+}
+
+/**
+ * One answer's worth of what a reader that holds `have` (each doc's state vector, by its key: none for a doc it lacks)
+ * lacks of `docs` (the tree first): each doc's parts in turn (`nextStart`), as long as the answer has room. `next`
+ * names, besides `have`, each doc this answer gave (all of it, as of then, or as far as it went), and is empty when the
+ * answer gave all that the reader lacked.
+ */
+export function nextDocsStart(
+  docs: Iterable<[key: string, doc: Y.Doc]>,
+  have: Map<string, Uint8Array>,
+  answer = START_ANSWER,
+  page = STATE_PAGE
+): { parts: Iterable<StartPart>; next: () => Uint8Array } {
+  const gave = new Map(have);
+  let left = answer,
+    more = false;
+  return {
+    parts: (function* () {
+      for (const [key, doc] of docs) {
+        if (left <= 0) return void (more = true);
+        const one = nextStart(doc, have.get(key) ?? new Uint8Array(), left, page);
+        // (As of the parts: an answer that holds the doc's rest makes it as it is asked for, before an edit can come.)
+        const now = Y.encodeStateVector(doc);
+        for (const part of one.parts) {
+          left -= part.length;
+          yield [key, part];
+        }
+        const next = one.next();
+        gave.set(key, next.length ? next : now);
+        if (next.length) return void (more = true);
+      }
+    })(),
+    next: () => (more ? writeVectors(gave) : new Uint8Array()),
+  };
 }
 
 /** A part of an answer of /api/start: about this many bytes of state. */

@@ -5,7 +5,7 @@
 import * as Y from "yjs";
 import type { Reach } from "../../../document/api/operations.ts";
 import type { Version } from "../../../document/history/versions.ts";
-import { putAsset, putText, textAt, texts } from "../../../document/model/content.ts";
+import { DocSet, putAsset, putText, textAt, texts } from "../../../document/model/content.ts";
 import type { Participant, Room } from "../../../document/room/room.ts";
 import { Workspace } from "../../../document/room/workspace.ts";
 
@@ -44,7 +44,7 @@ export function makeReach(opts?: {
   /** versions.current gives every text file, not only the two pages. */
   currentAll?: boolean;
 }) {
-  const doc = new Y.Doc();
+  const doc = new DocSet();
   let canEdit = opts?.canEdit ?? true;
   const duringCalls: { activity: string; changes: boolean }[] = [];
   const bytesWritten: { path: string; bytes: number[] }[] = [];
@@ -219,4 +219,4 @@ export const CHANGING_CALLS: [string, Record<string, unknown>][] = [
   ["call_edit own", { edit: "set_p", input: { text: "X" } }],
 ];
 /** Every text file's text, as one string. */
-export const textOf = (doc: Y.Doc) => JSON.stringify(texts(doc).map(([k, t]) => [k, t.toString()]));
+export const textOf = (doc: DocSet) => JSON.stringify(texts(doc).map(([k, t]) => [k, t.toString()]));

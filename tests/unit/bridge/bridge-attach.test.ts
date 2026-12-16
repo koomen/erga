@@ -39,7 +39,7 @@ import { HC_TERMINAL_IDENTITY_VARS, saveAttachmentsToDisk, withoutHcTerminalIden
 import type { AgentDriver } from "../../../bridge/drivers/stdio.ts";
 import { encodeStart } from "../../../contracts/room/socket.ts";
 import { Decoder, Encoder, readSyncMessage, writeSyncStep1 } from "../../../contracts/room/yjs.ts";
-import { roomInfo, putText } from "../../../document/model/content.ts";
+import { DocSet, roomInfo, putText } from "../../../document/model/content.ts";
 import { objectSql } from "../../helpers/memory-sql.ts";
 import { fakePlatform } from "../../helpers/platform.ts";
 import { until } from "../../helpers/until.ts";
@@ -410,7 +410,7 @@ const noopWatch = (() => ({ close() {} })) as unknown as typeof watch;
 // ---------------------------------------------------------------- 4. ErgaDaemon end-to-end attach-self
 
 test("ErgaDaemon attaches live sessions, mirrors pane & terminal-typed turns, supports wait/reply/detach, and never respawns ACP on restart", async () => {
-  const serverDoc = new Y.Doc();
+  const serverDoc = new DocSet();
   serverDoc.transact(() => {
     roomInfo(serverDoc).set("epoch", "ep-1");
     const t = new Y.Text();
@@ -427,7 +427,7 @@ test("ErgaDaemon attaches live sessions, mirrors pane & terminal-typed turns, su
       const url = new URL(req.url);
       if (url.pathname == "/d/doc1/api/doc") return Response.json({ docName: { id: "doc1", owner: "ada", slug: "demo", title: "Demo" } });
       if (url.pathname == "/d/doc1/api/start") {
-        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, Y.encodeStateAsUpdate(serverDoc))));
+        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, ["", Y.encodeStateAsUpdate(serverDoc.tree)])));
       }
       if (url.pathname == "/d/doc1/api/room" || url.pathname == "/api/agent/bridge") {
         if (srv.upgrade(req, { data: { path: url.pathname } })) return undefined;
@@ -439,7 +439,7 @@ test("ErgaDaemon attaches live sessions, mirrors pane & terminal-typed turns, su
         if (ws.data.path == "/api/agent/bridge") return void bridgeSockets.push(ws);
         const e = new Encoder();
         e.writeUint(0);
-        writeSyncStep1(e, serverDoc);
+        writeSyncStep1(e, serverDoc.tree);
         ws.send(e.toBytes());
       },
       message(ws, data) {
@@ -451,7 +451,7 @@ test("ErgaDaemon attaches live sessions, mirrors pane & terminal-typed turns, su
         if (d.readUint() != 0) return;
         const reply = new Encoder();
         reply.writeUint(0);
-        readSyncMessage(d, reply, serverDoc, ws);
+        readSyncMessage(d, reply, serverDoc.tree, ws);
         if (reply.length > 1) ws.send(reply.toBytes());
       },
     },

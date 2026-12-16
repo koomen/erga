@@ -216,7 +216,7 @@ export async function checkShellRoomDocCacheBoundaries(): Promise<string | null>
     const events: unknown[] = [];
     const statuses: string[] = [];
     const startHello = mkHello("ep1", true);
-    const startBytes = encodeStart(startHello, new Uint8Array([1, 2, 3])).slice().buffer;
+    const startBytes = encodeStart(startHello, ["", new Uint8Array([1, 2, 3])]).slice().buffer;
     let resolveStart!: (b: ArrayBuffer | null) => void;
     const startP = new Promise<ArrayBuffer | null>((r) => {
       resolveStart = r;
@@ -448,7 +448,7 @@ export async function checkShellRoomDocCacheBoundaries(): Promise<string | null>
     c.locReloads = 0;
     const mismatchRoom = new ShellRoom({
       url: () => "wss://erga.example/d/d1/api/room",
-      start: Promise.resolve(encodeStart(mkHello("epA", true), new Uint8Array()).slice().buffer),
+      start: Promise.resolve(encodeStart(mkHello("epA", true), ["", new Uint8Array()]).slice().buffer),
       onEvent: () => {},
       onPresence: () => {},
       onStatus: () => {},
@@ -481,7 +481,7 @@ export async function checkShellRoomDocCacheBoundaries(): Promise<string | null>
     const qSockets: FakeWS[] = [];
     const rQuery = new ShellRoom({
       url: () => "wss://erga.example/d/d1/api/room",
-      start: Promise.resolve(encodeStart(mkHello("epNE", false), new Uint8Array()).slice().buffer),
+      start: Promise.resolve(encodeStart(mkHello("epNE", false), ["", new Uint8Array()]).slice().buffer),
       relay: true,
       onEvent: () => {},
       onPresence: () => {},

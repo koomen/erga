@@ -1,8 +1,5 @@
-// Local Yjs replica of an Erga document room (/d/<id>/api/room) synced
-// bidirectionally to a local folder on disk. Reuses Erga's wire protocol
-// (contracts/room/yjs.ts), Y.Doc schema (document/model/content.ts), and
-// 3-way word-level rebase (document/model/merge.ts) so edits made by any local
-// coding agent merge cleanly with live human typing in the browser.
+// A Yjs replica of a document's room (/d/<id>/api/room), synced both ways with a folder: an agent's edits there
+// merge with people's typing (document/model/merge.ts).
 //
 // Trap: a mount never takes the document's files over the folder unseen. The bridge keeps what it last synced of each
 // file outside the folder (`base`: the text, or the digest of a file that isn't text). At a mount (`adoptDisk`) a file
@@ -43,8 +40,10 @@ import {
   roomInfo,
   TEXT_MAX,
   textAt,
+  textIds,
   texts,
-  textsById,
+  textsTouched,
+  DocSet,
 } from "../../document/model/content.ts";
 import { rebaseOnce, rebaseWithDrops, withShared } from "../../document/model/merge.ts";
 import { cleanPath } from "../../document/model/pages.ts";
@@ -74,8 +73,9 @@ import {
   Encoder,
   MSG_AWARENESS,
   MSG_QUERY_AWARENESS,
-  MSG_STORED,
   MSG_SYNC,
+  docMessage,
+  docOfMessage,
   applyAwarenessUpdate,
   encodeAwarenessUpdate,
   readSyncMessage,
@@ -125,8 +125,8 @@ export interface YjsSyncOptions {
  * browser edits are preserved character-for-character.
  */
 export class YjsDiskSync {
-  doc = new Y.Doc();
-  awareness = new Awareness(this.doc);
+  doc = new DocSet();
+  awareness = new Awareness(this.doc.tree);
   private readonly LOCAL = { localDisk: true };
   private readonly REMOTE = { remoteRoom: true };
   private ws: WebSocket | null = null;
@@ -259,8 +259,8 @@ export class YjsDiskSync {
     if (this.poller) clearInterval(this.poller);
     if (this.pinger) clearInterval(this.pinger);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    // Trap: on macOS, recursive fs.watch().close() calls FSEventStreamStop and can synchronously block the event loop
-    // for 5-20+ s when fseventsd is busy. When the daemon process is exiting, the kernel tears down the stream on exit.
+    // Trap: on macOS a recursive watcher's close() can block the event loop 5-20+ s (fseventsd busy). An exiting
+    // daemon skips it: the kernel tears the stream down.
     if (!opts.exiting) this.watcher?.close();
     this.watcher = null;
     removeAwarenessStates(this.awareness, [this.doc.clientID], "local");
@@ -290,13 +290,13 @@ export class YjsDiskSync {
 
   // ---------------------------------------------------------------- doc bindings
 
-  private bindDoc(doc: Y.Doc): void {
-    doc.on("update", (update: Uint8Array, origin: unknown) => {
+  private bindDoc(doc: DocSet): void {
+    doc.onUpdate((key, update, origin) => {
       if (origin === this.REMOTE) return;
       const e = new Encoder();
       e.writeUint(MSG_SYNC);
       writeUpdate(e, update);
-      this.sendBytes(e.toBytes());
+      this.sendBytes(docMessage(key, e.toBytes()));
     });
     this.awareness.on("update", ({ added, updated, removed }, origin) => {
       if (origin === this.REMOTE) return;
@@ -307,19 +307,15 @@ export class YjsDiskSync {
       e.writeBytes(encodeAwarenessUpdate(this.awareness, clients));
       this.sendBytes(e.toBytes());
     });
-    textsById(doc).observeDeep((events) => {
+    doc.onTransaction((key, tr) => {
+      if (tr.origin === this.LOCAL) return;
       let any = false;
-      /** A text of the document changed, or came: its file's path now. (One that went: the paths' observer, below.) */
-      const changed = (id: unknown) => {
-        const path = typeof id == "string" ? pathOf(doc, id) : undefined;
-        if (path == null) return;
+      // A text of the document changed, or came: its file's path now. (One that went: the paths' observer, below.)
+      for (const id of textsTouched(doc, key, tr)) {
+        const path = pathOf(doc, id);
+        if (path == null) continue;
         this.remoteDirty.add(path);
         any = true;
-      };
-      for (const ev of events) {
-        if (ev.transaction.origin === this.LOCAL) continue;
-        if (ev.target === textsById(doc)) for (const k of (ev as Y.YMapEvent<Y.Text>).keysChanged) changed(k);
-        else if (ev.path.length) changed(ev.path[0]);
       }
       if (any) this.remoteCoalescer.dirty();
     });
@@ -376,7 +372,7 @@ export class YjsDiskSync {
 
   private async fetchStart(): Promise<void> {
     const { hello, parts } = await this.askStart();
-    this.took.bytes = parts.reduce((n, p) => n + p.length, 0);
+    this.took.bytes = parts.reduce((n, [, p]) => n + p.length, 0);
     applyStart(this.doc, parts, this.REMOTE);
     this.remoteBase.clear();
     for (const [p, t] of texts(this.doc)) this.remoteBase.set(p, t.toString());
@@ -397,7 +393,7 @@ export class YjsDiskSync {
         settled = true;
         fn();
       };
-      // Bun's WebSocket constructor accepts custom headers in the second argument.
+      // (Bun's WebSocket takes headers.)
       const ws = new (WebSocket as unknown as new (url: string, opts: { headers: Record<string, string> }) => WebSocket)(wsUrl.toString(), {
         headers: { Authorization: `Bearer ${token}`, "User-Agent": "erga-bridge" },
       });
@@ -411,10 +407,8 @@ export class YjsDiskSync {
           return;
         }
         this.tries = 0;
-        const e = new Encoder();
-        e.writeUint(MSG_SYNC);
-        writeSyncStep1(e, this.doc);
-        this.sendBytes(e.toBytes());
+        // Each doc's state vector: the room answers with what it lacks of each.
+        for (const [key, doc] of this.doc.all()) this.ask(key, doc);
         if (this.awareness.getLocalState()) {
           const aw = new Encoder();
           aw.writeUint(MSG_AWARENESS);
@@ -500,8 +494,8 @@ export class YjsDiskSync {
 
         this.awareness.destroy();
         this.doc.destroy();
-        this.doc = new Y.Doc();
-        this.awareness = new Awareness(this.doc);
+        this.doc = new DocSet();
+        this.awareness = new Awareness(this.doc.tree);
         this.awareness.setLocalState(null);
 
         applyStart(this.doc, parts, this.REMOTE);
@@ -542,13 +536,18 @@ export class YjsDiskSync {
 
   private handleBinary(bytes: Uint8Array): void {
     try {
-      const d = new Decoder(bytes);
+      const [key, message] = docOfMessage(bytes);
+      const d = new Decoder(message);
       const type = d.readUint();
+      // (A text's message before the tree says it is split: dropped; asked for below.)
+      if (type == MSG_SYNC && key && !this.doc.split) return;
       if (type == MSG_SYNC) {
         const reply = new Encoder();
         reply.writeUint(MSG_SYNC);
-        readSyncMessage(d, reply, this.doc, this.REMOTE);
-        if (reply.length > 1) this.sendBytes(reply.toBytes());
+        readSyncMessage(d, reply, this.doc.doc(key) ?? this.doc.textDoc(key), this.REMOTE);
+        if (reply.length > 1) this.sendBytes(docMessage(key, reply.toBytes()));
+        // Each text the tree names that it lacks (made while away).
+        if (!key && this.doc.split) for (const id of textIds(this.doc)) if (!this.doc.doc(id)) this.ask(id, this.doc.textDoc(id));
         const e = roomInfo(this.doc).get("epoch");
         if (e) this.epoch = e;
       } else if (type == MSG_AWARENESS) {
@@ -560,12 +559,17 @@ export class YjsDiskSync {
           aw.writeBytes(encodeAwarenessUpdate(this.awareness, [this.doc.clientID]));
           this.sendBytes(aw.toBytes());
         }
-      } else if (type == MSG_STORED) {
-        // Stored state vector acknowledgement; nothing required for disk mirror.
       }
     } catch (e) {
       this.log(`ignored malformed frame: ${e instanceof Error ? e.message : e}`);
     }
+  }
+
+  private ask(key: string, doc: Y.Doc): void {
+    const e = new Encoder();
+    e.writeUint(MSG_SYNC);
+    writeSyncStep1(e, doc);
+    this.sendBytes(docMessage(key, e.toBytes()));
   }
 
   private sendBytes(bytes: Uint8Array): void {
@@ -1111,7 +1115,7 @@ export class YjsDiskSync {
     for (let tries = 0; ; tries++) {
       const start = await this.askStart().catch(() => null);
       if (!start || this.closed) return null;
-      const theirs = new Y.Doc();
+      const theirs = new DocSet();
       applyStart(theirs, start.parts);
       const differ: string[] = [];
       for (const rel of await this.walkDisk()) {

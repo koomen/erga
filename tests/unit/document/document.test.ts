@@ -1,18 +1,18 @@
 // One document (document/life/document.ts) on MemoryStorage, with the real
 // directory on bun:sqlite: made, read while its room is closed, edited by a
 // publish (a version cut once edits pause), restored, deleted when unedited.
-// Then with tabs in its room (Participants.join): what is served and stored, a publish against the room's write, what
-// counts as an edit, the versions a leave and a restore make, and the agent's tools on its files.
+// Then with tabs in its room: what is served and stored, publishes against its writes, what counts as an edit, the
+// versions a leave and a restore make, and the agent's tools.
 
 import { afterAll, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import * as Y from "yjs";
-import { filePaths, folders, idAt, introduce, pathOf, putText, textAt } from "../../../document/model/content";
+import { DocSet, filePaths, folders, idAt, introduce, pathOf, putText, textAt, textIds } from "../../../document/model/content";
 import { type DocumentDeps } from "../../../document/life/document";
 import { DocumentHost } from "../../../document/api/host";
 import type { Tab, TabSocket } from "../../../document/room/participants";
-import { Journal, KEYS } from "../../../document/store/storage";
-import { MemoryStorage } from "../../helpers/memory-store";
+import { KEYS } from "../../../document/store/storage";
+import { MemoryStorage, savedSet } from "../../helpers/memory-store";
 import { Directory } from "../../../server/directory/index.ts";
 import { testSandbox } from "../../helpers/sandbox";
 import { sleep } from "../../../shared/time";
@@ -21,6 +21,8 @@ import {
   Awareness,
   type AwarenessChange,
   Decoder,
+  docMessage,
+  docOfMessage,
   Encoder,
   encodeAwarenessUpdate,
   MSG_AWARENESS,
@@ -62,14 +64,11 @@ function setup(dir = new Directory(memory(), { admins: ["ada"] })) {
     tabs: { count: () => 0, closeAll: () => {} },
     sandbox: testSandbox,
     descriptionKey: async () => "",
-    sites: {
-      forget: async (id) => {
-        forgotten.push(id);
-      },
-    },
+    sites: { forget: async (id) => void forgotten.push(id) },
     timing: { idleMs: 40, maxMs: 400, writeDelay: 10 },
     background: () => {},
     log: (line) => log.push(line),
+    reanchor: () => {},
   };
   const make = () => {
     storage = new MemoryStorage(() => doc.wake());
@@ -442,28 +441,29 @@ test("a file asked for at a version comes with the version viewers see now: the 
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-/**
- * A tab in the document's room, as a socket's adapter joins one (admit, then participants.join): its own replica and
- * presence, which speak the room's protocol. Each message goes in a microtask, in order, as a socket's would.
- */
+/** A tab in the room, as a socket's adapter joins one (admit, join): each message in a microtask, in order. */
 async function tab(doc: Doc, who: string) {
   const person = { id: who, name: who };
   const request = new Request("http://doc/api/room", { headers: { "x-erga-person": JSON.stringify(person), "x-erga-access": "edit" } });
   expect(await doc.admit(request)).toBeTruthy();
-  const ydoc = new Y.Doc();
-  const aw = new Awareness(ydoc);
+  const ydoc = new DocSet();
+  const aw = new Awareness(ydoc.tree);
   const room = {};
   let open = true;
-  function receive(m: Uint8Array) {
+  function receive(m0: Uint8Array) {
+    const [key, m] = docOfMessage(m0);
     const d = new Decoder(m);
     const type = d.readUint();
     if (type == MSG_AWARENESS) return applyAwarenessUpdate(aw, d.readBytes(), room);
     if (type != MSG_SYNC) return;
     const reply = new Encoder();
     reply.writeUint(MSG_SYNC);
-    readSyncMessage(d, reply, ydoc, room);
-    if (reply.length > 1) toRoom(reply.toBytes());
+    readSyncMessage(d, reply, ydoc.doc(key) ?? ydoc.textDoc(key), room);
+    if (reply.length > 1) toRoom(docMessage(key, reply.toBytes()));
+    if (!key) for (const id of textIds(ydoc)) if (!ydoc.doc(id)) ask(id, ydoc.textDoc(id));
   }
+  const frame = (key: string, w: (e: Encoder) => void) => docMessage(key, message(MSG_SYNC, w));
+  const ask = (key: string, d: Y.Doc) => toRoom(frame(key, (e) => writeSyncStep1(e, d)));
   const sockets = SOCKETS.get(doc.self)!;
   const socket: Sock = {
     tab: { id: crypto.randomUUID(), epoch: null, readOnly: false, person, events: false },
@@ -473,16 +473,16 @@ async function tab(doc: Doc, who: string) {
   sockets.add(socket);
   expect(doc.participants.join(socket)).toBe(true);
   const toRoom = (m: Uint8Array) => queueMicrotask(() => (open ? void Effect.runPromise(doc.participants.message(socket, m)) : undefined));
-  ydoc.on("update", (u: Uint8Array, from: unknown) => {
-    if (from !== room) toRoom(message(MSG_SYNC, (e) => writeUpdate(e, u)));
+  ydoc.onUpdate((key, u, from) => {
+    if (from !== room) toRoom(frame(key, (e) => writeUpdate(e, u)));
   });
   aw.on("update", ({ added, updated, removed }: AwarenessChange, from: unknown) => {
     if (from !== room) toRoom(message(MSG_AWARENESS, (e) => e.writeBytes(encodeAwarenessUpdate(aw, [...added, ...updated, ...removed]))));
   });
-  toRoom(message(MSG_SYNC, (e) => writeSyncStep1(e, ydoc)));
+  ask("", ydoc.tree);
   await until(() => !!textAt(ydoc, "index.html"));
-  // It says who it is, as an editor's tab does when it joins.
-  introduce(ydoc, { user: who, name: who, color: "#2f6fec", kind: "person" });
+  // It says who it is, as a tab does.
+  introduce(ydoc.tree, { user: who, name: who, color: "#2f6fec", kind: "person" });
   const text = (path = "index.html") => textAt(ydoc, path)!;
   return {
     ydoc,
@@ -491,7 +491,7 @@ async function tab(doc: Doc, who: string) {
     str: (path = "index.html") => text(path).toString(),
     /** Types `s` after the first `anchor` of the page. */
     insertAfter: (anchor: string, s: string) => text().insert(text().toString().indexOf(anchor) + anchor.length, s),
-    /** The tab closes: its socket's end. */
+    /** Its socket ends. */
     leave: () => {
       open = false;
       sockets.delete(socket);
@@ -868,8 +868,7 @@ test("an agent's edit is in the journal as its call answers: a document stopped 
   world.deps.timing = { idleMs: 60_000, maxMs: 60_000, writeDelay: 60_000 };
   const { doc, storage } = await madeOf("kept1234", { "index.html": "<h1>Garden</h1>" }, world);
   expect((await tool(doc, "edit", { path: "index.html", edits: [{ oldText: "Garden", newText: "Orchard" }] })).ok).toBe(true);
-  const kept = new Y.Doc();
-  for (const u of (await new Journal(storage()).load())?.updates ?? []) Y.applyUpdate(kept, u);
+  const kept = await savedSet(storage());
   expect(textAt(kept, "index.html")?.toString()).toBe("<h1>Orchard</h1>");
 });
 

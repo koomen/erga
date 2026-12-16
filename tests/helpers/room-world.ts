@@ -4,13 +4,13 @@
 
 import * as Effect from "effect/Effect";
 import { expect } from "bun:test";
-import * as Y from "yjs";
-import { Encoder, Decoder, writeSyncStep1, writeUpdate, readSyncMessage } from "../../contracts/room/yjs";
+import { Encoder, Decoder, docMessage, docOfMessage, writeSyncStep1, writeUpdate, readSyncMessage } from "../../contracts/room/yjs";
+import type * as Y from "yjs";
 import { type DocumentDeps } from "../../document/life/document";
 import { DocumentHost } from "../../document/api/host";
 import { MemoryStorage } from "./memory-store";
 import type { Participants, Tab, TabSocket } from "../../document/room/participants";
-import { textAt } from "../../document/model/content";
+import { DocSet, textAt, textIds } from "../../document/model/content";
 import { Directory } from "../../server/directory/index.ts";
 import { descriptionKey, type AgentSettings } from "../../agents/models";
 import { testSandbox } from "./sandbox";
@@ -23,9 +23,9 @@ export const syncMessage = (write: (e: Encoder) => void) => {
   return e.toBytes();
 };
 
-/** A tab: its own replica of the doc, speaking the room's protocol over a pretend socket. */
+/** A tab: its own replica of the docs (the tree, each text), speaking the room's protocol over a pretend socket. */
 export class FakeTab implements TabSocket {
-  readonly doc = new Y.Doc();
+  readonly doc = new DocSet();
   closed: number | null = null;
   binary: Uint8Array[] = [];
   presence: Uint8Array[] = [];
@@ -34,11 +34,14 @@ export class FakeTab implements TabSocket {
     private world: World,
     public tab: Tab
   ) {
-    this.doc.on("update", (u: Uint8Array, origin: unknown) => {
+    this.doc.onUpdate((key, u, origin) => {
       if (origin !== this)
         this.world.deliver(
           this,
-          syncMessage((e) => writeUpdate(e, u))
+          docMessage(
+            key,
+            syncMessage((e) => writeUpdate(e, u))
+          )
         );
     });
   }
@@ -48,7 +51,8 @@ export class FakeTab implements TabSocket {
       return;
     }
     this.binary.push(m);
-    const d = new Decoder(m);
+    const [key, inner] = docOfMessage(m);
+    const d = new Decoder(inner);
     const type = d.readUint();
     if (type == 1) {
       this.presence.push(m);
@@ -57,8 +61,20 @@ export class FakeTab implements TabSocket {
     if (type != 0) return;
     const reply = new Encoder();
     reply.writeUint(0);
-    readSyncMessage(d, reply, this.doc, this);
-    if (reply.length > 1) this.world.deliver(this, reply.toBytes());
+    readSyncMessage(d, reply, this.doc.doc(key) ?? this.doc.textDoc(key), this);
+    if (reply.length > 1) this.world.deliver(this, docMessage(key, reply.toBytes()));
+    // The texts that the tree names, each asked for, as a tab asks (collab.ts, askMissing).
+    if (!key) for (const id of textIds(this.doc)) if (!this.doc.doc(id)) this.ask(id, this.doc.textDoc(id));
+  }
+  /** Asks the room for what it has of `d` (step 1). */
+  ask(key: string, d: Y.Doc): void {
+    this.world.deliver(
+      this,
+      docMessage(
+        key,
+        syncMessage((e) => writeSyncStep1(e, d))
+      )
+    );
   }
   close(code?: number): void {
     this.closed = code ?? 1000;
@@ -96,6 +112,7 @@ export class World {
   boot(): void {
     const deps: DocumentDeps = {
       storage: this.storage,
+      reanchor: () => {},
       directory: this.dir,
       tabs: {
         count: () => this.sockets.size,
@@ -146,10 +163,7 @@ export class World {
     });
     this.sockets.add(tab);
     expect(this.tabs.join(tab, tab.tab)).toBe(true);
-    this.deliver(
-      tab,
-      syncMessage((e) => writeSyncStep1(e, tab.doc))
-    );
+    tab.ask("", tab.doc.tree);
     await this.settle();
     return tab;
   }

@@ -109,7 +109,7 @@ export async function checkBridgeSync(c: FrameCheckDeps & { tokens: string[] }):
         agent.why = String(e);
       }
     };
-    doc.on("afterTransaction", cross);
+    doc.onTransaction(cross);
     await c.tool("write", { document: d.id, path: name, content: herText });
     await c.until(() => agent.made || agent.why, c.waitMs);
     if (agent.why) return fail(`the agent could not make ${name} in the folder as ada's came to the bridge: ${agent.why}`);

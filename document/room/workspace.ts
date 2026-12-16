@@ -23,7 +23,7 @@ import * as Y from "yjs";
 import { ChangeSet, Text } from "@codemirror/state";
 import { changesBetween } from "../model/changes";
 import { describeUnapplied, rebaseWithDrops, withShared, type DroppedChange } from "../model/merge";
-import { applyChanges, assetAt, filePaths, folders, idAt, putText, textAt } from "../model/content";
+import { applyChanges, assetAt, filePaths, folders, idAt, putText, textAt, type DocSet } from "../model/content";
 import { movesIn } from "../model/moves";
 import { cleanPath } from "../model/pages";
 import { editorsOnly, forReaders } from "../model/editors-only";
@@ -122,7 +122,7 @@ export class Workspace {
     private cursor: Cursor = () => {}
   ) {}
 
-  private get doc(): Y.Doc {
+  private get doc(): DocSet {
     return this.room.doc;
   }
 

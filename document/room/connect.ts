@@ -2,15 +2,19 @@
 // messages go to the room (`sync`), which takes its update as its participant's; its presence is held to who it is.
 
 import type * as Y from "yjs";
+import type { DocSet } from "../model/content.ts";
 import {
   Encoder,
   Decoder,
   type Awareness,
   writeSyncStep1,
   SYNC_STEP1,
+  SYNC_STEP2,
   MSG_AWARENESS,
   MSG_QUERY_AWARENESS,
   MSG_SYNC,
+  docMessage,
+  docOfMessage,
   applyAwarenessUpdate,
   removeAwarenessStates,
   mapAwarenessUpdate,
@@ -22,16 +26,25 @@ import type { Connection, Participant } from "./room.ts";
 /** What a tab's socket needs of the room. */
 export interface TabRoom {
   readonly epoch: string;
-  readonly doc: Y.Doc;
+  readonly docs: DocSet;
   readonly awareness: Awareness;
-  /** What the files hold of the history (room.ts, `filed`). */
-  readonly filed: Map<number, number>;
+  /** What the files hold of each doc's history, by its key (room.ts, `filed`). */
+  readonly filed: Map<string, Map<number, number>>;
   log(line: string): void;
-  /** Reads a tab's sync message into the room's doc, as its participant's; the answer goes in `reply`. */
-  sync(conn: Connection, decoder: Decoder, reply: Encoder): void;
-  /** A message of the room as a tab that may only read gets it: without what is for editors only (room.ts). */
-  forReaders(message: Uint8Array): Uint8Array;
+  /** Reads a tab's sync message into one of the room's docs, as its participant's; the answer goes in `reply`. */
+  sync(conn: Connection, doc: Y.Doc, decoder: Decoder, reply: Encoder): void;
+  /** A message of the room as a tab that may only read gets it: without what is for editors only; null for none (room.ts). */
+  forReaders(message: Uint8Array): Uint8Array | null;
 }
+
+/** Sync step 2 with an empty update (no structs, no deletions): an answer that gives nothing. */
+const emptyAnswer = (() => {
+  const e = new Encoder();
+  e.writeUint(MSG_SYNC);
+  e.writeUint(SYNC_STEP2);
+  e.writeBytes(new Uint8Array([0, 0]));
+  return e.toBytes();
+})();
 
 /**
  * A participant's tab joins: `send` carries the room's messages to it. A tab that already holds a history names its
@@ -50,30 +63,52 @@ export function connectTab(
   /** The presence that the tab brought: its Yjs clients. */
   const clients = new Set<number>();
   // Each message of the room's content, as this tab may have it now.
-  const out = (message: Uint8Array) => send(opts.readOnly || !participant.canEdit() ? room.forReaders(message) : message);
-  const hello = new Encoder();
-  hello.writeUint(MSG_SYNC);
-  writeSyncStep1(hello, room.doc);
-  send(hello.toBytes());
+  const out = (message: Uint8Array) => {
+    const shown = opts.readOnly || !participant.canEdit() ? room.forReaders(message) : message;
+    if (shown) send(shown);
+  };
+  // The tree's state vector: the tab answers with what the room lacks. (A text's doc: once the tab asks for it.)
+  const ask = (doc: Y.Doc) => {
+    const e = new Encoder();
+    e.writeUint(MSG_SYNC);
+    writeSyncStep1(e, doc);
+    return e.toBytes();
+  };
+  send(ask(room.docs.tree));
   const present = [...room.awareness.getStates().keys()];
   if (present.length) out(awarenessMessage(room.awareness, present));
   // All that the files hold: a participant that was away catches up.
-  if (room.filed.size) send(storedMessage(room.filed));
+  for (const [key, filed] of room.filed) if (filed.size) out(docMessage(key, storedMessage(filed)));
   const conn: Connection = {
     readOnly: !!opts.readOnly,
     send: out,
     receive: (message) => {
       try {
-        const decoder = new Decoder(message);
+        const [key, inner] = docOfMessage(message);
+        const decoder = new Decoder(inner);
         const type = decoder.readUint();
+        if (key && (type != MSG_SYNC || !room.docs.split)) throw new Error("A doc message that is not a split text's sync");
         if (type == MSG_SYNC) {
           const update = decoder.peekUint() != SYNC_STEP1;
           // Read-only or revoked: only its request for what it's missing (step 1); its updates are dropped.
           if (update && (opts.readOnly || !participant.canEdit())) return true;
+          // A text's doc the room doesn't hold: made by the tab's update (a new file's text, which may come before
+          // the tree's entry for it); a request for one has no answer.
+          const doc = room.docs.doc(key) ?? (update ? room.docs.textDoc(key) : null);
+          if (!doc) return true;
+          // A tab that asks for a text's doc is asked back for what it holds of it, first, as for the tree in the
+          // hello: the tab holds its own edits back until it has the room's answer (page-runtime/room/collab.ts).
+          // A reader's request for a text it may not read has an empty answer: its tab is synced once each doc it
+          // asked for answered (collab.ts, asking), and it learns nothing of the text.
+          if (key && !update && !room.forReaders(message) && (opts.readOnly || !participant.canEdit())) {
+            send(docMessage(key, emptyAnswer));
+            return true;
+          }
+          if (key && !update) out(docMessage(key, ask(doc)));
           const reply = new Encoder();
           reply.writeUint(MSG_SYNC);
-          room.sync(conn, decoder, reply);
-          if (reply.length > 1) out(reply.toBytes());
+          room.sync(conn, doc, decoder, reply);
+          if (reply.length > 1) out(docMessage(key, reply.toBytes()));
         } else if (type == MSG_AWARENESS) {
           // Its presence says who it is as the room knows them, never as the tab says; and it speaks for its own
           // tabs only: not for a client that shows someone else.

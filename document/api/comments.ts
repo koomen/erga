@@ -24,7 +24,7 @@
 import type * as Y from "yjs";
 import { base64, fromBase64, randomToken } from "../../shared/bytes.ts";
 import { anchorOfQuote, anchorToJSON } from "../../contracts/page/anchors.ts";
-import { idAt, pathOf } from "../model/content.ts";
+import { idAt, pathOf, type DocSet } from "../model/content.ts";
 
 /** Which file a path names now, and where a file is now, as the room has them. */
 export interface FileNames {
@@ -32,7 +32,7 @@ export interface FileNames {
   pathOf(id: string): string | undefined;
 }
 /** A doc's files' names (the room's doc); with no doc, no file has one. */
-export const fileNames = (doc: Y.Doc | null): FileNames => ({
+export const fileNames = (doc: DocSet | null): FileNames => ({
   idAt: (path) => (doc ? idAt(doc, path) : undefined),
   pathOf: (id) => (doc ? pathOf(doc, id) : undefined),
 });
@@ -163,6 +163,35 @@ export class CommentTables {
   constructor(private sql: CommentSql) {}
 
   run(call: CommentCall, files: FileNames, now = Date.now()): CommentAnswer {
+    this.tables();
+    return this.sql.transaction(() => this.step(call, files, now));
+  }
+
+  /**
+   * Each thread's positions where `move` puts them (a migration's: document/store/storage.ts), by its page's id;
+   * a position that `move` gives null for stays. In one transaction.
+   */
+  reanchor(move: (id: string, pos: Uint8Array) => Uint8Array | null): void {
+    this.tables();
+    this.sql.transaction(() => {
+      const rows = this.sql.exec<{ id: string; page: string; anchor_start: ArrayBuffer; anchor_end: ArrayBuffer }>(
+        "SELECT id, page, anchor_start, anchor_end FROM comment_threads WHERE anchor_start IS NOT NULL AND anchor_end IS NOT NULL ORDER BY page"
+      );
+      for (const r of rows) {
+        const start = move(r.page, new Uint8Array(r.anchor_start)),
+          end = move(r.page, new Uint8Array(r.anchor_end));
+        if (start && end)
+          this.sql.exec(
+            "UPDATE comment_threads SET anchor_start = ?, anchor_end = ? WHERE id = ?",
+            start.slice().buffer,
+            end.slice().buffer,
+            r.id
+          );
+      }
+    });
+  }
+
+  private tables(): void {
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS comment_threads (id TEXT PRIMARY KEY, page TEXT NOT NULL, anchor_start BLOB, anchor_end BLOB, quote TEXT NOT NULL, hidden INTEGER NOT NULL DEFAULT 0, resolved_at INTEGER, resolved_by TEXT, created_at INTEGER NOT NULL, created_by TEXT NOT NULL)"
     );
@@ -175,7 +204,6 @@ export class CommentTables {
       "CREATE TABLE IF NOT EXISTS comment_images (comment_id TEXT NOT NULL, n INTEGER NOT NULL, hash TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (comment_id, n))"
     );
     this.sql.exec("CREATE INDEX IF NOT EXISTS comment_images_hash ON comment_images (hash)");
-    return this.sql.transaction(() => this.step(call, files, now));
   }
 
   private step(call: CommentCall, files: FileNames, now: number): CommentAnswer {

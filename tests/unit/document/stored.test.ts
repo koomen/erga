@@ -7,14 +7,13 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import * as Scope from "effect/Scope";
-import * as Y from "yjs";
 import { ChangeSet } from "@codemirror/state";
 import { Room, type Connection } from "../../../document/room/room";
 import { FileStore, StateStore } from "../../../document/store/storage";
 import { connect, joinLocal, participant } from "../../helpers/join-local";
-import { fileStoreOf, Journal, KEYS, stateStoreOf } from "../../../document/store/storage";
-import { MemoryStorage } from "../../helpers/memory-store";
-import { applyChanges, textAt } from "../../../document/model/content";
+import { fileStoreOf, KEYS, stateStoreOf } from "../../../document/store/storage";
+import { MemoryStorage, savedSet } from "../../helpers/memory-store";
+import { DocSet, applyChanges, textAt } from "../../../document/model/content";
 import { rebaseOnce } from "../../../document/model/merge";
 import { Awareness, Decoder, MSG_STORED } from "../../../contracts/room/yjs";
 import { Collab } from "../../../page-runtime/room/collab";
@@ -80,7 +79,10 @@ beforeAll(() => {
   g.window = globalThis;
   g.document = { hidden: false, hasFocus: () => true, addEventListener() {}, removeEventListener() {} };
 });
+// (Each page's Collab closes before the globals go back: an open one pings after this file, with no window.)
+const pages: Collab[] = [];
 afterAll(() => {
+  for (const c of pages) c.close();
   for (const [k, v] of Object.entries(real)) {
     if (v === undefined) delete g[k];
     else g[k] = v;
@@ -125,6 +127,7 @@ function page(early = false) {
     keep: "page",
   });
   collab.join(ada, PAGE, null);
+  pages.push(collab);
   return {
     collab,
     /** The start's answer comes, with nothing: the socket's sync brings the state. */
@@ -150,20 +153,20 @@ function edit(c: Collab, after: string, text: string, remove = false) {
 
 /** A participant in the server, as an agent's session is: it has no page, and nothing keeps its replica. */
 async function agent(room: Room) {
-  const doc = new Y.Doc();
-  joinLocal(room, doc, new Awareness(doc));
+  const doc = new DocSet();
+  joinLocal(room, doc, new Awareness(doc.tree));
   const t = await until(() => textAt(doc, PAGE));
   return (after: string, text: string) => t.insert(t.toString().indexOf(after) + after.length, text);
 }
 
 /** The page's base: its text as the room's files hold it, as far as the page knows (collab.ts, base). */
-const base = (c: Collab) => textAt((c as unknown as { base: Y.Doc }).base, PAGE)?.toString() ?? "";
+const base = (c: Collab) => textAt((c as unknown as { base: DocSet }).base, PAGE)?.toString() ?? "";
 const file = (s: MemoryStorage) => s.get<Uint8Array>(KEYS.file + PAGE).then((b) => new TextDecoder().decode(b));
 const store = (room: Room) => Effect.runPromise(room.flush);
 
 /** The room stops without a write (a kill), and its history is lost: a new room starts from the files. */
 async function lostHistory(storage: MemoryStorage, room: Room) {
-  for (const k of [...storage.data.keys()]) if (k.startsWith(KEYS.room)) storage.data.delete(k);
+  for (const k of [...storage.data.keys()]) if (k.startsWith(KEYS.tree) || k.startsWith(KEYS.text)) storage.data.delete(k);
   const next = await roomOn(storage, 60_000);
   expect(next.epoch).not.toBe(room.epoch);
   return next;
@@ -186,8 +189,7 @@ test("an edit that the room has, and did not store before it lost its history, a
   edit(c, "notes", " offline");
   await until(() => room.text(PAGE) == "<h1>Launch notes offline</h1>");
   expect(await file(storage)).toBe("<h1>Launch notes</h1>");
-  const journal = new Y.Doc();
-  for (const u of (await new Journal(storage).load())?.updates ?? []) Y.applyUpdate(journal, u);
+  const journal = await savedSet(storage);
   expect(textAt(journal, PAGE)?.toString() ?? "").not.toContain(" offline");
   // So the base has it not: the room said nothing.
   await tick();
@@ -250,9 +252,9 @@ test("a write of the journal alone says nothing: the room says so after the writ
 
   edit(c, "notes", " offline");
   const inJournal = async () => {
-    const d = new Y.Doc();
-    for (const u of (await new Journal(storage).load())!.updates) Y.applyUpdate(d, u);
-    return textAt(d, PAGE)!.toString().includes(" offline");
+    return textAt(await savedSet(storage), PAGE)!
+      .toString()
+      .includes(" offline");
   };
   await until(inJournal);
   await tick();

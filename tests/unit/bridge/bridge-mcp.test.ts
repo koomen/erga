@@ -9,7 +9,7 @@ import { saveToken } from "../../../bridge/core/auth.ts";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { daemonSocketPath } from "../../../bridge/core/daemon-io.ts";
 import { LOCAL_BRIDGE_RULES } from "../../../shared/instructions.ts";
-import { roomInfo, putText, textAt } from "../../../document/model/content.ts";
+import { DocSet, roomInfo, putText, textAt } from "../../../document/model/content.ts";
 import { encodeStart } from "../../../contracts/room/socket.ts";
 import { Decoder, Encoder, readSyncMessage, writeSyncStep1 } from "../../../contracts/room/yjs.ts";
 import { until } from "../../helpers/until.ts";
@@ -243,7 +243,7 @@ test("erga-bridge mcp dispatches stdio requests concurrently so a slow tool call
 });
 
 test("erga-bridge unmount closes a mounted document over bridge.sock without requiring --server", async () => {
-  const serverDoc = new Y.Doc();
+  const serverDoc = new DocSet();
   serverDoc.transact(() => {
     roomInfo(serverDoc).set("epoch", "ep-1");
     const t = new Y.Text();
@@ -258,7 +258,7 @@ test("erga-bridge unmount closes a mounted document over bridge.sock without req
       const url = new URL(req.url);
       if (url.pathname == "/d/doc1/api/doc") return Response.json({ docName: { id: "doc1", owner: "pete", slug: "demo", title: "Demo" } });
       if (url.pathname == "/d/doc1/api/start") {
-        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, Y.encodeStateAsUpdate(serverDoc))));
+        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, ["", Y.encodeStateAsUpdate(serverDoc.tree)])));
       }
       if (url.pathname == "/d/doc1/api/room" || url.pathname == "/api/agent/bridge") {
         if (srv.upgrade(req, { data: { path: url.pathname } })) return undefined;
@@ -270,7 +270,7 @@ test("erga-bridge unmount closes a mounted document over bridge.sock without req
         if (ws.data.path != "/d/doc1/api/room") return;
         const e = new Encoder();
         e.writeUint(0);
-        writeSyncStep1(e, serverDoc);
+        writeSyncStep1(e, serverDoc.tree);
         ws.send(e.toBytes());
       },
       message(ws, data) {
@@ -279,7 +279,7 @@ test("erga-bridge unmount closes a mounted document over bridge.sock without req
         if (d.readUint() != 0) return;
         const reply = new Encoder();
         reply.writeUint(0);
-        readSyncMessage(d, reply, serverDoc, ws);
+        readSyncMessage(d, reply, serverDoc.tree, ws);
         if (reply.length > 1) ws.send(reply.toBytes());
       },
     },

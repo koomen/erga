@@ -7,7 +7,7 @@ import {
   assetsById,
   authors,
   idAt,
-  textsById,
+  DocSet,
   folders,
   TEXT_MAX,
   assetAt,
@@ -55,7 +55,7 @@ export async function checkWritesCommitsAndSayStored(failures: string[]): Promis
         failures,
         room.saved &&
           env.commits.length === 1 &&
-          env.commits[0]!.update !== null &&
+          env.commits[0]!.updates.size > 0 &&
           env.commits[0]!.write.length === 0 &&
           env.commits[0]!.remove.length === 0 &&
           storedBroadcasts.length === 1 &&
@@ -90,7 +90,7 @@ export async function checkWritesCommitsAndSayStored(failures: string[]): Promis
       check(
         failures,
         env.commits.length === 2 &&
-          env.commits[1]!.update === null &&
+          env.commits[1]!.updates.size === 0 &&
           env.commits[1]!.write.length === 1 &&
           dec(env.disk.get("a.html")!) === "<p>1a</p>" &&
           env.compactReasons.includes("log") &&
@@ -99,12 +99,11 @@ export async function checkWritesCommitsAndSayStored(failures: string[]): Promis
       );
 
       // Tab edit advances ONLY tab client 303 -> sayStored broadcasts ONLY client 303 (omits unchanged room.doc.clientID)!
-      const tabDoc = new Y.Doc();
-      tabDoc.clientID = 303;
-      Y.applyUpdate(tabDoc, Y.encodeStateAsUpdate(room.doc));
+      const tabDoc = new DocSet({ clientID: 303 });
+      Y.applyUpdate(tabDoc.tree, Y.encodeStateAsUpdate(room.doc.tree));
       const c = room.connect(ADA, () => {})!;
       const tabUp = captureLocalUpdate(tabDoc, () => {
-        authors(tabDoc).set("303", ADA_AUTHOR);
+        authors(tabDoc.tree).set("303", ADA_AUTHOR);
         textAt(tabDoc, "a.html")!.insert(3, "2");
       });
       c.receive(roomMessage(MSG_SYNC, (e) => writeUpdate(e, tabUp)));
@@ -129,8 +128,8 @@ export async function checkWritesCommitsAndSayStored(failures: string[]): Promis
 
       env.commits.length = 0;
       const pic = idAt(room.doc, "pic.png")!;
-      room.as(ADA, () => textsById(room.doc).set(pic, new Y.Text("tmp")));
-      room.as(ADA, () => textsById(room.doc).delete(pic));
+      room.as(ADA, () => room.doc.tree.getMap("files").set(pic, new Y.Text("tmp")));
+      room.as(ADA, () => room.doc.tree.getMap("files").delete(pic));
       await Effect.runPromise(room.flush);
       check(
         failures,
@@ -149,7 +148,7 @@ export async function checkWritesCommitsAndSayStored(failures: string[]): Promis
 
       // Failed commit preserves unsaved Yjs updates for the retry!
       await Effect.runPromise(room.create("rec.html", "BASE", ADA));
-      const snapBeforeFail = Y.encodeStateAsUpdate(room.doc);
+      const snapBeforeFail = Y.encodeStateAsUpdate(room.doc.tree);
       env.commits.length = 0;
       room.as(ADA, () => textAt(room.doc, "rec.html")!.insert(4, "_RECOVERED"));
       env.setFailCommitOnce(true);
@@ -157,12 +156,12 @@ export async function checkWritesCommitsAndSayStored(failures: string[]): Promis
       check(failures, !room.saved && env.commits.length === 0, "failed commit leaves room unsaved");
       await Effect.runPromise(room.flush);
       const retryCommit = env.commits[0];
-      const replay = new Y.Doc();
-      Y.applyUpdate(replay, snapBeforeFail);
-      if (retryCommit?.update) Y.applyUpdate(replay, retryCommit.update);
+      const replay = new DocSet();
+      Y.applyUpdate(replay.tree, snapBeforeFail);
+      if (retryCommit?.updates.get("")) Y.applyUpdate(replay.tree, retryCommit.updates.get("")!);
       check(
         failures,
-        retryCommit?.update != null && textAt(replay, "rec.html")?.toString() === "BASE_RECOVERED",
+        retryCommit?.updates.get("") != null && textAt(replay, "rec.html")?.toString() === "BASE_RECOVERED",
         "failed commit preserves unsaved journal updates on retry"
       );
 
@@ -268,9 +267,9 @@ export async function checkPushFileChangedAndTreeOps(failures: string[]): Promis
       logs.length = 0;
       let upCount = 0;
       const countUp = () => upCount++;
-      room.doc.on("update", countUp);
+      room.doc.tree.on("update", countUp);
       await Effect.runPromise(room.fileChanged("index.html"));
-      room.doc.off("update", countUp);
+      room.doc.tree.off("update", countUp);
       check(
         failures,
         upCount === 0 && !logs.some((l) => l.includes("partial merge") || l.includes("changed on disk")),

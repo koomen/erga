@@ -6,11 +6,22 @@ import * as Y from "yjs";
 import type { Hello } from "../../../contracts/http/document.ts";
 import { encodeStart, PING, PONG } from "../../../contracts/room/socket.ts";
 import * as R from "../../../contracts/room/yjs.ts";
-import { applyChanges, authorOf, dropFile, introduce, roomInfo, stamp, putText, textAt, texts } from "../../../document/model/content.ts";
+import {
+  DocSet,
+  applyChanges,
+  authorOf,
+  dropFile,
+  introduce,
+  roomInfo,
+  stamp,
+  putText,
+  textAt,
+  texts,
+} from "../../../document/model/content.ts";
 import { Collab, type CollabOptions } from "../../../page-runtime/room/collab.ts";
 import type { Author } from "../../../shared/author.ts";
 import { flushMicrotasks, saveGlobals, withFakeTimers } from "./room-timers.ts";
-import { createFakeIndexedDB } from "./room-kept.ts";
+import { createFakeIndexedDB } from "../../../tests/helpers/fake-indexeddb.ts";
 
 export type Timers = Parameters<Parameters<typeof withFakeTimers>[0]>[0];
 export const idle = () => flushMicrotasks(120);
@@ -88,8 +99,8 @@ export const BOT: Author = { ...ADA, name: "Ada, via their agent", kind: "agent"
 /** The room as a tab's socket sees it (document/room/room.ts): one history, what its files hold, and another person. */
 export class Room {
   gen = 0;
-  doc!: Y.Doc;
-  other!: Y.Doc;
+  doc!: DocSet;
+  other!: DocSet;
   filed = new Map<number, number>();
   private texts: Record<string, string> = {};
   socks: FakeSocket[] = [];
@@ -110,28 +121,28 @@ export class Room {
   begin(texts = this.texts) {
     const before = this.socks.splice(0);
     this.gen++;
-    const doc = (this.doc = new Y.Doc()),
-      other = (this.other = new Y.Doc());
+    const doc = (this.doc = new DocSet()),
+      other = (this.other = new DocSet());
     roomInfo(doc).set("epoch", this.epoch);
     for (const [path, text] of Object.entries(texts)) putText(doc, path, new Y.Text(text));
-    doc.on("update", (u: Uint8Array, from: unknown) => {
-      if (from != other) Y.applyUpdate(other, u, doc);
+    doc.tree.on("update", (u: Uint8Array, from: unknown) => {
+      if (from != other.tree) Y.applyUpdate(other.tree, u, doc.tree);
       for (const ws of this.socks) if (ws != from) ws.hears(updateFrame(u));
     });
-    doc.on("afterTransaction", (tr: Y.Transaction) => {
-      if (tr.origin instanceof FakeSocket) this.by.push(authorOf(doc, tr)?.name ?? null);
+    doc.tree.on("afterTransaction", (tr: Y.Transaction) => {
+      if (tr.origin instanceof FakeSocket) this.by.push(authorOf(doc.tree, tr)?.name ?? null);
     });
-    Y.applyUpdate(other, Y.encodeStateAsUpdate(doc), doc);
-    other.on("update", (u: Uint8Array, from: unknown) => {
-      if (from != doc) Y.applyUpdate(doc, u, other);
+    Y.applyUpdate(other.tree, Y.encodeStateAsUpdate(doc.tree), doc.tree);
+    other.tree.on("update", (u: Uint8Array, from: unknown) => {
+      if (from != doc.tree) Y.applyUpdate(doc.tree, u, other.tree);
     });
-    introduce(other, BOB);
+    introduce(other.tree, BOB);
     this.store();
     for (const ws of before) ws.closes(4409);
   }
   /** The files hold all of the history now, and the room says so. */
   store() {
-    this.filed = Y.decodeStateVector(Y.encodeStateVector(this.doc));
+    this.filed = Y.decodeStateVector(Y.encodeStateVector(this.doc.tree));
     this.texts = Object.fromEntries(texts(this.doc).map(([path, t]) => [path, t.toString()]));
     for (const ws of this.socks) ws.hears(this.stored());
   }
@@ -140,7 +151,7 @@ export class Room {
   }
   /** The answer to GET /api/start. */
   start() {
-    return toBuf(encodeStart(makeHello(this.epoch), Y.encodeStateAsUpdate(this.doc)));
+    return toBuf(encodeStart(makeHello(this.epoch), ["", Y.encodeStateAsUpdate(this.doc.tree)]));
   }
   /** A socket opens. One that names another history is closed (4409). */
   accept(ws: FakeSocket) {
@@ -148,7 +159,7 @@ export class Room {
     const held = new URL(ws.url).searchParams.get("epoch");
     if (held && held != this.epoch) return ws.closes(4409);
     this.socks.push(ws);
-    const step1 = frame(R.MSG_SYNC, (e) => R.writeSyncStep1(e, this.doc));
+    const step1 = frame(R.MSG_SYNC, (e) => R.writeSyncStep1(e, this.doc.tree));
     for (const m of [JSON.stringify(makeHello(this.epoch)), JSON.stringify({ type: "joined" }), step1, this.stored()]) ws.hears(m);
     this.pump();
   }
@@ -166,7 +177,7 @@ export class Room {
     if (type == R.MSG_SYNC) {
       const reply = new R.Encoder();
       reply.writeUint(R.MSG_SYNC);
-      R.readSyncMessage(d, reply, this.doc, ws);
+      R.readSyncMessage(d, reply, this.doc.tree, ws);
       if (reply.length > 1) ws.hears(toBuf(reply.toBytes()));
     } else if (type == R.MSG_AWARENESS) {
       const u = new R.Decoder(d.readBytes());
@@ -185,7 +196,7 @@ export class Room {
     if (two)
       this.other.transact(() => {
         dropFile(this.other, path);
-        stamp(this.other, BOB);
+        stamp(this.other.tree, BOB);
       });
     this.other.transact(() => void putText(this.other, path, new Y.Text(text)));
   }
@@ -194,7 +205,7 @@ export class Room {
     const t = textAt(this.other, path)!;
     this.other.transact(() => {
       const { inserted, deleted } = applyChanges(t, change(t.toString(), next));
-      if (deleted && !inserted) stamp(this.other, BOB);
+      if (deleted && !inserted) stamp(this.other.tree, BOB);
     });
   }
 }

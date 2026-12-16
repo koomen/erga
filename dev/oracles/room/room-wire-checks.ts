@@ -18,7 +18,7 @@ import {
   removeAwarenessStates,
 } from "../../../contracts/room/yjs.ts";
 import { DocumentView, MIME, docFile, mimeOf } from "../../../document/api/view.ts";
-import { assetsById, idAt, putAsset, putText, textAt } from "../../../document/model/content.ts";
+import { assetsById, DocSet, idAt, putAsset, putText, textAt } from "../../../document/model/content.ts";
 import { aligned } from "../../../document/room/minimal.ts";
 import { NoSuchDocument } from "../../../document/store/storage.ts";
 import { MemoryStorage } from "../../../tests/helpers/memory-store.ts";
@@ -393,7 +393,7 @@ export async function checkViewAndDocFileBoundaries(): Promise<string | null> {
 
   // 2. Deterministic entry sorting regardless of Y.Map insertion order, text-over-asset precedence, non-HTML head ignored!
   const mkDoc = (order: [string, string][]) => {
-    const d = new Y.Doc();
+    const d = new DocSet();
     for (const [p, s] of order) putText(d, p, new Y.Text(s));
     return d;
   };
@@ -612,7 +612,7 @@ export async function checkViewAndDocFileBoundaries(): Promise<string | null> {
   let releaseInfo: (() => void) | null = null;
   let pauseOnce = false;
   const seqTold: { ver: string; paths?: string[]; digests?: Record<string, string | null> }[] = [];
-  const docSeq = new Y.Doc();
+  const docSeq = new DocSet();
   putText(docSeq, "first.html", new Y.Text("<p>1</p>"));
   putText(docSeq, "second.html", new Y.Text("<p>2</p>"));
   const realSetTimeout = globalThis.setTimeout;
@@ -681,7 +681,7 @@ export async function checkViewAndDocFileBoundaries(): Promise<string | null> {
   }
 
   // Exact boundaries: touched=100 keeps paths, touched=101 omits paths; DIGESTS_MAX=200 keeps digests, 201 omits digests!
-  const doc200 = new Y.Doc();
+  const doc200 = new DocSet();
   for (let i = 0; i < 200; i++) putText(doc200, `f${i}.txt`, new Y.Text("x"));
   const told200: { paths?: string[]; digests?: Record<string, string | null> }[] = [];
   const v200 = new DocumentView({

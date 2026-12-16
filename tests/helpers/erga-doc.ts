@@ -7,12 +7,13 @@ import * as Y from "yjs";
 import { saveToken } from "../../bridge/core/auth.ts";
 import { encodeStart } from "../../contracts/room/socket.ts";
 import { Decoder, Encoder, readSyncMessage, writeSyncStep1, writeUpdate } from "../../contracts/room/yjs.ts";
-import { filePaths, roomInfo, putAsset, putText, textAt } from "../../document/model/content.ts";
+import { DocSet, filePaths, roomInfo, putAsset, putText, textAt } from "../../document/model/content.ts";
+
 import { digest } from "../../document/room/room.ts";
 
 /** An Erga server with one document (doc1, /ada/trip): its start state, its room, its files that aren't text, and the agents' socket. */
 export function ergaWith(texts: Record<string, string>, blobs: Record<string, Uint8Array>) {
-  const doc = new Y.Doc();
+  const doc = new DocSet();
   const stored = new Map(Object.entries(blobs));
   doc.transact(() => {
     roomInfo(doc).set("epoch", "ep-1");
@@ -32,7 +33,7 @@ export function ergaWith(texts: Record<string, string>, blobs: Record<string, Ui
       const path = decodeURIComponent(new URL(req.url).pathname);
       if (path == "/d/doc1/api/doc") return Response.json({ docName: { id: "doc1", owner: "ada", slug: "trip", title: "Trip" } });
       if (path == "/d/doc1/api/start")
-        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, Y.encodeStateAsUpdate(doc))));
+        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, ["", Y.encodeStateAsUpdate(doc.tree)])));
       if (path == "/d/doc1/api/room" && srv.upgrade(req, { data: { room: true } })) return undefined;
       if (path == "/api/agent/bridge" && srv.upgrade(req, { data: { room: false } })) return undefined;
       if (req.method == "PUT" && path.startsWith("/d/doc1/api/files/")) {
@@ -50,7 +51,7 @@ export function ergaWith(texts: Record<string, string>, blobs: Record<string, Ui
         sockets.add(ws);
         const e = new Encoder();
         e.writeUint(0);
-        writeSyncStep1(e, doc);
+        writeSyncStep1(e, doc.tree);
         ws.send(e.toBytes());
       },
       message(ws, data) {
@@ -62,7 +63,7 @@ export function ergaWith(texts: Record<string, string>, blobs: Record<string, Ui
         if (d.readUint() != 0) return;
         const reply = new Encoder();
         reply.writeUint(0);
-        readSyncMessage(d, reply, doc, ws);
+        readSyncMessage(d, reply, doc.tree, ws);
         if (reply.length > 1) ws.send(reply.toBytes());
       },
       close(ws) {
@@ -70,7 +71,7 @@ export function ergaWith(texts: Record<string, string>, blobs: Record<string, Ui
       },
     },
   });
-  doc.on("update", (u: Uint8Array, origin: unknown) => {
+  doc.tree.on("update", (u: Uint8Array, origin: unknown) => {
     const e = new Encoder();
     e.writeUint(0);
     writeUpdate(e, u);

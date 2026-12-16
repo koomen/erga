@@ -17,7 +17,7 @@ import {
   writeSyncStep1,
   writeUpdate,
 } from "../../../contracts/room/yjs.ts";
-import { authors, roomInfo, putText, textAt } from "../../../document/model/content.ts";
+import { authors, DocSet, roomInfo, putText, textAt } from "../../../document/model/content.ts";
 import { Room, digest, type Connection, type Participant } from "../../../document/room/room.ts";
 import { FileStore, StateStore } from "../../../document/store/storage.ts";
 import type { Author } from "../../../shared/author.ts";
@@ -129,7 +129,7 @@ export const realRoomTarget: OracleTarget<RoomHistory> = {
       const initialEpoch = room.epoch;
       interface PeerConn {
         conn: Connection;
-        doc: Y.Doc;
+        doc: DocSet;
         readOnly: boolean;
         editable: boolean;
         author: Author;
@@ -143,13 +143,13 @@ export const realRoomTarget: OracleTarget<RoomHistory> = {
         if (d.readUint() !== MSG_SYNC) return;
         const reply = new Encoder();
         reply.writeUint(MSG_SYNC);
-        readSyncMessage(d, reply, p.doc, "remote");
+        readSyncMessage(d, reply, p.doc.tree, "remote");
         if (reply.length > 1 && p.conn) p.conn.receive(reply.toBytes());
       };
       const recordAuthors = () =>
         Object.fromEntries(
           PEERS.flatMap((peer) => {
-            const a = authors(room.doc).get(String(PEER_CLIENT[peer]));
+            const a = authors(room.doc.tree).get(String(PEER_CLIENT[peer]));
             return a ? [[String(PEER_CLIENT[peer]), `${a.user}:${a.kind}`]] : [];
           })
         );
@@ -169,8 +169,7 @@ export const realRoomTarget: OracleTarget<RoomHistory> = {
           connected.get(s.peer)?.conn.close();
           connected.delete(s.peer);
           const author = authorOfPeer(s.peer);
-          const doc = new Y.Doc();
-          doc.clientID = PEER_CLIENT[s.peer];
+          const doc = new DocSet({ clientID: PEER_CLIENT[s.peer] });
           const p: PeerConn = { conn: null as unknown as Connection, doc, readOnly: s.readOnly, editable: !s.readOnly, author };
           const participant: Participant = { act: { login: s.peer }, author, canEdit: () => p.editable };
           const epoch = s.epochMode === "current" ? initialEpoch : s.epochMode === "stale" ? "wrong-epoch" : null;
@@ -178,7 +177,7 @@ export const realRoomTarget: OracleTarget<RoomHistory> = {
           if (conn) {
             p.conn = conn;
             connected.set(s.peer, p);
-            conn.receive(frame(MSG_SYNC, (e) => writeSyncStep1(e, doc)));
+            conn.receive(frame(MSG_SYNC, (e) => writeSyncStep1(e, doc.tree)));
           } else observe("reach", "epoch-rejected");
           observe(`step:${i}`, { op: "connect", peer: s.peer, admitted: conn !== null });
         } else if (s.op === "revoke") {
@@ -195,12 +194,12 @@ export const realRoomTarget: OracleTarget<RoomHistory> = {
             const onUp = (u: Uint8Array, origin: unknown) => {
               if (origin === "local") captured = u;
             };
-            p.doc.on("update", onUp);
+            p.doc.tree.on("update", onUp);
             p.doc.transact(() => {
               if (s.action === "overwrite") roomInfo(p.doc).set("epoch", "hijacked");
               else roomInfo(p.doc).delete("epoch");
             }, "local");
-            p.doc.off("update", onUp);
+            p.doc.tree.off("update", onUp);
             if (captured) p.conn.receive(frame(MSG_SYNC, (e) => writeUpdate(e, captured!)));
             if (room.epoch === initialEpoch && roomInfo(room.doc).get("epoch") === initialEpoch) observe("reach", "epoch-protected");
           }
@@ -214,25 +213,31 @@ export const realRoomTarget: OracleTarget<RoomHistory> = {
           let applied = false;
           if (p) {
             const victimKey = String(PEER_CLIENT[PEERS.find((x) => x !== s.peer)!]);
-            const victimBefore = authors(room.doc).get(victimKey);
+            const victimBefore = authors(room.doc.tree).get(victimKey);
             let captured: Uint8Array | null = null;
             const onUp = (u: Uint8Array, origin: unknown) => {
               if (origin === "local") captured = u;
             };
-            p.doc.on("update", onUp);
+            p.doc.tree.on("update", onUp);
             p.doc.transact(() => {
               const t = textAt(p.doc, s.path);
               if (t) t.insert(s.kind === "append" ? t.length : 0, s.text);
               if (s.spoofVictim) {
-                authors(p.doc).set(victimKey, { user: "evil", name: "Evil", color: "#000", kind: "person" });
-                authors(p.doc).set(String(PEER_CLIENT[s.peer]), { user: "spoofed", name: "Spoof", color: "#000", kind: "person" });
+                authors(p.doc.tree).set(victimKey, { user: "evil", name: "Evil", color: "#000", kind: "person" });
+                authors(p.doc.tree).set(String(PEER_CLIENT[s.peer]), { user: "spoofed", name: "Spoof", color: "#000", kind: "person" });
               }
             }, "local");
-            p.doc.off("update", onUp);
+            p.doc.tree.off("update", onUp);
             if (captured) p.conn.receive(frame(MSG_SYNC, (e) => writeUpdate(e, captured!)));
             applied = before !== room.text(s.path);
             if (p.readOnly || !p.editable) observe("reach", "readonly-dropped");
-            if (!p.readOnly && p.editable && s.spoofVictim && victimBefore && authors(room.doc).get(victimKey)?.user === victimBefore.user)
+            if (
+              !p.readOnly &&
+              p.editable &&
+              s.spoofVictim &&
+              victimBefore &&
+              authors(room.doc.tree).get(victimKey)?.user === victimBefore.user
+            )
               observe("reach", "author-restored");
           }
           observe(`step:${i}`, { op: "tabEdit", applied, text: room.text(s.path), authors: recordAuthors() });

@@ -13,6 +13,7 @@ import {
   authorOf,
   authors,
   deltaToChanges,
+  DocSet,
   EDITORS_READ_VERSIONS,
   folders,
   hasSeen,
@@ -284,13 +285,13 @@ const realContentTarget: OracleTarget<ContentCase> = {
   name: "real",
   kind: "real",
   drive(c, observe) {
-    const doc1 = new Y.Doc();
-    const doc2 = new Y.Doc();
-    const doc3 = new Y.Doc(); // Unregistered client
+    const doc1 = new DocSet();
+    const doc2 = new DocSet();
+    const doc3 = new DocSet(); // Unregistered client
     const author = { user: "ada", name: "Ada", color: "#12a594", kind: "person" as const };
     const otherAuthor = { user: "bo", name: "Bo", color: "#ff0000", kind: "person" as const };
-    introduce(doc1, author);
-    introduce(doc2, otherAuthor);
+    introduce(doc1.tree, author);
+    introduce(doc2.tree, otherAuthor);
     const t = new Y.Text(c.base);
     doc1.transact(() => {
       putText(doc1, "index.html", t);
@@ -300,29 +301,29 @@ const realContentTarget: OracleTarget<ContentCase> = {
     });
 
     // Verify exact underlying Yjs map names!
-    const idOf = (path: string) => [...doc1.getMap<string>("paths")].find(([, p]) => p === path)?.[0] ?? "";
+    const idOf = (path: string) => [...doc1.tree.getMap<string>("paths")].find(([, p]) => p === path)?.[0] ?? "";
     const exactMapNames =
-      doc1.getMap("files").has(idOf("index.html")) &&
-      doc1.getMap("assets").get(idOf("pic.png")) === "h1" &&
-      doc1.getMap("authors").has(String(doc1.clientID)) &&
-      doc1.getMap("folders").get("sub") === true &&
-      doc1.getMap("room").get("epoch") === "e1";
+      doc1.tree.getMap("files").has(idOf("index.html")) &&
+      doc1.tree.getMap("assets").get(idOf("pic.png")) === "h1" &&
+      doc1.tree.getMap("authors").has(String(doc1.clientID)) &&
+      doc1.tree.getMap("folders").get("sub") === true &&
+      doc1.tree.getMap("room").get("epoch") === "e1";
 
     // Sync doc1 <-> doc2 so doc1 has TWO known clients in its state vector!
-    Y.applyUpdate(doc2, Y.encodeStateAsUpdate(doc1));
-    Y.applyUpdate(doc1, Y.encodeStateAsUpdate(doc2));
+    Y.applyUpdate(doc2.tree, Y.encodeStateAsUpdate(doc1.tree));
+    Y.applyUpdate(doc1.tree, Y.encodeStateAsUpdate(doc2.tree));
     const sv1Before = stateVector(doc1);
     const seenSynced = hasSeen(doc2, sv1Before) === true;
 
     // Unknown client (doc3) edit synced into doc1 -> authorOf must return null (not another client)!
     let unknownTxAuthor: unknown = "unset";
     const unknownHandler = (tr: Y.Transaction) => {
-      unknownTxAuthor = authorOf(doc1, tr);
+      unknownTxAuthor = authorOf(doc1.tree, tr);
     };
-    doc1.on("afterTransaction", unknownHandler);
+    doc1.tree.on("afterTransaction", unknownHandler);
     doc3.transact(() => roomInfo(doc3).set("anon", "1"));
-    Y.applyUpdate(doc1, Y.encodeStateAsUpdate(doc3));
-    doc1.off("afterTransaction", unknownHandler);
+    Y.applyUpdate(doc1.tree, Y.encodeStateAsUpdate(doc3.tree));
+    doc1.tree.off("afterTransaction", unknownHandler);
     const unknownClientNull = unknownTxAuthor === null;
 
     const from = Math.min(c.from, c.base.length);
@@ -342,15 +343,15 @@ const realContentTarget: OracleTarget<ContentCase> = {
     });
 
     let txAuthor: unknown = null;
-    doc1.on("afterTransaction", (tr) => {
-      const a = authorOf(doc1, tr);
+    doc1.tree.on("afterTransaction", (tr) => {
+      const a = authorOf(doc1.tree, tr);
       if (a) txAuthor = a;
     });
 
     let applyRes = { inserted: false, deleted: false };
     doc1.transact(() => {
       applyRes = applyChanges(t, cs);
-      if (c.deleteOnlyStamp && !applyRes.inserted && applyRes.deleted) stamp(doc1, author);
+      if (c.deleteOnlyStamp && !applyRes.inserted && applyRes.deleted) stamp(doc1.tree, author);
     });
 
     const textMatches = t.toString() === expectedText;
@@ -366,13 +367,13 @@ const realContentTarget: OracleTarget<ContentCase> = {
     // Verify strict boolean `false` from hasSeen before sync, and `true` after sync!
     const sv1After = stateVector(doc1);
     const unseenBeforeSync = !didChange || hasSeen(doc2, sv1After) === false;
-    Y.applyUpdate(doc2, Y.encodeStateAsUpdate(doc1));
+    Y.applyUpdate(doc2.tree, Y.encodeStateAsUpdate(doc1.tree));
     const seenAfterSync = hasSeen(doc2, sv1After) === true;
 
     const textExt = /\.(html?|md|markdown|css|js|mjs|cjs|ts|json|svg|txt|xml|csv|ya?ml|toml|typ|tex)$/i.test(c.path);
     const pathMatch = isTextPath(c.path) === textExt;
     const agentNameOk = agentName("Ada") === "Ada’s agent";
-    const mapsOk = authors(doc1).get(String(doc1.clientID))?.user === "ada" && roomInfo(doc1).get("epoch") === "e1";
+    const mapsOk = authors(doc1.tree).get(String(doc1.clientID))?.user === "ada" && roomInfo(doc1).get("epoch") === "e1";
     const versionsMsgOk = EDITORS_READ_VERSIONS.includes("edit");
 
     observe("out", {

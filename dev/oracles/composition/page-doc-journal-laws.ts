@@ -10,15 +10,24 @@ import { initial as initialEditor, step as editorStep } from "../../../client/sh
 import { DOC_HEADERS } from "../../../contracts/http/document.ts";
 import { anchorFromJSON, resolveAnchor } from "../../../contracts/page/anchors.ts";
 import { applyChanges as applyPageChanges, planPageOps, type PageOp } from "../../../contracts/page/ops.ts";
-import { Decoder, Encoder, MSG_SYNC, readSyncMessage, writeSyncStep1, writeUpdate } from "../../../contracts/room/yjs.ts";
+import {
+  Decoder,
+  Encoder,
+  MSG_SYNC,
+  docMessage,
+  docOfMessage,
+  readSyncMessage,
+  writeSyncStep1,
+  writeUpdate,
+} from "../../../contracts/room/yjs.ts";
 import { CommentTables, fileNames, placeQuote } from "../../../document/api/comments.ts";
 import { DocumentHost } from "../../../document/api/host.ts";
-import { applyChanges as applyYjsChanges, textAt } from "../../../document/model/content.ts";
+import { applyChanges as applyYjsChanges, DocSet, idAt, textAt, textIds } from "../../../document/model/content.ts";
 import { changesBetween } from "../../../document/model/changes.ts";
 import { rebase } from "../../../document/model/merge.ts";
 import { pageCandidates, resolvePage } from "../../../document/model/pages.ts";
 import type { Connection, Participant } from "../../../document/room/room.ts";
-import { Journal, KEYS, type Storage } from "../../../document/store/storage.ts";
+import { Journal, KEYS, textPrefix, type Storage } from "../../../document/store/storage.ts";
 import { Directory, LOCAL_DEFAULTS } from "../../../server/directory/index.ts";
 import * as M from "../../../shared/manuscript.ts";
 import { memory, objectSql } from "../../../tests/helpers/memory-sql.ts";
@@ -85,6 +94,8 @@ class InspectableDocumentHost extends DocumentHost {
 class FaultyStorage implements Storage {
   fault: FaultKind = "none";
   injected = 0;
+  /** The journal that the faults hit: the page's text's (a split document's). */
+  prefix: string = KEYS.room;
 
   constructor(readonly inner: MemoryStorage) {}
 
@@ -96,7 +107,7 @@ class FaultyStorage implements Storage {
 
   async put<T>(k: string | Record<string, T>, value?: T): Promise<void> {
     if (typeof k == "string") {
-      if (this.fault == "fail_after_snap_parts" && k == `${KEYS.room}head`) {
+      if (this.fault == "fail_after_snap_parts" && k == `${this.prefix}head`) {
         this.fault = "none";
         this.injected++;
         throw new Error("injected crash before room/head update");
@@ -104,7 +115,7 @@ class FaultyStorage implements Storage {
       return this.inner.put(k, value as T);
     }
     const keys = Object.keys(k);
-    if (this.fault == "fail_mid_commit" && keys.some((x) => x.startsWith(`${KEYS.room}log/`))) {
+    if (this.fault == "fail_mid_commit" && keys.some((x) => x.startsWith(`${this.prefix}log/`))) {
       this.fault = "none";
       this.injected++;
       throw new Error("injected crash mid journal commit");
@@ -115,7 +126,7 @@ class FaultyStorage implements Storage {
   delete(key: string): Promise<boolean>;
   delete(keys: string[]): Promise<number>;
   async delete(k: string | string[]): Promise<boolean | number> {
-    if (this.fault == "fail_after_head_put" && Array.isArray(k) && k.some((x) => x.startsWith(KEYS.room))) {
+    if (this.fault == "fail_after_head_put" && Array.isArray(k) && k.some((x) => x.startsWith(this.prefix))) {
       this.fault = "none";
       this.injected++;
       throw new Error("injected crash after room/head put before stale delete");
@@ -192,7 +203,7 @@ const frame = (type: number, write: (e: Encoder) => void) => {
 };
 
 interface TabReplica {
-  doc: Y.Doc;
+  doc: DocSet;
   conn: Connection;
 }
 
@@ -211,26 +222,35 @@ async function attachTabs(
     for (const p of peers) if (p.conn !== except) p.conn.send(msg);
   };
   const makeTab = (clientId: number, login: string): TabReplica => {
-    const doc = new Y.Doc();
-    doc.clientID = clientId;
+    const doc = new DocSet({ clientID: clientId });
     const rep: TabReplica = { doc, conn: null as unknown as Connection };
     const participant: Participant = {
       act: { login },
       author: { user: login, name: login, color: "#2f6fec", kind: "person" },
       canEdit: () => true,
     };
+    // Each doc under its key (a split room: the tree, each text), and each text the tree names asked for.
+    const ask = (key: string, d: Y.Doc) =>
+      rep.conn.receive(
+        docMessage(
+          key,
+          frame(MSG_SYNC, (e) => writeSyncStep1(e, d))
+        )
+      );
     const conn = room.connect(participant, (msg) => {
-      const d = new Decoder(msg);
+      const [key, inner] = docOfMessage(msg);
+      const d = new Decoder(inner);
       if (d.readUint() != MSG_SYNC) return;
       const reply = new Encoder();
       reply.writeUint(MSG_SYNC);
-      readSyncMessage(d, reply, doc, "remote");
-      if (reply.length > 1 && rep.conn) rep.conn.receive(reply.toBytes());
+      readSyncMessage(d, reply, doc.doc(key) ?? doc.textDoc(key), "remote");
+      if (reply.length > 1 && rep.conn) rep.conn.receive(docMessage(key, reply.toBytes()));
+      if (!key) for (const id of textIds(doc)) if (!doc.doc(id)) ask(id, doc.textDoc(id));
     });
     if (!conn) throw new Error("tab refused");
     rep.conn = conn;
     peers.push(rep);
-    conn.receive(frame(MSG_SYNC, (e) => writeSyncStep1(e, doc)));
+    ask("", doc.tree);
     return rep;
   };
   const tab1 = makeTab(allocClientId(), "ada");
@@ -247,14 +267,19 @@ async function attachTabs(
 
 /** Sends one local Y.Doc transaction update from `tab` to the Room. */
 function tabTransact(tab: TabReplica, fn: () => void): void {
-  let captured: Uint8Array | null = null;
-  const onUp = (u: Uint8Array, origin: unknown) => {
-    if (origin == "local") captured = u;
-  };
-  tab.doc.on("update", onUp);
+  const captured: [string, Uint8Array][] = [];
+  const stop = tab.doc.onUpdate((key, u, origin) => {
+    if (origin == "local") captured.push([key, u]);
+  });
   tab.doc.transact(fn, "local");
-  tab.doc.off("update", onUp);
-  if (captured) tab.conn.receive(frame(MSG_SYNC, (e) => writeUpdate(e, captured!)));
+  stop();
+  for (const [key, u] of captured)
+    tab.conn.receive(
+      docMessage(
+        key,
+        frame(MSG_SYNC, (e) => writeUpdate(e, u))
+      )
+    );
 }
 
 /** Queries GET /doc/<url> on `host` as an authorized caller and returns status + Location + body digest. */
@@ -293,6 +318,7 @@ const realTarget: OracleTarget<History> = {
       const h = promised(
         new InspectableDocumentHost({
           storage,
+          reanchor: () => {},
           directory: dir,
           tabs: { count: () => 0, closeAll: () => {} },
           sandbox: testSandbox,
@@ -515,11 +541,14 @@ const realTarget: OracleTarget<History> = {
           await Effect.runPromise(host.self.flush());
           const beforeSnap = await Effect.runPromise(host.self.hold(host.self.snapshot()));
           const opened = await host.self.openRoom();
-          const fullYjsState = opened ? Y.encodeStateAsUpdate(opened.room.doc) : null;
+          // (The page's text, in its own journal: a split document's.)
+          const id = opened ? idAt(opened.room.doc, "index.html")! : "";
+          const fullYjsState = opened ? Y.encodeStateAsUpdate(opened.room.doc.doc(id)!) : null;
 
           // Detach & drop the old DocumentHost (single writer per DO) before running fault-injected Journal compaction/commit.
           await reloadHost();
-          const journal = new Journal(storage, { logEntries: 1, logBytes: 1, cutEntries: 1, cutBytes: 1 });
+          storage.prefix = textPrefix(id);
+          const journal = new Journal(storage, { logEntries: 1, logBytes: 1, cutEntries: 1, cutBytes: 1 }, storage.prefix);
           await journal.load();
           let faultCaught = false;
           if (s.fault == "fail_mid_commit") {
@@ -549,12 +578,12 @@ const realTarget: OracleTarget<History> = {
           const afterSnap = await Effect.runPromise(host.self.hold(host.self.snapshot()));
           const reopened = await host.self.openRoom();
           const afterIndex = reopened?.room.text("index.html") ?? "";
-          const postState = reopened ? Y.encodeStateAsUpdate(reopened.room.doc) : null;
+          const postState = reopened ? Y.encodeStateAsUpdate(reopened.room.doc.doc(id)!) : null;
 
           // Verify follow-up clean compaction after recovery purges stale keys and reloads cleanly.
           await Effect.runPromise(host.self.flush());
           await reloadHost();
-          const postJournal = new Journal(storage, { logEntries: 1, logBytes: 1, cutEntries: 1, cutBytes: 1 });
+          const postJournal = new Journal(storage, { logEntries: 1, logBytes: 1, cutEntries: 1, cutBytes: 1 }, textPrefix(id));
           await postJournal.load();
           if (postState) await postJournal.compact(postState);
           const afterCompactSnap = await Effect.runPromise(host.self.hold(host.self.snapshot()));

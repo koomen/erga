@@ -15,7 +15,7 @@
 import { Arbitrary, Effect, Schema } from "effect";
 import * as Y from "yjs";
 import { anchorOf, resolveAnchor } from "../../../contracts/page/anchors.ts";
-import { applyChanges, putText } from "../../../document/model/content.ts";
+import { applyChanges, DocSet, putText } from "../../../document/model/content.ts";
 import { rebaseWithDrops } from "../../../document/model/merge.ts";
 import type { Participant, Room } from "../../../document/room/room.ts";
 import { Workspace } from "../../../document/room/workspace.ts";
@@ -160,7 +160,7 @@ const drive =
   (whole = false) =>
   (plan: Plan, observe: (checkpoint: string, value: unknown) => void) =>
     Effect.gen(function* () {
-      const doc = new Y.Doc();
+      const doc = new DocSet();
       const t = new Y.Text(render(plan.blocks));
       doc.transact(() => putText(doc, PATH, t));
       const p: Participant = {

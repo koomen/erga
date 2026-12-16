@@ -7,7 +7,7 @@ import * as Y from "yjs";
 import { broke } from "../../../document/room/faults";
 import { Workspace } from "../../../document/room/workspace";
 import type { Participant, Room } from "../../../document/room/room";
-import { putText } from "../../../document/model/content";
+import { DocSet, putText } from "../../../document/model/content";
 
 const DECK = `<!doctype html>
 <html>
@@ -80,7 +80,7 @@ test("many faults: the first five, and how many more", () => {
 });
 
 test("edit, write and a page's own edit each say what they broke", () => {
-  const doc = new Y.Doc();
+  const doc = new DocSet();
   const t = new Y.Text();
   t.insert(0, DECK);
   putText(doc, "index.html", t);

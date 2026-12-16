@@ -31,7 +31,7 @@ import { LOCAL_BRIDGE_RULES } from "../../../shared/instructions.ts";
 import { sha256Hex, writePinnedOrigin } from "../../../bridge/core/updater.ts";
 import { YjsDiskSync } from "../../../bridge/core/yjs-sync.ts";
 import { DriverEvents, type AgentDriver, type AgentHandle, type OpenSessionOptions } from "../../../bridge/drivers/stdio.ts";
-import { authors, roomInfo, putText, textAt } from "../../../document/model/content.ts";
+import { DocSet, authors, roomInfo, putText, textAt } from "../../../document/model/content.ts";
 import { Participants, type Tab, type TabSocket } from "../../../document/room/participants.ts";
 import { Room } from "../../../document/room/room.ts";
 import { FileStore, StateStore } from "../../../document/store/storage.ts";
@@ -597,6 +597,7 @@ test("Yjs room WebSocket preserves via attribution for local agent edits", async
     load: Effect.succeed(null),
     commit: () => Effect.void,
     compact: () => Effect.succeed(false),
+    split: () => false,
   });
 
   const scope = Effect.runSync(Scope.make());
@@ -638,10 +639,10 @@ test("Yjs room WebSocket preserves via attribution for local agent edits", async
   expect(participants.join(agentSocket, agentTab)).toBe(true);
   expect(participants.tabsOf("ada")).toEqual([]);
 
-  const localDoc = new Y.Doc();
-  Y.applyUpdate(localDoc, Y.encodeStateAsUpdate(room.doc));
+  const localDoc = new DocSet();
+  Y.applyUpdate(localDoc.tree, Y.encodeStateAsUpdate(room.doc.tree));
   let updateBytes: Uint8Array | null = null;
-  localDoc.on("update", (u: Uint8Array) => (updateBytes = u));
+  localDoc.tree.on("update", (u: Uint8Array) => (updateBytes = u));
   localDoc.transact(() => textAt(localDoc, "index.html")!.insert(3, "Bridge "));
 
   const enc = new Encoder();
@@ -650,7 +651,7 @@ test("Yjs room WebSocket preserves via attribution for local agent edits", async
   await Effect.runPromise(participants.message(agentSocket, enc.toBytes()));
 
   expect(room.text("index.html")).toBe("<p>Bridge Hello</p>");
-  const author = authors(room.doc).get(String(localDoc.clientID));
+  const author = authors(room.doc.tree).get(String(localDoc.clientID));
   expect(author?.kind).toBe("agent");
   expect(agentLabel(author!, null, true).label).toBe("Ada’s Erga Bridge");
 
@@ -663,7 +664,7 @@ const noopWatch = (() => ({ close() {} })) as unknown as typeof watch;
 // ---------------------------------------------------------------- 4. YjsDiskSync & copyIntoManaged
 
 test("YjsDiskSync mirrors remote Yjs files to disk, rebases local disk edits back, and uploads binary assets", async () => {
-  const serverDoc = new Y.Doc();
+  const serverDoc = new DocSet();
   serverDoc.transact(() => {
     roomInfo(serverDoc).set("epoch", "ep-1");
     const t = new Y.Text();
@@ -679,7 +680,7 @@ test("YjsDiskSync mirrors remote Yjs files to disk, rebases local disk edits bac
     async fetch(req, srv) {
       const url = new URL(req.url);
       if (url.pathname == "/d/doc1/api/start")
-        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, Y.encodeStateAsUpdate(serverDoc))));
+        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, ["", Y.encodeStateAsUpdate(serverDoc.tree)])));
       if (url.pathname == "/d/doc1/api/room" && srv.upgrade(req)) return undefined;
       if (req.method == "PUT" && url.pathname.startsWith("/d/doc1/api/files/")) {
         uploaded.set(decodeURIComponent(url.pathname.slice("/d/doc1/api/files/".length)), new Uint8Array(await req.arrayBuffer()));
@@ -692,7 +693,7 @@ test("YjsDiskSync mirrors remote Yjs files to disk, rebases local disk edits bac
         sockets.add(ws);
         const e = new Encoder();
         e.writeUint(0);
-        writeSyncStep1(e, serverDoc);
+        writeSyncStep1(e, serverDoc.tree);
         ws.send(e.toBytes());
       },
       message(ws, data) {
@@ -701,7 +702,7 @@ test("YjsDiskSync mirrors remote Yjs files to disk, rebases local disk edits bac
         if (d.readUint() != 0) return;
         const reply = new Encoder();
         reply.writeUint(0);
-        readSyncMessage(d, reply, serverDoc, ws);
+        readSyncMessage(d, reply, serverDoc.tree, ws);
         if (reply.length > 1) ws.send(reply.toBytes());
       },
       close(ws) {
@@ -709,7 +710,7 @@ test("YjsDiskSync mirrors remote Yjs files to disk, rebases local disk edits bac
       },
     },
   });
-  serverDoc.on("update", (u: Uint8Array, origin: unknown) => {
+  serverDoc.tree.on("update", (u: Uint8Array, origin: unknown) => {
     const e = new Encoder();
     e.writeUint(0);
     writeUpdate(e, u);
@@ -756,7 +757,7 @@ test("YjsDiskSync mirrors remote Yjs files to disk, rebases local disk edits bac
 });
 
 test("YjsDiskSync coalesces rapid remote edits to a 100 KB file instead of rewriting disk on every keystroke", async () => {
-  const serverDoc = new Y.Doc();
+  const serverDoc = new DocSet();
   const block = "<section><p>Paragraph with text for measuring bridge write coalescing on a large page.</p></section>\n";
   const initialHtml = `<!doctype html><html><body><p id="t">Start: </p>${block.repeat(Math.ceil(105_000 / block.length))}</body></html>`;
   serverDoc.transact(() => {
@@ -778,7 +779,7 @@ test("YjsDiskSync coalesces rapid remote edits to a 100 KB file instead of rewri
     fetch(req, srv) {
       const url = new URL(req.url);
       if (url.pathname == "/d/doc1/api/start")
-        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, Y.encodeStateAsUpdate(serverDoc))));
+        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, ["", Y.encodeStateAsUpdate(serverDoc.tree)])));
       if (url.pathname == "/d/doc1/api/room" && srv.upgrade(req)) return undefined;
       return new Response("not found", { status: 404 });
     },
@@ -787,7 +788,7 @@ test("YjsDiskSync coalesces rapid remote edits to a 100 KB file instead of rewri
         sockets.add(ws);
         const e = new Encoder();
         e.writeUint(0);
-        writeSyncStep1(e, serverDoc);
+        writeSyncStep1(e, serverDoc.tree);
         ws.send(e.toBytes());
       },
       message(ws, data) {
@@ -796,7 +797,7 @@ test("YjsDiskSync coalesces rapid remote edits to a 100 KB file instead of rewri
         if (d.readUint() != 0) return;
         const reply = new Encoder();
         reply.writeUint(0);
-        readSyncMessage(d, reply, serverDoc, ws);
+        readSyncMessage(d, reply, serverDoc.tree, ws);
         if (reply.length > 1) ws.send(reply.toBytes());
       },
       close(ws) {
@@ -804,7 +805,7 @@ test("YjsDiskSync coalesces rapid remote edits to a 100 KB file instead of rewri
       },
     },
   });
-  serverDoc.on("update", (u: Uint8Array, origin: unknown) => {
+  serverDoc.tree.on("update", (u: Uint8Array, origin: unknown) => {
     const e = new Encoder();
     e.writeUint(0);
     writeUpdate(e, u);
@@ -877,7 +878,7 @@ test("copyIntoManaged copies project files into managed dir, skips ignored dirs,
 // ---------------------------------------------------------------- 5. ErgaDaemon end-to-end: ACP connect, turn-safe update, bindings.json restore
 
 test("ErgaDaemon connects ACP agents, defers updates during active turns, and restores sessions from bindings.json", async () => {
-  const serverDoc = new Y.Doc();
+  const serverDoc = new DocSet();
   serverDoc.transact(() => {
     roomInfo(serverDoc).set("epoch", "ep-1");
     const t = new Y.Text();
@@ -896,7 +897,7 @@ test("ErgaDaemon connects ACP agents, defers updates during active turns, and re
       const url = new URL(req.url);
       if (url.pathname == "/d/doc1/api/doc") return Response.json({ docName: { id: "doc1", owner: "ada", slug: "demo", title: "Demo" } });
       if (url.pathname == "/d/doc1/api/start") {
-        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, Y.encodeStateAsUpdate(serverDoc))));
+        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, ["", Y.encodeStateAsUpdate(serverDoc.tree)])));
       }
       if (url.pathname == "/bridge/bridge.js") return new Response(new Uint8Array(v2Bytes));
       if (url.pathname == "/d/doc1/api/room" || url.pathname == "/api/agent/bridge") {
@@ -909,7 +910,7 @@ test("ErgaDaemon connects ACP agents, defers updates during active turns, and re
         if (ws.data.path == "/api/agent/bridge") return void (bridgeWs = ws);
         const e = new Encoder();
         e.writeUint(0);
-        writeSyncStep1(e, serverDoc);
+        writeSyncStep1(e, serverDoc.tree);
         ws.send(e.toBytes());
       },
       message(ws, data) {
@@ -921,7 +922,7 @@ test("ErgaDaemon connects ACP agents, defers updates during active turns, and re
         if (d.readUint() != 0) return;
         const reply = new Encoder();
         reply.writeUint(0);
-        readSyncMessage(d, reply, serverDoc, ws);
+        readSyncMessage(d, reply, serverDoc.tree, ws);
         if (reply.length > 1) ws.send(reply.toBytes());
       },
     },

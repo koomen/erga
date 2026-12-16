@@ -7,7 +7,7 @@
 import * as Y from "yjs";
 import { anchorOf, anchorToJSON } from "../../../contracts/page/anchors.ts";
 import { Awareness } from "../../../contracts/room/yjs.ts";
-import { authors, introduce, textAt } from "../../../document/model/content.ts";
+import { authors, DocSet, introduce, textAt } from "../../../document/model/content.ts";
 import type { Author } from "../../../shared/author.ts";
 import { isMac } from "../../../shared/browser/app-keys.ts";
 import { pageOf, sourceDigest } from "../../../shared/page-html.ts";
@@ -152,7 +152,7 @@ async function play(mode: MoreMode, timers: Timers): Promise<Record<string, unkn
       return !!port.onmessage;
     };
     /** The page has loaded: it goes to the room, and the room answers. */
-    const loaded = async (port: FakePort, room: Y.Doc, epoch: string) => {
+    const loaded = async (port: FakePort, room: DocSet, epoch: string) => {
       h().readyState = "complete";
       h().fireWin("load");
       await until(() => !!port.onmessage);
@@ -319,7 +319,7 @@ async function play(mode: MoreMode, timers: Timers): Promise<Record<string, unkn
       };
       const write = async (by: Author, where: number, text: string) => {
         remote(port, room, () => {
-          introduce(room, by);
+          introduce(room.tree, by);
           textAt(room, PAGE)!.insert(where, text);
         });
         await flushMicrotasks(20);
@@ -391,7 +391,7 @@ async function play(mode: MoreMode, timers: Timers): Promise<Record<string, unkn
 
     if (mode === "text-a-page-takes-an-editor-of-its-own") {
       const room = makeServerDoc("ep-m3", { [PAGE]: TEXT_HTML });
-      room.transact(() => authors(room).set("101", BOB));
+      room.transact(() => authors(room.tree).set("101", BOB));
       const port = await s.boot(room, "ep-m3");
       /** The typeface of the editor's controls on the page: its address, marked as the editor's own. */
       const fonts = () =>
