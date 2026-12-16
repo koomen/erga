@@ -41,6 +41,7 @@ export const icons = {
   dup: svg(
     '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5v-2a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/>'
   ),
+  // (The picture box's too: TRASH, text/ui/picture-box.ts. The two change together.)
   trash: svg(
     '<path d="M5 7h14M10 7V5h4v2M7 7l.8 11.2a1.5 1.5 0 0 0 1.5 1.3h5.4a1.5 1.5 0 0 0 1.5-1.3L17 7"/><path d="M10.2 10.5V16M13.8 10.5V16"/>'
   ),

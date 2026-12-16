@@ -22,11 +22,16 @@ button.describe { width: auto; display: flex; align-items: center; gap: 2px; pad
 
 const svg = (d: string) => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
 const PICTURE = svg('<rect x="4" y="5" width="16" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m20 16-4.5-4.5L7 19"/>');
+// (The page's own trash: icons.trash, templates/shared/controls.js. The two change together.)
+const TRASH = svg(
+  '<path d="M5 7h14M10 7V5h4v2M7 7l.8 11.2a1.5 1.5 0 0 0 1.5 1.3h5.4a1.5 1.5 0 0 0 1.5-1.3L17 7"/><path d="M10.2 10.5V16M13.8 10.5V16"/>'
+);
 
 const HTML = `
 <div class="ring" id="ring" hidden></div>
 <div class="card pic" id="pic" hidden role="group" aria-label="Picture">
   <button type="button" class="describe" data-pic="edit"><span class="lead" aria-hidden="true">${PICTURE}</span>Edit description</button>
+  <button type="button" class="x" data-pic="delete" aria-label="Delete picture" title="Delete picture">${TRASH}</button>
   <div class="row" id="pic-field" hidden>
     <span class="lead" aria-hidden="true">${PICTURE}</span>
     <input id="pic-alt" type="text" aria-label="Description" placeholder="Describe the picture" spellcheck="false" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore>
@@ -56,7 +61,8 @@ export function mountPictureBox(
     ring = $("ring"),
     field = $("pic-field"),
     alt = $("pic-alt") as HTMLInputElement,
-    edit = pic.querySelector<HTMLButtonElement>("[data-pic=edit]")!;
+    edit = pic.querySelector<HTMLButtonElement>("[data-pic=edit]")!,
+    del = pic.querySelector<HTMLButtonElement>("[data-pic=delete]")!;
   let box: PictureBox<Element> = { at: "off" };
 
   function event(e: PictureEvent<Element>) {
@@ -91,7 +97,7 @@ export function mountPictureBox(
     }
     pic.hidden = ring.hidden = false;
     const editing = box.at == "editing";
-    edit.hidden = editing;
+    edit.hidden = del.hidden = editing;
     field.hidden = !editing;
     pic.classList.toggle("field", editing);
     const z = zoom(),
@@ -120,6 +126,12 @@ export function mountPictureBox(
   pic.addEventListener("click", (e) => {
     const act = (e.target as Element).closest("button")?.dataset.pic;
     if (act == "edit" || act == "save" || act == "cancel") event({ type: act });
+    // (The picture goes from the text, and with it the box: draw sees it gone.)
+    else if (act == "delete" && box.at == "picked") {
+      const why = page.deletePicture(box.pic);
+      if (why) explain(why);
+      draw();
+    }
   });
   pic.addEventListener("keydown", (e) => {
     const inField = e.target == alt;

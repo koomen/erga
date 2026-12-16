@@ -222,6 +222,8 @@ export interface PicturePage {
   describePicture(el: Element, text: string): string | null;
   /** The caret just after the picture, and the keys in the text. */
   toPicture(el: Element): void;
+  /** Takes the picture out of the text, as Delete on it selected does (one undo step), and gives the keys to the text: null when done, or why not. */
+  deletePicture(el: Element): string | null;
 }
 
 /** What the style bar and link bar controls (templates/shared/text/ui/controls.ts) ask of the text editor. */

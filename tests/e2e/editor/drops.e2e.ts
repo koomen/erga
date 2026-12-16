@@ -127,7 +127,7 @@ journey("files dropped and pasted on a page in a folder", () => {
       );
     const at = await ed.rectOf('img[src="../images/pin.png"]', 0.5);
     await ed.click(at.x, at.y);
-    await expect.poll(shown).toBe("edit|edit");
+    await expect.poll(shown).toBe("edit,delete|edit");
     await ed.page.keyboard.press("Enter");
     await expect.poll(shown).toBe("pic-field|pic-alt");
     // The file's name, all of it selected: the first letter replaces it.
@@ -135,13 +135,13 @@ journey("files dropped and pasted on a page in a folder", () => {
     await ed.page.keyboard.type('A "red" pin & <b>');
     await ed.page.keyboard.press("Enter");
     await expect.poll(pinTag).toBe(IMG("../images/pin.png").replace('alt="pin.png"', 'alt="A &quot;red&quot; pin &amp; &lt;b&gt;"'));
-    expect(await shown()).toBe("edit|edit");
+    expect(await shown()).toBe("edit,delete|edit");
     // Esc: no change, back to the button; Esc again: the box goes, and the keys are in the text after the picture.
     await ed.clickIn("erga-controls", "#pic [data-pic=edit]");
     await expect.poll(shown).toBe("pic-field|pic-alt");
     await ed.page.keyboard.type("Nothing");
     await ed.page.keyboard.press("Escape");
-    await expect.poll(shown).toBe("edit|edit");
+    await expect.poll(shown).toBe("edit,delete|edit");
     await ed.page.keyboard.press("Escape");
     await expect.poll(shown).toBe("|");
     expect(await ed.visible()).toMatch(/▣\|/);
@@ -154,13 +154,26 @@ journey("files dropped and pasted on a page in a folder", () => {
     await expect.poll(shown).toBe("|");
     await expect.poll(pinTag).toContain('alt="Pin"');
     await ed.click(at.x, at.y);
-    await expect.poll(shown).toBe("edit|edit");
+    await expect.poll(shown).toBe("edit,delete|edit");
     await ed.clickEnd("p.lede");
     await expect.poll(shown).toBe("|");
     await ed.press("ControlOrMeta+z");
     await ed.press("ControlOrMeta+z");
     await expect.poll(pinTag).toBe(IMG("../images/pin.png"));
     expect(await images(ed)).toEqual([expect.objectContaining({ src: "../images/pin.png", alt: "pin.png" })]);
+    // Delete on the box: the picture goes, and the box with it; Undo brings it back, in one step.
+    const before = await ed.source();
+    await ed.click(at.x, at.y);
+    await expect.poll(shown).toBe("edit,delete|edit");
+    await ed.clickIn("erga-controls", "#pic [data-pic=delete]");
+    await expect.poll(pinTag).toBe("");
+    expect(await shown()).toBe("|");
+    // The keys are in the text, where the picture was.
+    await ed.page.keyboard.type("X");
+    await expect.poll(() => ed.source()).toBe(before.replace(/<img[^>]*pin\.png[^>]*>/, "X"));
+    await ed.press("ControlOrMeta+z");
+    await ed.press("ControlOrMeta+z");
+    await expect.poll(() => ed.source()).toBe(before);
   });
 
   test("a dragged file that isn't an image shows a caret in the line, and goes into files/ as a link there with its name; a folder's files go in, each in the folder", async ({

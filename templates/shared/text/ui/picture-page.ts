@@ -1,12 +1,12 @@
 // A picture's description in the page editor: the box on a picture (picture-box.ts) reads and changes it through
-// this. The pure change is templates/shared/text/api/picture.ts's (describe). The editor loads this file at the first
+// this, and deletes the picture. The pure change is templates/shared/text/api/picture.ts's (describe). The editor loads this file at the first
 // click on a picture (editor.ts, pictures), so the editor's scripts before it takes typing don't hold it.
 
 import { EditorSelection } from "@codemirror/state";
 import type { PicturePage } from "../../../../contracts/page/editor";
 import * as M from "../../../../shared/manuscript";
 import { describe, descriptionOf } from "../api/picture";
-import type { TextState } from "./edit";
+import { apply, type TextState } from "./edit";
 
 /** The pictures of the text in `ts`, for their box. */
 export function picturePage(ts: TextState): PicturePage {
@@ -43,6 +43,15 @@ export function picturePage(ts: TextState): PicturePage {
       const img = nodeOf(el);
       if (img) h.dispatch({ selection: EditorSelection.cursor(img.to), userEvent: "select" });
       h.focus();
+    },
+    deletePicture(el) {
+      const img = nodeOf(el);
+      if (!img) return "The picture is no longer in the text.";
+      const doc = h.state.doc;
+      apply(ts, { kind: "delete", forward: true }, { anchor: img.from, head: img.to });
+      if (h.state.doc == doc) return "This picture can't be deleted here.";
+      h.focus();
+      return null;
     },
   };
 }
