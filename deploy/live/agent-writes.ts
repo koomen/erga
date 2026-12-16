@@ -30,7 +30,8 @@ export async function checkAgentWrites(c: FrameCheckDeps & { tokens: string[] })
         headers: { Authorization: `Bearer ${app.accessToken}`, "Content-Type": "application/json" },
         body: JSON.stringify({ document: d.id, ...args }),
       });
-      const body = (await r.json().catch(() => ({}))) as { ok?: boolean; result?: unknown; error?: string };
+      // (A body of JSON null too: a Worker's 500 had one, 2026-12-15.)
+      const body = ((await r.json().catch(() => null)) ?? {}) as { ok?: boolean; result?: unknown; error?: string };
       if (!r.ok || body.ok === false) throw new Error(`the agent's ${name}: ${r.status} ${body.error ?? ""}`);
       return body.result;
     };
@@ -79,15 +80,43 @@ export async function checkAgentWrites(c: FrameCheckDeps & { tokens: string[] })
     };
     /** Ada types a word at the end of the paragraph; true once the document has it. */
     const types = async (word: string) => {
-      if (!(await atEnd())) return false;
+      if (!(await atEnd())) return ((missed = "her click in the paragraph did not land"), false);
       await page.keyboard.type(` ${word}`);
-      return c.until(async () => ((await stored()).includes(word) ? true : null), c.waitMs);
+      if (await c.until(async () => ((await stored()).includes(word) ? true : null), c.waitMs)) return true;
+      missed = await where(word);
+      return false;
+    };
+    /** Why the last word that ada typed is not in the stored file. */
+    let missed = "";
+    /** Where ada's word is: in the page's text, its editor, the room (as the agent reads it); and the frames. */
+    const where = async (word: string) => {
+      const f = await c.docFrame(page, d.marker, 2000).catch(() => null);
+      const seen = await f
+        ?.evaluate((w) => {
+          type P = { state: { doc: { toString(): string } }; stale: boolean; upToDate: boolean; readOnly: boolean };
+          const p = (window as unknown as { ergaFrame?: { page?: P } }).ergaFrame?.page;
+          return JSON.stringify({
+            text: document.body.innerText.includes(w),
+            editor: p ? p.state.doc.toString().includes(w) : "no editor",
+            stale: p?.stale,
+            upToDate: p?.upToDate,
+            readOnly: p?.readOnly,
+            focus: `${document.hasFocus()} ${document.activeElement?.tagName}`,
+            peers: document.querySelector("erga-peers")?.textContent ?? "",
+          });
+        }, word)
+        .catch((e: Error) => e.message);
+      const room = await agent("read", { path: "index.html" }).then(
+        (t) => t.includes(word),
+        (e: Error) => e.message
+      );
+      return `the page: ${seen ?? "no frame"}; the room has it: ${room}; ${await c.describeFrames(page)}`;
     };
     const uniq = Date.now().toString(36);
     const [one, two] = [`one-${uniq}`, `two-${uniq}`];
 
     // 1. Ada types; the agent writes the file two times from what it remembers, with no read between.
-    if (!(await types(one))) return fail("ada's first word did not reach the document");
+    if (!(await types(one))) return fail(`ada's first word did not reach the document: ${missed}`);
     await agent("write", { path: "index.html", content: file("Ready to edit.", "Last line, A.") });
     await agent("write", { path: "index.html", content: file("Ready to edit.", "Last line, A, B.") });
     let now = await stored();
@@ -95,7 +124,7 @@ export async function checkAgentWrites(c: FrameCheckDeps & { tokens: string[] })
       return fail(`after the agent's two writes from memory, ada's word is there ${times(now, one)} time(s): ${now.slice(0, 300)}`);
 
     // 2. Ada types again; the agent searches for her word, and writes the line as the search showed it.
-    if (!(await types(two))) return fail("ada's second word did not reach the document");
+    if (!(await types(two))) return fail(`ada's second word did not reach the document: ${missed}`);
     const shown = /:\d+:(<p id="body">.*)$/m.exec(await agent("grep", { pattern: two, literal: true }))?.[1];
     if (!shown?.includes(one) || !shown.includes(two)) return fail(`the agent's search did not show ada's line: ${shown?.slice(0, 200)}`);
     const body = shown.replace(/^<p id="body">|<\/p>$/g, "");
@@ -117,7 +146,7 @@ export async function checkAgentWrites(c: FrameCheckDeps & { tokens: string[] })
     // 4. Ada types, and at once (storage has not her word yet: document/room/room.ts, push) the page gets a title: the
     // server makes the file from the room's text, with her word, and the word must be there one time.
     const [three, four] = [`three-${uniq}`, `four-${uniq}`];
-    if (!(await types(three))) return fail("ada's third word did not reach the document");
+    if (!(await types(three))) return fail(`ada's third word did not reach the document: ${missed}`);
     await agent("set_head", { title: `Title ${uniq}` });
     now = await stored();
     if (times(now, three) != 1 || !now.includes(`<title>Title ${uniq}</title>`))
@@ -128,7 +157,7 @@ export async function checkAgentWrites(c: FrameCheckDeps & { tokens: string[] })
     // load again with its new <head>: her word goes where her caret is (before, as many characters before it as the
     // head is long: page-runtime/room/mirror.ts, plan).
     const whole = await agent("read", { path: "index.html" });
-    if (!(await types(four))) return fail("ada's fourth word did not reach the document");
+    if (!(await types(four))) return fail(`ada's fourth word did not reach the document: ${missed}`);
     now = await stored();
     if (!now.includes(`${three} ${four}</p>`))
       return fail(`ada's word, typed in the page after its new title, is not at the end of her paragraph: ${now.slice(0, 400)}`);
@@ -151,7 +180,7 @@ export async function checkAgentWrites(c: FrameCheckDeps & { tokens: string[] })
     }
     if (!old) return fail(`none of the document's ${versions.length} versions has an earlier text of the page to restore`);
     await agent("read", { path: "index.html" });
-    if (!(await types(five))) return fail("ada's fifth word did not reach the document");
+    if (!(await types(five))) return fail(`ada's fifth word did not reach the document: ${missed}`);
     await call("restore_version", { version: old.id });
     now = await stored();
     if (now != old.text)
