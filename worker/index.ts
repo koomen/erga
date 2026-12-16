@@ -22,7 +22,7 @@ import { ergaOf } from "./app";
 import type { Env } from "./env";
 import { skipsGate } from "./dev-only";
 import { platform } from "./platform";
-import { tallied } from "./timing";
+import { REQUEST_SLOW, tallied, timedEvent } from "./timing";
 import { tracedRoute } from "./agent-trace";
 
 export { DocumentObject } from "./objects/document";
@@ -40,8 +40,16 @@ export default {
     const asked = https ? new Request(https, request) : request;
     // The gate first (server/identity/mount.ts): the app hears only who calls.
     const skip = skipsGate(env, p.signIn.mode, new URL(asked.url));
-    const { value: answer, timing } = await tallied(() =>
-      tracedRoute(env, asked, () => (skip ? ergaOf(env, p)(asked) : gated(p, asked, ergaOf(env, p))))
+    // Timed (timedEvent): a request that took a second, or waited a second on one call, names the call in the log.
+    // (A document's page asks <document>/api/...: the API's path only, without the document.)
+    const path = new URL(asked.url).pathname,
+      api = path.indexOf("/api/");
+    const { value: answer, timing } = await timedEvent(
+      () => `${asked.method} ${api >= 0 ? path.slice(api) : "page"}`,
+      () => tallied(() => tracedRoute(env, asked, () => (skip ? ergaOf(env, p)(asked) : gated(p, asked, ergaOf(env, p))))),
+      (line) => console.log(line),
+      Date.now,
+      REQUEST_SLOW
     );
     if (answer.status == 101) return answer;
     return timed(answer, [`worker;dur=${Date.now() - started}`, ...timing]);

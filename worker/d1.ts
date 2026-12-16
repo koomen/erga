@@ -47,28 +47,38 @@ export const sqlOn = (db: D1Database): Sql => {
               () => statement(q, params).all<T>(),
               (r) => r.meta
             )
-          ).results
+          ).results,
+        q
       ),
     run: (q, ...params) =>
-      counted("db", async () => {
-        await watched(
-          q,
-          () => statement(q, params).run(),
-          (r) => r.meta
-        );
-      }),
-    batch: (statements) =>
-      counted("db", async () => {
-        const sql = `batch of ${statements.length}: ${statements.map(([q]) => q.replace(/\s+/g, " ").trim().slice(0, 60)).join("; ")}`;
-        await watched(
-          sql,
-          () => db.batch(statements.map(([q, ...params]) => statement(q, params))),
-          (r) => ({
-            duration: r.reduce((n, x) => n + x.meta.duration, 0),
-            total_attempts: Math.max(1, ...r.map((x) => x.meta.total_attempts ?? 1)),
-          })
-        );
-      }),
+      counted(
+        "db",
+        async () => {
+          await watched(
+            q,
+            () => statement(q, params).run(),
+            (r) => r.meta
+          );
+        },
+        q
+      ),
+    batch: (statements) => {
+      const sql = `batch of ${statements.length}: ${statements.map(([q]) => q.replace(/\s+/g, " ").trim().slice(0, 60)).join("; ")}`;
+      return counted(
+        "db",
+        async () => {
+          await watched(
+            sql,
+            () => db.batch(statements.map(([q, ...params]) => statement(q, params))),
+            (r) => ({
+              duration: r.reduce((n, x) => n + x.meta.duration, 0),
+              total_attempts: Math.max(1, ...r.map((x) => x.meta.total_attempts ?? 1)),
+            })
+          );
+        },
+        sql
+      );
+    },
   };
 };
 

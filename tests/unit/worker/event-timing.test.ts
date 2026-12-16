@@ -1,8 +1,9 @@
-// An object's events, timed (worker/timing.ts: timedEvent, timedCalls, timedBindings): a slow event, or one that waited
-// on a slow outside call, is logged with the calls; a quick one isn't; a call's answer is its own.
+// Events timed (worker/timing.ts: timedEvent, timedCalls, timedBindings, counted, timedWork): an object's event or a
+// Worker's request that was slow, or waited on a slow outside call, is logged with the calls; a quick one isn't; a
+// call's answer is its own.
 
-import { expect, test } from "bun:test";
-import { timedBindings, timedCalls, timedEvent } from "../../../worker/timing.ts";
+import { expect, setSystemTime, test } from "bun:test";
+import { counted, REQUEST_SLOW, timedBindings, timedCalls, timedEvent, timedWork } from "../../../worker/timing.ts";
 
 test("an event that took 2 s or waited 500 ms on an outside call is logged with those calls, and a call answers as it would", async () => {
   let clock = 0;
@@ -74,4 +75,47 @@ test("an event that took 2 s or waited 500 ms on an outside call is logged with 
   expect(env.NAME).toBe("x");
   expect(env.FILES.name).toBe("files");
   expect(env.FILES).not.toBe(bucket);
+});
+
+test("a Worker request over 1 s names the D1 query and object call it waited on, and work after its answer; a stub is timed without a call it didn't make", async () => {
+  let clock = 1_000_000;
+  setSystemTime(new Date(clock));
+  const tick = (ms: number) => setSystemTime(new Date((clock += ms)));
+  const lines: string[] = [];
+  const log = (l: string) => lines.push(l);
+  // A person's agent's stub: every name is a method, its methods' names too (`apply`, `then`), and each is sent to the object.
+  const sent: string[] = [];
+  const method = (name: string): unknown =>
+    new Proxy(() => {}, {
+      get: (_, k) => method(`${name}.${String(k)}`),
+      apply: () => (sent.push(name), name == "takeProblems" ? Promise.resolve().then(() => (tick(1_200), [])) : undefined),
+    });
+  const stub = new Proxy({}, { get: (_, k) => method(String(k)) });
+  const agent = timedCalls(stub as { takeProblems: (login: string) => Promise<unknown[]> }, "PersonAgent", log);
+  let finish = () => {};
+  try {
+    await timedEvent(
+      () => "POST /api/tools/delete_document",
+      async () => {
+        await counted("db", async () => tick(1_500), "SELECT *   FROM server_config");
+        await counted("doc", async () => tick(300), "delete");
+        expect(await agent.takeProblems("someone")).toEqual([]);
+        timedWork("waitUntil", new Promise<void>((r) => (finish = r)), log);
+      },
+      log,
+      Date.now,
+      REQUEST_SLOW
+    );
+    tick(2_000);
+    finish();
+    await Promise.resolve();
+    await Promise.resolve();
+  } finally {
+    setSystemTime();
+  }
+  expect(sent).toEqual(["takeProblems"]);
+  expect(lines).toEqual([
+    "  event POST /api/tools/delete_document: took 3000 ms; waited on db SELECT * FROM server_config 1500 ms, PersonAgent.takeProblems 1200 ms",
+    "  call waitUntil 2000 ms (after its event)",
+  ]);
 });

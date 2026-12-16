@@ -9,7 +9,9 @@
 //      asked again when an admin changes link sharing and stops when anyone may sign in (never opened signed out), where
 //      a new API key is checked, and that a removed document's object is not woken.
 //
-// Survivors: all 52 faults that gaps.ts plants in worker/d1.ts are caught.
+// Survivors: worker/timing.ts's `if (ev?.open)` in counted (a call named for the request's event, a log line only:
+// tests/unit/worker/event-timing.test.ts holds it); worker/d1.ts's `env.ERGA_DEV_ORIGIN` in the local-development
+// check (no law here sets DEV_LOGIN without it).
 
 import * as Effect from "effect/Effect";
 import { withTestTime } from "../../../tests/helpers/test-time";

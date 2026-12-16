@@ -24,7 +24,7 @@ import {
 } from "../server/identity/index.ts";
 import { directoryOf, secretsKey, grantsOf } from "./d1";
 import type { Env } from "./env";
-import { counted } from "./timing";
+import { counted, timedCalls, timedWork } from "./timing";
 import { traced } from "./agent-trace";
 import { ERGA } from "../server/sites/index.ts";
 import { agentSettingsFrom } from "../agents/models";
@@ -160,9 +160,12 @@ export const edgeCache = (env: Pick<Env, "EDGE_CACHE">): EdgeCache | null => {
   return { match: (key) => caches.match(key), put: (key, response) => caches.put(key, response), delete: (key) => caches.delete(key) };
 };
 
+const log = (line: string) => console.log(line);
+
 /** The Platform for one request (`ctx`: its execution context, for work after the response), or for work outside one. */
 export const platform = (env: Env, ctx?: ExecutionContext): Platform => {
   const directory = directoryOf(env);
+  const cache = edgeCache(env);
   const host = (doc: Route) => documentOf(env, doc.id);
   const settings = settingsOf(env);
   const signIn = signInOfEnv(env);
@@ -199,34 +202,35 @@ export const platform = (env: Env, ctx?: ExecutionContext): Platform => {
     own: { get: (k) => own().get(k), put: (k, v) => own().put(k, v), delete: (k) => own().delete(k) },
     site: (domain) => siteOf(env, domain),
     news: env.NEWS.getByName("news"),
-    personAgent: (login: string) => traced(env, "PersonAgent", env.AGENTS.getByName(login)),
+    personAgent: (login: string) => timedCalls(traced(env, "PersonAgent", env.AGENTS.getByName(login)), "PersonAgent", log),
     agentSettings: (login?: string) => agentSettingsFrom(env, env.DB ? directoryOf(env) : null, login),
     voiceSocket,
     edge: {
-      cache: edgeCache(env),
+      cache: cache && timedCalls(cache, "cache", log),
       background: (work) => {
+        timedWork("waitUntil", work, log);
         if (ctx) ctx.waitUntil(work);
         else work.catch(() => {});
       },
       siteRecheckMs: settings.siteRecheckMs,
     },
     docs: {
-      create: (doc, files, index, opts) => counted("doc", () => host(doc).create(doc.owner, doc.id, files, index, opts)),
-      keep: (doc) => counted("doc", () => host(doc).keep()),
+      create: (doc, files, index, opts) => counted("doc", () => host(doc).create(doc.owner, doc.id, files, index, opts), "create"),
+      keep: (doc) => counted("doc", () => host(doc).keep(), "keep"),
       // (Each of its arguments, as they come: one left out here would not reach the document. typing.e2e.ts, "an agent
       // writes files from what it read", fails without the last.)
-      write: (doc, ...rest) => counted("doc", () => host(doc).write(...rest)),
-      paths: (doc) => counted("doc", () => host(doc).paths()),
-      index: (doc) => counted("doc", () => host(doc).index()),
-      snapshot: (doc) => counted("doc", () => host(doc).snapshot()),
+      write: (doc, ...rest) => counted("doc", () => host(doc).write(...rest), "write"),
+      paths: (doc) => counted("doc", () => host(doc).paths(), "paths"),
+      index: (doc) => counted("doc", () => host(doc).index(), "index"),
+      snapshot: (doc) => counted("doc", () => host(doc).snapshot(), "snapshot"),
       versions: (doc, opts) => host(doc).versionsState(opts),
       restore: (doc, ref, by, path) => host(doc).restore(ref, by, path),
-      tree: (doc) => counted("doc", () => host(doc).tree()),
-      treeOp: (doc, op, by) => counted("doc", () => host(doc).treeOp(op, by)),
-      files: (doc) => counted("doc", () => host(doc).fileList()),
-      rename: (doc, person, patch) => counted("doc", () => host(doc).rename(person, patch)),
-      delete: (doc) => counted("doc", () => host(doc).delete()),
-      comments: (doc, call) => counted("doc", () => host(doc).comments(call)),
+      tree: (doc) => counted("doc", () => host(doc).tree(), "tree"),
+      treeOp: (doc, op, by) => counted("doc", () => host(doc).treeOp(op, by), "treeOp"),
+      files: (doc) => counted("doc", () => host(doc).fileList(), "fileList"),
+      rename: (doc, person, patch) => counted("doc", () => host(doc).rename(person, patch), "rename"),
+      delete: (doc) => counted("doc", () => host(doc).delete(), "delete"),
+      comments: (doc, call) => counted("doc", () => host(doc).comments(call), "comments"),
       list: async (owner, o) => {
         return Promise.all(
           (await directory.lists.list(owner, o)).map(async (d) => {
@@ -256,7 +260,7 @@ export const platform = (env: Env, ctx?: ExecutionContext): Platform => {
       },
       // A file that is a blob comes from the edge's cache or R2, never through the document's object (document/store/blobs.ts).
       fetch: async (doc, request) => {
-        const answer = await counted("doc", () => host(doc).fetch(request));
+        const answer = await counted("doc", () => host(doc).fetch(request), "fetch");
         if (!answer.headers.has(BLOB_HEADER)) return answer;
         return (
           (await Effect.runPromise(
@@ -264,7 +268,7 @@ export const platform = (env: Env, ctx?: ExecutionContext): Platform => {
           )) ?? answer
         );
       },
-      view: (id, who, opts) => counted("doc", () => documentOf(env, id).view(who, opts)),
+      view: (id, who, opts) => counted("doc", () => documentOf(env, id).view(who, opts), "view"),
     },
   };
   return p;
