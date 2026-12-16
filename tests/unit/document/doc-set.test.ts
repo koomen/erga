@@ -91,4 +91,9 @@ test("undo in a split set: one step takes back a call's changes in every doc, an
     ["index.html", "<!-- Bo --><h1>Hello and Hi</h1>"],
     ["site.css", "h1 color: red {}"],
   ]);
+  // A text with a history to undo stays held (document/room/lazy.ts): its manager has the doc. Once it goes, it may go.
+  const page = idAt(set, "index.html")!;
+  expect(set.unload(page)).toBe(false);
+  undo.destroy();
+  expect(set.unload(page)).toBe(true);
 });

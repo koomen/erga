@@ -35,10 +35,11 @@ export default function viewerEditingHead(scripts: string[], restoreKey: string)
     ws.binaryType = "arraybuffer";
     const early: (string | ArrayBuffer)[] = (ws.early = []);
     ws.onmessage = (e) => early.push(e.data);
-    // And the editor's start, on the connection the page came on (GET /api/start: the hello and the room's state, or
-    // its first part: client/shell/main.ts asks for the rest): the shell opens from it without waiting for the new socket.
-    // Null: refused, or not reached.
-    window.ergaStart = fetch(asUser(base + "/api/start")).then(
+    // And the editor's start, on the connection the page came on (GET /api/start: the hello, the tree and the page's
+    // text, or its first part: client/shell/main.ts asks for the rest): the shell opens from it without waiting for the
+    // new socket. Null: refused, or not reached. (Each other text opens as it is used: page-runtime/room/collab.ts, open.)
+    const page = document.querySelector<HTMLMetaElement>('meta[name="erga-page"]')?.content;
+    window.ergaStart = fetch(asUser(base + "/api/start" + (page ? "?page=" + encodeURIComponent(page) : ""))).then(
       (r) => (r.ok ? r.arrayBuffer() : null),
       () => null
     );

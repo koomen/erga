@@ -17,7 +17,7 @@ import { accessOf, personOf, viaOf, type Asker, type Role } from "../model/acces
 import type { Act } from "../../shared/attribution.ts";
 import { sha256Hex } from "../../shared/bytes.ts";
 import { isBlobRef, storeBlob, type BlobRef } from "../store/blobs.ts";
-import { texts, isTextPath, TEXT_MAX } from "../model/content.ts";
+import { isTextFile, isTextPath, TEXT_MAX } from "../model/content.ts";
 import type { DroppedChange } from "../model/merge.ts";
 import type { DocumentDeps, DocumentInfo, FileData } from "../life/document.ts";
 import type { Opened } from "../room/open.ts";
@@ -686,16 +686,17 @@ export class Uploads {
 
   /** How many bytes the project's files have together: each text as it is, each blob as its ref says (one of storage's lists). */
   private async bytesUsed(opened: Opened): Promise<number> {
-    const encoder = new TextEncoder();
     let n = 0;
-    for (const [, t] of texts(opened.room.doc)) n += encoder.encode(t.toString()).length;
+    // (A text the room does not hold: its file's size, read once till it changes. lazy.ts)
+    for (const path of opened.room.paths())
+      if (isTextFile(opened.room.doc, path)) n += (await Effect.runPromise(opened.room.texts.size(path))) ?? 0;
     for (const ref of (await this.host.deps.storage.list<BlobRef>({ prefix: REF })).values()) if (isBlobRef(ref)) n += ref.size;
     return n;
   }
 
   /** One file's size now (0 if it has none). */
   private async sizeOf(opened: Opened, path: string): Promise<number> {
-    const text = opened.room.text(path);
+    const text = await Effect.runPromise(opened.room.texts.now(path));
     if (text != null) return new TextEncoder().encode(text).length;
     const ref = opened.files.ref ? await Effect.runPromise(Effect.orElseSucceed(opened.files.ref(path), () => null)) : null;
     return ref?.size ?? (await this.host.deps.storage.get<Uint8Array>(FILE + path))?.length ?? 0;

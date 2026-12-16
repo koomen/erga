@@ -19,7 +19,7 @@ import { Room, type Participant } from "../../../document/room/room.ts";
 import { Workspace } from "../../../document/room/workspace.ts";
 import { FileStore, fileStoreOf, StateStore, stateStoreOf } from "../../../document/store/storage.ts";
 import { objectSql } from "../../../tests/helpers/memory-sql.ts";
-import { MemoryStorage } from "../../../tests/helpers/memory-store.ts";
+import { MemoryStorage, loadAll } from "../../../tests/helpers/memory-store.ts";
 import { exchange } from "../../../tests/helpers/join-local.ts";
 import { defineOracle, differs, type Observation, pass } from "../index.ts";
 
@@ -132,14 +132,18 @@ const drive =
       const store = fileStoreOf(storage, { touch: async () => {} });
       const state = stateStoreOf(storage);
       let scope = Effect.runSync(Scope.make());
-      const open = () =>
-        Effect.runPromise(
+      // (Each text loaded as it opens, as participants.ts loads one before its tab's message: the tab here is exchange's.)
+      const open = async () => {
+        const r = await Effect.runPromise(
           Room.make({ writeDelay: 60_000, fileDelay: 60_000 }).pipe(
             Effect.provideService(FileStore, store),
             Effect.provideService(StateStore, state),
             Scope.provide(scope)
           )
         );
+        await loadAll(r);
+        return r;
+      };
       const run = <A>(e: Effect.Effect<A, unknown>) => Effect.runPromise(e);
       const ada: Participant = {
         act: { login: "ada" },

@@ -17,11 +17,15 @@ import {
   readSyncMessage,
   removeAwarenessStates,
 } from "../../../contracts/room/yjs.ts";
-import { DocumentView, MIME, docFile, mimeOf } from "../../../document/api/view.ts";
+import { DocumentView, MIME, docFile, mimeOf, viewPage } from "../../../document/api/view.ts";
 import { assetsById, DocSet, idAt, putAsset, putText, textAt } from "../../../document/model/content.ts";
 import { aligned } from "../../../document/room/minimal.ts";
 import { NoSuchDocument } from "../../../document/store/storage.ts";
 import { MemoryStorage } from "../../../tests/helpers/memory-store.ts";
+
+/** A view's doc whose texts are all held: each text's ViewPage worked out as asked. */
+export const held = (d: DocSet | null) =>
+  d && { doc: d, page: (p: string) => Effect.succeed(textAt(d, p) ? viewPage(p, textAt(d, p)!.toString()) : null) };
 
 const enc = (s: string) => new TextEncoder().encode(s);
 
@@ -415,7 +419,7 @@ export async function checkViewAndDocFileBoundaries(): Promise<string | null> {
     storage: new MemoryStorage(),
     isOpen: () => true,
     closing: async () => {},
-    doc: () => Effect.succeed(dAB),
+    doc: () => Effect.succeed(held(dAB)),
     info: async () => ({ index: "a.html" }),
     tell: () => {},
     log: () => {},
@@ -424,7 +428,7 @@ export async function checkViewAndDocFileBoundaries(): Promise<string | null> {
     storage: new MemoryStorage(),
     isOpen: () => true,
     closing: async () => {},
-    doc: () => Effect.succeed(dBA),
+    doc: () => Effect.succeed(held(dBA)),
     info: async () => ({ index: "a.html" }),
     tell: () => {},
     log: () => {},
@@ -493,7 +497,7 @@ export async function checkViewAndDocFileBoundaries(): Promise<string | null> {
       doc: () =>
         Effect.sync(() => {
           docCalls++;
-          return docNull ? null : dAB;
+          return held(docNull ? null : dAB);
         }),
       changedAfterQuiet: () => quietCount++,
       info: async () => (infoNull ? null : { index: "a.html" }),
@@ -631,7 +635,7 @@ export async function checkViewAndDocFileBoundaries(): Promise<string | null> {
       storage: new MemoryStorage(),
       isOpen: () => true,
       closing: async () => {},
-      doc: () => Effect.succeed(docSeq),
+      doc: () => Effect.succeed(held(docSeq)),
       info: async () => {
         if (pauseOnce) {
           pauseOnce = false;
@@ -688,7 +692,7 @@ export async function checkViewAndDocFileBoundaries(): Promise<string | null> {
     storage: new MemoryStorage(),
     isOpen: () => true,
     closing: async () => {},
-    doc: () => Effect.succeed(doc200),
+    doc: () => Effect.succeed(held(doc200)),
     info: async () => ({ index: "f0.txt" }),
     tell: (_ver, paths, digests) => told200.push({ paths, digests }),
     tellEveryMs: 0,
@@ -713,7 +717,7 @@ export async function checkViewAndDocFileBoundaries(): Promise<string | null> {
     storage: new MemoryStorage(),
     isOpen: () => true,
     closing: async () => {},
-    doc: () => Effect.succeed(doc200),
+    doc: () => Effect.succeed(held(doc200)),
     info: async () => ({ index: "f0.txt" }),
     tell: (_ver, paths, digests) => told201.push({ paths, digests }),
     tellEveryMs: 0,

@@ -244,7 +244,7 @@ async function checkDirectHttpHelpers(): Promise<void> {
     assertEq(pagesLog, [2], "direct initial pagesChanged");
 
     // entries: index.html has title, head, relative=true (url("bg.png")); plain.html has no title, no head, relative=false; pic.png has neither
-    const t1 = h1.calls.tree();
+    const t1 = await h1.calls.tree();
     const eIdx = t1.entries.find((e) => e.path === "index.html") as Record<string, unknown>;
     const ePlain = t1.entries.find((e) => e.path === "plain.html") as Record<string, unknown>;
     const ePic = t1.entries.find((e) => e.path === "pic.png") as Record<string, unknown>;
@@ -391,13 +391,13 @@ async function checkDirectHttpHelpers(): Promise<void> {
       const mv = await h1.calls.treeOp({ op: "move", from: `m${i}.html`, to: `m${i + 1}.html` }, { login: "ada" });
       assertEq(mv.ok, true, `move ${i}`);
     }
-    const at50 = h1.calls.tree();
+    const at50 = await h1.calls.tree();
     assertEq(at50.moved.length, 50, "50 moves exact length");
     assertEq(at50.moved[0], { from: "m0.html", to: "m1.html" }, "50 moves first kept");
     at50.moved.push({ from: "fake", to: "fake" });
-    assertEq(h1.calls.tree().moved.length, 50, "tree().moved is defensive copy");
+    assertEq((await h1.calls.tree()).moved.length, 50, "tree().moved is defensive copy");
     await h1.calls.treeOp({ op: "move", from: "m50.html", to: "m51.html" }, { login: "ada" });
-    const at51 = h1.calls.tree();
+    const at51 = await h1.calls.tree();
     assertEq(at51.moved.length, 50, "51st move shifts to 50");
     assertEq(at51.moved[0], { from: "m1.html", to: "m2.html" }, "51st move dropped oldest");
     assertEq(at51.moved[49], { from: "m50.html", to: "m51.html" }, "51st move kept newest");
@@ -408,7 +408,7 @@ async function checkDirectHttpHelpers(): Promise<void> {
     omitStats = true;
     namingMode = "fail-get";
     const hOnly = buildHttp({ only: "index.html" });
-    assertEq(hOnly.calls.tree().single, true, "only tree single");
+    assertEq((await hOnly.calls.tree()).single, true, "only tree single");
     assertEq((await hOnly.calls.files()).single, true, "only files single");
     const onlyHello = await hOnly.hello({ id: "ada", name: "Ada" }, true);
     assertEq(onlyHello.tree.canEdit, false, "only hello canEdit false");

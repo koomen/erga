@@ -24,7 +24,7 @@ import type { RestoreResult, Version, VersionsState } from "../history/versions.
 import { versionNumber } from "../history/versions.ts";
 import { Document, type DocumentDeps, type DocumentInfo, type FileData, type Open, type RenderJob } from "../life/document.ts";
 import { personOf, viaOf, type Asker, type Person, type Role } from "../model/access.ts";
-import { filePaths, textAt } from "../model/content.ts";
+import { filePaths, isTextFile, textAt } from "../model/content.ts";
 import { namingFor, type Naming } from "../model/names.ts";
 import { cleanRel, pageCandidates, resolvePage, documentTitle } from "../model/pages.ts";
 import { editorsOnly } from "../model/editors-only.ts";
@@ -38,7 +38,7 @@ import { fileNames, type FileNames } from "./comments.ts";
 import { Permissions } from "./permissions.ts";
 import { decodeIncomingProblem, parseRenderError, ProblemTracker } from "./problems.ts";
 import { isArrival, isUpload, unwait, Uploads, uploadsNow, type Written } from "./uploads.ts";
-import { docFile, DocumentView, typeOf, type ViewAnswer, type ViewGreet } from "./view.ts";
+import { docFile, DocumentView, typeOf, viewPage, type ViewAnswer, type ViewGreet, type ViewPage } from "./view.ts";
 
 const { file: FILE, ref: REF } = KEYS;
 
@@ -68,6 +68,8 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
   private access: Permissions;
   /** What viewers see (view.ts). */
   private views: DocumentView;
+  /** Each room's texts' digests and heads, kept till each changes (view.ts). */
+  private viewPages = new WeakMap<object, (path: string) => Effect.Effect<ViewPage | null, StoreError>>();
   /** Last-writer attribution and flicker-held runtime problem routing (problems.ts). */
   private problems: ProblemTracker;
 
@@ -148,7 +150,12 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
       doc: () =>
         Effect.map(
           io(() => this.room()),
-          (opened) => opened?.room.doc ?? null
+          (opened) => {
+            if (!opened) return null;
+            let page = this.viewPages.get(opened.room);
+            if (!page) this.viewPages.set(opened.room, (page = opened.room.texts.perText((text, path) => viewPage(path, text))));
+            return { doc: opened.room.doc, page };
+          }
         ),
       changedAfterQuiet: () => void this.readInfo().then((info) => info && deps.viewChanged?.(info.id)),
       info: () => this.readInfo(),
@@ -182,7 +189,7 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
         this.lastAuthor = author;
         this.views.changed(paths);
         history.noteEdit(author, by?.grant ?? null);
-        const edit = this.problems.onEdit(info.id, by, paths, (p) => openRef?.room.text(p) ?? null);
+        const edit = this.problems.onEdit(info.id, by, paths, (p) => openRef?.room.texts.held(p) ?? null);
         if (edit.external) {
           this.participants.tellAll({ type: "file-edit", paths, external: true, broken: edit.broken });
         }
@@ -191,7 +198,9 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
     openRef = opened;
     const { room } = opened;
     // Its name from its record once the directory has said it; a rename goes to the directory, and what it answers is kept.
-    const named = namingFor(deps.directory, info.id, () => documentTitle(room.text(info.index) ?? "", (path) => room.text(path)));
+    const named = namingFor(deps.directory, info.id, () =>
+      documentTitle(room.texts.held(info.index) ?? "", (path) => room.texts.held(path))
+    );
     const remember = (name: DocName) => Effect.promise(() => this.rememberName(name));
     const naming: Naming = {
       get: () =>
@@ -305,7 +314,7 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
       },
       renamed: http.renamed,
       flush: () => Effect.runPromise(room.flush).then(() => room.saved),
-      text: (path) => room.text(path),
+      text: (path) => room.texts.held(path),
       fileChanged: (path) => room.fileChanged(path),
       close: () => opened.close().then(http.dispose),
     };
@@ -365,6 +374,7 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
   /** A page's text in the room (opened if it isn't), or null: a comment's quote finds its place there. */
   async roomText(path: string) {
     const opened = await this.room();
+    if (opened) await Effect.runPromise(opened.room.texts.needPaths([path]));
     return (opened && textAt(opened.room.doc, path)) ?? null;
   }
 
@@ -394,7 +404,7 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
       // Text as text, a blob as its ref.
       const files: Record<string, FileData> = {};
       for (const [path, data] of await opened.entries())
-        files[path] = data instanceof Uint8Array && opened.room.text(path) != null ? opened.room.text(path)! : data;
+        files[path] = data instanceof Uint8Array && isTextFile(opened.room.doc, path) ? new TextDecoder().decode(data) : data;
       return { index: info.index, files };
     });
   }

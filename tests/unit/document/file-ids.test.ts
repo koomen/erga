@@ -14,7 +14,7 @@ import { Room, type Participant } from "../../../document/room/room";
 import { Workspace } from "../../../document/room/workspace";
 import { FileStore, fileStoreOf, KEYS, StateStore, stateStoreOf } from "../../../document/store/storage";
 import { objectSql } from "../../helpers/memory-sql";
-import { MemoryStorage } from "../../helpers/memory-store";
+import { loadAll, MemoryStorage } from "../../helpers/memory-store";
 import { exchange } from "../../helpers/join-local";
 
 const PAGE = "<body>\n<p>West: Bring boots.</p>\n<p>East: Bring boots.</p>\n</body>\n";
@@ -37,6 +37,8 @@ async function open(storage: MemoryStorage, migrated?: (move: (id: string, pos: 
       Scope.provide(scope)
     )
   );
+  // (Each text as it is used: these tests read them all.)
+  await loadAll(room);
   return { room, close: () => Effect.runPromise(Scope.close(scope, Exit.void)) };
 }
 

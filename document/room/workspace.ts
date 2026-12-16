@@ -23,7 +23,7 @@ import * as Y from "yjs";
 import { ChangeSet, Text } from "@codemirror/state";
 import { changesBetween } from "../model/changes";
 import { describeUnapplied, rebaseWithDrops, withShared, type DroppedChange } from "../model/merge";
-import { applyChanges, assetAt, filePaths, folders, idAt, putText, textAt, type DocSet } from "../model/content";
+import { applyChanges, assetAt, filePaths, folders, idAt, isTextFile, putText, textAt, type DocSet } from "../model/content";
 import { movesIn } from "../model/moves";
 import { cleanPath } from "../model/pages";
 import { editorsOnly, forReaders } from "../model/editors-only";
@@ -73,6 +73,7 @@ export class WorkspaceError extends Schema.TaggedError<WorkspaceError>()("Worksp
     "readOnly",
     "locked",
     "single",
+    "storage",
   ]),
   message: Schema.String,
 }) {}
@@ -131,7 +132,19 @@ export class Workspace {
     return editorsOnly(path) && !this.p.canEdit();
   }
 
+  /** The file's text, loaded if the room does not hold it (lazy.ts). */
+  private load(path: string): Effect.Effect<void, WorkspaceError> {
+    return Effect.mapError(
+      this.room.texts.needPaths([path]),
+      (e) => new WorkspaceError({ reason: "storage", message: `couldn't read ${path}: ${e.message}` })
+    );
+  }
+
   private text(path: string): Effect.Effect<Y.Text, WorkspaceError> {
+    return Effect.flatMap(this.load(path), () => this.held(path));
+  }
+
+  private held(path: string): Effect.Effect<Y.Text, WorkspaceError> {
     const t = this.hides(path) ? undefined : textAt(this.doc, path);
     if (t) return Effect.succeed(t);
     if (!this.hides(path) && assetAt(this.doc, path) != null)
@@ -143,7 +156,7 @@ export class Workspace {
   }
 
   isText(path: string): boolean {
-    return !this.hides(path) && !!textAt(this.doc, path);
+    return !this.hides(path) && isTextFile(this.doc, path);
   }
 
   /** When the participant last saw the file (read or wrote it), as a timestamp; null if it hasn't. */
@@ -185,6 +198,7 @@ export class Workspace {
    * with `read`.)
    */
   shown(path: string, sees: (line: number) => boolean) {
+    if (this.doc.isUnloaded(idAt(this.doc, path) ?? "")) return;
     const t = textAt(this.doc, path),
       seen = this.seen.get(path);
     if (!t || seen == null || seen == t.toString()) return;
@@ -370,6 +384,7 @@ export class Workspace {
   private merge(path: string, content: string): Effect.Effect<EditResult, WorkspaceError> {
     const self = this;
     return Effect.gen(function* () {
+      yield* self.load(path);
       let t = textAt(self.doc, path);
       if (!t) {
         self.room.as(self.p, () => {

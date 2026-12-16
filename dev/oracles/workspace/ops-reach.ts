@@ -2,6 +2,7 @@
 // Workspace, with everything else the operations reach (versions, files, the sandbox, the participant's turn) faked
 // and recorded.
 
+import * as Effect from "effect/Effect";
 import * as Y from "yjs";
 import type { Reach } from "../../../document/api/operations.ts";
 import type { Version } from "../../../document/history/versions.ts";
@@ -71,6 +72,7 @@ export function makeReach(opts?: {
     doc,
     as: (_part: Participant, fn: () => void) => doc.transact(fn),
     refusal: (part: Participant) => (part.canEdit() ? null : { why: "view", message: "read only" }),
+    texts: { needPaths: () => Effect.void },
   } as unknown as Room;
   const ws = new Workspace(room, p);
   const editedCalls: { path: string; at: number }[] = [];

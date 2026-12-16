@@ -502,7 +502,7 @@ export class Participants<S extends TabSocket = TabSocket> {
         conn = self.connOf(tab);
       }
       if (!conn) return;
-      if (!conn.receive(data)) return quietly(() => socket.close(4400, "malformed message"));
+      if (!(yield* self.room.texts.take(conn, data))) return quietly(() => socket.close(4400, "malformed message"));
       if (!isAwareness(data)) self.host.activity();
     });
   }

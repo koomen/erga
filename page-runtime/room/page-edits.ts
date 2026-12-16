@@ -4,6 +4,7 @@
 // frame the person dropped or clicked in, as a typed letter does, and goes to the room as their own edit.
 
 import { apiPathOf, changesOf, type Planned, sharedImports } from "../../contracts/page/ops";
+import { sleep } from "../../shared/time";
 
 type Api = { apply?: (html: string, edit: string, input: unknown) => unknown };
 
@@ -29,6 +30,14 @@ function load(code: string): Promise<{ default?: Api }> {
 export function apiCode(path: string, html: string, read: (path: string) => string | undefined): string | null {
   const module = apiPathOf(path, html);
   return module == null ? null : (read(module) ?? null);
+}
+
+/** Opens the page's API module in `tab` (a tab holds the texts it opens: collab.ts, open); null: nothing to wait for. */
+export function openApi(tab: { open(path: string): Promise<void> | null }, path: string, html: string): Promise<unknown> | null {
+  const module = apiPathOf(path, html);
+  const opening = module == null ? null : tab.open(module);
+  // (Offline, the room's answer may be long in coming: the edit goes on without the module.)
+  return opening && Promise.race([opening, sleep(EDIT_TIMEOUT_MS)]);
 }
 
 /** Imports the module now, so the person's first edit doesn't wait for it. */

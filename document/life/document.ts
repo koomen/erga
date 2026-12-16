@@ -125,7 +125,7 @@ export interface Open {
   close(): Promise<void>;
   /** Writes what the room holds: whether storage then has everything. */
   flush(): Promise<boolean>;
-  /** A text file as the room has it now; null if it holds none there. */
+  /** A text file as the room holds it now; null if it holds none there (a text not loaded: storage's file has it). */
   text(path: string): string | null;
   /** Tells every open tab the document's new title and address. */
   renamed(name: DocName): void;

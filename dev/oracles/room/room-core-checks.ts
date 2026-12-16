@@ -268,6 +268,7 @@ export function makeMemoryEnv(initialFiles: Record<string, Uint8Array>, initialF
 
   const stateLayer = () =>
     Layer.succeed(StateStore, {
+      loadText: () => Effect.succeed([]),
       lazyFiles,
       load: Effect.sync(() => loadState),
       commit: (c) =>

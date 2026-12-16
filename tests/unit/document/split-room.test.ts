@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
-import { DocSet, idAt, textAt, texts } from "../../../document/model/content";
+import { DocSet, idAt, movePath, textAt, textIds, texts } from "../../../document/model/content";
 import {
   Awareness,
   Decoder,
@@ -17,16 +17,25 @@ import {
 import * as Y from "yjs";
 import { Room } from "../../../document/room/room";
 import { COMPACT, FileStore, fileStoreOf, KEYS, StateStore, stateStoreOf, textPrefix } from "../../../document/store/storage";
-import { MemoryStorage } from "../../helpers/memory-store";
+import { loadAll, MemoryStorage } from "../../helpers/memory-store";
 import { objectSql } from "../../helpers/memory-sql";
 import { anchorFromJSON, anchorOf, anchorToJSON, resolveAnchor } from "../../../contracts/page/anchors";
 import { CommentTables, fileNames, type Thread } from "../../../document/api/comments";
 import { connect, joinLocal, participant } from "../../helpers/join-local";
 import { until } from "../../helpers/until";
 
-/** MemoryStorage that notes the keys of each put and delete. */
+/** MemoryStorage that notes the keys of each put and delete, and of each read (a list: its prefix). */
 class Noted extends MemoryStorage {
   wrote: string[] = [];
+  read: string[] = [];
+  override async get(key: any): Promise<any> {
+    this.read.push(...(typeof key == "string" ? [key] : key));
+    return super.get(key);
+  }
+  override async list(options: any = {}): Promise<any> {
+    this.read.push(options.prefix ?? "");
+    return super.list(options);
+  }
   override async put(key: any, value?: any): Promise<void> {
     this.wrote.push(...(typeof key == "string" ? [key] : Object.keys(key)));
     return super.put(key, value);
@@ -38,10 +47,10 @@ class Noted extends MemoryStorage {
 }
 
 /** A room on `storage` whose history has a journal for each text (document/model/content.ts, DocSet), open until `close`. */
-async function open(storage: Noted, limits = COMPACT, fileDelay = 60_000, opts: Parameters<typeof stateStoreOf>[1] = {}) {
+async function open(storage: Noted, limits = COMPACT, fileDelay = 60_000, opts: Parameters<typeof stateStoreOf>[1] = {}, idle?: number) {
   const scope = Effect.runSync(Scope.make());
   const room = await Effect.runPromise(
-    Room.make({ writeDelay: 5, fileDelay }).pipe(
+    Room.make({ writeDelay: 5, fileDelay, idle }).pipe(
       Effect.provideService(FileStore, fileStoreOf(storage, { touch: async () => {} })),
       Effect.provideService(StateStore, stateStoreOf(storage, { split: true, limits, ...opts })),
       Scope.provide(scope)
@@ -60,8 +69,9 @@ test("a split room: the migration keeps every text and comment; an edit and a cu
   for (let i = 0; i < 654; i++) await s.put(KEYS.file + `notes/${i}.html`, new TextEncoder().encode(page));
   await s.put(KEYS.file + "index.html", new TextEncoder().encode("<p>Hello</p>"));
   const old = await open(s, COMPACT, 10, { split: false });
-  const all = (room: Room) => texts(room.doc).map(([p, t]) => [p, t.toString()]);
-  const was = all(old.room);
+  // (A reopened room holds each text as it is used: all of them, read here.)
+  const all = async (room: Room) => (await loadAll(room), texts(room.doc).map(([p, t]) => [p, t.toString()]));
+  const was = await all(old.room);
   const tables = new CommentTables(objectSql());
   const notes = textAt(old.room.doc, "notes/7.html")!;
   const anchor = anchorToJSON(anchorOf(notes, 3, 8)!);
@@ -70,7 +80,7 @@ test("a split room: the migration keeps every text and comment; an edit and a cu
   const a = await open(s, { ...COMPACT, cutEntries: 2 }, 10, { migrated: (move) => tables.reanchor(move) });
   const id = idAt(a.room.doc, "index.html")!;
   expect(a.room.doc.split).toBe(true);
-  expect(all(a.room)).toEqual(was);
+  expect(await all(a.room)).toEqual(was);
   const [thread] = (tables.run({ op: "list", page: "notes/7.html" }, fileNames(a.room.doc)) as { threads: Thread[] }).threads;
   const r = resolveAnchor(textAt(a.room.doc, "notes/7.html")!, anchorFromJSON(thread.anchor!));
   expect(r.kind == "found" && [r.from, r.to, r.anchor]).toEqual([3, 8, null]);
@@ -98,19 +108,40 @@ test("a split room: the migration keeps every text and comment; an edit and a cu
   const bytes = [...s.data].filter(([k]) => own(k)).reduce((n, [, v]) => (v instanceof Uint8Array ? n + v.length : n), 0);
   expect(bytes).toBeLessThan(2_000);
 
-  // It opens again with every text as it was.
-  const before = texts(a.room.doc).map(([p, t]) => [p, t.toString()]);
+  // It opens again holding its tree alone (document/room/lazy.ts): an edit of one page holds that page until a write
+  // once it is written and unused (here at once); a page nobody holds reads as its file, one read of storage.
   await a.close();
-  const b = await open(s);
+  const b = await open(s, COMPACT, 1, {}, 0);
   expect(b.room.doc.split).toBe(true);
-  expect(texts(b.room.doc).map(([p, t]) => [p, t.toString()])).toEqual(before);
-
-  expect(b.room.text("index.html")).toBe("<p>two one Hello</p>");
+  expect(b.room.doc.isUnloaded(id)).toBe(true);
+  const held = () => [...b.room.doc.all()].map(([key]) => key);
+  const seven = idAt(b.room.doc, "notes/7.html")!;
+  await Effect.runPromise(b.room.texts.text("notes/7.html"));
+  b.room.as(ada, () => textAt(b.room.doc, "notes/7.html")!.insert(3, "Hi "));
+  expect(held()).toEqual(["", seven]);
+  await until(() => b.room.doc.isUnloaded(seven));
+  expect(s.data.get(KEYS.file + "notes/7.html")).toEqual(new TextEncoder().encode("<p>Hi " + page.slice(3)));
+  s.read = [];
+  expect(await Effect.runPromise(b.room.texts.now("notes/9.html"))).toBe(page);
+  // (Besides the list of blobs over storage's limit, read once.)
+  expect([s.read.filter((k) => k != KEYS.ref), held()]).toEqual([[KEYS.file + "notes/9.html"], [""]]);
+  // A tab that joins gets every text from its journal, and the room holds none of them for it.
+  const set = new DocSet();
+  const tab = joinLocal(b.room, set, new Awareness(set.tree), participant("bo"));
+  await until(() => textIds(set).every((t) => set.doc(t)) && textAt(set, "notes/7.html")?.toString() == "<p>Hi " + page.slice(3));
+  for (let i = 0; i < 20; i++) await Bun.sleep(0);
+  expect(held()).toEqual([""]);
+  tab.leave();
+  // And every text as it was.
+  const before = { ...Object.fromEntries(was), "notes/7.html": "<p>Hi " + page.slice(3), "index.html": "<p>two one Hello</p>" };
+  expect(Object.fromEntries(await all(b.room))).toEqual(before);
+  // (Loaded again, its doc makes the room's edits as the room's one client: content.ts, DocSet.load.)
+  expect(b.room.doc.doc(seven)!.clientID).toBe(b.room.doc.clientID);
   await b.close();
 });
 
-// The wire of a split room: each text's doc syncs under its own key (contracts/room/yjs.ts, MSG_DOC). A tab that joins
-// gets every doc; an edit goes to the others as its text's doc alone; what the files hold comes per doc; a reader never
+// The wire of a split room: each text's doc syncs under its own key (contracts/room/yjs.ts, MSG_DOC). A tab gets each
+// doc it asks for; an edit goes to the others that hold it as its text's doc alone; what the files hold comes per doc; a reader never
 // hears of a file for editors only.
 test("a split room's tabs: each text syncs under its own key, an edit goes as that doc alone, a reader gets no doc for editors only", async () => {
   const s = new Noted();
@@ -132,8 +163,16 @@ test("a split room's tabs: each text syncs under its own key, an edit goes as th
     b = tab();
   const heard: Uint8Array[] = [],
     read: Uint8Array[] = [];
-  connect(room, participant("bo"), (m) => heard.push(m));
-  connect(room, { ...participant("cy"), canEdit: () => false }, (m) => read.push(m));
+  // (Bo asks for every text, as a tab that holds them; Cy, who reads, for the page: a text's edits go to the tabs that
+  // hold it.)
+  const ask = (key: string) =>
+    docMessage(
+      key,
+      roomMessage(MSG_SYNC, (e) => writeSyncStep1(e, new Y.Doc()))
+    );
+  const bo = connect(room, participant("bo"), (m) => heard.push(m));
+  for (const key of textIds(room.doc)) bo.receive(ask(key));
+  connect(room, { ...participant("cy"), canEdit: () => false }, (m) => read.push(m)).receive(ask(id));
   const all = (set: DocSet) => JSON.stringify(texts(set).map(([p, t]) => [p, t.toString()]));
   await until(() => all(a.set) == all(room.doc) && all(b.set) == all(room.doc));
   expect(texts(a.set).length).toBe(3);
@@ -229,4 +268,178 @@ test("a reader who asks for a text it may not read gets an empty answer, and not
   } finally {
     await close();
   }
+});
+
+// A text whose history storage can't read starts again from its file, as the same file: its id, so its comments stay
+// (document/room/lazy.ts, broken).
+test("a text whose journal can't be read starts again from its file, as the same file", async () => {
+  const s = new Noted();
+  await s.put(KEYS.file + "index.html", new TextEncoder().encode("<p>Hello</p>"));
+  await s.put(KEYS.file + "notes.html", new TextEncoder().encode("<p>Notes</p>"));
+  const a = await open(s, COMPACT, 1);
+  const id = idAt(a.room.doc, "notes.html")!;
+  await a.close();
+  const broken = [...s.data.keys()].filter((k) => k.startsWith(textPrefix(id)) && s.data.get(k) instanceof Uint8Array);
+  expect(broken.length).toBeGreaterThan(0);
+  for (const k of broken) s.data.set(k, new Uint8Array([1, 2, 3]));
+  const b = await open(s);
+  expect(await Effect.runPromise(b.room.texts.text("notes.html"))).toBe("<p>Notes</p>");
+  expect(idAt(b.room.doc, "notes.html")).toBe(id);
+  await b.close();
+});
+
+// A text that leaves memory while a compaction is under way (the compactor runs beside the writes): its state is none
+// (room.ts, stateOf), and its journal stays as it is, never the tree's state in its place.
+test("a compaction leaves the journal of a text it has no state of as it is", async () => {
+  const s = new Noted();
+  const st = stateStoreOf(s, { split: true, limits: COMPACT });
+  const enc = (t: string) => new TextEncoder().encode(t);
+  await Effect.runPromise(st.load);
+  await Effect.runPromise(
+    st.commit({
+      updates: new Map([
+        ["", enc("tree")],
+        ["t1", enc("text")],
+      ]),
+      write: [],
+      remove: [],
+      unwritten: [],
+    })
+  );
+  const of = (key: string) => [...s.data].filter(([k]) => k.startsWith(textPrefix(key)));
+  const before = of("t1");
+  expect(await Effect.runPromise(st.compact((key) => (key ? null : enc("tree's state")), "always", ["", "t1"]))).toBe(true);
+  expect([before.length > 0, of("t1")]).toEqual([true, before]);
+});
+
+// A text used again (loaded) while its own journal is being compacted: the load only reads, so the compaction's new
+// snapshot stays whole and the journal loads afterwards (storage.ts, loadText).
+test("a text loaded again during its own journal's compaction: the journal stays whole", async () => {
+  const s = new (class extends Noted {
+    held: Promise<void> | null = null;
+    override async sync(): Promise<void> {
+      await this.held;
+    }
+  })();
+  const st = stateStoreOf(s, { split: true, limits: COMPACT });
+  await Effect.runPromise(st.load);
+  const doc = new Y.Doc();
+  const up: Uint8Array[] = [];
+  doc.on("update", (u: Uint8Array) => up.push(u));
+  doc.getText("t").insert(0, "one");
+  doc.getText("t").insert(3, " two");
+  for (const u of up) await Effect.runPromise(st.commit({ updates: new Map([["t1", u]]), write: [], remove: [], unwritten: [] }));
+  expect((await Effect.runPromise(st.loadText("t1"))).length).toBe(2);
+  let open!: () => void;
+  s.held = new Promise((r) => (open = r));
+  const compacting = Effect.runPromise(st.compact(() => Y.encodeStateAsUpdate(doc), "always", ["t1"]));
+  await until(() => [...s.data.keys()].some((k) => k.startsWith(`${textPrefix("t1")}s/`)));
+  const during = await Effect.runPromise(st.loadText("t1"));
+  s.held = null;
+  open();
+  await compacting;
+  const again = new Y.Doc();
+  for (const u of await Effect.runPromise(stateStoreOf(s, { split: true, limits: COMPACT }).loadText("t1"))) Y.applyUpdate(again, u);
+  expect([during.length, again.getText("t").toString()]).toEqual([2, "one two"]);
+});
+
+// A text not held that moves while a write loads another one it must write: the write loads it too, and both files land.
+test("a split room writes a text that moved while its write was loading another", async () => {
+  const s = new (class extends Noted {
+    held: Promise<void> | null = null;
+    loading = 0;
+    override async list(options: any = {}): Promise<any> {
+      if (this.held && String(options.prefix ?? "").startsWith(KEYS.text)) this.loading++, await this.held;
+      return super.list(options);
+    }
+  })();
+  for (const p of ["index.html", "a.html", "b.html"]) await s.put(KEYS.file + p, new TextEncoder().encode(`<p>${p}</p>`));
+  await (await open(s, COMPACT, 1)).close();
+  const { room, close } = await open(s, COMPACT, 1);
+  const ada = participant("ada");
+  let go!: () => void;
+  s.held = new Promise((r) => (go = r));
+  room.as(ada, () => movePath(room.doc, "a.html", "c.html"));
+  await until(() => s.loading > 0);
+  room.as(ada, () => movePath(room.doc, "b.html", "d.html"));
+  s.held = null;
+  go();
+  const file = (p: string) => s.data.get(KEYS.file + p) && new TextDecoder().decode(s.data.get(KEYS.file + p) as Uint8Array);
+  await until(() => file("c.html") == "<p>a.html</p>" && file("d.html") == "<p>b.html</p>" && room.saved);
+  await close();
+});
+
+// A text a tab keeps typing in stays in memory past `idle`: each write of its file is a use (document/room/lazy.ts).
+test("a split room holds a text while a tab types in it", async () => {
+  const s = new Noted();
+  for (const p of ["index.html", "a.html"]) await s.put(KEYS.file + p, new TextEncoder().encode("<p>A</p>"));
+  await (await open(s, COMPACT, 1)).close();
+  const { room, close } = await open(s, COMPACT, 1, {}, 300);
+  const set = new DocSet();
+  const tab = joinLocal(room, set, new Awareness(set.tree), participant("bo"));
+  const a = await until(() => textAt(set, "a.html"));
+  const id = idAt(room.doc, "a.html")!;
+  for (const start = Date.now(); Date.now() - start < 700; ) {
+    a.insert(3, "x");
+    await until(() => !room.doc.isUnloaded(id) && textAt(room.doc, "a.html")!.length == a.length && room.saved);
+    expect(room.doc.isUnloaded(id)).toBe(false);
+  }
+  tab.leave();
+  await close();
+});
+
+// A text's first load fails (storage), and a later one works: the room's journal of it is the one that loaded, so its
+// next entry comes after those in storage (storage.ts, loadText).
+test("a text whose first load failed loads again, and its next edit is written after its history", async () => {
+  const s = new (class extends Noted {
+    fail = false;
+    override async list(options: any = {}): Promise<any> {
+      if (this.fail) throw new Error("storage is away");
+      return super.list(options);
+    }
+  })();
+  const st = stateStoreOf(s, { split: true, limits: COMPACT });
+  await Effect.runPromise(st.load);
+  const doc = new Y.Doc();
+  const up: Uint8Array[] = [];
+  doc.on("update", (u: Uint8Array) => up.push(u));
+  const commit = (u: Uint8Array) => Effect.runPromise(st.commit({ updates: new Map([["t1", u]]), write: [], remove: [], unwritten: [] }));
+  doc.getText("t").insert(0, "one");
+  doc.getText("t").insert(3, " two");
+  for (const u of up) await commit(u);
+  const reopened = stateStoreOf(s, { split: true, limits: COMPACT });
+  await Effect.runPromise(reopened.load);
+  s.fail = true;
+  expect(await Effect.runPromise(Effect.result(reopened.loadText("t1"))).then((r) => r._tag)).toBe("Failure");
+  s.fail = false;
+  expect((await Effect.runPromise(reopened.loadText("t1"))).length).toBe(2);
+  doc.getText("t").insert(7, " three");
+  await Effect.runPromise(reopened.commit({ updates: new Map([["t1", up[2]!]]), write: [], remove: [], unwritten: [] }));
+  const again = new Y.Doc();
+  for (const u of await Effect.runPromise(stateStoreOf(s, { split: true, limits: COMPACT }).loadText("t1"))) Y.applyUpdate(again, u);
+  expect(again.getText("t").toString()).toBe("one two three");
+});
+
+// A write to a text's journal that the room never loaded (a new epoch's room that keeps the files' ids): it goes after
+// the history in storage, never over it (storage.ts, journalOf).
+test("a write to the journal of a text the room never loaded goes after its history", async () => {
+  const s = new Noted();
+  const st = stateStoreOf(s, { split: true, limits: COMPACT });
+  await Effect.runPromise(st.load);
+  const doc = new Y.Doc();
+  const up: Uint8Array[] = [];
+  doc.on("update", (u: Uint8Array) => up.push(u));
+  doc.getText("t").insert(0, "one");
+  doc.getText("t").insert(3, " two");
+  doc.getText("t").insert(7, " three");
+  const write = (store: typeof st, u: Uint8Array) =>
+    Effect.runPromise(store.commit({ updates: new Map([["t1", u]]), write: [], remove: [], unwritten: [] }));
+  await write(st, up[0]!);
+  await write(st, up[1]!);
+  const reopened = stateStoreOf(s, { split: true, limits: COMPACT });
+  await Effect.runPromise(reopened.load);
+  await write(reopened, up[2]!);
+  const again = new Y.Doc();
+  for (const u of await Effect.runPromise(stateStoreOf(s, { split: true, limits: COMPACT }).loadText("t1"))) Y.applyUpdate(again, u);
+  expect(again.getText("t").toString()).toBe("one two three");
 });

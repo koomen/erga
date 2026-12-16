@@ -47,3 +47,13 @@ test("a 21 MB start comes in answers of about 1 MB, in parts of about a page, an
   expect(texts(reader).length).toBe(1757);
   expect(new Map(texts(reader).map(([p, t]) => [p, t.toString()]))).toEqual(new Map(texts(doc).map(([p, t]) => [p, t.toString()])));
 });
+
+// A start of a room that counted its own bytes and gave fewer docs than it has (document/api/http.ts: the texts it does
+// not hold are read one at a time) asks for the rest even when those it gave all fit.
+test("a start cut short by its caller has a next answer, which names what the first gave", () => {
+  const doc = new DocSet();
+  doc.transact(() => putText(doc, "a.md", new Y.Text("A")));
+  const { parts, next } = nextDocsStart(doc.all(), new Map(), START_ANSWER, STATE_PAGE, true);
+  expect([...parts].length).toBeGreaterThan(0);
+  expect([...readVectors(next()).keys()].sort()).toEqual([...doc.all()].map(([key]) => key).sort());
+});

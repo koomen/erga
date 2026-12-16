@@ -224,6 +224,7 @@ async function makeRoom(scope: Scope.Closeable, initial: Record<string, string> 
     remove: (k) => Effect.sync(() => void storeData.delete(k)),
   });
   const stateLayer = Layer.succeed(StateStore, {
+    loadText: () => Effect.succeed([]),
     load: Effect.succeed(null),
     commit: (c) =>
       Effect.sync(() => {

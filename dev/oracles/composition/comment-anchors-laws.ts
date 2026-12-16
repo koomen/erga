@@ -168,7 +168,12 @@ const drive =
         author: { user: "ada", name: "Ada", color: "#12a594", kind: "agent" },
         canEdit: () => true,
       };
-      const room = { doc, as: (_p: Participant, fn: () => void) => doc.transact(fn), refusal: () => null } as unknown as Room;
+      const room = {
+        doc,
+        as: (_p: Participant, fn: () => void) => doc.transact(fn),
+        refusal: () => null,
+        texts: { needPaths: () => Effect.void },
+      } as unknown as Room;
       const ws = new Workspace(room, p);
       const start = placeIn(plan.blocks, plan.own, plan.offset, plan.quote.length);
       const anchor = anchorOf(t, start.from, start.to)!;

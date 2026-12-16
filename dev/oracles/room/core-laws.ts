@@ -605,7 +605,7 @@ const realRoomTreeTarget: OracleTarget<RoomTreePlan> = {
             )
           );
           reopenedSameEpoch = room2.epoch === firstEpoch;
-          reopenedText = room2.text("index.html") ?? "";
+          reopenedText = (await Effect.runPromise(room2.texts.text("index.html"))) ?? "";
         } finally {
           await Effect.runPromise(Scope.close(scope2, Exit.void));
         }
@@ -658,6 +658,7 @@ const realRoomTreeTarget: OracleTarget<RoomTreePlan> = {
       rmdir: (p) => Effect.sync(() => void diskFolders.delete(p)),
     });
     const stateLayer = Layer.succeed(StateStore, {
+      loadText: () => Effect.succeed([]),
       lazyFiles: true,
       load: Effect.sync(() => ({
         docs: new Map([["", savedDocUpdates]]),

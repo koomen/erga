@@ -97,6 +97,7 @@ function makeStubRoom(initFiles: Record<string, string>, initAssets: string[], i
       doc.transact(fn);
     },
     refusal: (part: Participant) => (part.canEdit() ? null : { why: "view", message: "read only" }),
+    texts: { needPaths: () => Effect.void },
   } as unknown as Room;
   return { doc, room, p, setEditable: (v: boolean) => (editable = v) };
 }

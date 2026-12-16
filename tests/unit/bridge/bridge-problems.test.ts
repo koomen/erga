@@ -349,7 +349,12 @@ test("save checks return syntax errors without blocking on Workspace edit/write,
   const js = new Y.Text();
   js.insert(0, "export const a = 1;\n");
   putText(doc, "app.js", js);
-  const room = { doc, as: (_p: Participant, change: () => void) => doc.transact(change), refusal: () => null } as unknown as Room;
+  const room = {
+    doc,
+    as: (_p: Participant, change: () => void) => doc.transact(change),
+    refusal: () => null,
+    texts: { needPaths: () => Effect.void },
+  } as unknown as Room;
   const ws = new Workspace(room, {
     act: { login: "ada", via: VIA.token("Agent"), grant: "g1" },
     author: { user: "ada", name: "Ada", color: "#12a594", kind: "agent" },

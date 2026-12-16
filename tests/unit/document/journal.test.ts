@@ -51,6 +51,9 @@ class Shaky extends MemoryStorage {
 }
 
 /** A room on `storage` with a journal (`journal`: its own limits), open until `close`. */
+/** A text of the room, loaded if it is not held (document/room/lazy.ts). */
+const read = (room: Room, path: string) => Effect.runPromise(room.texts.text(path));
+
 async function open(storage: Storage, opts: { journal?: Journal; writeDelay?: number; fileDelay?: number } = {}) {
   const scope = Effect.runSync(Scope.make());
   let edits = 0;
@@ -122,7 +125,7 @@ function covers(kept: Y.Doc, doc: Y.Doc) {
   return [...Y.decodeStateVector(Y.encodeStateVector(doc))].every(([client, clock]) => have.get(client) == clock);
 }
 
-test("a room opens again as it was: its snapshots and logs in two reads of storage, no file read", async () => {
+test("a room opens again as it was: its tree's journal in one read of storage, each text's in one as it is asked for, no file read", async () => {
   const s = new Shaky();
   await s.put(KEYS.file + "index.html", new TextEncoder().encode("<p>Hello</p>"));
   await s.put(KEYS.file + "notes.md", new TextEncoder().encode("# Notes"));
@@ -140,10 +143,11 @@ test("a room opens again as it was: its snapshots and logs in two reads of stora
 
   s.reads = 0;
   const b = await open(s);
-  // The journals (a list of the tree's, one of the texts'), and nothing else: no file was read.
-  expect(s.reads).toBe(2);
-  expect(b.room.text("index.html")).toBe(want);
-  expect(b.room.text("notes.md")).toBe("# Notes, more");
+  // The journals (a list of the tree's, then one of each text's as the tab asks for it, answered from it), and nothing
+  // else: no file was read.
+  await until(() => s.reads == 3);
+  expect(await read(b.room, "index.html")).toBe(want);
+  expect(await read(b.room, "notes.md")).toBe("# Notes, more");
   expect(b.room.epoch).toBe(a.room.epoch);
   // Every edit it had, each client's as far as it went (the new peer adds its own).
   const after = Y.decodeStateVector(Y.encodeStateVector(b.room.doc.tree));
@@ -174,7 +178,7 @@ test("the log becomes a snapshot when it grows, and the history still loads whol
   const want = a.room.text("index.html");
   await a.close();
   const b = await open(s);
-  expect(b.room.text("index.html")).toBe(want);
+  expect(await read(b.room, "index.html")).toBe(want);
   expect(want).toBe("<p>yyxxxxxxxxxxx</p>");
   await b.close();
 });
@@ -198,7 +202,7 @@ test("a compaction stopped half way, or a write cut short, leaves a history that
   s.failPut = null;
   const first = cloneOf(s);
   let b = await open(first, one(first));
-  expect(b.room.text("index.html")).toBe("<p>two one </p>");
+  expect(await read(b.room, "index.html")).toBe("<p>two one </p>");
   b.drop();
 
   // Stopped after the head, before the old snapshot and log were deleted: they're skipped, and go with the next write.
@@ -213,7 +217,7 @@ test("a compaction stopped half way, or a write cut short, leaves a history that
   const left = cloneOf(s);
   expect(roomKeys(left).filter((k) => k.startsWith("room/s/")).length).toBeGreaterThan(1);
   b = await open(left, one(left));
-  expect(b.room.text("index.html")).toBe("<p>three two one </p>");
+  expect(await read(b.room, "index.html")).toBe("<p>three two one </p>");
   b.text().insert(3, "four ");
   await until(() => roomKeys(left).filter((k) => k.startsWith("room/s/")).length == 1);
   b.drop();
@@ -229,7 +233,7 @@ test("a compaction stopped half way, or a write cut short, leaves a history that
   const after = cloneOf(s);
   a.drop();
   b = await open(after, one(after));
-  expect(b.room.text("index.html")).toBe("<p>five three two one </p>");
+  expect(await read(b.room, "index.html")).toBe("<p>five three two one </p>");
   await b.close();
 });
 
@@ -255,7 +259,7 @@ test("a state bigger than a stored value is cut into parts, each under the limit
   for (const k of entry) expect((s.data.get(k) as Uint8Array).length).toBeLessThanOrEqual(PART);
   b.drop();
   const c = await open(s);
-  expect(c.room.text("big.html")!.length).toBe(big.length + PART + 10);
+  expect((await read(c.room, "big.html"))!.length).toBe(big.length + PART + 10);
   await c.close();
 });
 
@@ -396,8 +400,8 @@ test("a version of a 21 MB document leaves the room answering its tabs while its
   expect(want).toStartWith("<p>x");
   await a.close();
   const b = await open(s);
-  expect(b.room.text("index.html")).toBe(want);
-  expect(b.room.text("notes/653.html")).toBe(page);
+  expect(await read(b.room, "index.html")).toBe(want);
+  expect(await read(b.room, "notes/653.html")).toBe(page);
   await b.close();
 }, 30_000);
 

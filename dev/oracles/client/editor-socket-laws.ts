@@ -548,6 +548,8 @@ const realTarget: OracleTarget<Plan> = {
           Scope.provide(scope)
         )
       );
+      // (As open.ts does: the room holds its index page from the start.)
+      await Effect.runPromise(room.texts.needPaths([PAGE]));
       participants.opened(room, null);
     };
     await open();

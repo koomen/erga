@@ -117,7 +117,12 @@ test("an agent's page edit that moves one block and changes a word of another ke
     author: { user: "ada", name: "Ada", color: "#12a594", kind: "agent" },
     canEdit: () => true,
   };
-  const room = { doc, as: (_p: Participant, fn: () => void) => doc.transact(fn), refusal: () => null } as unknown as Room;
+  const room = {
+    doc,
+    as: (_p: Participant, fn: () => void) => doc.transact(fn),
+    refusal: () => null,
+    texts: { needPaths: () => Effect.void },
+  } as unknown as Room;
   const quote = src.indexOf("before the crowds");
   const anchor = anchorOf(t, quote, quote + "before the crowds".length)!;
   Effect.runSync(

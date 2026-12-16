@@ -12,7 +12,8 @@ import type * as Y from "yjs";
 import { byLine, SYSTEM, type Act } from "../../shared/attribution.ts";
 import type { Open } from "../history/history.ts";
 import type { DocumentDeps, DocumentInfo } from "../life/document.ts";
-import { DocSet, fileIds, filePaths, folders, idAt, pathOf, pathsTouched, textAt } from "../model/content.ts";
+import { DocSet, fileIds, filePaths, folders, idAt, isTextFile, pathOf, pathsTouched, textsTouched } from "../model/content.ts";
+import { paperPath } from "../model/pages.ts";
 import type { BlobRef } from "../store/blobs.ts";
 import { fileStoreOf, FileStore, RefIndex, StateStore, stateStoreOf, TimeIndex } from "../store/storage.ts";
 import type { Participants } from "./participants.ts";
@@ -81,24 +82,35 @@ export async function openRoom(h: RoomHost): Promise<Opened> {
     await Effect.runPromise(Scope.close(scope, Exit.void));
     throw e;
   });
+  // (Its page, and a paper's source beside it, held from the start and kept: its title and its first tab need them.
+  // Each other text loads as it is used, and leaves memory when unused: lazy.ts.)
+  const keep = async (path: string | null) => {
+    if (path == null) return;
+    await Effect.runPromise(room.texts.needPaths([path])).catch(async (e) => {
+      await Effect.runPromise(Scope.close(scope, Exit.void));
+      throw e;
+    });
+    const id = idAt(room.doc, path);
+    if (id) room.doc.keep(id);
+  };
+  await keep(info.index);
+  await keep(paperPath(room.texts.held(info.index) ?? ""));
   participants.opened(room, info.disk?.only ? info.index : null);
+  // Each text's hash at the last version, by its file's id, while it has not changed since (`forVersion`), held or not;
+  // a change forgets it. And each text read for a cut under way: a change forgets it too.
+  const versioned = new Map<string, string>(),
+    reading = new Set<string>();
   // Every edit to the files, and who made it: a version is cut once a burst of them ends (History.noteEdit).
   room.doc.onTransaction((key, tr) => {
+    for (const id of textsTouched(room.doc, key, tr)) {
+      versioned.delete(id);
+      reading.delete(id);
+    }
     const paths = filesTouched(room.doc, key, tr);
     if (!paths) return;
     // Its name comes from where the change came in: a tab can't put another user's name on its edit.
     const by = room.madeBy(tr.origin);
     h.edited(by ? byLine(by.login, by.via) : by === null ? (info.disk ? "on disk" : "files uploaded") : byLine(SYSTEM), paths, by ?? null);
-  });
-  // Each text's hash at the last version, while it has not changed since (`forVersion`); a change forgets it.
-  const versioned = new WeakMap<Y.AbstractType<any>, string>();
-  // A text read for a cut under way; a change forgets it too.
-  const reading = new WeakSet<Y.AbstractType<any>>();
-  room.doc.onTransaction((_key, tr) => {
-    for (const t of [...tr.changed.keys(), ...tr.changedParentTypes.keys()]) {
-      versioned.delete(t);
-      reading.delete(t);
-    }
   });
   /** A file that the room holds no text of, from storage: a blob as its ref (no bytes read). */
   const fileOf = async (path: string) =>
@@ -117,7 +129,8 @@ export async function openRoom(h: RoomHost): Promise<Opened> {
       const out = new Map<string, Uint8Array>();
       const encoder = new TextEncoder();
       for (const path of paths()) {
-        const text = room.text(path);
+        // (A text the room does not hold is storage's file: lazy.ts.)
+        const text = room.texts.held(path);
         const bytes = text != null ? encoder.encode(text) : await Effect.runPromise(Effect.orElseSucceed(files.read(path), () => null));
         if (bytes) out.set(path, bytes);
       }
@@ -128,7 +141,7 @@ export async function openRoom(h: RoomHost): Promise<Opened> {
       const out = new Map<string, Uint8Array | BlobRef>();
       const encoder = new TextEncoder();
       for (const path of paths()) {
-        const text = room.text(path);
+        const text = room.texts.held(path);
         if (text != null) {
           out.set(path, encoder.encode(text));
           continue;
@@ -142,25 +155,28 @@ export async function openRoom(h: RoomHost): Promise<Opened> {
     // made (a large document's text is tens of MB, and its object has 128 MB).
     forVersion: async () => {
       const out = new Map<string, Uint8Array | Pick<BlobRef, "hash">>();
-      const read: [Y.Text, string][] = [];
+      const read: [string, string][] = [];
       const encoder = new TextEncoder();
       for (const path of paths()) {
-        const text = textAt(room.doc, path);
-        const hash = text && versioned.get(text);
-        if (hash) out.set(path, { hash });
-        else if (text) {
-          out.set(path, encoder.encode(text.toString()));
-          reading.add(text);
-          read.push([text, path]);
-        } else {
-          const data = await fileOf(path);
-          if (data) out.set(path, data);
+        const id = idAt(room.doc, path) ?? "",
+          hash = versioned.get(id);
+        if (hash) {
+          out.set(path, { hash });
+          continue;
         }
+        // (Noted before it is read: an edit meanwhile forgets it. A text the room does not hold is its file: lazy.ts.)
+        if (isTextFile(room.doc, path)) {
+          reading.add(id);
+          read.push([id, path]);
+        }
+        const text = room.texts.held(path),
+          data = text != null ? encoder.encode(text) : await fileOf(path);
+        if (data) out.set(path, data);
       }
       return {
         files: out,
         stored: (manifest) => {
-          for (const [text, path] of read) if (reading.has(text) && manifest[path]) versioned.set(text, manifest[path]);
+          for (const [id, path] of read) if (reading.has(id) && manifest[path]) versioned.set(id, manifest[path]);
         },
       };
     },

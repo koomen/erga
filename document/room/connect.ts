@@ -91,7 +91,7 @@ export function connectTab(
   const conn: Connection = {
     readOnly: !!opts.readOnly,
     send: out,
-    receive: (message) => {
+    receive: (message, read) => {
       try {
         const [key, inner] = docOfMessage(message);
         const decoder = new Decoder(inner);
@@ -103,7 +103,7 @@ export function connectTab(
           if (update && (opts.readOnly || !participant.canEdit())) return true;
           // A text's doc the room doesn't hold: made by the tab's update (a new file's text, which may come before
           // the tree's entry for it); a request for one has no answer.
-          const doc = room.docs.doc(key) ?? (update ? room.docs.textDoc(key) : null);
+          const doc = read ?? room.docs.doc(key) ?? (update ? room.docs.textDoc(key) : null);
           // (A request for a text the room lacks, from a tab that made it while away (a bridge's mount): asked back for
           // all of it.)
           if (!doc) {

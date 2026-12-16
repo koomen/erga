@@ -35,6 +35,9 @@ export class SetUndo {
       });
       m.on("stack-item-added", ({ stackItem }) => void stackItem.meta.set(STEP, (this.current ??= this.next())));
       this.managers.push(m);
+      // (A text with a history to undo stays held: its manager has the doc.)
+      const key = set.key(doc);
+      if (key) this.stops.push(set.keep(key));
       return m;
     };
     // (A doc's manager comes with this participant's first change there, and takes that change: a document of many

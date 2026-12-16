@@ -8,18 +8,13 @@
 // request for the document's details (its hello) and the room's whole state, on the connection the page came on
 // (GET /api/start: contracts/room/socket.ts), and the socket at the same time. A Collab takes both over (`start`,
 // `early`: the socket with whatever came on it before then). Without a start, the socket's own sync brings the state.
-// Once the state is in and the socket open, the replica asks for what changed since (sync step 1), as one that
-// reconnects does; that one also names the history it holds (its epoch), and a socket on another history than the
-// start's is refused.
+// Once the state is in and the socket open, the replica asks for what changed since (sync step 1), as on reconnect,
+// naming the history it holds (its epoch): a socket on another history than the start's is refused.
 //
-// Local edits are CodeMirror transactions; each becomes one Yjs transaction
-// on the document's Y.Text. Edits from anyone else arrive as Y.Text events,
-// are turned back into CodeMirror changes and applied through the same path
-// agent edits always took (`PageEditor.applyExternal`), so the page patches
-// in place and marks the change, now in its author's colour. Presence rides
-// on awareness: who is here, where their caret is (as Yjs relative
-// positions, so it stays put while the text around it changes), when each
-// tab was last used, and whether an agent is busy.
+// Local edits are CodeMirror transactions; each becomes one Yjs transaction on the document's Y.Text. Edits from anyone
+// else arrive as Y.Text events, become CodeMirror changes and go the way agent edits go (`PageEditor.applyExternal`):
+// the page patches in place and marks the change in its author's colour. Presence rides on awareness: who is here,
+// their caret (Yjs relative positions), when each tab was last used, whether an agent is busy. Of the texts, a tab holds its page's and each it opens (`open`).
 //
 // The replica is on a file, not on a path (document/model/content.ts: a file is its id): it finds the file at the
 // page's path as it joins, and stays on it when someone renames or moves it, so what the person types until the
@@ -54,7 +49,6 @@ import {
   assetsById,
   authorOf,
   deltaToChanges,
-  hasSeen,
   idAt,
   introduce,
   pathOf,
@@ -67,7 +61,9 @@ import {
   textIds,
   textOf,
   treeMaps,
+  hasSeen,
   holds,
+  isText,
   DocSet,
   applyDocs,
   docsUpdate,
@@ -75,12 +71,11 @@ import {
 } from "../../document/model/content";
 import type { Author } from "../../shared/author";
 import { changesBetween } from "../../document/model/changes";
-import { rebaseOnce } from "../../document/model/merge";
 import { applyStart, decodeStart, MERGE_FELL_BACK, PING, PONG, type StartPart } from "../../contracts/room/socket";
 import { base64, fromBase64 } from "../../shared/bytes";
 import { sleep } from "../../shared/time";
 import { claimKept, keepReplica, readKept, textHash, type Keeper, type Kept } from "./kept";
-import { separateDrafts, survivingEdits, takeAnswer, type Draft } from "./offline-edits";
+import { adopted, separateDrafts, survivingEdits, takeAnswer, type Draft } from "./offline-edits";
 import { afterPause } from "./pause";
 import type { RoomClose } from "./port-socket";
 import { SIGNED_OUT, socketStep, type PhaseEffect, type PhaseEvent, type SocketPhase } from "../../shared/socket-phase";
@@ -116,10 +111,7 @@ export interface Presence {
   busy?: boolean;
   activity?: string | null;
   cursor?: { path: string; anchor: unknown; head: unknown | null } | null;
-  /**
-   * When this tab was last focused or used (ms). A person with several tabs
-   * open is shown by the one they used last, so only its caret is drawn.
-   */
+  /** When this tab was last focused or used (ms): a person is shown by their last-used tab, its caret alone. */
   active?: number;
 }
 
@@ -384,19 +376,23 @@ export class Collab {
    * (`base`). That text may be behind the files: the room stored an edit, and lost its history before this tab heard so
    * (it was off the network). So what the files' text has already goes in no second time (document/model/merge.ts,
    * rebaseOnce). One tab takes it (claimKept), so they go in once.
-   * Trap: claimKept has taken it out of the browser before the merge runs, so nothing here may throw: a merge that
-   * throws goes in by a plain one (adopted), else what the tab typed off the network is gone.
+   * Trap: claimKept takes it out of the browser, so nothing after may throw (a merge that throws goes in by a plain
+   * one: adopted) or wait (each kept text opens before; or a later load adopts), else what the tab typed is gone.
    */
   private async adopt(k: Kept): Promise<void> {
-    const bases = this.opts.keep ? await claimKept(this.opts.keep, k.epoch) : null;
-    if (!bases) return;
+    if (!this.opts.keep) return;
     const was = new DocSet();
     applyDocs(was, readDocs(k.update));
+    const opens = textIds(was).flatMap((id) => (textOf(was, id) ? [this.open(pathsById(was).get(id) ?? id)] : []));
+    if (!(await Promise.race([Promise.all(opens).then(() => 1), sleep(5000)]))) return;
+    const bases = await claimKept(this.opts.keep, k.epoch);
+    if (!bases) return;
     this.doc.transact(() => {
       let inserted = false;
       const deleted = new Set<Y.Doc>();
       for (const id of textIds(was)) {
-        const text = textOf(was, id)!;
+        const text = textOf(was, id);
+        if (!text) continue;
         // The new history has other ids: the file is the one at the path it had, and its base is what the files
         // held at that path. (A replica kept before files had ids has no paths: a file's id was its path.)
         const path = pathsById(was).get(id) ?? id;
@@ -490,10 +486,27 @@ export class Collab {
     this.askMissing();
   }
 
-  /** Each text that the tree names and this tab holds no doc of (made since its start): asked for. */
+  /** The page's text, and each this tab opened (`open`), that the tree names and this tab lacks: asked for. */
   private askMissing(): void {
+    // (One the tree no longer names has no answer: its waits end.)
+    for (const [id, waits] of this.opening) if (!isText(this.doc, id)) this.opening.delete(id), waits.forEach((r) => r());
     if (!this.doc.split || !this.connected) return;
-    for (const id of textIds(this.doc)) if (!this.doc.doc(id)) this.ask(id, this.doc.textDoc(id));
+    for (const id of [idAt(this.doc, this.joined), ...this.opened])
+      if (id != null && isText(this.doc, id) && !this.doc.doc(id)) this.ask(id, this.doc.textDoc(id));
+  }
+
+  /** The texts this tab opened, and who waits for each answer. */
+  private readonly opened = new Set<string>();
+  private readonly opening = new Map<string, (() => void)[]>();
+
+  /** Opens the text at `path` (a tab holds its page's, and each other as it uses it). Null: nothing to wait for. */
+  open(path: string): Promise<void> | null {
+    const id = idAt(this.doc, path);
+    if (id == null || !this.doc.split || !isText(this.doc, id) || (this.doc.doc(id) && !this.asking.has(id))) return null;
+    this.opened.add(id);
+    const done = new Promise<void>((r) => this.opening.set(id, [...(this.opening.get(id) ?? []), r]));
+    this.askMissing();
+    return done;
   }
 
   /** The docs this tab asked the room for on this socket, until each one's answer is in: then it is synced. */
@@ -787,8 +800,13 @@ export class Collab {
           this.answerAfterSync.set(key, decoder.readBytes());
           return;
         }
-        // (A text's doc that this tab doesn't hold yet: a file made since its start.)
-        const doc = this.doc.doc(key) ?? this.doc.textDoc(key);
+        // A text this tab doesn't hold: its edit says that file changed.
+        const doc = this.doc.doc(key);
+        if (!doc) {
+          const at = this.live && decoder.peekUint() != SYNC_STEP1 ? pathOf(this.doc, key) : null;
+          if (at) noteFiles(new Set([at])), this.opts.onFiles([at]);
+          return;
+        }
         const vector = this.answerAfterSync.get(key);
         const kind = decoder.peekUint();
         if (vector && draft && kind === SYNC_STEP2) {
@@ -800,7 +818,11 @@ export class Collab {
           reply.writeBytes(Y.encodeStateAsUpdate(doc, vector));
         } else readSyncMessage(decoder, reply, doc, this);
         if (reply.length > 1) this.send(docMessage(key, reply.toBytes()));
-        if (kind == SYNC_STEP2) this.asking.delete(key);
+        if (kind == SYNC_STEP2) {
+          this.asking.delete(key);
+          for (const r of this.opening.get(key) ?? []) r();
+          this.opening.delete(key);
+        }
         // (The tree may name texts it holds no doc of: synced once it has them too.)
         if (!key) this.askMissing();
         if (kind == SYNC_STEP2 && !this.asking.size && this.phase.at == "open" && !this.phase.ready) {
@@ -937,11 +959,7 @@ export class Collab {
     aw.setLocalStateField("cursor", cursor);
   }
 
-  /**
-   * This tab was focused or used: make it the one its person is shown by.
-   * Newer than any of their other tabs even if the clocks disagree, and
-   * nothing is sent while it already is.
-   */
+  /** This tab was focused or used: the one its person is shown by (newest even if clocks disagree; sent only once). */
   activate(): void {
     const aw = this.awareness;
     if (!this.me) return;
@@ -952,11 +970,7 @@ export class Collab {
     aw.setLocalStateField("active", Math.max(Date.now(), newest + 1));
   }
 
-  /**
-   * Everyone else as they're shown: one presence per person, from the tab
-   * they used last, and none for your own other tabs. Agents are their own
-   * participants, each shown as it is.
-   */
+  /** Everyone else as shown: one presence per person, from their last-used tab (none of yours); each agent as it is. */
   shown(): Presence[] {
     const out: Presence[] = [],
       persons = new Map<string, Presence>();
@@ -1114,19 +1128,4 @@ function textBefore(t: Y.Text): string {
   let s = "";
   for (let n = t._start; n; n = n.right) s += n.content.getContent().join("");
   return s;
-}
-
-/**
- * The edits of `ours` (a kept replica's text of a file) as changes of `current`, both made from `base` (adopt). Where
- * rebaseOnce throws (it does on some paragraphs joined by both), a plain merge of the two by lines, which can't: each
- * line of both sides stays, and a line that both changed may show two times. The page says so in its console, and the room hears so (fellBack).
- */
-function adopted(path: string, base: string, current: string, ours: string, fellBack: () => void): ChangeSet {
-  try {
-    return rebaseOnce(base, current, ours);
-  } catch (e) {
-    fellBack();
-    console.error(`page editor: ${path}: what this tab kept went in by a plain merge (${e}); check the page`);
-    return changesBetween(base, ours).map(changesBetween(base, current));
-  }
 }

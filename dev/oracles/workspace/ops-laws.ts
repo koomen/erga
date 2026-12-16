@@ -386,6 +386,7 @@ const realOpsTarget: OracleTarget<OpsScenario> = {
               folderSet.delete(p);
               for (const k of [...filesMap.keys()]) if (k.startsWith(p + "/")) filesMap.delete(k);
             }),
+          texts: { needPaths: () => Effect.void },
         } as unknown as Room;
         const by = {
           act: { login: "ada" },

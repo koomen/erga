@@ -68,7 +68,7 @@ export class FileStore extends Context.Service<
 
 /** What a room saved: each doc's history (a snapshot, then the updates after it, in order). */
 export interface Saved {
-  /** By the doc's key (document/model/content.ts, DocSet): "" the tree, else a text's file id. */
+  /** By the doc's key (document/model/content.ts, DocSet): "" the tree, else a text's file id. A split one's: the tree's alone (each text loads as it is used: `loadText`). */
   docs: Map<string, Uint8Array[]>;
   /** Whether each text has a doc (and a journal) of its own. */
   split: boolean;
@@ -100,15 +100,21 @@ export class StateStore extends Context.Service<
   {
     /** The saved history, or null if there's none. */
     readonly load: Effect.Effect<Saved | null, StoreError>;
+    /**
+     * A split document's text's history (its journal: one list of storage), as the room first uses it: its journal
+     * then takes the text's writes. `peek`: only read, for a walk (the journal of a text that is not held is unused).
+     */
+    readonly loadText: (id: string, peek?: boolean) => Effect.Effect<Uint8Array[], StoreError>;
     /** Writes one commit: in one transaction where storage has them. */
     readonly commit: (c: Commit) => Effect.Effect<void, StoreError>;
     /**
-     * Makes each doc's whole state (`state(key)`, asked only if needed) its journal's snapshot in place of its log, if
-     * `when` calls for it: "log" when the log is long, "cut" (a version) when it's long for the snapshot, "always".
+     * Makes each doc's whole state (`state(key)`, asked only if needed; null: that doc is skipped) its journal's snapshot
+     * in place of its log, if `when` calls for it: "log" when the log is long, "cut" (a version) when it's long for the
+     * snapshot, "always".
      * `keys`: every doc the room holds. Whether it did, for any.
      */
     readonly compact: (
-      state: (key: string) => Uint8Array,
+      state: (key: string) => Uint8Array | null,
       when: "log" | "cut" | "always",
       keys: Iterable<string>
     ) => Effect.Effect<boolean, StoreError>;
@@ -125,6 +131,7 @@ export class StateStore extends Context.Service<
       const files = yield* FileStore;
       return StateStore.of({
         load: Effect.succeed(null),
+        loadText: () => Effect.succeed([]),
         commit: (c) =>
           Effect.gen(function* () {
             for (const [path, text] of c.write) yield* files.write(path, text);
@@ -760,13 +767,18 @@ export function stateStoreOf(
   let marked = false;
   /** The tree's journal: one doc's (room/), or a split document's tree (tree/). */
   let journal = opts.journal ?? new Journal(storage, limits, split ? KEYS.tree : KEYS.room);
-  /** A split document's texts' journals, by file id: made as a text's first update or snapshot comes. */
+  /** A split document's texts' journals, by file id: loaded (`loadText`), or made for a new text by its first update. */
   const texts = new Map<string, Journal>();
-  const journalOf = (key: string): Journal => {
+  // Trap: a text's journal writes only after it has loaded (a new text's: nothing there), so its entries come after
+  // the history in storage (a room of a new epoch that keeps the files' ids, or a text whose first load failed).
+  const journalOf = async (key: string): Promise<Journal> => {
     if (key == "") return journal;
-    let j = texts.get(key);
-    if (!j) texts.set(key, (j = new Journal(storage, limits, textPrefix(key))));
-    return j;
+    const known = texts.get(key);
+    if (known) return known;
+    const j = new Journal(storage, limits, textPrefix(key));
+    await j.load();
+    if (!texts.has(key)) texts.set(key, j);
+    return texts.get(key)!;
   };
   const refs = opts.refs ?? new RefIndex(storage);
   const times = opts.times ?? new TimeIndex(storage);
@@ -778,7 +790,7 @@ export function stateStoreOf(
     await storage.delete([KEYS.migrating]);
     await storage.sync();
   };
-  /** A split document: the tree's journal, then each text's, from two lists of storage. */
+  /** A split document: the tree's journal alone, from one list of storage (each text's loads as it is used). */
   const loadSplit = async (listed: Map<string, unknown>): Promise<Saved | null> => {
     const tree = new Journal(storage, limits, KEYS.tree);
     const saved = await tree.load(listed);
@@ -786,10 +798,6 @@ export function stateStoreOf(
     split = true;
     journal = tree;
     const docs = new Map<string, Uint8Array[]>([["", saved.updates]]);
-    for (const [id, each] of await Journal.loadEach(storage, KEYS.text, limits)) {
-      texts.set(id, each.journal);
-      if (each.updates.length) docs.set(id, each.updates);
-    }
     return { docs, split, unwritten: saved.unwritten, ...(saved.ids ? { ids: saved.ids } : {}), reconcile: !!opts.reconcile };
   };
 
@@ -812,7 +820,9 @@ export function stateStoreOf(
     // The comments first, while the old texts are there (`move` reads them). Made again after a stop, it moves
     // nothing: a position in a new doc names no old character.
     opts.migrated?.(m.move);
+    let count = 0;
     for (const [id, state] of m.texts()) {
+      count++;
       await new Journal(storage, limits, textPrefix(id)).commit({ update: state, files: {}, remove: [], unwritten: [] });
       await storage.sync();
     }
@@ -829,7 +839,7 @@ export function stateStoreOf(
     await dropOld();
     const saved = await loadSplit(await storage.list<unknown>({ prefix: KEYS.tree }));
     marked = true;
-    opts.log?.(`  the history is a doc per text now: ${texts.size} texts`);
+    opts.log?.(`  the history is a doc per text now: ${count} texts`);
     return saved;
   };
 
@@ -859,6 +869,16 @@ export function stateStoreOf(
       if (!old) return loadSplit(listed);
       return migrateFrom(old);
     }),
+    loadText: (id, peek) =>
+      io(async () => {
+        if (!split) return [];
+        // The room's journal of a text is the one whose load worked: it knows the history's end, and all it wrote since.
+        // A load again (it may be compacting) only reads; so does a peek.
+        const j = new Journal(storage, limits, textPrefix(id));
+        const loaded = await j.load();
+        if (!peek && !texts.has(id)) texts.set(id, j);
+        return loaded?.updates ?? [];
+      }),
     commit: (c) =>
       io(async () => {
         const files: Record<string, unknown> = {},
@@ -904,7 +924,7 @@ export function stateStoreOf(
           }
         }
         const others: [Journal, Uint8Array][] = [];
-        for (const [key, update] of c.updates) if (key != "") others.push([journalOf(key), update]);
+        for (const [key, update] of c.updates) if (key != "") others.push([await journalOf(key), update]);
         // A new split history's first write says what layout it is.
         const marking = split && !marked;
         if (marking) files[KEYS.layout] = LAYOUT;
@@ -940,9 +960,10 @@ export function stateStoreOf(
         let did = false;
         // (One journal at a time: a split document compacts only those whose log has grown.)
         for (const key of split ? keys : [""]) {
-          const j = journalOf(key);
-          if (!j.wants(when)) continue;
-          await j.compact(state(key));
+          const j = await journalOf(key);
+          const now = j.wants(when) ? state(key) : null;
+          if (!now) continue;
+          await j.compact(now);
           did = true;
         }
         // (A new history's first snapshots: the layout's key goes with them. A tree/ without it loads split too.)

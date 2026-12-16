@@ -3,6 +3,7 @@
 
 import type { Connection, Participant, Room } from "../../document/room/room";
 import * as Y from "yjs";
+import * as Effect from "effect/Effect";
 import { textIds, type DocSet } from "../../document/model/content";
 import {
   Awareness,
@@ -32,7 +33,8 @@ export function connect(room: Room, by: Participant, send: (m: Uint8Array) => vo
   let open = true;
   room.tell = (m, except) => {
     next(m, except);
-    if (open && except !== conn) send(m);
+    // (As participants.ts tells its tabs: through the connection, which sends each what that tab may have and holds.)
+    if (open && except !== conn) conn.send(m);
   };
   return {
     ...conn,
@@ -63,10 +65,10 @@ export function joinLocal(room: Room, set: DocSet, awareness: Awareness, by: Par
       if (open) receive(m);
     })
   );
+  // (As participants.ts takes a tab's messages, one after another: lazy.ts, take.)
+  let taking = Promise.resolve();
   const toRoom = (m: Uint8Array) =>
-    queueMicrotask(() => {
-      if (open) conn.receive(m);
-    });
+    void (taking = taking.then(() => (open ? Effect.runPromise(Effect.asVoid(room.texts.take(conn, m))) : undefined)));
   const presence = (clients: number[]) => message(MSG_AWARENESS, (e) => e.writeBytes(encodeAwarenessUpdate(awareness, clients)));
   function receive(m: Uint8Array) {
     const [key, inner] = docOfMessage(m);

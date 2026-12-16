@@ -12,7 +12,9 @@ import type { TextEditor } from "../../contracts/page/editor";
 import { LOADING_AGAIN, type PlacedFile } from "./drop";
 import { imageSize, pathFor } from "./uploads";
 import { baseName, encodePath } from "../../document/model/pages";
-import { filePaths } from "../../document/model/content";
+import { filePaths, stamp, texts, type DocSet } from "../../document/model/content";
+import { elementOf } from "../../shared/browser/uploads";
+import type { Author } from "../../shared/author";
 
 export function dropFilesOf(o: {
   alerts: ReturnType<typeof pageAlerts>;
@@ -121,4 +123,17 @@ export function dropFilesOf(o: {
     window.parent?.postMessage({ type: "erga-upload", files: named, ...("point" in to && to.point ? { point: to.point } : {}) }, o.shell);
   }
   return { drops, awaited, placed, refused, drop };
+}
+
+/** An upload taken back: each page that this tab holds (its own, and those it opened) shows it no more. */
+export function takeOutUpload(doc: DocSet, path: string, me: Author): void {
+  doc.transact(() => {
+    for (const [pg, text] of texts(doc)) {
+      if (!/\.html?$/i.test(pg)) continue;
+      const at = elementOf(text.toString(), "../".repeat(pg.split("/").length - 1) + encodePath(path));
+      if (!at) continue;
+      text.delete(at.from, at.to - at.from);
+      stamp(text.doc!, me);
+    }
+  });
 }

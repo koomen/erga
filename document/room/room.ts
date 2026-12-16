@@ -1,68 +1,44 @@
-// The document room: one per document, holding the shared Yjs doc (see
-// document/model/content.ts) that every participant edits. A tab joins over a
-// WebSocket (`connect`) and sends its edits as Yjs updates. A change made on
-// the server (an operation of the document, an upload, the tree) is made on
-// the room's own doc, through one door: `as(participant, change)`.
+// The document room: one per document, holding the shared Yjs doc (document/model/content.ts) that every participant
+// edits. A tab joins over a WebSocket (`connect`) and sends its edits as Yjs updates. A change made on the server (an
+// operation of the document, an upload, the tree) is made on the room's own doc, through one door: `as(participant,
+// change)`.
 //
-// The room names each change from where it came in (`madeBy`): the
-// participant of the connection that sent it, or the one that made it
-// through the door. It never reads the name from what the change says of
-// itself. What a tab says of itself is held to that too: its name tag (the
-// authors map: `tags`) and its presence (`receive`) say who its participant
-// is, and nothing of another's.
+// The room names each change from where it came in (`madeBy`): the participant of the connection that sent it, or the
+// one that made it through the door, never from what the change says of itself. A tab's name tag (the authors map:
+// `tags`) and its presence (`receive`) say who its participant is, and nothing of another's.
 //
-// The room keeps no list of who is in it: participants.ts has the one
-// record of each participant, with its tabs' connections, and sends them
-// the room's messages (`tell`).
+// The room keeps no list of who is in it: participants.ts has the one record of each participant, with its tabs'
+// connections, and sends them the room's messages (`tell`).
 //
-// Trap: every change of the room's doc on the server goes through `as` (or
-// the room's own `act`, in a turn of its queue: `inTurn`). A transaction
-// that goes around them has no name ("the system"), no check of the
-// participant's right and no check of the lock (tests/rules/room-door.test.ts
-// refuses one).
+// Trap: every change of the room's doc on the server goes through `as` (or the room's own `act`, in a turn of its
+// queue: `inTurn`). A transaction that goes around them has no name ("the system"), no check of the participant's
+// right and no check of the lock (tests/rules/room-door.test.ts refuses one).
 //
-// While it's open the room is the source of truth. Its history is a journal
-// (`StateStore`): each write appends the Yjs update made since the one
-// before (400ms after the edits that make it), and now and then the whole
-// state becomes one snapshot in place of the log. A room opens from that
-// journal alone: the snapshot and the log after it, one read of storage.
-// A tab's edit may wait for that write: the tab holds it, and sends it again.
-// A change that the server makes (an operation's edit, the tree) is written
-// before its answer (`save`): nobody else holds it.
+// While it's open the room is the source of truth. Its history is a journal (`StateStore`): each write appends the
+// Yjs updates made since the one before (400ms after the edits), and now and then a doc's whole state becomes its
+// snapshot in place of its log. A room opens from its journals alone: a split room from its tree's, and each text
+// from its own as it is first used (lazy.ts). A tab's edit may wait for that write: the tab holds it, and sends it
+// again. A change that the server makes (an operation's edit, the tree) is written before its answer (`save`).
 //
-// The files are a view of the room, written from it, so an upload, the CLI
-// and git still see ordinary files. Over a journal they're written lazily
-// (each at most every `fileDelay`, 2 seconds, and all of them as the room
-// closes), and the journal names the files storage doesn't have yet, so a
-// room stopped before writing them writes them as it opens again. After each
-// write that leaves no file behind, the room tells every participant what the
-// files hold now ("stored"). Edits that
-// arrive as files (an editor, git) are merged in as ordinary edits: diffed
-// word by word against the last version both sides agreed on and rebased
-// over the room's edits since. Writes and merges take turns on one queue, so
-// neither can slip between the other's read and write.
+// The files are a view of the room, written from it, so an upload, the CLI and git still see ordinary files. Over a
+// journal they're written lazily (each at most every `fileDelay`, 2 s, and all as the room closes), and the journal
+// names the files storage doesn't have yet, so a room stopped first writes them as it opens. After each write that
+// leaves no file behind, the room tells every participant what the files hold now ("stored"). Edits that arrive as
+// files (an editor, git) are merged in as ordinary edits: diffed word by word against the last version both sides
+// agreed on, and rebased over the room's edits since. Writes and merges take turns on one queue.
 //
 // A file is its id (document/model/content.ts): a rename or a move writes only its path, so its text, its history and
 // its comments stay with it, as does an edit that a tab made off the network before the move. Storage keeps the files
 // by path, as a folder does. The room holds every file to one path of its own (`nameFiles`).
 //
-// A restarted room picks up the same history, so tabs that stayed open
-// reconnect and merge as if nothing happened. Without it (the state lost),
-// the room starts a new *epoch* from the files: a tab still holding the old
-// history would merge two unrelated histories and double the document, so
-// the room refuses it (`connect` returns null) and the tab reloads. A store
-// whose files change while the room is closed (a folder on disk) says so:
-// the room then reads every file as it opens, and merges what changed.
+// A restarted room picks up the same history, so tabs that stayed open reconnect and merge as if nothing happened.
+// Without it (the state lost), the room starts a new *epoch* from the files: a tab still holding the old history
+// would double the document, so the room refuses it (`connect` returns null) and the tab reloads. A store whose files
+// change while the room is closed (a folder on disk) says so: the room then reads every file as it opens.
 //
-// Platform-neutral on purpose: storage is the small `FileStore` and
-// `StateStore` services and connections are `send` callbacks, so the same
-// room runs in a Durable Object, and tests
-// give it storage in memory.
-//
-// A room is a scoped resource (`Room.make`): it writes on a fiber in its
-// scope, and closing the scope writes whatever is still unsaved. Talking to
-// participants stays synchronous (`connect`, `text`), since Yjs and the
-// sockets are callback APIs; everything that touches storage is an Effect.
+// Platform-neutral: storage is the `FileStore` and `StateStore` services, connections are `send` callbacks. A room is
+// a scoped resource (`Room.make`): it writes on a fiber in its scope; closing the scope writes what is unsaved. Talking
+// to participants is synchronous (`connect`); what touches storage (a text's load) is an Effect.
 
 import { createHash } from "node:crypto";
 import * as Clock from "effect/Clock";
@@ -96,6 +72,10 @@ import {
   TEXT_MAX,
   textAt,
   texts,
+  textIds,
+  idAt,
+  isTextFile,
+  pathOf,
   treeMaps,
   asAuthor,
   DocSet,
@@ -115,6 +95,7 @@ import { crossed, readersMessage, watchEditorsOnly } from "../model/editors-only
 import { connectTab } from "./connect.ts";
 import { tidy, tookTag, type Taken } from "./loose.ts";
 import { Stored } from "./stored.ts";
+import { LazyTexts } from "./lazy.ts";
 
 /** One tab of a participant, joined to the room (its socket). Its participant's record keeps it: the room has no list. */
 export interface Connection {
@@ -122,8 +103,8 @@ export interface Connection {
   readonly readOnly: boolean;
   /** Carries one of the room's messages to the tab. */
   send(message: Uint8Array): void;
-  /** Handles a message from the tab; false if it was malformed (the caller should hang up). */
-  receive(message: Uint8Array): boolean;
+  /** A message from the tab; false: malformed (hang up). `doc`: its text's, read for it alone (lazy.ts). */
+  receive(message: Uint8Array, doc?: Y.Doc): boolean;
   close(): void;
 }
 
@@ -150,9 +131,8 @@ export class Room {
   /** What storage last had of each text file: the base for merging edits made there (stored.ts). */
   private stored = new Stored(hashText, (path) => this.log(`  no base kept for ${path}: merged from the room's text`));
   /**
-   * What the files hold of the history: each client's clock at the last write that left no file behind (none: the
-   * files are behind since the room opened). A new epoch starts from the files, so a page takes this, and nothing
-   * that the room only has in memory or in its journal, as the base of its edits (page-runtime/room/collab.ts, adopt).
+   * What the files hold of each doc: its clocks at the last write that left no file behind (none: behind since the
+   * room opened). A page takes this as its edits' base (a new epoch starts from the files: collab.ts, adopt).
    */
   private filed = new Map<string, Map<number, number>>();
   /** The docs changed since the files last held all of the history. */
@@ -161,8 +141,11 @@ export class Room {
   private writes: Writes = NOTHING;
   /** The Yjs updates made since the last write, for the journal. */
   private unsaved: [key: string, update: Uint8Array][] = [];
-  /** A doc's whole state, by its key. */
-  private stateOf = (key: string): Uint8Array => Y.encodeStateAsUpdate(this.doc.doc(key) ?? this.doc.tree);
+  /** A doc's whole state, by its key; null: a text that left memory meanwhile. */
+  private stateOf = (key: string): Uint8Array | null => {
+    const doc = key ? this.doc.doc(key) : this.doc.tree;
+    return doc ? Y.encodeStateAsUpdate(doc) : null;
+  };
   /** The keys of every doc the room holds. */
   private keys(): string[] {
     return [...this.doc.all()].map(([key]) => key);
@@ -174,20 +157,11 @@ export class Room {
   /** Open while the history should become one snapshot, "cut" (at a version) or "log": the compactor waits on it. */
   private compactor = Latch.makeUnsafe(false);
   private compactWhen: "log" | "cut" = "log";
-  /**
-   * Where the room's messages for the tabs go: to every tab joined, but the one whose connection is `except`. Whoever
-   * keeps the participants sets it (participants.ts): the room has no list of them.
-   */
+  /** Where the room's messages go: to every tab but `except`'s connection. Set by participants.ts (the room has no list). */
   tell: (message: Uint8Array, except: unknown) => void = () => {};
-  /**
-   * A file came out of editors-only/ (document/model/editors-only.ts, crossed): the tabs that may only read lack its
-   * pieces, which they may have now, so they load again. Set as `tell`.
-   */
+  /** A file came out of editors-only/ (editors-only.ts, crossed): the readers' tabs load again. Set as `tell`. */
   readersStale: () => void = () => {};
-  /**
-   * While the room takes a tab's update: the tab's connection and name tag, and the updates that the room made of it,
-   * which wait here. The tab's own update and its name tags put right (`tags`) then reach the tabs as one.
-   */
+  /** While the room takes a tab's update: its connection, tag, and the updates made of it, sent with it as one (`tags`). */
   private taking: { conn: Connection; author: Author; updates: [key: string, update: Uint8Array][] } | null = null;
   /** The name tag that the shared doc has now for the room's Yjs client: every change made here shares that client. */
   private tagged = new Map<string, Author>();
@@ -203,6 +177,8 @@ export class Room {
   private initialEpoch = "";
   /** The tree changed since the journal last took the files' ids (storage.ts, Commit.ids). */
   private idsDirty = false;
+  /** A split room's texts, each held from its first use. */
+  readonly texts: LazyTexts;
 
   private constructor(
     readonly doc: DocSet,
@@ -213,26 +189,35 @@ export class Room {
     fileDelay: number
   ) {
     this.awareness = new Awareness(doc.tree);
+    this.texts = new LazyTexts(
+      doc,
+      (id, peek) => state.loadText(id, peek),
+      (id) => this.loadedText(id),
+      (path) => store.read(path),
+      (path, text) => {
+        this.log(`  ${path}'s history is unreadable: it starts again from its file`);
+        this.act(() => void (text == null ? dropFile(doc, path) : putText(doc, path, new Y.Text(text))));
+      }
+    );
     // The room itself is not a visible participant.
     this.awareness.setLocalState(null);
     this.fileDelay = state.lazyFiles ? fileDelay : 0;
   }
 
   /**
-   * Opens the room on its storage, for as long as the scope lasts.
-   * `writeDelay`: how long after an edit it's written to the journal (400ms
-   * unless a test wants it sooner); `fileDelay`: how long a file's text may
-   * wait to be written (2 seconds, or `writeDelay` if that's longer).
+   * Opens the room on its storage, for as long as the scope lasts. `writeDelay`: how long after an edit it's written to
+   * the journal (400ms, or sooner in a test); `fileDelay`: how long a file's text may wait to be written (2 s,
+   * or `writeDelay` if longer); `idle`: a text unused this long leaves memory at a write.
    */
   static make(
-    opts: { log?: (line: string) => void; writeDelay?: number; fileDelay?: number } = {}
+    opts: { log?: (line: string) => void; writeDelay?: number; fileDelay?: number; idle?: number } = {}
   ): Effect.Effect<Room, StoreError, FileStore | StateStore | Scope.Scope> {
     return Effect.gen(function* () {
       const store = yield* FileStore,
         state = yield* StateStore;
       const log = opts.log ?? (() => {});
       const writeDelay = opts.writeDelay ?? 400;
-      // A history that fails to load fails the open (the next request tries again): it's never written over.
+      // A history that fails to load fails the open (the next request tries again).
       const saved = yield* state.load;
       const doc = saved && saved.docs.get(TREE)?.length ? docOf(saved.docs, saved.split, log) : null;
       const room = new Room(
@@ -243,6 +228,8 @@ export class Room {
         writeDelay,
         Math.max(writeDelay, opts.fileDelay ?? 2000)
       );
+      // (A split room opens holding no text: lazy.ts.)
+      if (room.doc.split) room.doc.holdsNot(textIds(room.doc));
       watchEditorsOnly(room.doc.tree);
       // Every change from here on goes to its doc's journal with the next write.
       room.doc.onUpdate((key, update) => {
@@ -289,9 +276,8 @@ export class Room {
       room.awareness.on("update", ({ added, updated, removed }: AwarenessChange, origin: unknown) =>
         room.tell(awarenessMessage(room.awareness, [...added, ...updated, ...removed]), origin)
       );
-      // The writer: once there's something to write, wait out the delay
-      // (edits made meanwhile ride along), then write it; files not yet
-      // written wake it when they're due.
+      // The writer: once there's something to write, wait out the delay (edits made meanwhile ride along), then write
+      // it; files not yet written wake it when they're due.
       yield* Effect.forkScoped(
         Effect.forever(
           Effect.gen(function* () {
@@ -300,13 +286,14 @@ export class Room {
               due != null
                 ? yield* Effect.raceFirst(Effect.as(room.pending.await, false), Effect.as(Effect.sleep(due), true))
                 : (yield* room.pending.await, false);
-            // After a commit that failed, longer each time; don't re-sleep writeDelay when waking solely because waiting files are due.
+            // After a failed commit, longer each time; not again for files that came due.
             if (!wokeByTimer || room.writes.failures > 0) yield* Effect.sleep(retryIn(room.writes, room.writeDelay));
             yield* Semaphore.withPermit(room.turn, room.write(false));
           })
         )
       );
-      // The compactor: apart from the writes and from the call that asked, so the room takes its tabs' messages meanwhile.
+      if (opts.idle != null) room.texts.idle = opts.idle;
+      // The compactor: apart from the writes and the caller, so the room takes tabs' messages meanwhile.
       yield* Effect.forkScoped(
         Effect.forever(
           Effect.gen(function* () {
@@ -346,10 +333,9 @@ export class Room {
   }
 
   /**
-   * The one door for an edit that a participant makes on the server: an operation's edit, an undo. It refuses a
-   * participant who may not edit, and everyone but the lock's holder while it's held (ask `refusal` first, for the
-   * words). The change is one transaction, whose origin (the participant, or `origin`: its undo history) names it.
-   * (A file that arrives whole, and a change of the tree, come in a turn of the queue: `inTurn`.)
+   * The one door for a participant's edit on the server (an operation's, an undo): refused for one who may not edit
+   * (ask `refusal` first, for the words). One transaction, whose origin (the participant, or `origin`: its undo
+   * history) names it. (A whole file and a tree change come in a turn of the queue: `inTurn`.)
    */
   as<A>(p: Participant, change: () => A, origin: object = p): A {
     const no = this.refusal(p);
@@ -389,11 +375,9 @@ export class Room {
   }
 
   /**
-   * Takes the saved history as what storage's files hold (each file its
-   * text, but those the journal names as unwritten, which are written
-   * soon), or, with `reconcile`, reads every file and merges in what
-   * changed while the room was closed; without a history, a new epoch
-   * starts from the files, and the history starts over as one snapshot.
+   * Takes the saved history as what storage's files hold (but those the journal names unwritten, written soon), or,
+   * with `reconcile`, reads every file and merges what changed while closed; with no history, a new epoch starts from
+   * the files, its history one snapshot.
    */
   private restore(reconcile: boolean, unwritten: string[], ids: Record<string, string> | null): Effect.Effect<void, StoreError> {
     const self = this;
@@ -409,14 +393,17 @@ export class Room {
       if (!reconcile) {
         const behind = new Set(unwritten);
         // Due at once: storage has an older text of these.
-        const waiting: string[] = [];
-        for (const [path, t] of texts(self.doc)) behind.has(path) ? waiting.push(path) : self.stored.set(path, t.toString(), null);
+        const waiting = filePaths(self.doc).filter((path) => behind.has(path) && isTextFile(self.doc, path));
         if (waiting.length) {
           self.step({ on: "waiting", paths: waiting });
           self.pending.openUnsafe();
         }
+        // (Storage has each other text as the room does: a split room's, as each loads, `loadedText`.)
+        if (self.doc.split) return yield* self.texts.needPaths(waiting);
+        for (const [path, t] of texts(self.doc)) if (!behind.has(path)) self.stored.set(path, t.toString(), null);
         return;
       }
+      yield* self.texts.need(textIds(self.doc));
       const paths = new Set(yield* self.store.list);
       for (const path of paths) {
         const bytes = yield* self.store.read(path);
@@ -429,7 +416,7 @@ export class Room {
         Effect.sync(() => {
           self.log(`  could not save the room's state: ${e.message}`);
           // The next write takes it all instead.
-          for (const key of self.keys()) self.unsaved.push([key, self.stateOf(key)]);
+          for (const key of self.keys()) self.unsaved.push([key, self.stateOf(key)!]);
           self.pending.openUnsafe();
         })
       );
@@ -452,10 +439,9 @@ export class Room {
         putText(this.doc, path, nt, id);
       });
     } else if (t.toString() != text) {
-      // Changed in storage while the room was closed (on disk). The room
-      // writes its files with its history, so the two agree unless someone
-      // else changed the file since: their version wins, applied as an edit
-      // (the history stays, so open tabs still merge).
+      // Changed in storage while the room was closed (on disk). The room writes its files with its history, so the two
+      // agree unless someone else changed the file since: their version wins, applied as an edit (the history stays, so
+      // open tabs still merge).
       this.mergeText(t, t.toString(), text);
     }
     this.stored.set(path, text, this.text(path));
@@ -500,10 +486,8 @@ export class Room {
   }
 
   /**
-   * After the transaction of a tab's update, before the tabs hear of it: the name tags (the authors map) are as the
-   * room knows them. The tag of each Yjs client that the update wrote for is its participant's, and any other tag that
-   * it changed goes back. An honest tab's tag is right already (it writes its own, so that its marks show at once),
-   * and nothing is written.
+   * After a tab's update, before the tabs hear of it: each Yjs client's name tag that it wrote for is its
+   * participant's, and any other tag it changed goes back. An honest tab's is right already: nothing is written.
    */
   private tags(tr: Y.Transaction, author: Author): void {
     const key = this.doc.key(tr.doc)!,
@@ -548,10 +532,9 @@ export class Room {
   }
 
   /**
-   * Who a change is by, from where it came in, never from what the change says of itself: the participant whose
-   * connection sent it, or who made it through the door (`as`), or who sent the file that the room took in
-   * (`inTurn`); null for the room's own (a file changed in storage); undefined when nobody known made it. Ask while
-   * the change is made (in an observer of its transaction, with its origin): the room keeps no record of it after.
+   * Who a change is by, from where it came in (never what it says of itself): the connection's participant, the
+   * door's (`as`), the sender's of a file taken in (`inTurn`); null for the room's own; undefined: nobody known. Ask
+   * while the change is made (in its transaction's observer): the room keeps no record after.
    */
   madeBy(origin: unknown): Act | null | undefined {
     return this.actor ? this.actor.act : origin === this ? null : undefined;
@@ -585,18 +568,28 @@ export class Room {
 
   // ------------------------------------------------------------ storage
 
-  /** The current text of a file, if the room holds it as text. */
+  /** The current text of a file, if the room holds it as text (a split room's: loaded, else NotLoaded: `texts`). */
   text(path: string): string | null {
     return textAt(this.doc, path)?.toString() ?? null;
+  }
+
+  /** A text was loaded: storage has it as it is, unless a write of it is due (restore's "waiting", a move). */
+  private loadedText(id: string): void {
+    const path = pathOf(this.doc, id);
+    const t = path != null && !this.writes.paths.has(path) && textAt(this.doc, path);
+    if (t) this.stored.set(path!, t.toString(), null);
   }
 
   /** The paths whose file storage may not have as the room does, after a change. */
   private noteDirty(key: string, tr: Y.Transaction): void {
     const edited = pathsTouched(this.doc, key, tr, false);
     for (const path of edited) {
-      const t = textAt(this.doc, path);
+      // (A text not held changed only its path: storage writes it there, and loads it to.)
+      const id = idAt(this.doc, path);
+      const t = id != null && !this.doc.isUnloaded(id) && textAt(this.doc, path);
       if (t) this.stored.edited(path, t, tr);
     }
+    this.texts.changed(edited);
     if (edited.size) this.markDirty(...edited);
   }
 
@@ -629,9 +622,8 @@ export class Room {
   private actor: Participant | null = null;
 
   /**
-   * Runs `work` in one turn of the queue, its edits by `by` (refused if they may only view): one turn at a time, so
-   * two uploads never mix. The lock for source edits doesn't stop it: a file that arrives whole, or a change of the
-   * tree, is in nobody's typing, and an edit that aimed at the text before it fails cleanly (workspace.ts).
+   * Runs `work` in one turn of the queue, its edits by `by` (refused if they may only view), so two uploads never
+   * mix. The lock for source edits doesn't stop it: a whole file or a tree change is in nobody's typing.
    */
   private inTurn<A, E>(by: Participant | null, work: Effect.Effect<A, E>): Effect.Effect<A, E | StoreError> {
     return Semaphore.withPermit(
@@ -663,13 +655,24 @@ export class Room {
   }
 
   /**
-   * One write (inside the queue): the updates since the last one go to the
-   * journal, with the files that are due (all of them with `all`, else
-   * once they've waited `fileDelay`) and the files deleted, in one commit.
-   * Then, if the log has grown long, it becomes a snapshot.
+   * One write (inside the queue): the updates since the last go to the journals with the files due (all with `all`,
+   * else once they've waited `fileDelay`) and those deleted, in one commit. A long log then becomes a snapshot.
    */
   private write(all: boolean): Effect.Effect<void> {
-    return Effect.flatMap(Clock.currentTimeMillis, (now) => {
+    // (The files to write, loaded: one moved, or that storage lacked at the open, may not be held.)
+    const load = Effect.match(
+      this.texts.needAll(() => this.writes.paths.keys()),
+      {
+        onFailure: (e) => {
+          this.log(`  could not load a text: ${e.message}`);
+          this.step({ on: "failed", commit: { write: [], remove: [], later: [] } });
+          return false;
+        },
+        onSuccess: () => true,
+      }
+    );
+    return Effect.flatMap(Effect.zip(load, Clock.currentTimeMillis), ([ok, now]) => {
+      if (!ok) return Effect.void;
       this.pending.closeUnsafe();
       const before = this.writes;
       const c = this.step({
@@ -679,7 +682,7 @@ export class Room {
         fileDelay: this.fileDelay,
         look: (path) => {
           const text = this.text(path);
-          // Deleted in the room by a participant (an agent's undo taking back a file it made), or moved away: storage follows.
+          // Deleted in the room (an agent's undo of a file it made), or moved away: storage follows.
           if (text == null) return hasFile(this.doc, path) ? "asset" : "gone";
           return this.stored.same(path, text, true) ? "same" : "text";
         },
@@ -689,7 +692,7 @@ export class Room {
       this.unsaved = [];
       const merged = mergeByKey(updates);
       const write = c.write.map((path) => [path, this.text(path)!] as [string, string]);
-      // With no file left for later, the files are the room as it is at this moment (not as it is once they are written).
+      // With no file left for later, the files are the room as it is now (not once they are written).
       const filed = c.later.length ? null : this.filing(this.filed.size ? [...this.unfiled] : this.keys());
       // (The files' ids: a room that loses its history gives each file its own again, restore.)
       const ids = this.idsDirty ? fileIds(this.doc) : undefined;
@@ -700,6 +703,7 @@ export class Room {
           for (const [path, text] of write) this.stored.set(path, text, this.text(path));
           for (const path of c.remove) this.stored.delete(path);
           if (filed) this.sayStored(filed);
+          this.texts.sweep(now, [...this.unsaved.map(([k]) => k), ...this.writes.paths.keys()]);
         }),
         Effect.andThen(Effect.sync(() => this.compactSoon("log"))),
         Effect.catch((e) =>
@@ -718,8 +722,8 @@ export class Room {
   }
 
   /**
-   * At a version: writes what's left, and asks the compactor to make the history one snapshot
-   * if its log has grown long against the snapshot (document.ts cuts one).
+   * At a version: writes what's left, and asks the compactor to make the history one snapshot if its log has grown long
+   * against the snapshot (document.ts cuts one).
    */
   get settle(): Effect.Effect<void> {
     return Semaphore.withPermit(this.turn, this.write(true).pipe(Effect.andThen(Effect.sync(() => this.compactSoon("cut")))));
@@ -750,16 +754,13 @@ export class Room {
   }
 
   /**
-   * A file changed in storage (the watcher says so). If it's not a write of
-   * ours, merge it in: the change from the last version both sides agreed on
-   * is rebased over the room's edits since. Conflicting edits inside an HTML
-   * tag (or unbalanced tag edits whose enclosing tag changed) are left
-   * unapplied so the room's tags stay intact, and logged. (No more than those: a log tells no person, merge.ts, `told`.)
+   * A file changed in storage (the watcher says so): unless it's our write, the change from the last agreed version is
+   * rebased over the room's edits since. Edits that would break a tag stay out, and are logged (merge.ts, `told`).
    */
   fileChanged(path: string, by: Participant | null = null): Effect.Effect<void, StoreError> {
     return this.inTurn(
       by,
-      Effect.map(this.store.read(path), (bytes) => {
+      Effect.map(Effect.andThen(this.texts.needPaths([path]), this.store.read(path)), (bytes) => {
         const dropped = this.take(path, bytes);
         if (dropped.length)
           this.log(
@@ -770,15 +771,10 @@ export class Room {
   }
 
   /**
-   * An edit that arrives as a whole file (an upload): written to storage
-   * and merged into the room in one turn of the queue. With `ifMatch` (an
-   * etag from `etag`), it's refused if storage has moved on since, so a
-   * file based on an old version can't undo newer edits. `from`: what the
-   * file was made from, which the merge takes as its base: "storage" (what
-   * storage holds: an upload, a git pull, a file of the sender's own) or the
-   * text it was made from (`{ text }`: the room's text, as a sender read it).
-   * No default: a file made from the room's text, merged from storage, puts
-   * typing in two times (dev/oracles/room/push-shared.ts).
+   * A whole file arriving (an upload): written and merged in one turn of the queue. With `ifMatch` (an etag) it's
+   * refused if storage moved on since. `from`, the merge's base: "storage" (an upload, a git pull) or the text it was
+   * made from (`{ text }`). No default: a file made from the room's text, merged from storage, puts typing in two
+   * times (dev/oracles/room/push-shared.ts).
    */
   push(
     path: string,
@@ -794,6 +790,7 @@ export class Room {
         // Big text arriving whole is a blob (D5): only an edit makes a text that big.
         if (!isTextPath(path) || new TextEncoder().encode(text).length > TEXT_MAX)
           return { ok: false, etag: null, reason: "binary" } as const;
+        yield* self.texts.needPaths([path]);
         const before = yield* self.store.read(path);
         const current = before ? digest(before) : null;
         if (ifMatch != null && ifMatch != current) return { ok: false, etag: current, reason: "stale" } as const;
@@ -817,9 +814,8 @@ export class Room {
   }
 
   /**
-   * A text arriving whole that storage doesn't have yet (a push, a new
-   * page, a moved file): merged in as storage's would be, and written with
-   * the next write, in the same commit as the change to the history.
+   * A text arriving whole that storage doesn't have yet (a push, a new page, a moved file): merged in as storage's
+   * would be, and written with the next write, in the same commit as the change to the history.
    */
   private takeText(path: string, text: string, base?: string, told = false): DroppedChange[] {
     // (Text in place of a file kept whole, a blob: the file is text from now on, putText.)
@@ -867,9 +863,8 @@ export class Room {
 
   // ------------------------------------------------------------ the tree
   //
-  // Files and folders made, moved and deleted as such (document/model/pages.ts checks what's
-  // asked first): storage and the shared doc change together, in one turn
-  // of the queue, so every participant sees the new tree at once.
+  // Files and folders made, moved and deleted as such (document/model/pages.ts checks what's asked first): storage and
+  // the shared doc change together, in one turn of the queue, so every participant sees the new tree at once.
   //
   // Trap: each of them ends with a write of the journal, after its last change of the shared doc. A room opens from
   // its journal alone, and reads no folder of storage: a change that waits for the writer is lost when the server
@@ -947,10 +942,13 @@ export class Room {
     const self = this;
     return this.inTurn(
       by,
-      Effect.suspend(() => {
-        self.takeText(path, text);
-        return self.write(true);
-      })
+      Effect.andThen(
+        self.texts.needPaths([path]),
+        Effect.suspend(() => {
+          self.takeText(path, text);
+          return self.write(true);
+        })
+      )
     );
   }
 
@@ -991,11 +989,8 @@ export class Room {
   }
 
   /**
-   * Makes a file the blob `ref` (its bytes already in the blob store: an
-   * upload, an agent's write of bytes), in one turn of the queue: storage
-   * keeps the ref, and the room the hash, so every tab sees the new file at
-   * once. A text file at the path is replaced: a file changes kind only so,
-   * replaced whole, never while someone edits it.
+   * Makes a file the blob `ref` (its bytes in the blob store already), in one turn: storage keeps the ref, the room
+   * the hash. A text there is replaced: a file changes kind only so, never while someone edits it.
    */
   putBlob(path: string, ref: BlobRef, by: Participant | null = null): Effect.Effect<void, StoreError> {
     const self = this;
@@ -1004,7 +999,7 @@ export class Room {
       Effect.gen(function* () {
         if (!self.store.putBlob) return yield* Effect.fail(new StoreError({ message: "this document keeps no files but text" }));
         // A text there goes first (its stored copy with it), then the blob takes its place.
-        if (textAt(self.doc, path)) {
+        if (isTextFile(self.doc, path)) {
           self.removeFile(path);
           yield* self.write(true);
         }
@@ -1060,7 +1055,7 @@ export class Room {
   private moveFile(from: string, to: string): Effect.Effect<void, StoreError> {
     const self = this;
     return Effect.gen(function* () {
-      if (self.text(from) == null) {
+      if (!isTextFile(self.doc, from)) {
         const ref = self.store.ref ? yield* self.store.ref(from) : null;
         if (ref && self.store.copy) {
           if (!(yield* self.store.copy(from, to))) return;

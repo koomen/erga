@@ -28,7 +28,12 @@ import { DocSet, putAsset, putText } from "../../../document/model/content.ts";
 import { aligned, type Change } from "../../../document/room/minimal.ts";
 import { MemoryStorage } from "../../../tests/helpers/memory-store.ts";
 import { defineOracle, differs, pass, violation, type OracleTarget } from "../index.ts";
-import { checkMinimalAlignmentBoundaries, checkViewAndDocFileBoundaries, checkWireAndAwarenessBoundaries } from "./room-wire-checks.ts";
+import {
+  checkMinimalAlignmentBoundaries,
+  checkViewAndDocFileBoundaries,
+  checkWireAndAwarenessBoundaries,
+  held,
+} from "./room-wire-checks.ts";
 
 // ============================================================================
 // 1. Minimal change alignment (`document/room/minimal.ts`)
@@ -564,7 +569,7 @@ const realViewTarget: OracleTarget<ViewPlan> = {
       storage: st,
       isOpen: () => open,
       closing: async () => {},
-      doc: () => Effect.succeed(docNull ? null : ydoc),
+      doc: () => Effect.succeed(held(docNull ? null : ydoc)),
       changedAfterQuiet: () => quietNotices++,
       info: async () => (docNull ? null : { index: "index.html" }),
       tell: (ver, paths, digests) => told.push({ ver, paths, digests }),
@@ -649,7 +654,7 @@ const realViewTarget: OracleTarget<ViewPlan> = {
       storage: new MemoryStorage(),
       isOpen: () => true,
       closing: async () => {},
-      doc: () => Effect.succeed(ydoc),
+      doc: () => Effect.succeed(held(ydoc)),
       info: async () => ({ index: "index.html" }),
       tell: (ver, paths) => bigTold.push({ ver, paths }),
       log: () => {},
@@ -676,7 +681,7 @@ const realViewTarget: OracleTarget<ViewPlan> = {
       storage: new MemoryStorage(),
       isOpen: () => true,
       closing: async () => {},
-      doc: () => Effect.succeed(manyDoc),
+      doc: () => Effect.succeed(held(manyDoc)),
       info: async () => ({ index: "f0.txt" }),
       tell: () => {},
       log: () => {},

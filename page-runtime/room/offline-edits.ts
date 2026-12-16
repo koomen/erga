@@ -2,7 +2,9 @@
 // searching for the words. The room's clocks say which characters it already knows, even in repeated lines.
 import * as Y from "yjs";
 import { pathsById, textIds, textOf, type DocSet } from "../../document/model/content";
+import type { ChangeSet } from "@codemirror/state";
 import { changesBetween } from "../../document/model/changes";
+import { rebaseOnce } from "../../document/model/merge";
 import { goesAlong, movesComing, type Move } from "../../document/model/moves";
 
 export type Draft = (path: string, source: string) => void;
@@ -88,4 +90,19 @@ export function survivingEdits(path: string, base: string, current: string | und
     at = b;
   });
   return at ? safe + ours.slice(at) : ours;
+}
+
+/**
+ * The edits of `ours` (a kept replica's text of a file) as changes of `current`, both made from `base` (adopt). Where
+ * rebaseOnce throws (it does on some paragraphs joined by both), a plain merge of the two by lines, which can't: each
+ * line of both sides stays, and a line that both changed may show two times. The page says so in its console, and the room hears so (fellBack).
+ */
+export function adopted(path: string, base: string, current: string, ours: string, fellBack: () => void): ChangeSet {
+  try {
+    return rebaseOnce(base, current, ours);
+  } catch (e) {
+    fellBack();
+    console.error(`page editor: ${path}: what this tab kept went in by a plain merge (${e}); check the page`);
+    return changesBetween(base, ours).map(changesBetween(base, current));
+  }
 }

@@ -14,6 +14,7 @@
 
 import { headOf } from "../../shared/page-head.ts";
 import { checkFile, isCheckablePath } from "../../shared/syntax-check.ts";
+import * as Y from "yjs";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -48,6 +49,7 @@ import {
   type Hello,
 } from "../../contracts/http/document.ts";
 import type { Naming } from "../model/names";
+import { idAt, isTextFile, textIds, TREE } from "../model/content";
 import { digest, type Participant, type Room } from "../room/room";
 import { type FileStore } from "../store/storage";
 import { TreeError, cleanRel, isPage, pageCount, pageAddress, resolvePage, titleOf, treeEntries, type TreeOp } from "../model/pages";
@@ -55,7 +57,7 @@ import type { ViewRequest, ViewResult } from "../../shared/view-page";
 import { liveWait, type LiveAnswer, type LiveRequest } from "../../shared/live-page";
 import { aimEdits, applySpans } from "../../shared/text-edits";
 import type { RenderJob } from "../life/document";
-import { nextDocsStart, readVectors, startParts, type StartPart } from "../../contracts/room/socket";
+import { nextDocsStart, readVectors, START_ANSWER, startParts, type StartPart } from "../../contracts/room/socket";
 import { blobPointer } from "../store/blobs";
 import { forReaders, readerSees, readersEvent, readersUpdate } from "../model/editors-only";
 
@@ -130,7 +132,7 @@ export function makeHttp(opts: HostOptions) {
   room.onTree(() => {
     const now = pageCount(forReaders(room.paths()));
     if (now != pages) opts.pagesChanged?.((pages = now));
-    sendAll({ type: "tree", pages, entries: entries() });
+    treeSent = treeSent.then(async () => sendAll({ type: "tree", pages, entries: await entries() })).catch(() => {});
   });
   /** The latest moves, for a tab that missed one while it was loading (its hello, ls). */
   const moves: { from: string; to: string }[] = [];
@@ -184,7 +186,7 @@ export function makeHttp(opts: HostOptions) {
         .trim()
         .replace(/^\.?\/+/, "");
       const path = isPage(asked) && all.has(asked) ? asked : resolvePage((p) => all.has(p), asked, doc.path)?.file;
-      const source = path == null ? null : room.text(path);
+      const source = path == null ? null : await Effect.runPromise(room.texts.now(path));
       if (path == null || source == null || !isPage(path))
         return fail(`Nothing was rendered: there's no page ${req.path} in this document (ls lists them).`);
       if (!req.preview) return { ...(await opts.render({ path, html: source, by: user, origin, req })), page: path };
@@ -262,14 +264,13 @@ export function makeHttp(opts: HostOptions) {
     const stats = files.stats
       ? await Effect.runPromise(Effect.orElseSucceed(files.stats, () => new Map<string, { size?: number; at?: number; hash?: string }>()))
       : new Map<string, { size?: number; at?: number; hash?: string }>();
-    const encoder = new TextEncoder();
     const out = new Map<string, { size: number | null; at: number | null; kind: "text" | "file"; type: string; hash?: string }>();
     for (const path of room.paths()) {
-      const text = room.text(path),
+      const size = isTextFile(room.doc, path) ? await Effect.runPromise(room.texts.size(path)) : null,
         s = stats.get(path);
       out.set(path, {
-        kind: text != null ? "text" : "file",
-        size: text != null ? encoder.encode(text).length : (s?.size ?? null),
+        kind: size != null ? "text" : "file",
+        size: size ?? s?.size ?? null,
         at: s?.at ?? null,
         type: typeOf(path).split(";")[0],
         ...(s?.hash ? { hash: s.hash } : {}),
@@ -407,35 +408,58 @@ export function makeHttp(opts: HostOptions) {
     }
     return false;
   };
-  /** The tree, each page with its title (its first heading, else its <title>), its head's details, and whether it has relative links. */
+  /** A page's title (its first heading, else its <title>), its head's details, and whether it has relative links: kept till it changes. */
+  const pageOf = room.texts.perText((text) => {
+    const title = titleOf(text),
+      head = headOf(text);
+    return { ...(title ? { title } : {}), ...(Object.keys(head).length ? { head } : {}), relative: hasRelativeRefs(text) };
+  });
+  /** The tree, each page with what `pageOf` says of it (a page the room does not hold: of its file, not loaded. lazy.ts). */
   const entries = () =>
-    treeEntries(room.paths(), room.folderPaths()).map((e) => {
-      const text = e.type == "page" ? room.text(e.path) : null;
-      if (text == null) return e;
-      const title = titleOf(text),
-        head = headOf(text);
-      return {
-        ...e,
-        ...(title ? { title } : {}),
-        ...(Object.keys(head).length ? { head } : {}),
-        relative: hasRelativeRefs(text),
-      };
-    });
+    Promise.all(
+      treeEntries(room.paths(), room.folderPaths()).map(async (e) => {
+        const page = e.type == "page" ? await Effect.runPromise(pageOf(e.path)) : null;
+        return page ? { ...e, ...page } : e;
+      })
+    );
+  /** The tree's messages in order: each waits for the one before. */
+  let treeSent: Promise<unknown> = Promise.resolve();
   /** What a tab hears first: the document's details as its person sees them, its tree (`canEdit`: theirs to change), and the room's epoch. */
   const helloFor = async (user: { id: string; name: string }, canEdit: boolean): Promise<Hello> => {
     const recent = opts.recentExternalSaves?.();
     const hello: Hello = {
       type: "hello",
       info: await infoFor(user),
-      tree: { entries: entries(), canEdit: canEdit && opts.only == null, moved: moves, pages },
+      tree: { entries: await entries(), canEdit: canEdit && opts.only == null, moved: moves, pages },
       epoch: room.epoch,
       ...(recent && Object.keys(recent).length ? { recentExternalSaves: recent } : {}),
     };
     return canEdit ? hello : readersEvent(hello)!;
   };
   /** An answer of /api/start: `hello` (a later answer's: the room's epoch), and what a reader that holds `have` lacks of the room, as much as one answer holds. */
-  const startAnswer = (hello: Hello | { epoch: string }, have: Map<string, Uint8Array>, reads: boolean) => {
-    const { parts, next } = nextDocsStart(room.doc.all(), have);
+  const startAnswer = async (hello: Hello | { epoch: string }, have: Map<string, Uint8Array>, reads: boolean, url: string) => {
+    // Each doc in one order (the tree, then each text by id), as far as one answer goes: a text the room does not hold
+    // is read from its journal for this answer alone (lazy.ts, peek). With ?page=<path> (a tab: it opens each other text
+    // as it uses it, page-runtime/room/collab.ts), the tree and that page.
+    const page = new URL(url, "http://doc").searchParams.get("page");
+    const id = page == null ? null : idAt(room.doc, page);
+    const keys = [TREE, ...(page == null ? textIds(room.doc).sort() : id ? [id] : [])];
+    const docs: [string, Y.Doc][] = [],
+      own: Y.Doc[] = [];
+    const last = keys.filter((key) => have.has(key)).pop();
+    let left = START_ANSWER,
+      reached = 0;
+    for (const key of keys) {
+      if (left <= 0) break;
+      reached++;
+      // (A text not held that an earlier answer gave whole: not read again. The last one it gave may be in part.)
+      if (key && key != last && have.has(key) && room.doc.isUnloaded(key)) continue;
+      const { doc, own: mine } = key ? await Effect.runPromise(room.texts.peek(key)) : { doc: room.doc.tree, own: false };
+      if (mine) own.push(doc);
+      docs.push([key, doc]);
+      left -= Y.encodeStateAsUpdate(doc, have.get(key)).length;
+    }
+    const { parts, next } = nextDocsStart(docs, have, START_ANSWER, undefined, reached < keys.length);
     // (Someone who may only read gets the room without the files for editors only: document/model/editors-only.ts.)
     const shown = reads
       ? (function* () {
@@ -446,25 +470,34 @@ export function makeHttp(opts: HostOptions) {
           }
         })()
       : parts;
-    return HttpServerResponse.stream(Stream.fromIteratorSucceed(startParts(hello, shown, next), 1), {
+    const answer = (function* () {
+      try {
+        yield* startParts(hello, shown, next);
+      } finally {
+        for (const doc of own) doc.destroy();
+      }
+    })();
+    return HttpServerResponse.stream(Stream.fromIteratorSucceed(answer, 1), {
       contentType: "application/octet-stream",
       headers: { "Cache-Control": "no-store" },
     });
   };
   /** What the operations call (server/operations/editor.ts, through the Durable Object): the person checked already. */
   const calls: EditorCalls = {
-    tree: () => ({ entries: entries(), moved: [...moves], single: opts.only != null }),
+    tree: async () => ({ entries: await entries(), moved: [...moves], single: opts.only != null }),
     // (The refusal is in the tree operation's type: its words, with its own status. A fault is the document's: 500.)
-    treeOp: (op, by) =>
-      Effect.runPromise(
+    treeOp: async (op, by) => {
+      const r = await Effect.runPromise(
         Effect.suspend(() => tree(op, by)).pipe(
           Effect.catchDefect((e) => Effect.fail(new TreeError(e instanceof Error ? e.message : String(e), 500))),
           Effect.match({
             onFailure: (e) => ({ ok: false as const, status: e.status, error: e.message }),
-            onSuccess: () => ({ ok: true as const, entries: entries() }),
+            onSuccess: () => ({ ok: true as const }),
           })
         )
-      ),
+      );
+      return r.ok ? { ...r, entries: await entries() } : r;
+    },
     files: async () => ({
       files: [...(await fileStats())].map(([path, s]) => ({ path, kind: s.kind, size: s.size, at: s.at, type: s.type })),
       folders: room.folderPaths(),
@@ -490,7 +523,7 @@ export function makeHttp(opts: HostOptions) {
         const req = yield* HttpServerRequest.HttpServerRequest;
         const edits = opts.mayPut?.(req) ?? true;
         const hello = yield* Effect.promise(() => helloFor(opts.personOf(req), edits));
-        return startAnswer(hello, new Map(), !edits);
+        return yield* Effect.promise(() => startAnswer(hello, new Map(), !edits, req.url));
       })
     ),
     HttpRouter.route(
@@ -504,9 +537,8 @@ export function makeHttp(opts: HostOptions) {
         const bytes = new Uint8Array(yield* Effect.orDie(req.arrayBuffer));
         if (bytes.length > 1 << 20) return tooLarge;
         const have = Result.try(() => readVectors(bytes));
-        return Result.isSuccess(have)
-          ? startAnswer({ epoch: room.epoch }, have.success, !(opts.mayPut?.(req) ?? true))
-          : HttpServerResponse.text("Not state vectors", { status: 400 });
+        if (!Result.isSuccess(have)) return HttpServerResponse.text("Not state vectors", { status: 400 });
+        return yield* Effect.promise(() => startAnswer({ epoch: room.epoch }, have.success, !(opts.mayPut?.(req) ?? true), req.url));
       })
     ),
     // What storage holds (not the room): lets a test see the room's writes
@@ -588,7 +620,7 @@ export function makeHttp(opts: HostOptions) {
           const to = page();
           if (to) return to;
         }
-        const text = room.text(rel);
+        const text = yield* room.texts.now(rel);
         // A blob: the Worker sends it, from the edge or the blob store (blobs.ts, serveBlob).
         const ref = text == null && files.ref ? yield* files.ref(rel) : null;
         if (ref) return HttpServerResponse.fromWeb(blobPointer(ref, typeOf(rel), { "Cache-Control": "no-cache" }));
@@ -652,7 +684,7 @@ export type NameAnswer = { ok: true; name: DocName } | { ok: false; error: strin
 /** What the operations inside a document call on its host (server/operations/editor.ts, through the Durable Object). */
 export interface EditorCalls {
   /** Its file tree: pages (with titles), other files and folders, the latest moves; `single`: one file from disk. */
-  tree(): TreeState;
+  tree(): Promise<TreeState>;
   /** A tree operation (a new page or folder, a move, a delete), as `by`: the tree after it, or what's wrong. */
   treeOp(op: TreeOp, by: Act): Promise<TreeAnswer>;
   /** Every file, its kind (text, or a file kept whole), type, size and time, and the folders (ls, the page tree). */

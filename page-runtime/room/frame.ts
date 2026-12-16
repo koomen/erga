@@ -17,19 +17,17 @@ import { pageAlerts } from "./alerts";
 import { watchMoves } from "./moves";
 import { listenAsEditor } from "./text-guard";
 import { clampZoom, type Shows, type Zoomed } from "../../shared/browser/zoom";
-import { elementOf } from "../../shared/browser/uploads";
 import { Collab } from "./collab";
 import { noteOnPage } from "../../shared/browser/look";
 import type { Comments, CommentsOptions } from "./comments";
 import { watchUnsaved } from "../../shared/browser/unsaved";
-import { dropFilesOf } from "./drop-files";
+import { dropFilesOf, takeOutUpload } from "./drop-files";
 import { mountPending } from "./pending";
-import { apiCode, runPageEdit, warm } from "./page-edits";
+import { apiCode, openApi, runPageEdit, warm } from "./page-edits";
 import type { EditMode } from "../../contracts/page/mode";
 import { step, type Editing, type FrameEvent, type State } from "./frame-state";
 import { changesBetween } from "../../document/model/changes";
-import { encodePath } from "../../document/model/pages";
-import { authors, stamp, textAt, texts } from "../../document/model/content";
+import { authors, textAt } from "../../document/model/content";
 import { colorFor, type Author } from "../../shared/author";
 import type { UploadsMessage } from "../../contracts/room/socket";
 import { makeCommentBridge, makePortSocket } from "./port-socket";
@@ -57,7 +55,7 @@ watchStalls("editor");
 declare global {
   interface Window {
     ergaFrame?: unknown;
-    __ergaFile?: (path: string, make?: boolean) => FileHandle | null;
+    __ergaFile?: (path: string, make?: boolean) => FileHandle | null | Promise<FileHandle | null>;
     /** A new comment on an element's text, for the page's own script (page-runtime/inline/page-editing-api.ts, ergaEditor.comment). */
     __ergaComment?: (el: unknown) => void;
     __ergaTimescale?: number;
@@ -208,18 +206,7 @@ window.addEventListener("message", (e: MessageEvent) => {
     // (A page that took the file itself shows it from its bytes: it reads the file again, which is not there, and
     // takes out what it put in for it: `cancelled` says that the file will not come.)
     dispatchEvent(new CustomEvent("erga-files-changed", { detail: { paths: [path], cancelled: [path] } }));
-    if (collab && me) {
-      const doc = collab.doc;
-      doc.transact(() => {
-        for (const [pg, text] of texts(doc)) {
-          if (!/\.html?$/i.test(pg)) continue;
-          const at = elementOf(text.toString(), "../".repeat(pg.split("/").length - 1) + encodePath(path));
-          if (!at) continue;
-          text.delete(at.from, at.to - at.from);
-          stamp(text.doc!, me);
-        }
-      });
-    }
+    if (collab && me) takeOutUpload(collab.doc, path, me);
   } else if (e.data?.type == "erga-comments") {
     commentsShown = e.data.show !== false;
     comments?.show(commentsShown);
@@ -426,7 +413,9 @@ function join(run: number) {
   // off the page (standby), as page-editing-api.ts says.
   window.__ergaFile = (path, make) => {
     const at = collab == c && editing()?.mode == "edit" ? filePathOf(m.path, path) : null;
-    return at ? fileHandle(c.doc, () => editing()?.me ?? null, at, c, make) : null;
+    const handle = () => (at && collab == c ? fileHandle(c.doc, () => editing()?.me ?? null, at, c, make) : null);
+    // (A file the tab does not hold yet opens first: collab.ts, open.)
+    return at ? (c.open(at)?.then(handle) ?? handle()) : null;
   };
   window.ergaFrame = frameHandle;
   void ready(c, run);
@@ -741,13 +730,12 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
       alerts.raise({ key: `notice:${message}`, kind: "error", source: "editor", title: title!, detail, fix });
     },
     // In the page: its change shows at once (page-edits.ts).
-    pageEdit(html, edit, input) {
+    async pageEdit(html, edit, input) {
       const m = editing();
+      if (m && collab) await openApi(collab, m.path, html);
       const code = m && collab && apiCode(m.path, html, (p) => textAt(collab!.doc, p)?.toString());
       if (code == null)
-        return Promise.resolve({
-          error: 'the page names no API module of its own (<meta name="erga-api" content="api.js">) that the document has',
-        });
+        return { error: 'the page names no API module of its own (<meta name="erga-api" content="api.js">) that the document has' };
       return runPageEdit(code, html, edit, input);
     },
     onDropFiles: (list, to) => void dropFiles(list, to),
@@ -761,7 +749,7 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
   }
   if (served != null && served != text) page.applyExternal(changesBetween(served, text));
   // The page's own API, imported before the person's first edit asks for it.
-  warm(apiCode(m.path, text, (p) => textAt(c.doc, p)?.toString()));
+  void (openApi(c, m.path, text) ?? Promise.resolve()).then(() => warm(apiCode(m.path, text, (p) => textAt(c.doc, p)?.toString())));
   window.ergaFrame = frameHandle;
   // (The viewer's note that the editor is loading goes: client/viewer/edit-boot.ts.)
   tell({ type: "erga-on", on: true });

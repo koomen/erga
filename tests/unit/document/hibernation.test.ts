@@ -10,9 +10,9 @@ import { expect, spyOn, test } from "bun:test";
 import * as Y from "yjs";
 import { Awareness, Encoder, Decoder, applyAwarenessUpdate, encodeAwarenessUpdate } from "../../../contracts/room/yjs";
 import { KEYS } from "../../../document/store/storage";
-import { DocSet, authorOf, authors, introduce, textAt } from "../../../document/model/content";
+import { DocSet, authorOf, authors, idAt, introduce, textAt } from "../../../document/model/content";
 import { colorFor, type Author } from "../../../shared/author";
-import { applyStart, decodeStart } from "../../../contracts/room/socket";
+import { applyStart, decodeStart, wholeStart } from "../../../contracts/room/socket";
 import { Directory } from "../../../server/directory/index.ts";
 import { until } from "../../helpers/until";
 import type { AgentSettings } from "../../../agents/models";
@@ -23,7 +23,9 @@ async function made(settings?: () => Promise<AgentSettings>, closeIdleMs?: numbe
   const dir = new Directory(memory(), { admins: ["ada"] });
   await dir.add({ id: "sleep123", owner: "ada", title: "Sleepy", created: Date.now(), expires: null });
   const w = new World(dir, settings, closeIdleMs);
-  await Effect.runPromise(w.document.create("ada", "sleep123", { "index.html": "<p>Hi</p>" }, "index.html", { expires: null }));
+  await Effect.runPromise(
+    w.document.create("ada", "sleep123", { "index.html": "<p>Hi</p>", "notes.html": "<p>Notes</p>" }, "index.html", { expires: null })
+  );
   return w;
 }
 
@@ -49,14 +51,15 @@ test("idle, the document closes and tabs stay; presence passes between them with
   expect(events.events[0]).toMatchObject({
     type: "hello",
     info: { userId: "ada", path: "index.html" },
-    tree: { entries: [{ path: "index.html" }] },
+    tree: { entries: [{ path: "index.html" }, { path: "notes.html" }] },
   });
   // Its hello names the room's history, which the tab's start (GET /api/start) must be of.
   expect((events.events[0] as { epoch: string }).epoch).toBe(a.tab.epoch!);
-  // The start: the same hello and the room's whole state, in one answer.
+  // The start of a tab on index.html: the same hello, the tree and that page's text, in one answer. (Each other text
+  // opens as the tab uses it: page-runtime/room/collab.ts.)
   const started = await Effect.runPromise(
     w.document.handle(
-      new Request("http://doc/api/start", {
+      new Request("http://doc/api/start?page=index.html", {
         headers: { "x-erga-person": JSON.stringify({ id: "ada", name: "Ada" }), "x-erga-who": JSON.stringify({ login: "ada" }) },
       })
     )
@@ -66,6 +69,7 @@ test("idle, the document closes and tabs stay; presence passes between them with
   const fresh = new DocSet();
   applyStart(fresh, parts);
   expect(textAt(fresh, "index.html")?.toString()).toBe("<p>one Hi</p>");
+  expect([idAt(fresh, "notes.html") != null, textAt(fresh, "notes.html")]).toEqual([true, undefined]);
 
   // Nothing happens: a version is cut, then the document closes. The tabs stay connected.
   await until(() => !w.document.isOpen());
@@ -629,4 +633,39 @@ test("a closed document redirects clean subpage links without waking its room, p
   await w.storage.put(KEYS.unwritten, ["projects/plan/index.html"]);
   const unwritten = await ask("/doc/projects/plan?tab=2");
   expect([unwritten.status, unwritten.headers.get("location"), w.document.isOpen()]).toEqual([302, "plan/index.html?tab=2", true]);
+});
+
+test("a start of several answers with no page (a bridge's) ends, and has each text, though the room holds none of them", async () => {
+  const dir = new Directory(memory(), { admins: ["ada"] });
+  await dir.add({ id: "sleep123", owner: "ada", title: "Sleepy", created: Date.now(), expires: null });
+  const w = new World(dir);
+  const big = (n: number, words = 80_000) => `<p>${Array.from({ length: words }, (_, i) => ((i + n) * 7919).toString(36)).join(" ")}</p>`;
+  const files: Record<string, string> = { "index.html": "<p>Hi</p>", "a.html": big(1), "b.html": "<p></p>", "c.html": big(3) };
+  await Effect.runPromise(w.document.create("ada", "sleep123", files, "index.html", { expires: null }));
+  // b.html, typed in many pieces (many structs: an answer may stop inside it), is over one answer: one gives part of it,
+  // and the next the rest.
+  const tab = await w.connect();
+  const b = await until(() => textAt(tab.doc, "b.html"));
+  for (let i = 0; i < 600; i++) b.insert(3, big(i, 400).slice(3, -4));
+  files["b.html"] = b.toString();
+  await w.settle();
+  tab.close();
+  await until(() => !w.document.isOpen());
+  const headers = { "x-erga-person": JSON.stringify({ id: "ada", name: "Ada" }), "x-erga-who": JSON.stringify({ login: "ada" }) };
+  const answer = async (init?: RequestInit) =>
+    new Uint8Array(
+      await (await Effect.runPromise(w.document.handle(new Request("http://doc/api/start", { headers, ...init })))).arrayBuffer()
+    );
+  // (Opened once and closed again: the room opens next from its journals, each text as it is used.)
+  await answer();
+  await until(() => !w.document.isOpen());
+  let answers = 1;
+  const { parts } = await wholeStart(await answer(), (next) => {
+    if (++answers > 8) throw new Error("the start never ends");
+    return answer({ method: "POST", body: next as Uint8Array<ArrayBuffer> });
+  });
+  const fresh = new DocSet();
+  applyStart(fresh, parts);
+  expect(answers).toBeGreaterThan(1);
+  for (const [path, text] of Object.entries(files)) expect(textAt(fresh, path)?.toString()).toBe(text);
 });

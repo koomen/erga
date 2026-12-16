@@ -130,7 +130,10 @@ const TITLE_NOT_SAVED = {
   const start = window.ergaStart?.then((first) =>
     first
       ? wholeStart(new Uint8Array(first), async (next) => {
-          const r = await fetch(`${BASE}/api/start${as}`, { method: "POST", body: next as Uint8Array<ArrayBuffer> });
+          // (For the page the start was for: viewer-editing-head.ts.)
+          const page = document.querySelector<HTMLMetaElement>('meta[name="erga-page"]')?.content;
+          const at = asUser("/api/start" + (page ? "?page=" + encodeURIComponent(page) : ""));
+          const r = await fetch(BASE + at, { method: "POST", body: next as Uint8Array<ArrayBuffer> });
           if (!r.ok) throw new Error(`the start's next answer: ${r.status}`);
           return new Uint8Array(await r.arrayBuffer());
         }).then(

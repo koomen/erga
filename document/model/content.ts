@@ -72,8 +72,20 @@ export const DOCS = "docs";
 export type DocListener = (key: string, update: Uint8Array, origin: unknown, doc: Y.Doc) => void;
 export type TransactionListener = (key: string, tr: Y.Transaction) => void;
 
+/** A text the set has but does not hold now (DocSet `unloaded`): load it first (the room's `need`). */
+export class NotLoaded extends Error {
+  constructor(readonly id: string) {
+    super(`The text ${id} is not loaded`);
+  }
+}
+
 export class DocSet {
   readonly tree: Y.Doc;
+  /**
+   * The texts the set has and does not hold (the room's: it loads a text as it is used, room.ts `need`). Reading or
+   * making one throws NotLoaded: an empty doc in its place would take its edits over the journal's.
+   */
+  private readonly unloaded = new Set<string>();
   /** Whether each text has a doc of its own, as the room set it (else as its tree says: a tab's, the bridge's). */
   private readonly fixed: boolean | undefined;
   private readonly texts = new Map<string, Y.Doc>();
@@ -110,12 +122,63 @@ export class DocSet {
     if (!this.split) return this.tree;
     let doc = this.texts.get(id);
     if (doc) return doc;
+    if (this.unloaded.has(id)) throw new NotLoaded(id);
     doc = new Y.Doc({ gc: this.tree.gc });
     doc.clientID = this.tree.clientID;
     this.texts.set(id, doc);
     this.watch(id, doc);
     for (const f of this.made) f(id, doc);
     return doc;
+  }
+
+  /** Whether `id` is a text the set has and does not hold now. */
+  isUnloaded(id: string): boolean {
+    return this.unloaded.has(id);
+  }
+
+  /** The texts `ids` are the set's and not held: each loads with `load`. */
+  holdsNot(ids: Iterable<string>): void {
+    for (const id of ids) if (!this.texts.has(id)) this.unloaded.add(id);
+  }
+
+  /** Holds text `id` again, from its history: no update is heard of it (it changes nothing). */
+  load(id: string, updates: Iterable<Uint8Array>): Y.Doc {
+    const doc = new Y.Doc({ gc: this.tree.gc });
+    doc.transact(() => {
+      for (const u of updates) Y.applyUpdate(doc, u);
+    });
+    // (After: the history may hold the set's own edits, from before an unload. Yjs would take a new client for them.)
+    doc.clientID = this.tree.clientID;
+    this.unloaded.delete(id);
+    this.texts.set(id, doc);
+    this.watch(id, doc);
+    for (const f of this.made) f(id, doc);
+    return doc;
+  }
+
+  /** Holds text `id` no more: its history is the journal's (`load` takes it back). False: it is kept (`keep`). */
+  unload(id: string): boolean {
+    const doc = this.texts.get(id);
+    if (!doc || this.kept.has(id)) return false;
+    this.texts.delete(id);
+    this.unloaded.add(id);
+    doc.destroy();
+    return true;
+  }
+
+  private readonly kept = new Map<string, number>();
+
+  /** Keeps text `id` held until the call it gives back (an undo history of it, the index page): `unload` leaves it. */
+  keep(id: string): () => void {
+    this.kept.set(id, (this.kept.get(id) ?? 0) + 1);
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      const n = this.kept.get(id)! - 1;
+      if (n) this.kept.set(id, n);
+      else this.kept.delete(id);
+    };
   }
 
   /** The key a doc of this set is under; undefined for a doc that is not one. */
@@ -206,6 +269,8 @@ const filesMap = (set: DocSet) => set.tree.getMap<Y.Text | true>("files");
 export const textIds = (set: DocSet): string[] => [...filesMap(set).keys()];
 /** Whether `id` is a text file's. */
 export const isText = (set: DocSet, id: string) => filesMap(set).has(id);
+/** Whether the file at `path` is a text (held or not: DocSet `unloaded`). */
+export const isTextFile = (set: DocSet, path: string) => isText(set, idAt(set, path) ?? "");
 /** A text doc's own text (split: under `file`). */
 const fileMap = (doc: Y.Doc) => doc.getMap<Y.Text>("file");
 /** The text of file `id`; undefined if it is not a text, or its doc is not held. */
@@ -213,6 +278,7 @@ export function textOf(set: DocSet, id: string): Y.Text | undefined {
   const t = filesMap(set).get(id);
   if (t == null) return undefined;
   if (!set.split) return t as Y.Text;
+  if (set.isUnloaded(id)) throw new NotLoaded(id);
   return set.doc(id) && fileMap(set.doc(id)!).get("text");
 }
 /** Each other file's content hash, by the file's id. */

@@ -12,6 +12,7 @@ import {
   usedChangedPaths,
 } from "../../../shared/browser/live-scope";
 import { DocumentView } from "../../../document/api/view";
+import { held } from "../../../dev/oracles/room/room-wire-checks";
 import { DocSet, putText } from "../../../document/model/content";
 import { MemoryStorage } from "../../helpers/memory-store";
 
@@ -130,7 +131,7 @@ test("DocumentView keeps paths & incremental digests while current() is awaiting
     storage,
     isOpen: () => true,
     closing: () => Promise.resolve(),
-    doc: () => Effect.succeed(doc),
+    doc: () => Effect.succeed(held(doc)!),
     info: () =>
       blockOnce
         ? new Promise((resolve) => {

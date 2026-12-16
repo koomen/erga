@@ -286,6 +286,7 @@ export async function driveMoreOps(scenario: string): Promise<{ ok: boolean }> {
             filesMap.delete(p);
             folderSet.delete(p);
           }),
+        texts: { needPaths: () => Effect.void },
       } as unknown as Room;
       const by = {
         act: { login: "ada" },

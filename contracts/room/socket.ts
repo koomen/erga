@@ -156,13 +156,15 @@ export function applyStart(docs: StartDocs, parts: readonly StartPart[], origin?
  * One answer's worth of what a reader that holds `have` (each doc's state vector, by its key: none for a doc it lacks)
  * lacks of `docs` (the tree first): each doc's parts in turn (`nextStart`), as long as the answer has room. `next`
  * names, besides `have`, each doc this answer gave (all of it, as of then, or as far as it went), and is empty when the
- * answer gave all that the reader lacked.
+ * answer gave all that the reader lacked. `cut`: `docs` stop short of the room's (the caller kept its own count), so
+ * there is a next answer even when they all fit.
  */
 export function nextDocsStart(
   docs: Iterable<[key: string, doc: Y.Doc]>,
   have: Map<string, Uint8Array>,
   answer = START_ANSWER,
-  page = STATE_PAGE
+  page = STATE_PAGE,
+  cut = false
 ): { parts: Iterable<StartPart>; next: () => Uint8Array } {
   const gave = new Map(have);
   let left = answer,
@@ -182,6 +184,7 @@ export function nextDocsStart(
         gave.set(key, next.length ? next : now);
         if (next.length) return void (more = true);
       }
+      more = cut;
     })(),
     next: () => (more ? writeVectors(gave) : new Uint8Array()),
   };

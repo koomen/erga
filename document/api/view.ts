@@ -8,7 +8,7 @@
 
 import * as Effect from "effect/Effect";
 import type { DocName } from "../../contracts/http/document.ts";
-import { assets, texts, isTextPath as isTextFile, type DocSet } from "../model/content.ts";
+import { assets, filePaths, isTextFile, isTextPath, type DocSet } from "../model/content.ts";
 import { cleanRel, resolvePage } from "../model/pages.ts";
 import { editorsOnly, forReaders } from "../model/editors-only.ts";
 import { headOf, type PageHead } from "../../shared/page-head.ts";
@@ -65,6 +65,18 @@ const TELL_EVERY_MS = 2000;
 /** Where what viewers see is kept in the document's storage, while no file changes. */
 const VIEW = "view-readers";
 
+/** What the view keeps of a text: its digest, and a page's head. */
+export interface ViewPage {
+  digest: string;
+  head?: PageHead;
+}
+
+/** A text's ViewPage. */
+export function viewPage(path: string, text: string): ViewPage {
+  const head = /\.html?$/i.test(path) ? headOf(text) : {};
+  return { digest: digest(new TextEncoder().encode(text)), ...(Object.keys(head).length ? { head } : {}) };
+}
+
 /** What the document's view needs: its storage, and its room's shared doc (opened if it isn't; null: no document). */
 export interface ViewOptions {
   storage: Storage;
@@ -73,7 +85,7 @@ export interface ViewOptions {
   /** The room closing: its last writes land first. */
   closing: () => Promise<void>;
   /** The room's shared doc, opened if it isn't (null: there's no such document). */
-  doc: () => Effect.Effect<DocSet | null, StoreError>;
+  doc: () => Effect.Effect<{ doc: DocSet; page: (path: string) => Effect.Effect<ViewPage | null, StoreError> } | null, StoreError>;
   /** The first change after a quiet while: a viewer's answer kept meanwhile is out of date. */
   changedAfterQuiet?: () => void;
   /** The document's page and where it is, now (null: no document): the version viewers see is worked out from it. */
@@ -174,18 +186,17 @@ export class DocumentView {
           return (self.latest = kept);
         }
       }
-      const doc = yield* self.o.doc();
-      if (!doc) return yield* new NoSuchDocument({ message: "There's no such document." });
-      const encoder = new TextEncoder();
+      const opened = yield* self.o.doc();
+      if (!opened) return yield* new NoSuchDocument({ message: "There's no such document." });
+      const { doc } = opened;
       const entries: [string, string][] = [];
       const heads: Record<string, PageHead> = {};
-      for (const [path, text] of forReaders(texts(doc), ([p]) => p)) {
-        const s = text.toString();
-        entries.push([path, digest(encoder.encode(s))]);
-        if (/\.html?$/i.test(path)) {
-          const head = headOf(s);
-          if (Object.keys(head).length) heads[path] = head;
-        }
+      // (Each text's digest and head, kept till it changes: a text the room does not hold is not loaded. lazy.ts)
+      for (const path of forReaders(filePaths(doc).filter((p) => isTextFile(doc, p)))) {
+        const page = yield* opened.page(path);
+        if (!page) continue;
+        entries.push([path, page.digest]);
+        if (page.head) heads[path] = page.head;
       }
       entries.push(...forReaders(assets(doc), ([p]) => p));
       entries.sort(([a], [b]) => (a < b ? -1 : 1));
@@ -340,7 +351,7 @@ export const mimeOf = (path: string) => MIME[/\.[^./]+$/.exec(path.toLowerCase()
  * are added to it.
  */
 /** A file's type as it's served, from its name. */
-export const typeOf = (rel: string) => mimeOf(rel) ?? (isTextFile(rel) ? "text/plain; charset=utf-8" : "application/octet-stream");
+export const typeOf = (rel: string) => mimeOf(rel) ?? (isTextPath(rel) ? "text/plain; charset=utf-8" : "application/octet-stream");
 
 export function docFile(
   rel: string,

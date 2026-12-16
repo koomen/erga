@@ -24,7 +24,7 @@ import { readKept } from "../../../page-runtime/room/kept";
 import { createFakeIndexedDB } from "../../helpers/fake-indexeddb";
 import { connect, participant } from "../../helpers/join-local";
 import { objectSql } from "../../helpers/memory-sql";
-import { MemoryStorage, savedSet } from "../../helpers/memory-store";
+import { loadAll, MemoryStorage, savedSet } from "../../helpers/memory-store";
 import { until } from "../../helpers/until";
 
 const PAGE = "index.html",
@@ -81,6 +81,8 @@ async function roomOn(storage: MemoryStorage, opts: Parameters<typeof stateStore
     throw e;
   });
   Socket.room = room;
+  // (Each text as it is used: these tests read them all.)
+  await loadAll(room);
   return { room, close: () => run(Scope.close(scope, Exit.void)) };
 }
 

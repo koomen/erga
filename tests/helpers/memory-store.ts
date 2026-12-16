@@ -6,7 +6,7 @@ import { type BlobBody, BlobMismatch, type BlobStore } from "../../document/stor
 import * as Layer from "effect/Layer";
 import { FileStore, Journal, KEYS, type Storage } from "../../document/store/storage.ts";
 import * as Y from "yjs";
-import { DocSet } from "../../document/model/content.ts";
+import { DocSet, textIds } from "../../document/model/content.ts";
 import { sha256Hex } from "../../shared/bytes.ts";
 
 /** Blobs in memory, for tests. */
@@ -114,3 +114,7 @@ export async function savedSet(storage: Storage): Promise<DocSet> {
   for (const [id, { updates }] of await Journal.loadEach(storage, KEYS.text)) for (const u of updates) Y.applyUpdate(set.textDoc(id), u);
   return set;
 }
+
+/** Loads each text of a split room that it does not hold (document/room/lazy.ts): for a test that reads them all. */
+export const loadAll = (room: { doc: DocSet; texts: { need: (ids: Iterable<string>) => Effect.Effect<void, unknown> } }) =>
+  Effect.runPromise(room.texts.need(textIds(room.doc)));

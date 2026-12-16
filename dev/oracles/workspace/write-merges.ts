@@ -24,6 +24,7 @@
 //     and then the line is no line of current, so the change is not taken as shared and the rebase makes it: no
 //     history of 640,000 tells them apart.
 
+import * as Effect from "effect/Effect";
 import { Schema } from "effect";
 import * as Y from "yjs";
 import { type Reach, runOperation } from "../../../document/api/operations.ts";
@@ -390,7 +391,12 @@ export async function driveMerges(h: MergeHistory): Promise<{ outcomes: MergeOut
     author: { user: "ada", name: "Ada", color: "#12a594", kind: "agent" },
     canEdit: () => true,
   };
-  const room = { doc, as: (_p: Participant, fn: () => void) => doc.transact(fn), refusal: () => null } as unknown as Room;
+  const room = {
+    doc,
+    as: (_p: Participant, fn: () => void) => doc.transact(fn),
+    refusal: () => null,
+    texts: { needPaths: () => Effect.void },
+  } as unknown as Room;
   // Only what these operations reach: the text, and a turn that runs at once. (No versions: a "changed" says only that.)
   const reach = {
     user: { id: "ada", name: "Ada" },
@@ -676,7 +682,12 @@ export function agentOn(
     author: { user: "ada", name: "Ada", color: "#12a594", kind: "agent" },
     canEdit: () => true,
   };
-  const room = { doc, as: (_p: Participant, fn: () => void) => doc.transact(fn), refusal: () => null } as unknown as Room;
+  const room = {
+    doc,
+    as: (_p: Participant, fn: () => void) => doc.transact(fn),
+    refusal: () => null,
+    texts: { needPaths: () => Effect.void },
+  } as unknown as Room;
   const reach = {
     user: { id: "ada", name: "Ada" },
     ws: new Workspace(room, p),

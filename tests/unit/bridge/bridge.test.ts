@@ -595,6 +595,7 @@ test("Yjs room WebSocket preserves via attribution for local agent edits", async
   const stateStore = StateStore.of({
     lazyFiles: false,
     load: Effect.succeed(null),
+    loadText: () => Effect.succeed([]),
     commit: () => Effect.void,
     compact: () => Effect.succeed(false),
     split: () => false,

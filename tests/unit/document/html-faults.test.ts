@@ -85,7 +85,12 @@ test("edit, write and a page's own edit each say what they broke", () => {
   t.insert(0, DECK);
   putText(doc, "index.html", t);
   // (Only the text matters here: a doc with the room's door, open.)
-  const room = { doc, as: (_p: Participant, change: () => void) => doc.transact(change), refusal: () => null } as unknown as Room;
+  const room = {
+    doc,
+    as: (_p: Participant, change: () => void) => doc.transact(change),
+    refusal: () => null,
+    texts: { needPaths: () => Effect.void },
+  } as unknown as Room;
   const ws = new Workspace(room, {
     act: { login: "ada" },
     author: { user: "ada", name: "Ada", color: "#12a594", kind: "person" },
