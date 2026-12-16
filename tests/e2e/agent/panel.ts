@@ -14,8 +14,9 @@
 // is not there in a second tab of its own. A reader's page loaded again shows the pane at its thread's first line, not
 // at its end or where the person read back to; a long thread (a connected agent's too) comes back after a reload, or
 // after its bridge comes back, near its top or at its end, not at the row read back to; scrolled to its end, the log sets
-// its own scrollTop in the person's scroll. The editor's pane loses its place when its conversation is read again (its
-// socket opens again); read back, it shows no "Jump to latest", or that button does not take it to the end. A connected local agent bridge
+// its own scrollTop in the person's scroll; scrolled up, at 100% or a larger text size, the log shows none of it. The
+// editor's pane loses its place when its conversation is read again (its socket opens again); read back, it shows no
+// "Jump to latest", or that button does not take it to the end. A connected local agent bridge
 // fails to enable the panel, route prompts and approvals, or sync edits. The panel's menu cannot disconnect a connected
 // agent, or the agent comes back by itself; Connect an agent does not open from the panel, or stays open when the agent
 // connects. An agent service that can't be reached leaves the pane with no way to try again but a reload; a person it
@@ -396,8 +397,51 @@ export async function readerLoadsAgain(tab: Page, address: string) {
     await atPlace(page, back, "where it was read back to, after a reload");
     expect([early, await jumpShows(page)], "Jump to latest, read back, from the first frame").toEqual([true, true]);
   }
+
+  // Read back to its top in steps of the wheel, at 100% and at 125% (pane-zoom.ts): at each step some of the thread
+  // shows. Pete's, 15 December: scrolled up in a long thread, the pane was blank grey but for "Jump to latest" (the text
+  // size zoomed the spacers that stand for the rows out of the page, agent.css).
+  for (const level of ["1", "1.25"]) {
+    if (level != "1") {
+      await pressOn(page, "#agent-zoom");
+      await pressOn(page, `#agent-zoom-menu [data-level="${level}"]`);
+    }
+    await page.locator("#agent-jump").click();
+    await expect.poll(async () => (await logPlace(page)).below).toBe(0);
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    // (A step's place, not its scrollTop: rows that come in above, a few px off their guess, move the scrollTop.)
+    for (let at = await inView(page), steps = 0; at.top > 0; steps++) {
+      expect(steps, "the wheel reaches the log's top").toBeLessThan(60);
+      await page.mouse.wheel(0, -600);
+      const from = at;
+      await until(
+        async () => ((at = await inView(page)), at.row != from.row || at.top != from.top),
+        2000,
+        `the wheel scrolls the log up, at ${level}`
+      );
+      const why = `some of the thread shows at ${level}: ${JSON.stringify(at)}`;
+      if (!at.text) await expect.poll(async () => (await inView(page)).text, { message: why, timeout: 1000 }).toBe(true);
+    }
+  }
   await page.close();
 }
+
+/** The log's view: its scrollTop, the row at its top (its key), and whether a row with text stands in it. */
+const inView = (page: Page) =>
+  page.evaluate(() => {
+    const l = document.getElementById("agent-log")!,
+      v = l.getBoundingClientRect(),
+      rows = ([...l.children] as HTMLElement[]).filter((c) => !c.classList.contains("msg-spacer"));
+    const shown = (c: HTMLElement) => {
+      const r = c.getBoundingClientRect();
+      return r.bottom > v.top + 1 && r.top < v.bottom - 1;
+    };
+    return {
+      top: Math.round(l.scrollTop),
+      row: rows.find((c) => c.getBoundingClientRect().bottom > v.top + 1)?.dataset.row ?? null,
+      text: rows.some((c) => shown(c) && !!c.textContent?.trim()),
+    };
+  });
 
 /**
  * Off (15 December): no journey runs it. It flaked 6 times in other agents' gates ("the page had errors: 426"): it

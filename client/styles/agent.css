@@ -498,6 +498,9 @@ body.no-motion, body.no-motion *, body.no-motion::before { transition: none !imp
 /* The panel's text size (client/agent/pane-zoom.ts): the conversation and the message box at the level, the panel as it
    is. Its level in the head and its menu, in the look of the document's zoom (client/inline/viewer.css, .zoom-btn). */
 .agent-log > * { zoom: var(--agent-zoom, 1); }
+/* (Not a long thread's spacers, which stand for the rows out of the page at their measured px: zoomed, the rows in the
+   page stood below the log's view, and it showed nothing as someone scrolled up. agent-chat.ts.) */
+.agent-log > .msg-spacer { zoom: 1; }
 /* (The message box: its type, not its box, which follows its text; zoomed, its measured height would be off.) */
 .agent-compose textarea { font-size: calc(1em * var(--agent-zoom, 1)); line-height: calc(20px * var(--agent-zoom, 1)); }
 /* (A finger: never under 16px, or iOS Safari zooms the page as the box takes the focus; the conversation still shrinks.) */
