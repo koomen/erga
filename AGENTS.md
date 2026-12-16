@@ -30,13 +30,11 @@ with requests.
 6. An oracle (`dev/oracles/<area>/`: Effect 4 `Arbitrary` + `bun:test`, zero extra deps) holds one system's small model
    and its laws; random histories run the model and the real code side by side. Every `*.oracle.test.ts` runs in
    `bun run test` and `bun run check`. A system gets an oracle when its failure loses a person's work, shows it to the
-   wrong person, or leaves two people with different text. Other code gets none, except a law that guards something of
-   that kind or holds the fix of a bug, with the reason at the top of its file. Change a system that an oracle covers
-   together with its oracle: new behaviour adds or changes a law there. An oracle catches at least 80% of the faults
-   planted in its files; a survivor is fixed, or listed with its reason under `Survivors:` at the top of the oracle's
-   file. `composition/` and `security/` hold laws across systems. `bun erga laws <file>` shows the laws that a file
-   must keep: read them before you change it. `bun dev/oracles/map.ts --scores` shows each oracle's strength;
-   `bun dev/oracles/gaps.ts <files> --oracle <file>` plants the faults.
+   wrong person, or leaves two people with different text. Until Pete redesigns the oracles (his rule of Dec 14),
+   plant no faults: no `gaps.ts` runs, no new laws, no hunt for survivors. A change to a system that an oracle covers
+   runs its existing laws; a fix is proven by one regression test that fails on main, and the gate. `composition/`
+   and `security/` hold laws across systems. `bun erga laws <file>` shows the laws that a file must keep: read them
+   before you change it.
 
 Tests run with no model in the loop. A new check replaces a weaker one.
 
