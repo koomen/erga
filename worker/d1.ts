@@ -15,7 +15,7 @@ import { accountLookup, frontSignInDays, Grants, providersOf } from "../server/i
 import { forgetDecisions } from "../server/documents/index.ts";
 
 import type { Env } from "./env";
-import { counted, type D1Took, slowQueryLine } from "./timing";
+import { counted, type D1Took, slowQueryLine, thisRequest } from "./timing";
 import { documentOf } from "./objects/document-stub";
 import { platform, signInOfEnv } from "./platform";
 
@@ -107,6 +107,8 @@ export function directoryOf(env: Env): Directory {
     const front = frontSignInDays(env.SSO);
     const dir = new Directory(sqlOn(env.DB), {
       admins: adminsOf(env),
+      // (A read of the settings is shared only inside one request: ServerConfig.)
+      request: thisRequest,
       locked: { ...parseDeployed(env.SERVER_CONFIG), ...(front != null ? { sign_in_days: front } : {}) },
       // Local development: everyone may sign in there (server/identity/accounts.ts, mayJoin), so anyone may get a share.
       ...(env.DEV_LOGIN?.trim() ? { local: true } : {}),

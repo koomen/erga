@@ -123,6 +123,8 @@ export class Directory {
       keyCheck?: KeyCheck;
       permissionsChanged?: (id: string, permissions: Permission[]) => Promise<void>;
       news?: (news: News[]) => Promise<void>;
+      /** The request a call is made for (ServerConfig's `request`). */
+      request?: () => object | undefined;
     } = {}
   ) {
     this.permissionsChanged = opts.permissionsChanged ?? (async () => {});
@@ -165,6 +167,7 @@ export class Directory {
       },
       // Sharing by link is switched, on or off: every link goes with it, so no switch brings one back.
       also: (key) => (key == "public_sharing" ? this.links.noneLeft() : []),
+      request: opts.request,
     });
     this.identities.signInRead = (stored) => this.config.remember("sign_in", stored);
   }

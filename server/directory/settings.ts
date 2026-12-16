@@ -539,6 +539,13 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
   private changed: (key: string, by: Actor) => Promise<void>;
   private also: (key: string) => Statement[];
   private rows: { at: number; byKey: Map<string, Row> } | null = null;
+  /**
+   * The table's read on its way, and the request it is made for: that request's other callers take its answer. Never
+   * another request's: a Worker refuses a promise that another request made ("This promise was created by a request that
+   * has since ended", a 500 on 12-15).
+   */
+  private reading: { request: object; read: Promise<Map<string, Row>> } | null = null;
+  private request: () => object | undefined;
   /** Stored rows that another query read with its own (remember), since the table was last read: `get` answers from them. */
   private seen = new Map<string, { text: string | null; at: number }>();
 
@@ -548,7 +555,10 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
    * `changed`: told of every change to a key (set or reset), once it's written.
    * `also`: statements that run in the batch that writes a key's change (set or reset): done if and only if it is.
    */
-  /** `defaults`: other defaults than SETTINGS' (local development's), still the admins' to change. */
+  /**
+   * `defaults`: other defaults than SETTINGS' (local development's), still the admins' to change. `request`: the request
+   * a call is made for, as the Worker knows it (none: no read is shared).
+   */
   constructor(
     private sql: Sql,
     private users: Users,
@@ -558,8 +568,10 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
       defaults?: Record<string, unknown>;
       changed?: (key: string, by: Actor) => Promise<void>;
       also?: (key: string) => Statement[];
+      request?: () => object | undefined;
     } = {}
   ) {
+    this.request = opts.request ?? (() => undefined);
     const base = opts.settings ?? (SETTINGS as unknown as S);
     this.settings = {
       ...base,
@@ -710,8 +722,7 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
       if (under && parsed !== s.default && (yield* Effect.promise(() => this.get(under as keyof S & string, { fresh: true }))) !== true)
         return yield* new ConfigError({ message: `${key} is set only while ${under} is true.` });
       yield* this.write(key, JSON.stringify(parsed), by.login.toLowerCase(), by.via ?? null, by.grant ?? null);
-      this.rows = null;
-      this.seen.clear();
+      this.forget();
       yield* Effect.promise(() => this.tell(key, by));
       return yield* this.entry(key);
     });
@@ -730,8 +741,7 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
       yield* this.setting(key);
       yield* this.unlocked(key);
       yield* this.write(key, null, by.login.toLowerCase(), by.via ?? null, by.grant ?? null);
-      this.rows = null;
-      this.seen.clear();
+      this.forget();
       yield* Effect.promise(() => this.tell(key, by));
       return yield* this.entry(key);
     });
@@ -903,16 +913,32 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
   /** Forgets the table remembered: the next read is the database's (an open page asks for a row that just changed elsewhere). */
   forget(): void {
     this.rows = null;
+    this.reading = null;
     this.seen.clear();
   }
 
-  /** The table, remembered for a few seconds (it's small, and read on ordinary requests). */
-  private async table(fresh = false): Promise<Map<string, Row>> {
-    if (!fresh && this.rows && Date.now() - this.rows.at < REMEMBER_MS) return this.rows.byKey;
-    const byKey = new Map((await this.sql.all<Row>("SELECT * FROM server_config")).map((r) => [r.key, r]));
-    this.rows = { at: Date.now(), byKey };
-    // (The table is the later read now.)
-    this.seen.clear();
-    return byKey;
+  /**
+   * The table, remembered for a few seconds (it's small, and read on ordinary requests): its rows, not a promise, so
+   * any request takes them. Callers of one request that come while its read is on its way share that read.
+   */
+  private table(fresh = false): Promise<Map<string, Row>> {
+    if (!fresh && this.rows && Date.now() - this.rows.at < REMEMBER_MS) return Promise.resolve(this.rows.byKey);
+    const request = this.request();
+    if (!fresh && request && this.reading?.request == request) return this.reading.read;
+    const read = this.sql.all<Row>("SELECT * FROM server_config").then((rows) => {
+      const byKey = new Map(rows.map((r) => [r.key, r]));
+      this.rows = { at: Date.now(), byKey };
+      // (The table is the later read now.)
+      this.seen.clear();
+      return byKey;
+    });
+    if (request) {
+      this.reading = { request, read };
+      const done = () => {
+        if (this.reading?.read == read) this.reading = null;
+      };
+      read.then(done, done);
+    }
+    return read;
   }
 }

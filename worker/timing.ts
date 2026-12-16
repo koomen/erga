@@ -25,6 +25,9 @@ export async function tallied<T>(f: () => Promise<T>): Promise<{ value: T; timin
   return { value, timing };
 }
 
+/** The request a call is made for (its tally: one object each), if a request's: none in a Durable Object. */
+export const thisRequest = (): object | undefined => current.getStore();
+
 /**
  * One call to the database or a document's Durable Object, counted against the request it's made for (if any), and
  * timed as `name` (its SQL, its method) for the request's event (timedEvent).
@@ -80,6 +83,8 @@ export interface Slow {
   event: number;
   call: number;
 }
+/** A step this long is named in the line of an event that was slow. */
+const STEP_MS = 250;
 /** An object's: its event logged at 2 s, a call at 0.5 s. */
 const OBJECT_SLOW: Slow = { event: 2_000, call: 500 };
 /** The Worker's: a request, or one of its calls, logged at 1 s (a tool call answers in tenths of a second). */
@@ -103,7 +108,8 @@ export async function timedEvent<T>(
   } finally {
     ev.open = false;
     const ms = now() - from;
-    const slow = ev.calls.filter(([, t]) => t >= limits.call);
+    // (A slow event names its steps from STEP_MS: several that are each under `call` add up.)
+    const slow = ev.calls.filter(([, t]) => t >= (ms >= limits.event ? Math.min(limits.call, STEP_MS) : limits.call));
     if (ms >= limits.event || slow.length)
       log(`  event ${kind()}: took ${ms} ms${slow.length ? `; waited on ${slow.map(([n, t]) => `${n} ${t} ms`).join(", ")}` : ""}`);
   }
