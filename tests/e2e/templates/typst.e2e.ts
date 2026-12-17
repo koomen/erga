@@ -308,6 +308,42 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
     await clickDrawn(heading);
     await expect.poll(() => paper<string>(`r.querySelector(".strip .ta")?.value`)).toBe("== Part 20");
     expect(await paper<number>("scrollY")).toBe(y);
+    // Leave that source open. Click a heading just above the bar, where its source won't fit.
+    // Even a layout read as the old box goes, or as the new one takes focus, must see the same scroll.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const low = '.blk[aria-label="Edit: == Part 19"]';
+    const before = await paper<number>(`(() => {
+      scrollBy(0, r.querySelector('${low}').getBoundingClientRect().bottom - r.querySelector(".dock").getBoundingClientRect().top + 4);
+      window.__positions = [];
+      customElements.define("measure-scroll", class extends HTMLElement {
+        disconnectedCallback() { window.__positions.push(scrollY); }
+      });
+      r.querySelector(".strip").append(document.createElement("measure-scroll"));
+      r.addEventListener("focusin", function focused(e) {
+        if (!e.target.matches(".ta")) return;
+        window.__positions.push(scrollY);
+        r.removeEventListener("focusin", focused);
+      });
+      return scrollY;
+    })()`);
+    expect(before).toBeGreaterThan(800);
+    await clickDrawn(low);
+    await expect.poll(() => paper<string>(`r.activeElement?.value`)).toBe("== Part 19");
+    expect(await paper<number[]>(`[...window.__positions, scrollY]`)).toEqual([before, before, before]);
+    // A later viewport change still leaves the paper alone. A navigation key reveals the caret.
+    const size = page.viewportSize()!;
+    await paper(`visualViewport.addEventListener("resize", () => window.__resized = true, { once: true })`);
+    await page.setViewportSize({ ...size, height: size.height - 10 });
+    await expect.poll(() => paper<boolean>("window.__resized")).toBe(true);
+    expect(await paper<number>("scrollY")).toBe(before);
+    await page.keyboard.press("ArrowRight");
+    expect(await paper<number>("scrollY")).toBeGreaterThan(before);
+    await page.keyboard.press("Escape");
+    await page.setViewportSize(size);
+    await paper(`scrollTo(0, ${before})`);
+    await page.keyboard.press("Enter");
+    await expect.poll(() => paper<number>("scrollY")).toBeGreaterThan(before);
+    await page.emulateMedia({ reducedMotion: null });
     await paper("scrollTo(0, 0)");
     // Pages: the paper's own pages as its PDF has them, with the header that the screen's page leaves out. Only the
     // sheets in sight, and a screen from it, hold their part of the picture. The bar counts the pages, and the words of the paper with the

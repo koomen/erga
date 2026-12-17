@@ -37,6 +37,7 @@ export function handsOf(c) {
     activeTa,
     close,
     go,
+    moveTo,
     commit,
     undo,
     redo,
@@ -105,7 +106,8 @@ export function handsOf(c) {
       // The caret goes to the word under the click, where the source has it; else to the block's start or end.
       const w = wordsAt(blk, e.clientX, e.clientY),
         at = w ? wordAt(w.seen, w.at, st.src.slice(b.from, b.to)) : -1;
-      return go(at >= 0 ? b.from + at : mode() == "side" ? b.from : b.to);
+      // In Line by line a pointer opens the source in place. A keyboard click (detail 0) still reveals it.
+      return go(at >= 0 ? b.from + at : mode() == "side" ? b.from : b.to, mode() == "line" && e.detail ? "pointer" : undefined);
     }
     if (mode() != "line") return;
     if (t.closest(".tail")) {
@@ -126,7 +128,7 @@ export function handsOf(c) {
   });
 
   // The whole file's box: what is typed there is the file.
-  fullTa.addEventListener("input", () => commit(fullTa.value, fullTa.selectionStart, !keys.own, true));
+  fullTa.addEventListener("input", () => commit(fullTa.value, fullTa.selectionStart, !keys.own, "hold"));
   for (const type of ["keyup", "pointerup", "focus", "select"])
     fullTa.addEventListener(type, () => {
       if (mode() == "line" || fullTa.selectionStart == st.sel) return;
@@ -151,9 +153,16 @@ export function handsOf(c) {
     const ta = e.target.closest?.(".ta"),
       b = shown().list[shown().open];
     if (!ta || !b) return;
-    commit(st.src.slice(0, b.from) + ta.value + st.src.slice(b.to), b.from + ta.selectionStart, !keys.own, true);
+    commit(st.src.slice(0, b.from) + ta.value + st.src.slice(b.to), b.from + ta.selectionStart, !keys.own, "hold");
   });
   blockKeys(blocksEl, { at: shown, src: () => st.src, engine, commit, go, keys });
+  // Within the block the browser moves the caret. Follow its new position, keeping any selection.
+  blocksEl.addEventListener("keyup", (e) => {
+    if (e.isComposing || !/^(Arrow(Left|Right|Up|Down)|Home|End|PageUp|PageDown)$/.test(e.key)) return;
+    const ta = e.target.closest?.(".ta"),
+      b = shown().list[shown().open];
+    if (ta && b) moveTo(b.from + (ta.selectionDirection == "backward" ? ta.selectionStart : ta.selectionEnd), "hold");
+  });
   // A file dropped on the paper or pasted into it, in Erga. (Not with another file in the editor: the block under
   // the pointer is the paper's, and its line would go in that file.)
   filesIn({

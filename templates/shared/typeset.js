@@ -193,7 +193,7 @@ async function mount(host) {
   // In Erga, the comments are on the paper's own file (typeset/notes.js: before the first wait, as Erga asks one
   // time), and the other people's carets show in its source (typeset/carets.js).
   const swap = (from, to, text) =>
-    commit(st.src.slice(0, from) + text + st.src.slice(to), st.sel < 0 ? -1 : from + text.length, false, true);
+    commit(st.src.slice(0, from) + text + st.src.slice(to), st.sel < 0 ? -1 : from + text.length, false, "hold");
   const now = () => ({ ...shown, mode: mode(), ta: activeTa(), length: st.src.length, editing: st.editing, parts, put: swap });
   if (erga() && !asked) erga().register({ comments: { file: main, ...notesOf(root, now) } });
   const peers = caretsOf(root, now, (from, to) => store?.caret(from, to));
@@ -354,6 +354,8 @@ async function mount(host) {
     dressed = "",
     /** The person put the caret somewhere: the box there takes the focus. */
     grab = false,
+    /** A pointer opened a block in place. Even a later draw or transition must leave the scroll alone. */
+    pointed = false,
     /** An empty block came with the last change: the file before it (`before`) and with it (`after`). */
     emptied = null,
     composing = false;
@@ -375,16 +377,17 @@ async function mount(host) {
     el.innerHTML = html;
   };
 
-  function build() {
-    const v = pageView();
+  function build(v) {
+    const tree = document.createElement("template");
     const box = `<div class="code"><pre class="hl" aria-hidden="true"></pre><textarea class="ta" rows="1" ${TA} aria-label="This block's source" placeholder="${esc(engine?.hint || "")}"></textarea></div>`;
-    blocksEl.innerHTML =
+    tree.innerHTML =
       v.list
         .map(
           (b, i) =>
             `<div class="blk${b.rule ? " rule" : ""}" data-i="${i}"${st.editing && !other && i != v.open && !b.rule ? ' role="button" tabindex="0"' : ""}><div class="plainb"></div><div class="piece" aria-hidden="true" hidden></div>${i == v.open ? `<div class="strip">${box}<p class="err" role="status" hidden></p></div>` : ""}</div>`
         )
         .join("") + `<div class="tail"></div>`;
+    return tree.content;
   }
 
   /** The bar's buttons, for who is here: a reader, the page's own editor, or Erga's. */
@@ -415,10 +418,6 @@ async function mount(host) {
     const key = `${pv.list.length}|${pv.open}|${m}|${st.editing}|${pv.list.map((b) => (b.rule ? 1 : 0)).join("")}`;
     const rebuilt = key != structure && !composing,
       typing = !!activeTa();
-    if (rebuilt) {
-      structure = key;
-      build();
-    }
     root.classList.toggle("editing", st.editing);
     root.classList.toggle("dark", dark());
     root.classList.toggle("framed", inErgaFrame());
@@ -464,7 +463,9 @@ async function mount(host) {
     ));
     let k = 0;
     wrong = other ? new Map() : problems.by(src, v.list);
-    [...blocksEl.querySelectorAll(".blk")].forEach((el, i) => {
+    // Fill a new set of blocks off the page. A layout read with empty blocks would reset the scroll to the top.
+    const tree = rebuilt ? build(pv) : blocksEl;
+    [...tree.querySelectorAll(".blk")].forEach((el, i) => {
       const b = pv.list[i];
       if (!b) return;
       const text = psrc.slice(b.from, b.to);
@@ -497,7 +498,10 @@ async function mount(host) {
       if (err.textContent != say) err.textContent = say;
     });
 
-    // Erga measures the column at once. Measuring the empty blocks during a rebuild resets the scroll to the top.
+    if (rebuilt) {
+      structure = key;
+      blocksEl.replaceChildren(tree);
+    }
     zoom.column();
     if (st.editing && (grab || (typing && rebuilt))) focusCaret(true);
     grab = false;
@@ -575,6 +579,7 @@ async function mount(host) {
   function shift(was) {
     const now = mode();
     if (was == now) return draw();
+    pointed = false;
     const k = st.sel < 0 && !other ? topBlock(was) : -1,
       // (Line by line and Source take turns at once, where they end: the doors were slow on a long paper.)
       doors = was == "side" || now == "side";
@@ -593,7 +598,7 @@ async function mount(host) {
 
   /** What the caret is in stays in sight: the open block on the page, and the caret's line in the source. */
   function keepInView() {
-    if (st.sel < 0 || !st.editing || mode() == "pages") return;
+    if (pointed || st.sel < 0 || !st.editing || mode() == "pages") return;
     const m = mode(),
       // (At a key the page moves at once: a smooth move that each key starts again never arrives.)
       typing = performance.now() - lastKeyAt < 400;
@@ -619,7 +624,7 @@ async function mount(host) {
   // ---- changes
 
   /** The file gets the text `src`, with the caret at `sel`. `typed`: a key, which joins the keys before it for undo. */
-  function commit(src, sel, typed = true, hold = false) {
+  function commit(src, sel, typed = true, focus) {
     const before = st.src;
     if (src != st.src) {
       const d = diff(st.src, src, sel);
@@ -639,28 +644,26 @@ async function mount(host) {
       if (erga()?.editing && window.parent != window) window.parent?.postMessage({ type: "erga-activity", kind: "edit" }, "*");
     }
     hist.push(before, src, sel, typed);
-    st.sel = sel;
-    grab = !hold;
-    draw();
+    moveTo(sel, focus);
     // An empty block that came with blank lines alone (Enter, a click under the last block): the file before it.
     if (before != src) {
       const d = diff(before, src),
         blank = !/\S/.test(d.insert + before.slice(d.from, d.to));
       emptied = blank && shown.list[shown.open]?.empty ? { before: emptied?.after == before ? emptied.before : before, after: src } : null;
     }
-    keepInView();
   }
-  const moveTo = (at) => {
+  function moveTo(at, focus) {
     st.sel = at;
-    grab = true;
+    grab = focus != "hold";
+    pointed = focus == "pointer";
     draw();
     keepInView();
-  };
+  }
   /** The caret goes to `at`. An empty block that it leaves goes first, with its blank lines. */
-  function go(at) {
+  function go(at, focus) {
     const t = withoutEmpty();
-    if (!t) return moveTo(at);
-    commit(t.src, at >= t.z ? at + t.delta : at, false);
+    if (!t) return moveTo(at, focus);
+    commit(t.src, at >= t.z ? at + t.delta : at, false, focus);
   }
   /** Someone leaves the blocks (another mode, the pencil off): an empty block goes, with its blank lines. */
   function leaveEmpty() {
@@ -705,10 +708,7 @@ async function mount(host) {
     if (!d) return;
     st.src = st.src.slice(0, d.from) + d.insert + st.src.slice(d.to);
     store.write(st.src, d);
-    st.sel = d.from + d.insert.length;
-    grab = true;
-    draw();
-    keepInView();
+    moveTo(d.from + d.insert.length);
   }
   const undo = () => stepBack(hist.undo());
   const redo = () => stepBack(hist.redo());
@@ -908,7 +908,7 @@ async function mount(host) {
 
   const keys = handsOf({
     ...{ root, shadow, master, blocksEl, fullTa, coarse, docPath, st, mode, parse, other },
-    ...{ draw, news, keepInView, focusCaret, activeTa, close, go, commit, undo, redo, glide },
+    ...{ draw, news, keepInView, focusCaret, activeTa, close, go, moveTo, commit, undo, redo, glide },
     engine: forText,
     refs: () => refs,
     layout: () => layout,
