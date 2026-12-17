@@ -459,8 +459,21 @@ journey("comments in the editor", () => {
     const ended = "T tester now May, then. Erga tester’s agent Its turn ended with no reply here.";
     await until(async () => (await cards(ed))?.some((c) => c.endsWith(ended)), 5000, "the person's reply shows, and the agent's turn ends");
     expect((await scrollOf(ed))!.newest).toBe(true);
-    // Closed and opened again, the thread forgets where the person scrolled: its newest comment shows, from its first paint.
     await up(4000);
+    // At the thread's top, its ✓ is clear of its scrollbar, which a Mac draws over the scroll box's right 10 px (Pete,
+    // 2026-12-17), also with a long name, which wraps; its time and "· edited" stay one line high each.
+    const clear = await ed.comments<{ gaps: number[]; lines: number[] }>(`(() => {
+      const m = C.querySelector(".card.th:not(.dim) .msgs"), name = m.querySelector(".nm").firstChild, was = name.textContent;
+      const gap = () => m.getBoundingClientRect().right - m.querySelector("[data-act=resolve]").getBoundingClientRect().right;
+      const short = gap();
+      name.textContent = "Maximiliana Konstantinopoulou-Vanderberg ";
+      const long = gap(), lines = [...m.querySelector(".who").querySelectorAll(".t")].map((t) => Math.round(t.offsetHeight / parseFloat(getComputedStyle(t).lineHeight)));
+      name.textContent = was;
+      return { gaps: [short, long], lines };
+    })()`);
+    expect(Math.min(...clear!.gaps)).toBeGreaterThanOrEqual(10);
+    expect(clear!.lines).toEqual([1, 1]);
+    // Closed and opened again, the thread forgets where the person scrolled: its newest comment shows, from its first paint.
     const word = await ed.charAt("p", 2);
     await ed.click(word.x, word.y);
     await scrollOf(ed, "start");

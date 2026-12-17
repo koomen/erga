@@ -15,8 +15,10 @@ ${LOOK}
   color: var(--fg); font: 13px/1.35 var(--font); box-sizing: border-box; }
 .th { width: ${RAIL.width}px; border-radius: 12px; padding: 12px; cursor: default; display: flex; flex-direction: column; }
 /* A long thread scrolls in its card (draw() sets the card's largest height); its box stays at the card's bottom, and a
-   fade over the last line says that more is below. */
-.msgs { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+   fade over the last line says that more is below. Its scrollbar is in the card's right padding: one that draws over
+   the text (a Mac's) was over ✓ and ✎ (Pete, 2026-12-17). */
+.msgs { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  margin-right: -12px; padding-right: 12px; }
 .more { position: relative; height: 0; flex: none; }
 .more::before { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 28px; pointer-events: none;
   background: linear-gradient(to bottom, color-mix(in srgb, var(--bg) 0%, transparent), var(--bg)); }
@@ -30,9 +32,10 @@ ${LOOK}
 /* An agent's picture: Erga's mark, or a shared agent's letter, on black. */
 .a.ag { background: #1c1c1f; }
 .a.ag svg { width: 13px; height: 13px; stroke: none; }
-.nm { font-weight: 600; }
+/* (A long name wraps: ✓ and ✎ stay in the row.) */
+.nm { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
 .via { color: var(--soft); font-size: 12px; font-weight: 400; }
-.t { color: var(--soft); font-size: 12px; }
+.t { color: var(--soft); font-size: 12px; white-space: nowrap; }
 .sp { flex: 1; }
 /* (As wide as an edit's box has room for its text, and its lines as high: the text stays where it is as the box opens.) */
 .msg { margin: 4px 6px 10px 30px; font-size: 13.5px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
