@@ -299,6 +299,16 @@ journey("the Typst template: a paper that Typst typesets in the browser", () => 
         `(() => { const m = r.querySelector(".master svg"), p = [...r.querySelectorAll(".blk .piece.wide")]; return { fill: !!m.querySelector('path[fill="#f4ecd8"]'), ink: m.querySelector(".typst-text").getAttribute("fill"), pieces: p.map((e) => parseFloat(e.querySelector("svg").style.width) > 100 && getComputedStyle(e).overflowX == "auto" && e.style.background), lidded: r.querySelectorAll(".master .lidded").length, lids: r.querySelectorAll(".lids .piece.wide").length, cut: m.style.clipPath.startsWith("polygon(") }; })()`
       )
     ).toEqual({ fill: true, ink: "#000", pieces: ["rgb(244, 236, 216)", "rgb(244, 236, 216)"], lidded: 2, lids: 2, cut: true });
+    // Opening a heading well down the paper must not jump back to the top while the blocks are rebuilt.
+    await click('.erga-choice[data-id="line"]');
+    await page.keyboard.press("Escape");
+    const heading = '.blk[aria-label="Edit: == Part 20"]';
+    const y = await paper<number>(`(r.querySelector('${heading}').scrollIntoView({ block: "center" }), scrollY)`);
+    expect(y).toBeGreaterThan(800);
+    await clickDrawn(heading);
+    await expect.poll(() => paper<string>(`r.querySelector(".strip .ta")?.value`)).toBe("== Part 20");
+    expect(await paper<number>("scrollY")).toBe(y);
+    await paper("scrollTo(0, 0)");
     // Pages: the paper's own pages as its PDF has them, with the header that the screen's page leaves out. Only the
     // sheets in sight, and a screen from it, hold their part of the picture. The bar counts the pages, and the words of the paper with the
     // file that it includes. A sheet is white in a dark theme too. The sheets take the paper's place, and are what the

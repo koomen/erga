@@ -428,7 +428,6 @@ async function mount(host) {
     if (panes.dataset.mode != m) doors(panes.dataset.mode, m);
     panes.dataset.mode = m;
     pages.show(m == "pages", status == "ready" ? psrc : null);
-    zoom.column();
     [srcPane, pagePane].forEach((el, i) => {
       el.classList.toggle("off", !SHARE[m][i]);
       el.toggleAttribute("inert", !SHARE[m][i]);
@@ -498,6 +497,8 @@ async function mount(host) {
       if (err.textContent != say) err.textContent = say;
     });
 
+    // Erga measures the column at once. Measuring the empty blocks during a rebuild resets the scroll to the top.
+    zoom.column();
     if (st.editing && (grab || (typing && rebuilt))) focusCaret(true);
     grab = false;
     keys.kbon();
