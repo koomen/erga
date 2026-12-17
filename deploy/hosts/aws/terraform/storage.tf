@@ -59,6 +59,22 @@ data "aws_iam_policy_document" "kms" {
       ]
     }
   }
+
+  # Without the key nobody reads the bucket or the secrets. To delete the key, set deletion_protection = false and
+  # apply first.
+  dynamic "statement" {
+    for_each = var.deletion_protection ? [1] : []
+    content {
+      sid    = "NobodyDeletesTheKey"
+      effect = "Deny"
+      principals {
+        type        = "AWS"
+        identifiers = ["*"]
+      }
+      actions   = ["kms:ScheduleKeyDeletion"]
+      resources = ["*"]
+    }
+  }
 }
 
 resource "aws_kms_key" "main" {
@@ -92,6 +108,40 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "main" {
       kms_master_key_id = aws_kms_key.main.arn
     }
   }
+}
+
+# A changed or deleted object stays as an older version for 30 days. A restore needs no read: delete the newer
+# versions (or the delete marker) and the older one is current again. The machine's role has no right over versions.
+resource "aws_s3_bucket_versioning" "main" {
+  bucket = aws_s3_bucket.main.id
+
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "main" {
+  bucket = aws_s3_bucket.main.id
+
+  rule {
+    id     = "expire-older-versions"
+    status = "Enabled"
+    filter {}
+
+    noncurrent_version_expiration {
+      noncurrent_days = 30
+    }
+
+    expiration {
+      expired_object_delete_marker = true
+    }
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+
+  depends_on = [aws_s3_bucket_versioning.main]
 }
 
 resource "aws_s3_bucket_public_access_block" "main" {

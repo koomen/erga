@@ -249,10 +249,6 @@ resource "aws_lb_listener_rule" "api_deny" {
     order            = 2
     target_group_arn = aws_lb_target_group.app.arn
   }
-
-  lifecycle {
-    ignore_changes = [action[0].authenticate_oidc[0].client_secret]
-  }
 }
 
 # Rule 21: WebSocket upgrades return 401 when unauthenticated.
@@ -296,10 +292,6 @@ resource "aws_lb_listener_rule" "websocket_deny" {
     order            = 2
     target_group_arn = aws_lb_target_group.app.arn
   }
-
-  lifecycle {
-    ignore_changes = [action[0].authenticate_oidc[0].client_secret]
-  }
 }
 
 # Rule 22: non-GET/HEAD mutations return 401 when unauthenticated.
@@ -342,10 +334,6 @@ resource "aws_lb_listener_rule" "mutations_deny" {
     order            = 2
     target_group_arn = aws_lb_target_group.app.arn
   }
-
-  lifecycle {
-    ignore_changes = [action[0].authenticate_oidc[0].client_secret]
-  }
 }
 
 # Rule 30: remaining GET/HEAD page navigations redirect to OIDC sign-in.
@@ -381,10 +369,6 @@ resource "aws_lb_listener_rule" "pages_auth" {
     type             = "forward"
     order            = 2
     target_group_arn = aws_lb_target_group.app.arn
-  }
-
-  lifecycle {
-    ignore_changes = [action[0].authenticate_oidc[0].client_secret]
   }
 }
 

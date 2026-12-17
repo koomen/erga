@@ -25,13 +25,17 @@ resource "aws_iam_role_policy_attachment" "machine_ssm" {
 }
 
 data "aws_iam_policy_document" "machine" {
+  # No right over versions: the machine can not remove what a restore needs (storage.tf).
   statement {
-    sid     = "InstanceBucket"
-    actions = ["s3:*"]
-    resources = [
-      aws_s3_bucket.main.arn,
-      "${aws_s3_bucket.main.arn}/*",
-    ]
+    sid       = "InstanceBucketList"
+    actions   = ["s3:ListBucket", "s3:GetBucketLocation"]
+    resources = [aws_s3_bucket.main.arn]
+  }
+
+  statement {
+    sid       = "InstanceBucketObjects"
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]
+    resources = ["${aws_s3_bucket.main.arn}/*"]
   }
 
   statement {

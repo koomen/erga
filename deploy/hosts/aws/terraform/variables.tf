@@ -121,6 +121,12 @@ variable "bucket_force_destroy" {
   default     = false
 }
 
+variable "deletion_protection" {
+  description = "Whether the KMS key's policy denies everybody its deletion. Without the key nobody reads the bucket or the secrets. Set false and apply before a destroy."
+  type        = bool
+  default     = true
+}
+
 variable "kms_deletion_window_in_days" {
   description = "KMS key deletion waiting period in days (7 to 30)."
   type        = number

@@ -145,6 +145,29 @@ test("the module plans with a read-only role: no ephemeral resource, no secret v
   );
 });
 
+test("the module keeps what an instance can not get back: older versions, the key, sign-in after a new client secret", () => {
+  const tf = (f: string) => readFileSync(join(TF_DIR, f), "utf8").replace(/^\s*#.*$/gm, "");
+  const storage = tf("storage.tf");
+  expect(storage).toMatch(/resource "aws_s3_bucket_versioning" "main" \{[^}]*versioning_configuration \{\s*status = "Enabled"/);
+  expect(storage).toMatch(
+    /noncurrent_version_expiration \{\s*noncurrent_days = 30\s*\}\s*expiration \{\s*expired_object_delete_marker = true\s*\}\s*abort_incomplete_multipart_upload \{/
+  );
+  expect(storage).toMatch(
+    /for_each = var\.deletion_protection \? \[1\] : \[\][\s\S]*?effect = "Deny"[\s\S]*?actions\s*= \["kms:ScheduleKeyDeletion"\]/
+  );
+  // The machine: objects and their list. No right over versions, which a restore needs.
+  expect([...tf("machine.tf").matchAll(/"(s3:[^"]+)"/g)].map((m) => m[1]).sort()).toEqual([
+    "s3:AbortMultipartUpload",
+    "s3:DeleteObject",
+    "s3:GetBucketLocation",
+    "s3:GetObject",
+    "s3:ListBucket",
+    "s3:PutObject",
+  ]);
+  // No listener rule keeps an old secret.
+  expect(tf("alb.tf")).not.toMatch(/ignore_changes/);
+});
+
 test("missingBootstrapSecrets generates only absent required secrets", () => {
   const noneHeld = missingBootstrapSecrets([]);
   expect(Object.keys(noneHeld).sort()).toEqual(["SECRETS_KEY", "SESSION_SECRET"]);

@@ -139,7 +139,9 @@ bun erga setup <host>     # opens the server's setup page: there you become its 
   listener and rule (`elbv2 describe-listeners` and `describe-rules`) and fails on any missing resource, local tamper,
   or 1-byte drift.
 - **The bucket.** Holds celld's state, releases, and programs. Encrypted with the stack's KMS key; its bucket policy
-  denies reads to any principal except EC2's `Role` and denies non-TLS transport.
+  denies reads to any principal except EC2's `Role` and denies non-TLS transport. It is versioned: a changed or
+  deleted object stays for 30 days, and `Role` has no right over versions (`terraform/README.md`, "Keeping what you
+  can not get back").
 
 ## Auditing a deployment
 

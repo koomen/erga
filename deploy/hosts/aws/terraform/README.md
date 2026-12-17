@@ -111,10 +111,37 @@ random value when it has none, and never overwrites one. `ReadOnlyAccess` cannot
 module passes `oidc_client_secret` in from CI's own secret store, not from an `aws_secretsmanager_secret_version` data
 source. With an S3 backend's lock, add `-lock=false` (or give the role the lock's write).
 
-## Keeping generated artifacts in sync
+## Keeping what you can not get back
 
-`deploy/hosts/aws/terraform/generated/` holds `pages-inline.json` (compiled `GatePages`/`GatePagesSw` snippets and
-`gate_hash`), `deployer-document.json` (fixed SSM document for the optional deployer), and `deployer-stub.zip`, all
-verified by `tests/unit/deploy/aws-terraform.test.ts`. When `gate/` or the deployer document changes, regenerate them
-with `bun deploy/hosts/aws/terraform-sync.ts`. Callers bump `?ref=<commit-sha>` in their Terraform repo to roll out
-edge changes through their normal plan/review/apply process.
+- **Older versions of the bucket's objects.** The bucket is versioned. A changed or deleted object stays as an older
+  version for 30 days; then a lifecycle rule removes it. To restore, delete the newer versions of the object (or its
+  delete marker) with `aws s3api delete-object --version-id`: the older version is current again, and you read
+  nothing. The machine's role gets, puts, deletes and lists objects, and has no right over versions, so the machine
+  can not remove what a restore needs. The cost is the storage of what changed in the last 30 days, at the bucket's
+  storage price. It does not help when the bucket or the KMS key is gone.
+- **The KMS key.** Without it nobody reads the bucket or the secrets. With `deletion_protection = true` (the default)
+  the key's policy denies everybody `kms:ScheduleKeyDeletion`, also Terraform and the console. Before a destroy, set
+  `deletion_protection = false` and apply. A key whose deletion is scheduled stays for `kms_deletion_window_in_days`
+  (30 by default), and `kms:CancelKeyDeletion` brings it back in that time.
+- **Sign-in after a new client secret.** The four listener rules that sign people in take `oidc_client_secret` at
+  every apply: a new value there changes the rules in the same plan.
+
+## Reviewing the generated inputs
+
+Terraform reads `generated/`; code elsewhere in this repository writes it. To review a generated field, read its source:
+
+| File | Field | Source |
+| --- | --- | --- |
+| `pages-inline.json` | `loader_fn` | `client/inline/parent-fetch-loader.ts`, minified by Bun |
+| `pages-inline.json` | `sw_script` | `client/inline/parent-fetch-sw.ts`, minified by Bun |
+| `pages-inline.json` | `signed_out_html` | `SIGNED_OUT_HTML` in `gate/alb.ts` |
+| `pages-inline.json` | `pages_vary` | `PAGES_VARY` in `shared/offline.ts` |
+| `pages-inline.json` | `gate_hash` | `gateHash` in `deploy/gate-hash.ts`, over the files of `gate/` |
+| `deployer-document.json` | `script_without_private_agent`, `script_with_private_agent` | `documentScript` in `deploy/hosts/aws/machine.ts` |
+| `deployer-document.json` | `sql_pattern` | `DEPLOYER.shape` in `deploy/hosts/aws/deployer/aws-cloud.ts` |
+| `audit-document.json` | `reads`, `script` | `AUDIT_READS` and `auditDocumentScript` in `deploy/hosts/aws/audit.ts` |
+| `deployer-stub.zip` | the file | `DEPLOYER_STUB` in `deploy/hosts/aws/deployer.ts` |
+
+`bun deploy/hosts/aws/terraform-sync.ts` writes all four files again, and `tests/unit/deploy/aws-terraform.test.ts`
+fails when a file differs from a new build of its source. Callers bump `?ref=<commit-sha>` in their Terraform repo to
+roll out a change through their normal plan/review/apply process.
