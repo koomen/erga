@@ -7,9 +7,8 @@
 // word; a kept page with a refused pass stays blank; a page's files are refused while its tab is busy.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Page } from "playwright-core";
 import { cdpOf, DISK_MS, F, openEditor, type Editor } from "../helpers/editor";
-import { expect, goto, journey, servers, test, until, type Tab } from "../helpers/fixtures";
+import { expect, goto, journey, servers, test, until } from "../helpers/fixtures";
 import { markCard, markOf, marksSeen, marksShown, markThere, watchMark } from "../helpers/save-mark";
 import { idOf, runTool } from "../helpers/tools";
 import { GRACE_MS } from "../../../shared/browser/unsaved";
@@ -17,6 +16,7 @@ import { act, openCard } from "../documents/tree-rows";
 import { barOpacity } from "../viewer/viewer";
 import { soon } from "./shell";
 import { pressOn } from "../helpers/press";
+import { goOffline, watchSockets, withoutOffline } from "../sync/room";
 
 const s = await servers.main();
 
@@ -42,33 +42,6 @@ const APP = { copy: true, replicas: false, worker: true };
 const NONE = { copy: false, replicas: false, worker: false };
 const SHELL_KEYS = `Object.keys(localStorage).filter((k) => k.startsWith("erga:hello:") || k.startsWith("erga:title:"))`;
 
-/** Every socket a page of the tab opens, in each frame: to close them as a lost connection does. (tests/e2e/look.ts has the same, for its step offline.) */
-const watchSockets = (page: Page) =>
-  page.addInitScript(() => {
-    const sockets: WebSocket[] = ((window as any).__sockets = []);
-    const Native = window.WebSocket;
-    window.WebSocket = class extends Native {
-      constructor(url: string | URL, protocols?: string | string[]) {
-        super(url, protocols);
-        sockets.push(this);
-      }
-    } as typeof WebSocket;
-  });
-
-/** The connection goes: the browser offline, and every open socket closed (in the tab and the page's frame). */
-async function goOffline(ed: Editor) {
-  await ed.page.context().setOffline(true);
-  // (Until none opens again: a socket that reconnects in the moment before the browser is offline gets closed too.)
-  await until(
-    async () => {
-      for (const f of ed.page.frames()) await f.evaluate(`(window.__sockets ?? []).forEach((s) => s.close())`).catch(() => {});
-      return !(await ed.eval<boolean>(`ergaPage.room.connected`));
-    },
-    10_000,
-    "the tab's socket closed"
-  );
-}
-
 /** The workers of the tab's origin and the page's are in, and have what the pages loaded before they were theirs. */
 async function workersIn(ed: Editor) {
   const active = `navigator.serviceWorker.getRegistration("/").then((r) => !!r?.active)`;
@@ -84,21 +57,6 @@ async function workersIn(ed: Editor) {
       `caches.open("erga-offline-v1").then((c) => c.keys()).then((ks) => ks.map((r) => r.url).filter((u) => new URL(u).origin != location.origin))`
     )
   ).toEqual([]);
-}
-
-/**
- * Takes the connection's own errors out, offline (a request or a socket that fails): the tab keeps any other. And the
- * refused worker's script (the step that registers a document's file): the browser reports it a second time at
- * times, late, now that the page's frame has a process of its own.
- */
-function withoutOffline(tab: Tab) {
-  const left = tab.errors.filter(
-    (e) =>
-      !/^console\.error: (Failed to load resource|WebSocket connection to '[^']*' failed)\b.*net::ERR_(INTERNET_DISCONNECTED|FAILED)\b/.test(
-        e
-      ) && !/^console\.error: Failed to load resource: the server responded with a status of 403\b/.test(e)
-  );
-  tab.errors.splice(0, tab.errors.length, ...left);
 }
 
 /** The save mark (tests/e2e/helpers/save-mark.ts): edits that are not on the server yet are its red x (shared/browser/unsaved.ts). */

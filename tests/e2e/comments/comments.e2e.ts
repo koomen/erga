@@ -14,7 +14,7 @@ import { hold } from "../helpers/hold";
 import { newToken } from "../helpers/new-token";
 import { clickOn, pressOn } from "../helpers/press";
 import { runTool } from "../helpers/tools";
-import { secondPage } from "../sync/room";
+import { goOffline, secondPage, watchSockets, withoutOffline } from "../sync/room";
 import {
   boxFocused,
   type CardFrame,
@@ -214,6 +214,21 @@ journey("comments in the editor", () => {
       We go to {Lisbon in May}|, before the crowds.
     `);
     expect(await pill()).toBe(false);
+  });
+
+  test("a thread resolved while the connection was down goes from the tab as it comes back", async ({ tab }) => {
+    // Pete resolved a thread in one tab, and it stayed in his other tab of the document: a tab hears "comments" only
+    // while its connection is up, and one that came back (a release, a sleep) kept the threads it had.
+    const other = await secondPage(tab, ed, undefined, "editor", watchSockets);
+    await expect.poll(() => cards(other)).toEqual([ASKED]);
+    await goOffline(other);
+    expect((await runTool(s.root, "comment", { document: id, action: "resolve", thread })).ok).toBe(true);
+    await other.page.context().setOffline(false);
+    await expect.poll(() => cards(other)).toEqual([]);
+    await other.page.close();
+    expect((await runTool(s.root, "comment", { document: id, action: "reopen", thread })).ok).toBe(true);
+    await expect.poll(() => cards(ed)).toEqual([ASKED]);
+    withoutOffline(tab);
   });
 
   test("the shell hides the comments and shows them again", async () => {

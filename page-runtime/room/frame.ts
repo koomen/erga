@@ -398,7 +398,10 @@ function join(run: number) {
       });
     },
     onPresence: () => queuePeers(),
-    onStatus: () => {},
+    // (Back after a drop: the "comments" said while it was down never came, so the threads are read again.)
+    onStatus: (status) => {
+      if (status == "up") void comments?.refresh();
+    },
     // (Standing by, the page stays: it leaves the room, and the viewer's next word joins it afresh.)
     onStale: () => (editing()?.mode == "edit" ? location.reload() : send({ type: "view" })),
     // (Not a commenter's: their room has no file for editors only, and kept, it would go on lacking them once they may

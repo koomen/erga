@@ -5,6 +5,7 @@
 //   crowd()           the people of one test: join() makes each one, leave() closes them all at the test's end
 //   secondPage        the document in another page of the test's browser, for a second person (in the editor at once,
 //                     or by the viewer and the pencil)
+//   watchSockets, goOffline, withoutOffline   the connection goes, as a lost one does, and its own errors
 //
 // Trap: a Person's edit is on its own replica at once, and in the room a moment later. A check of the room, of a tab
 // or of another Person waits for it (until, converged).
@@ -197,3 +198,45 @@ export const peerCaretIn = (ed: Editor, selector: string) =>
   ed.frame<boolean>(
     `(() => { const w = ${ed.W}, r = ${ed.F}.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return [...${ed.F}.querySelectorAll("erga-peer")].some((c) => { const y = parseFloat(c.style.top) - w.scrollY; return y >= r.top - 2 && y < r.bottom; }); })()`
   );
+
+/** Every socket a page of the tab opens, in each frame: to close them as a lost connection does. (tests/e2e/look.ts has the same, for its step offline.) */
+export const watchSockets = (page: Page) =>
+  page.addInitScript(() => {
+    const sockets: WebSocket[] = ((window as any).__sockets = []);
+    const Native = window.WebSocket;
+    window.WebSocket = class extends Native {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        sockets.push(this);
+      }
+    } as typeof WebSocket;
+  });
+
+/** The connection goes: the browser offline, and every open socket closed (in the tab and the page's frame). */
+export async function goOffline(ed: Editor) {
+  await ed.page.context().setOffline(true);
+  // (Until none opens again: a socket that reconnects in the moment before the browser is offline gets closed too.)
+  await until(
+    async () => {
+      for (const f of ed.page.frames()) await f.evaluate(`(window.__sockets ?? []).forEach((s) => s.close())`).catch(() => {});
+      return !(await ed.eval<boolean>(`ergaPage.room.connected`));
+    },
+    10_000,
+    "the tab's socket closed"
+  );
+}
+
+/**
+ * Takes the connection's own errors out, offline (a request or a socket that fails): the tab keeps any other. And the
+ * refused worker's script (the step that registers a document's file): the browser reports it a second time at
+ * times, late, now that the page's frame has a process of its own.
+ */
+export function withoutOffline(tab: Tab) {
+  const left = tab.errors.filter(
+    (e) =>
+      !/^console\.error: (Failed to load resource|WebSocket connection to '[^']*' failed)\b.*net::ERR_(INTERNET_DISCONNECTED|FAILED)\b/.test(
+        e
+      ) && !/^console\.error: Failed to load resource: the server responded with a status of 403\b/.test(e)
+  );
+  tab.errors.splice(0, tab.errors.length, ...left);
+}
