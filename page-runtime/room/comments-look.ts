@@ -91,6 +91,9 @@ svg { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: 
 .rs { width: 26px; height: 26px; border-radius: 7px; color: var(--chrome); }
 .rs:hover { color: var(--chrome-hover); background: color-mix(in srgb, var(--chrome) 14%, transparent); }
 .rs svg { width: 17px; height: 17px; stroke-width: 1.8; }
+/* (A row's last button stands 4 px further in: a Mac's scrollbar, once its thumb has been used, takes the 14 px at
+   the thread's right edge for its own presses.) */
+.who > .rs:last-child { margin-right: 4px; }
 .pill { left: 50%; bottom: 20px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; border-radius: 10px;
   padding: 7px 8px 7px 12px; white-space: nowrap; }
 /* The button at the selection, on a commenter's page. */

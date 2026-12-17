@@ -460,8 +460,8 @@ journey("comments in the editor", () => {
     await until(async () => (await cards(ed))?.some((c) => c.endsWith(ended)), 5000, "the person's reply shows, and the agent's turn ends");
     expect((await scrollOf(ed))!.newest).toBe(true);
     await up(4000);
-    // At the thread's top, its ✓ is clear of its scrollbar, which a Mac draws over the scroll box's right 10 px (Pete,
-    // 2026-12-17), also with a long name, which wraps; its time and "· edited" stay one line high each.
+    // At the thread's top, its ✓ is clear of its scrollbar: a Mac's, once used, takes presses in the scroll box's right
+    // 14 px (Pete, 2026-12-17). Also with a long name, which wraps; its time and "· edited" stay one line high each.
     const clear = await ed.comments<{ gaps: number[]; lines: number[] }>(`(() => {
       const m = C.querySelector(".card.th:not(.dim) .msgs"), name = m.querySelector(".nm").firstChild, was = name.textContent;
       const gap = () => m.getBoundingClientRect().right - m.querySelector("[data-act=resolve]").getBoundingClientRect().right;
@@ -471,7 +471,7 @@ journey("comments in the editor", () => {
       name.textContent = was;
       return { gaps: [short, long], lines };
     })()`);
-    expect(Math.min(...clear!.gaps)).toBeGreaterThanOrEqual(10);
+    expect(Math.min(...clear!.gaps)).toBeGreaterThanOrEqual(16);
     expect(clear!.lines).toEqual([1, 1]);
     // Closed and opened again, the thread forgets where the person scrolled: its newest comment shows, from its first paint.
     const word = await ed.charAt("p", 2);
