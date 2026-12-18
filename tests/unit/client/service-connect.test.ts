@@ -1,5 +1,5 @@
 // The service pane's first Connect and the admin's test of the connection (client/agent/service-connect.ts,
-// shared/agent-service.ts): the connect address, the card that says what Connect gives, Reconnect, and the test's words.
+// shared/agent-service.ts): the connect address, the card that says what Connect gives, Connect Erga, and the test's words.
 // (The pane's other tests: ./agent-service.test.ts.)
 
 import { afterEach, describe, expect, test } from "bun:test";
@@ -41,7 +41,7 @@ describe("first Connect gives access", () => {
     expect(viaConnect(me, CONNECT)).toBe(me);
   });
 
-  test("the Connect card says what the press gives; the card for the same address in a run is Reconnect", () => {
+  test("each Connect card explains the access it requests", () => {
     expect(connectCard("Team Agent", false)).toMatchObject({
       detail:
         "To use Team Agent here, connect it once.\nA window opens for you to sign in. Then Team Agent works in your documents as you.",
@@ -52,10 +52,9 @@ describe("first Connect gives access", () => {
         "To use Team Agent here, connect it once.\nA window opens for you to sign in. This also lets Team Agent read and edit your documents as you, until you end it in Settings.",
       choices: [{ label: "Connect Team Agent" }],
     });
-    expect(connectionCard("Team Agent", { url: CONNECT, what: "Erga" }, CONNECT)).toMatchObject({
+    expect(connectionCard("Team Agent", { url: CONNECT, what: "Erga" }, "https://AGENTS.example.com:443/keychain/erga")).toMatchObject({
       id: `connect:${CONNECT}`,
-      detail: "Team Agent has no access to your documents now.",
-      choices: [{ label: "Not now" }, { label: "Reconnect" }],
+      detail: "Connect your Erga account so Team Agent can read and edit documents as you.",
     });
     expect(connectionCard("Team Agent", { url: `${BASE}/keychain/google`, what: "Google" }, CONNECT)).toMatchObject({
       detail: "Team Agent asks to connect:\nGoogle",
@@ -65,7 +64,7 @@ describe("first Connect gives access", () => {
 
   afterEach(() => void delete (globalThis as { __ergaTimescale?: number }).__ergaTimescale);
 
-  test("the panel's Connect opens the connect address, and a run that lost its access shows Reconnect", async () => {
+  test("the panel opens the connect address and restores the connection card requested by the last turn", async () => {
     // (The panel asks once a second: 1 ms at this test's timescale.)
     (globalThis as { __ergaTimescale?: number }).__ergaTimescale = 0.001;
     const map = new Map<string, string>();
@@ -119,7 +118,7 @@ describe("first Connect gives access", () => {
     signsInAt = asked + 3;
     expect(await panel.answer(CONNECT_CARD, true)).toBeNull();
     expect(opened).toEqual([CONNECT]);
-    expect(items.at(-1)).toMatchObject({ id: `connect:${CONNECT}`, choices: [{ label: "Not now" }, { label: "Reconnect" }] });
+    expect(items.at(-1)).toMatchObject({ id: `connect:${CONNECT}` });
   });
 });
 

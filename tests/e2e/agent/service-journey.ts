@@ -20,7 +20,8 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
   let listed = false;
   const CONNECT = `${SERVICE}/connect/redeem/4f1c9a7e2b?p=google`;
   // The admin's connect address: the service's page that signs the person in and gives the service its access here.
-  const FIRST = `${SERVICE}/connect/erga`;
+  const FIRST = `${SERVICE}/keychain/team-docs/`;
+  let briefing = "";
   const REPLY = `I need your calendar. Open this link, tap Allow, then come back and tell me: ${CONNECT}`;
   // The asks out now: the service's, and Erga's answer to the pane's own look when the tab comes back (focus, online:
   // person-agent.ts, serviceAgain), which asks the service next.
@@ -38,7 +39,7 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
       "access-control-allow-credentials": "true",
       "access-control-allow-headers": "content-type",
     };
-    if (path == "/auth/login" || path.startsWith("/connect/"))
+    if (path == "/auth/login" || path.startsWith("/connect/") || route.request().url() == FIRST)
       return route.fulfill({ status: 200, contentType: "text/html", body: "<title>The service</title>The service's own page" });
     if (path == "/api/runs/run-2/events") {
       // The run is over once its events are out: until then the thread has it (the pane asks once more as it goes on).
@@ -51,7 +52,18 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
         body: `data: ${JSON.stringify({ type: "CUSTOM", name: "run", value: { status: "done", result: { status: "done", reply: "Added three meetings." } } })}\n\n`,
       });
     }
-    if (path == "/api/turn") asked = true;
+    if (path == "/api/turn") {
+      asked = true;
+      const turn = route.request().postDataJSON();
+      if (turn.text == "draft a poem") {
+        briefing = turn.surfaceBriefing.instructions;
+        return route.fulfill({
+          status: 200,
+          headers: cors,
+          json: { status: "done", reply: `[Connect Team Docs](${SERVICE}/keychain/team-docs)` },
+        });
+      }
+    }
     if (path == "/api/sessions/row") ref = new URL(route.request().url()).searchParams.get("threadRef");
     const body =
       path == "/me"
@@ -245,6 +257,15 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
       false,
       2,
     ]);
+
+    // Already signed in to the service, with a separate connection for documents.
+    await tab.page.fill("#agent-input", "draft a poem");
+    await tab.page.press("#agent-input", "Enter");
+    const link = tab.page.locator("#agent-log .msg-tool.asking button.run");
+    await expect.poll(() => link.innerText()).toBe("Connect Erga");
+    expect(briefing).toContain('server "team-docs"');
+    expect(briefing).toContain("sign_in");
+    expect(briefing).not.toContain("/mcp");
 
     // An admin's change to the service's settings shows on this open page when the person comes back to it.
     await owner(s, "set_setting", { key: "agent_service_name", value: "Helper" });

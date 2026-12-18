@@ -324,6 +324,7 @@ export function servicePanel(
         text,
         page,
         origin: location.origin,
+        connect,
         idempotencyKey: crypto.randomUUID(),
       });
       if (!res.ok) {

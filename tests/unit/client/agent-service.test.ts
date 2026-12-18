@@ -979,6 +979,7 @@ describe("quartermasterAdapter HTTP/SSE wire mapping", () => {
         text: "Hello",
         page: "Open: Notes",
         origin: "https://erga.example.com",
+        connect: "",
         idempotencyKey: "k1",
       });
       expect(started).toEqual({ ok: true, runId: "r99" });

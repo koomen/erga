@@ -9,7 +9,7 @@
 // (service-panel.ts, openServiceWindow).
 
 import type { LogItem } from "../../contracts/http/agent-log";
-import type { AgentServiceConnection, AgentServiceIdentity } from "./service-adapter";
+import { qmKeychain, type AgentServiceConnection, type AgentServiceIdentity } from "./service-adapter";
 
 export type ConnectState =
   | { readonly at: "checking" }
@@ -162,23 +162,25 @@ export const switchCard = (name: string, theirs: string, mine: string): LogItem 
 
 type ToolItem = Extract<LogItem, { kind: "tool" }>;
 
-/**
- * The card of a connection that a run asked for: what, "Not now" and "Connect". Its id is its address. At the
- * `connect` address the connection is the service's access to the person's documents here, which it had or was
- * to have from the first Connect: "Reconnect".
- */
-export const connectionCard = (name: string, c: AgentServiceConnection, connect: string): ToolItem => ({
-  kind: "tool",
-  id: `connect:${c.url}`,
-  name: "connect",
-  path: null,
-  status: "asking",
-  detail: c.url == connect ? `${name} has no access to your documents now.` : `${name} asks to connect:\n${c.what}`,
-  choices: [
-    { id: "later", label: "Not now", kind: "deny" },
-    { id: "connect", label: c.url == connect ? "Reconnect" : "Connect", kind: "allow" },
-  ],
-});
+/** The person may already be signed in to the service when it first asks for Erga access. */
+export function connectionCard(name: string, c: AgentServiceConnection, connect: string): ToolItem {
+  const configured = connect ? new URL(connect) : null;
+  const key = configured && qmKeychain(configured);
+  const link = new URL(c.url);
+  const erga = c.url == connect || (key && configured.origin == link.origin && key == qmKeychain(link));
+  return {
+    kind: "tool",
+    id: `connect:${c.url}`,
+    name: "connect",
+    path: null,
+    status: "asking",
+    detail: erga ? `Connect your Erga account so ${name} can read and edit documents as you.` : `${name} asks to connect:\n${c.what}`,
+    choices: [
+      { id: "later", label: "Not now", kind: "deny" },
+      { id: "connect", label: erga ? "Connect Erga" : "Connect", kind: "allow" },
+    ],
+  };
+}
 
 /** The card's line once it is answered: "Connected Google", or "Not connected Google". */
 export const connectionLine = (id: string, c: AgentServiceConnection, connected: boolean): ToolItem => ({

@@ -68,6 +68,7 @@ export interface AgentServiceStartInput {
   readonly text: string;
   readonly page: string | null;
   readonly origin: string;
+  readonly connect: string;
   readonly idempotencyKey: string;
 }
 
@@ -282,15 +283,17 @@ export function serviceRunStep(run: ServiceRunState, ev: AgentServiceEvent): { r
   }
 }
 
-/** Surface briefing sent on each message so the external agent knows which page is open and to use Erga's /mcp tools. */
-export function serviceBriefing(origin: string, page: string | null) {
+/** Tell the service which page is open and which connector works as the person. */
+export function serviceBriefing(origin: string, page: string | null, connector?: string) {
   return {
     name: "Erga agent panel",
     ...(page ? { state: page.slice(0, 20_000) } : {}),
     instructions: [
       `You are the agent panel of Erga, a collaborative document editor, at ${origin}. The person reads and edits documents there, and talks to you beside them.`,
-      `"This" and "here" mean the page in the state above. Read and change Erga documents only with the Erga tools (the MCP connector for ${origin}/mcp): your edits show live in their editor, in their name.`,
-      `If you have no Erga tools, say so: an admin of your agent service must add ${origin}/mcp as an MCP connector.`,
+      `"This" and "here" mean the page in the state above. Your edits appear live in the person's editor under their name.`,
+      connector
+        ? `For Erga documents use only MCP server "${connector}". Search for that server ID with tool_search. If it offers sign_in, call that first. Show any Connect link it returns and wait for the person to connect. Keep using the same server for every mcp_call.`
+        : `Read and change documents only with the Erga tools at ${origin}/mcp. If they are missing, ask an administrator to add that MCP connector.`,
     ].join("\n"),
   };
 }
@@ -366,6 +369,9 @@ export function qmEventToServiceEvents(ev: QmEvent, runId = ""): AgentServiceEve
   }
 }
 
+/** The Keychain row for one connector, with or without a final slash. */
+export const qmKeychain = (url: URL) => /^\/keychain\/([^/]+)\/?$/.exec(url.pathname)?.[1];
+
 /**
  * The connect addresses in `text`, known by their shape: a page of the service at `base` that connects an account
  * (`/connect/redeem/<link>?p=<provider>`), or the person's sign-in to one of the service's connectors
@@ -380,15 +386,13 @@ export function qmConnections(base: string, text: string): AgentServiceConnectio
   const title = (w: string) => w.replace(/[-_]+/g, " ").replace(/^./, (c) => c.toUpperCase());
   for (const m of text.matchAll(/https?:\/\/[^\s)"'<>\\]+/g)) {
     const url = m[0].replace(/[.,;:!?]+$/, "");
-    if (found.has(url) || !url.startsWith(`${base}/`)) continue;
-    const at = URL.canParse(url) ? new URL(url) : null;
-    const [, kind, a, b] = at?.pathname.split("/") ?? [];
+    if (found.has(url) || !URL.canParse(url)) continue;
+    const at = new URL(url);
+    if (at.origin != base || at.username || at.password) continue;
+    const [, kind, a, b] = at.pathname.split("/");
+    const key = qmKeychain(at);
     const what =
-      kind == "connect" && a == "redeem" && b
-        ? title(at?.searchParams.get("p") || "an account")
-        : kind == "keychain" && a && !b
-          ? named.get(url) || title(a)
-          : "";
+      kind == "connect" && a == "redeem" && b ? title(at.searchParams.get("p") || "an account") : key ? named.get(url) || title(key) : "";
     if (what) found.set(url, { url, what });
   }
   return [...found.values()];

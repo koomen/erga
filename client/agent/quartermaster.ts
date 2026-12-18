@@ -16,6 +16,7 @@
 
 import {
   qmConnectionFinder,
+  qmKeychain,
   qmEventToServiceEvents,
   qmHistoryConnections,
   qmHistoryToLogItems,
@@ -139,12 +140,15 @@ export function quartermasterAdapter(baseUrl: string, name: string): AgentServic
     },
 
     async startRun(input: AgentServiceStartInput): Promise<AgentServiceStartResult> {
+      // A Keychain link identifies the MCP server even when its address is private or several servers offer Erga.
+      const key = input.connect && qmKeychain(new URL(input.connect));
+      const connector = key && /^[a-z][a-z0-9-]{1,39}$/.test(key) ? key : undefined;
       const r = await req<QmTurn>("POST", "/api/turn", {
         text: input.text,
         threadRef: input.threadRef,
         idempotencyKey: input.idempotencyKey,
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-        surfaceBriefing: serviceBriefing(input.origin, input.page),
+        surfaceBriefing: serviceBriefing(input.origin, input.page, connector),
       }).catch(() => null);
       return turnResult(r);
     },
