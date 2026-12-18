@@ -8,6 +8,7 @@
 // is has no viewer: there the bar has a button for the browser's own full screen.
 
 import type {} from "../../../../contracts/page/reader";
+import { brightness, DARK } from "../../../../shared/browser/page-color";
 import { ms } from "../../../../shared/browser/timescale";
 import { goToStep, labelOf, slidesOf, STEP_MAX, stepNumber, type Steps, whole } from "../../../../contracts/page/steps";
 
@@ -400,6 +401,11 @@ export function mountSteps(): void {
       dispatchEvent(new KeyboardEvent("keydown", { key: e.data.key, shiftKey: e.data.shift === true, bubbles: true, cancelable: true }));
   });
   addEventListener("resize", look);
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", look);
+  const theme = new MutationObserver(look);
+  for (const el of [document.documentElement, document.body]) {
+    if (el) theme.observe(el, { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
+  }
   // (A finger's tap is no move: it wakes the bar too.)
   for (const type of ["pointermove", "pointerdown"]) document.addEventListener(type, wake, { passive: true });
   back.addEventListener("click", () => go({ by: -1 }));
@@ -451,11 +457,8 @@ export function mountSteps(): void {
 function dark() {
   for (const el of [document.documentElement, document.body]) {
     if (!el) continue;
-    const rgb = getComputedStyle(el)
-      .backgroundColor.match(/[\d.]+/g)
-      ?.map(Number);
-    if (!rgb || rgb.length < 3 || rgb[3] === 0) continue;
-    return (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255 < 0.45;
+    const lum = brightness(getComputedStyle(el).backgroundColor);
+    if (lum !== undefined) return lum < DARK;
   }
   return false;
 }

@@ -2,6 +2,8 @@
 // and remembers it for document `id`, ergaBand(id) sets the one remembered, and where the frame was; and the controls'
 // tone to suit. It answers the tone.
 
+import { brightness, DARK, WHITE } from "../../shared/browser/page-color";
+
 export default function viewerBandHead(): void {
   // (`given`: whether a colour was passed at all, as ergaBand(id) remembers nothing.)
   window.ergaBand = (id: string, ...given: [color?: string]) => {
@@ -22,13 +24,12 @@ export default function viewerBandHead(): void {
       color = "";
     }
     if (color && !(window.CSS && CSS.supports("color", color))) color = "";
-    const rgb = color!.match(/[\d.]+/g)?.map(Number);
+    const lum = brightness(color!);
     // (A white or near-white page: the glass is tinted, as the editor's: client/inline/bars.css.)
     let white = false;
-    if (color && /^rgba?\(/.test(color) && rgb && rgb.length >= 3) {
-      const lum = (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255;
-      tone = lum < 0.45 ? "page-dark" : "page-light";
-      white = lum > 0.95;
+    if (lum !== undefined) {
+      tone = lum < DARK ? "page-dark" : "page-light";
+      white = lum > WHITE;
     }
     if (color) root.style.setProperty("--band", color);
     else root.style.removeProperty("--band");

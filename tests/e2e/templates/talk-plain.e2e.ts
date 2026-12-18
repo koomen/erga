@@ -26,6 +26,7 @@ test("served as it is, with no viewer: the bar shows the stops; → goes to the 
   // lines of stops 1 and 5 are builds.)
   await servedAsItIs(page, s, SITE, (html) =>
     html
+      .replace("</head>", "<style>html[data-theme=light] { background: color(srgb 1 1 1); }</style></head>")
       .replace(/<p>(?=What one|It adds)/g, "<p data-step>")
       .replace("  </div>\n</main>", `    ${image}\n  </div>\n</main>`)
       .replace('<section class="stop" id="s3"', '<section class="stop split" id="s3"')
@@ -36,6 +37,13 @@ test("served as it is, with no viewer: the bar shows the stops; → goes to the 
   );
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto(`${SITE}canvas-slides/index.html`);
+  // The step bar follows a change of system theme, then the page overriding it.
+  const bar = page.locator("erga-steps .bar");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect.poll(() => bar.evaluate((el) => getComputedStyle(el).color)).toBe("rgb(228, 228, 233)");
+  await page.evaluate(() => (document.documentElement.dataset.theme = "light"));
+  await expect.poll(() => bar.evaluate((el) => getComputedStyle(el).color)).toBe("rgb(63, 63, 70)");
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
   const talk = () =>
     page.evaluate(() => ({
       at: document.querySelector("erga-steps")?.shadowRoot?.querySelector(".at")?.textContent ?? "",

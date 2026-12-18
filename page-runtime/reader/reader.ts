@@ -21,6 +21,7 @@ import { GUARD_NOT_TEXT, sourceDigest, type ReaderConfig } from "../../shared/pa
 import type { ToolAsk } from "../../contracts/page/reader";
 import type { HeldInput } from "../../contracts/page/editor";
 import { editClick, linkTarget, placeOf } from "../../shared/browser/link-target";
+import { clearColor } from "../../shared/browser/page-color";
 import { BOTTOM_ROOM, TOP_ROOM, topRoom, type Seat } from "../../shared/browser/top-room";
 import { goToPartOnParse, initView, keptView, showView, viewOf, type View } from "./page-view";
 import { followMod, heldKey, isAppShortcut, isMac, listKey } from "../../shared/browser/app-keys";
@@ -395,7 +396,7 @@ export default function reader(C: ReaderConfig): void {
       }
     }
   });
-  styles.observe(root, { attributes: true, attributeFilter: ["style", "class"] });
+  styles.observe(root, { attributes: true, attributeFilter: ["style", "class", "data-theme"] });
   let observedHead: Element | null = null,
     observedBody: Element | null = null;
   const watchTargets = () => {
@@ -405,7 +406,7 @@ export default function reader(C: ReaderConfig): void {
     }
     if (document.body && document.body !== observedBody) {
       observedBody = document.body;
-      styles.observe(observedBody, { attributes: true, attributeFilter: ["style", "class"] });
+      styles.observe(observedBody, { attributes: true, attributeFilter: ["style", "class", "data-theme"] });
     }
   };
   watchTargets();
@@ -687,12 +688,9 @@ export default function reader(C: ReaderConfig): void {
   // The band above the page takes its background (its own colour; else a gradient's colour at the top), and the canvas
   // around the frame its background's layers: what the browser gives the canvas (the root's, or the body's when the
   // root has none), placed against the root's box. An image goes as its file, fetched here; one that can't be is left out.
-  function clear(c: string) {
-    return /^(transparent|rgba\([^)]*,\s*0\))$/.test(c);
-  }
   function solid(cs: CSSStyleDeclaration) {
     const c = cs.backgroundColor;
-    if (!clear(c)) return c;
+    if (!clearColor(c)) return c;
     const img = cs.backgroundImage,
       stops = img && img != "none" && /gradient/.test(img) ? img.match(/rgba?\([^)]*\)/g) : null;
     if (stops) return /^linear-gradient\((to top|0deg|360deg)[,)]/.test(img) ? stops[stops.length - 1] : stops[0];
@@ -748,8 +746,8 @@ export default function reader(C: ReaderConfig): void {
   function canvas(): Canvas | null {
     if (!ready()) return null;
     let cs = getComputedStyle(root);
-    if (cs.backgroundImage == "none" && clear(cs.backgroundColor) && document.body) cs = getComputedStyle(document.body);
-    const c: Canvas = { color: clear(cs.backgroundColor) ? "" : cs.backgroundColor, image: "", files: [], urls: [] };
+    if (cs.backgroundImage == "none" && clearColor(cs.backgroundColor) && document.body) cs = getComputedStyle(document.body);
+    const c: Canvas = { color: clearColor(cs.backgroundColor) ? "" : cs.backgroundColor, image: "", files: [], urls: [] };
     if (cs.backgroundImage == "none") return c;
     const images = layers(cs.backgroundImage),
       sizes = layers(cs.backgroundSize),

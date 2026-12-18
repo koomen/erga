@@ -553,7 +553,9 @@ journey("the Erga domain", () => {
   h1 { font-family: "Inter"; }
   a, div, button, svg, span, img { color: rgb(255, 0, 0) !important; background: rgb(0, 255, 0) !important; width: 300px !important; display: block !important; font-size: 40px !important; }
   erga-controls { display: none !important; position: static !important; opacity: 0 !important; }
-  body { transform: translateX(0); }
+  html { background: color(srgb 0 0 0 / 0); }
+  body { transform: translateX(0); background: #18181b; }
+  body[data-theme="light"] { background: color(srgb 1 1 1); }
   .bg { background-image: url(img/dot.svg); }
 </style></head>
 <body><h1>Second home</h1><a href="about">About</a><div class="erga-view-buttons" id="probe">not a control</div><p class="bg" id="bg">x</p><img id="pic" src="img/dot.svg">
@@ -573,6 +575,8 @@ journey("the Erga domain", () => {
     // (The bars take the page's tone once the script has its colour: the icons ease to it.)
     const tone = () =>
       p.evaluate(() => getComputedStyle(document.querySelector("erga-controls")!.shadowRoot!.querySelector(".erga-agent-share")!).color);
+    await until(async () => (await tone()) == "rgb(116, 116, 125)", 5_000, "dark controls over the dark body", tone);
+    await p.evaluate(() => (document.body.dataset.theme = "light"));
     await until(async () => (await tone()) == "rgb(154, 154, 162)", 5_000, "the controls take the page's tone", tone);
     const iso = await p.evaluate(async () => {
       await document.fonts.load('40px "Inter"', "Second home");

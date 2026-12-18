@@ -450,26 +450,47 @@ journey("the panels and the bars over a page", () => {
   });
 
   test("the agent pane is glass of the page's colour, with dark text on a white page and light text on a dark one, and Erga's style bar is dark on it", async () => {
-    /** The agent pane's look: its glass's colour, and its text's. */
-    const card = () =>
-      ed.eval<{ glass: string; text: string }>(
-        `({ glass: getComputedStyle(document.querySelector(".agent-glass")).backgroundColor, text: getComputedStyle(document.querySelector(".agent-card")).color })`
-      );
-    const dark = () => ed.eval<boolean>(`document.documentElement.classList.contains("page-dark")`);
-    const white = await card();
-    expect(await dark()).toBe(false);
-    // The page turns dark (its stylesheet, on disk): the header's text is light on it, and so is the pane's, on glass of that colour.
+    const look = () =>
+      page.evaluate(() => {
+        const style = (selector: string) => getComputedStyle(document.querySelector(selector)!);
+        return {
+          glass: style(".agent-glass").backgroundColor,
+          white: document.documentElement.classList.contains("page-white"),
+          chat: style("#agent-log").color,
+          crumb: style(".nav-title").color,
+          toolbar: style(".erga-bar-r").backgroundImage,
+          input: style("#agent-input").backgroundColor,
+        };
+      });
+    const light = await look();
+    expect(light.chat).toBe("rgb(28, 28, 31)");
+    // The board's mix comes through as color(srgb …). A stylesheet edit alone must update the glass and the page's style bar.
     const css = join(ed.dir, "style.css");
-    writeFileSync(css, `${readFileSync(css, "utf8")}body { background: rgb(20, 33, 61); color: #e8e8f0; }\n`);
-    await soon(() => ed.frame<string>(`getComputedStyle(${F}.body).backgroundColor`), DISK_MS).toBe("rgb(20, 33, 61)");
-    await soon(dark).toBe(true);
-    await soon(async () => {
-      const now = await card();
-      return { glass: now.glass != white.glass, text: now.text != white.text };
-    }).toEqual({ glass: true, text: true });
-    // Erga's style bar on the page takes its dark look too: the stylesheet came in place (page-files.ts, restyle), with
-    // no load and no change to the page's own attributes, which were all that made tone.ts look again.
-    await soon(() => ed.controls<boolean>(`!!C.querySelector(".dark")`)).toBe(true);
+    writeFileSync(
+      css,
+      readFileSync(css, "utf8") +
+        `
+      body { background: color-mix(in srgb, #e4e8ee 6%, #18181b); color: #e8e8f0; }
+      body[data-theme="auto"] { background: color(srgb 1 1 1); }
+      @media (prefers-color-scheme: dark) { body[data-theme="auto"] { background: rgb(36, 36, 40); } }
+    `
+    );
+    await soon(() => ed.frame<string>(`getComputedStyle(${F}.body).backgroundColor`), DISK_MS).toContain("color(srgb");
+    const ink = "rgb(202, 202, 210)";
+    await soon(look).toMatchObject({ chat: ink, crumb: ink, input: "rgba(255, 255, 255, 0.06)" });
+    const mixed = await look();
+    expect(mixed.glass).not.toBe(light.glass);
+    expect(mixed.toolbar).toContain("rgba(255, 255, 255, 0.1)");
+    const styleBar = () => ed.controls<boolean>(`!!C.querySelector(".dark")`);
+    await soon(styleBar).toBe(true);
+    // The page switches its own theme without a resize. White in sRGB has channels of 1, not 1/255.
+    await ed.frame(`${F}.body.dataset.theme = "auto"`);
+    await soon(look).toMatchObject({ white: true, chat: light.chat, crumb: light.crumb, input: light.input });
+    await soon(styleBar).toBe(false);
+    await page.emulateMedia({ colorScheme: "dark" });
+    await soon(styleBar).toBe(true);
+    await soon(look).toMatchObject({ chat: ink, crumb: ink, input: mixed.input });
+    await page.emulateMedia({ colorScheme: "light" });
     // The pane's text size: its level in the pane's head, in the look of the page's zoom, opens the levels; 125% makes
     // the conversation and the message box larger, and not the pane. (A reload keeps it: the next step.)
     const pane = () =>

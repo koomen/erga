@@ -3,6 +3,7 @@
 // and its tone, and runs the account menu, the bars' buttons (client/common/bars.ts) and the
 // tooltips.
 
+import { brightness, clearColor, DARK, WHITE } from "../../shared/browser/page-color";
 import { mountBars } from "../common/bars";
 import { imgFallback } from "../common/img-fallback";
 import { installQuickSearch, quickLink } from "../common/quick-search";
@@ -27,33 +28,27 @@ export default function siteControls(): void {
   addEventListener("load", bar);
   if (window.ResizeObserver) new ResizeObserver(bar).observe(document.documentElement);
   // The band takes the page's background: its root's, else its body's (which the root shows), else the canvas's.
-  const clear = (c: string) => !c || c == "transparent" || /^rgba\(.*,\s*0\)$/.test(c);
   const band = () => {
     let c = "";
     for (const el of [document.documentElement, document.body]) {
       const b = el && getComputedStyle(el).backgroundColor;
-      if (!clear(b)) {
+      if (!clearColor(b)) {
         c = b;
         break;
       }
     }
     host.style.setProperty("--erga-band", c || "Canvas");
     // The bars' tone, as on a document's page (viewer-band-head.ts, main.ts): dark glass on a dark page, tinted on a white one.
-    const rgb = c.match(/[\d.]+/g)?.map(Number);
-    const lum =
-      rgb && rgb.length >= 3
-        ? (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255
-        : matchMedia("(prefers-color-scheme: dark)").matches
-          ? 0
-          : 1;
-    host.classList.toggle("page-dark", lum < 0.45);
-    host.classList.toggle("page-light", lum >= 0.45);
-    host.classList.toggle("page-white", lum > 0.95);
+    const lum = brightness(c) ?? (matchMedia("(prefers-color-scheme: dark)").matches ? 0 : 1);
+    host.classList.toggle("page-dark", lum < DARK);
+    host.classList.toggle("page-light", lum >= DARK);
+    host.classList.toggle("page-white", lum > WHITE);
   };
   band();
   addEventListener("load", band);
   new MutationObserver(band).observe(document.documentElement, { attributes: true, subtree: false });
-  if (document.body) new MutationObserver(band).observe(document.body, { attributes: true, attributeFilter: ["class", "style"] });
+  if (document.body)
+    new MutationObserver(band).observe(document.body, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
   matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", band);
   // Who you are (server/pages/account-menu.ts's corner): its menu opens and closes as everywhere else on the site.
   const acc = root.querySelector(".erga-account"),
