@@ -25,6 +25,9 @@ export interface DocsConfig {
 }
 
 export default function docs(c: DocsConfig): void {
+  // The browser handles /documents itself on the way back from sign-in. Refresh the offline copy once it opens.
+  if (navigator.onLine && location.pathname == "/documents")
+    navigator.serviceWorker?.controller?.postMessage({ type: "erga-keep", page: location.href });
   // Times in the reader's own language and zone, and a question before deleting.
   times();
   // A face's picture that doesn't load goes, and the initial under it shows: in a row that comes later too.

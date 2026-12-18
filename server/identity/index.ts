@@ -1,7 +1,7 @@
 // Who is asking, and how they got here: the gate's caller and Erga's part around the gate (sign-in, agents' grants,
 // the settings), in its two modes (mode.ts). The rest of the app imports identity through this file.
 
-export { actingAdmin, refusedAgent, sessionOf, signedOut, viewRequest } from "./admit.ts";
+export { actingAdmin, needsSsoAccount, refusedAgent, sessionOf, signedOut, viewRequest } from "./admit.ts";
 export { asking, SIGNED_OUT } from "./caller.ts";
 export { gated } from "./mount.ts";
 export { chooseSignIn, signedOutPage, signOut, ssoSignIn, SSO_PATH, startIssuerSignIn, startSignIn } from "./sign-in.ts";

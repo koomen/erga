@@ -78,6 +78,7 @@ import {
   domainPass,
   domainSignIn,
   devSignIn,
+  needsSsoAccount,
   pastedTokensOn,
   refusedAgent,
   setupRoute,
@@ -417,8 +418,11 @@ const route = (url: URL, outside: Outside): Route =>
     const read = request.method == "GET" || request.method == "HEAD";
     // The document published to the Erga domain, served directly from its last publish; nothing published: nothing.
     if (path == "/" && read) {
-      // Someone signed in goes to their documents.
-      if (homeGoesToDocuments(yield* call(() => p.sessionOf(request)))) return redirect(`/documents${url.search}`);
+      const session = yield* call(() => p.sessionOf(request));
+      const next = `/documents${url.search}`;
+      if (homeGoesToDocuments(session)) return redirect(next);
+      // On a first visit the organization has signed them in, but Erga hasn't made their account yet.
+      if (!session && needsSsoAccount(p, request)) return redirect(`${SSO_PATH}?next=${encodeURIComponent(next)}`);
       return (yield* serveRoot) ?? fromWeb(nothing());
     }
     if (path.startsWith(LIVE_FILES)) return yield* serveLiveFile;

@@ -14,12 +14,13 @@ const own = await servers.of("members", { env: { SSO: MOCK_SSO_SETTING, SSO_CLIE
 journey("a members-only server: a new member is named by their address's prefix", () => {
   let page: Page;
   const root = own?.root;
+  const home = `${root}/?from=home`;
   const dee = unique("dee");
   const path = () => new URL(page.url()).pathname;
-  /** Signed out, then in at the organization's sign-in as `address`, typed there, from /documents. */
+  /** Start at the home page, then type `address` at the organization's sign-in. */
   const signIn = async (address: string) => {
     await page.context().clearCookies();
-    await page.goto(`${root}/documents`);
+    await page.goto(home);
     await until(() => path() == "/__sso/authorize", 10_000, "the organization's sign-in");
     await page.fill("input[name=email]", address);
     await page.keyboard.press("Enter");
@@ -29,7 +30,7 @@ journey("a members-only server: a new member is named by their address's prefix"
     page = tab.page;
     // The gate sends the browser on to the organization's sign-in, at its own address (https): here, the dev server's
     // pretend one. (A route sees only the first address of a redirect: it follows the gate's on this server itself.)
-    await page.route(`${root}/documents`, async (r) => {
+    await page.route(home, async (r) => {
       // (As the browser asks for a page: what the gate reads to send it to a sign-in, not a 401.)
       const headers = { ...r.request().headers(), "sec-fetch-dest": "document", "sec-fetch-mode": "navigate" };
       let answer = await r.fetch({ maxRedirects: 0, headers });
@@ -41,7 +42,7 @@ journey("a members-only server: a new member is named by their address's prefix"
     });
     await signIn(`${dee}@example.com`);
     // (The username step would stay until she chose: she is on her documents at once.)
-    await until(() => path() == "/documents", 10_000, "her documents");
+    await soon(() => page.url()).toBe(`${root}/documents?from=home`);
     await soon(async () => (await corner(page)).state).toBe("in");
     expect((await corner(page)).who).toBe(dee);
   });

@@ -64,6 +64,10 @@ const DAY = 24 * 3_600_000;
 /** The requests that came with a sign-in from before their person's last sign-out. */
 const ended = new WeakSet<Request>();
 
+/** With no session yet, a person verified by the organization's sign-in still needs Erga's account step. */
+export const needsSsoAccount = (platform: Platform, request: Request) =>
+  platform.signIn.mode == "gate" && callerOf(request).kind == "person" && !ended.has(request);
+
 /**
  * The app's answer to a request, which asks the gate to end the browser's cookies when the request came with an ended
  * sign-in (another browser of the person who signed out, or a copy of the cookie). Without it, that browser's pages go

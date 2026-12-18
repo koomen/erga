@@ -53,7 +53,12 @@ export default function offlineWorker(): void {
       if (r.headers.get(PF_HEADER) != "1") return null;
       return r.headers.get(PAGE_HEADER) == "1" ? "pf-page" : "file";
     }
-    if (r.mode == "navigate") return r.destination == "document" ? "page" : null;
+    if (r.mode == "navigate") {
+      // On return from single sign-on, fetch(r) changes Sec-Fetch-Dest from document to empty in Chromium.
+      // The gate refuses that cross-site request. Let the browser follow each step of the redirect itself.
+      if (navigator.onLine && ["/", "/documents", "/setup", "/setup/admin"].includes(u.pathname)) return null;
+      return r.destination == "document" ? "page" : null;
+    }
     return "file";
   }
 

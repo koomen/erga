@@ -210,8 +210,9 @@ test("app-origin service worker skips gate paths, app iframes, only-if-cached, a
   });
   try {
     // Gate paths, app-origin iframe navigations, and DevTools only-if-cached requests go straight to the network.
-    expect(w.dispatchFetch({ url: "https://erga.example/_edge/sign-in", mode: "navigate", destination: "document" }).responded).toBeNull();
-    expect(w.dispatchFetch({ url: "https://erga.example/_edge/callback", mode: "navigate", destination: "document" }).responded).toBeNull();
+    // On the way back from single sign-on, only the browser sends Sec-Fetch-Dest: document on each redirect.
+    for (const path of ["/_edge/sign-in", "/_edge/callback", "/?from=home", "/documents?from=home", "/setup?t=link", "/setup/admin"])
+      expect(w.dispatchFetch({ url: `https://erga.example${path}`, mode: "navigate", destination: "document" }).responded, path).toBeNull();
     expect(w.dispatchFetch({ url: "https://erga.example/some-page", mode: "navigate", destination: "iframe" }).responded).toBeNull();
     expect(
       w.dispatchFetch({ url: "https://erga.example/_home?edit", mode: "navigate", destination: "document", cache: "only-if-cached" })
@@ -244,6 +245,20 @@ test("app-origin service worker skips gate paths, app iframes, only-if-cached, a
     ).toBeNull();
     expect(w.dispatchFetch({ url: "https://erga.example/scratch", mode: "navigate", destination: "document" }).responded).toBeNull();
     expect(w.dispatchFetch({ url: "https://erga.example/d/abc12345/api/undo", mode: "same-origin" }).responded).toBeNull();
+  } finally {
+    w.restore();
+  }
+});
+
+test("Documents asks the worker to keep the list after sign-in, then opens offline", async () => {
+  const url = `${SHELL}/documents`;
+  let requests = 0;
+  const w = runWorker(SHELL, async () => new Response(`List ${++requests}`));
+  try {
+    await w.dispatchMessage({ type: "erga-keep", page: url });
+    w.setOnline(false);
+    const nav = w.dispatchFetch({ url, mode: "navigate", destination: "document" });
+    expect(await (await nav.responded!)?.text()).toBe("List 1");
   } finally {
     w.restore();
   }
