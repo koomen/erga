@@ -405,7 +405,7 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
       send({ type: "asked", ask: null, focus: false, text: null });
       return;
     }
-    // Narrow comments shell bridge: lets the frame list, resolve, and reopen threads on this document's current page (or
+    // Narrow comments shell bridge: lets the frame mark replies seen, list, resolve and reopen threads on this document's current page (or
     // on a text file that the page draws: drawnFile), and list the editors to mention with "@" in its text (the server
     // gives them only to a person who may comment)
     // using the shell's session, with no edit key in the frame (add/reply/edit stay strictly in this shadow-DOM box).
@@ -430,7 +430,7 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
           ? runTool("mention_people", { document: doc })
           : m.op == "list"
             ? runTool("comments", { document: doc, page: m.page ?? page() })
-            : runTool("comment", { document: doc, action: m.op, thread: m.thread });
+            : runTool("comment", { document: doc, action: m.op, thread: m.thread, ...(m.op == "seen" ? { replies: m.replies } : {}) });
       void req.then(
         (result) => {
           if ("threads" in result) keep(result.threads);

@@ -25,8 +25,10 @@ export function commentPictures(win: Window, root: ShadowRoot, picture: ((id: st
   let gone = false;
   /** The picture open whole over the page; none: null. */
   function open(id: string | null) {
-    root.getElementById("whole")?.remove();
+    const whole = root.getElementById("whole");
+    whole?.remove();
     const url = id && urls.get(id);
+    if (whole || url) drawn();
     if (!url) return;
     const el = win.document.createElement("div"),
       img = win.document.createElement("img");
@@ -52,9 +54,9 @@ export function commentPictures(win: Window, root: ShadowRoot, picture: ((id: st
     of: (comments: readonly { images?: readonly { id: string }[] }[]) =>
       comments.flatMap((c) => (c.images ?? []).map((p) => urls.get(p.id) ?? "")).join(),
     /** A comment's pictures, small, each a button that opens it. */
-    html: (images: readonly { id: string }[] | undefined) =>
+    html: (images: readonly { id: string }[] | undefined, mark: string) =>
       images?.length && picture
-        ? `<p class="pics">${images
+        ? `<p class="pics"${mark}>${images
             .filter((p) => /^[0-9a-f]{64}$/.test(p.id))
             .map((p, i) => {
               const url = at(p.id);

@@ -82,6 +82,34 @@ async function world() {
 
 const anchor = { start: btoa("start-pos"), end: btoa("end-pos"), quote: "Lisbon in May" };
 
+test("only the creator sees unread replies, including their agent's, until they mark those exact replies seen", async () => {
+  const { as } = await world();
+  const creator = await as("di", true),
+    other = await as("ada", true),
+    agent = await as("di");
+  const {
+    thread: { id: thread },
+  } = await creator("comment", { action: "add", page: "index", anchor, text: "When?" });
+  const reply = { action: "reply", thread };
+  const first = (await other("comment", { ...reply, text: "June" })).thread.comments[1];
+  const unread = async (who: typeof creator) =>
+    (await who("comments")).threads[0].comments.filter((c: { unread?: boolean }) => c.unread).map((c: { id: string }) => c.id);
+  expect(await unread(creator)).toEqual([first.id]);
+  expect(await unread(other)).toEqual([]);
+  await creator("comment", { ...reply, text: "Which day?" });
+  const last = (await agent("comment", { ...reply, text: "Friday" })).thread.comments.at(-1);
+  const seen = { action: "seen", thread, replies: [first.id] };
+  await expect(other("comment", seen)).rejects.toThrow(/creator/);
+  expect(await unread(creator)).toEqual([first.id, last.id]);
+  await creator("comment", seen);
+  // A newly tagged edit asks the editor's agent, but the original reply stays read.
+  const tagged = await other("comment", { action: "edit", comment: first.id, text: "July @agent" });
+  expect(tagged.agent).toEqual({ working: true });
+  expect(await unread(creator)).toEqual([last.id]);
+  await creator("comment", { ...seen, replies: [last.id] });
+  expect(await unread(creator)).toEqual([]);
+});
+
 test("an owner's agent and an editor add, reply, resolve, reopen, edit and delete comments; the server says who", async () => {
   const { as } = await world();
   const ada = await as("ada"),
@@ -295,6 +323,12 @@ test("a page moved into editors-only/ takes its threads with it: no commenter li
   movePath(room, "notes.html", "editors-only/notes.html");
   expect([await pages(ada), await pages(di)]).toEqual([["editors-only/notes.html"], []]);
   await expect(di("comment", { action: "reply", thread: thread.id, text: "Still?" })).rejects.toThrow(/There's no such thread here/);
+  const visible = await di("comment", { action: "add", page: "index", text: "Visible" });
+  // Only the thread named by seen counts for page access, even when another comment is supplied.
+  await expect(
+    di("comment", { action: "seen", thread: thread.id, replies: [thread.comments[0].id], comment: visible.thread.comments[0].id })
+  ).rejects.toThrow(/There's no such thread here/);
+  await di("comment", { action: "delete", comment: visible.thread.comments[0].id });
   movePath(room, "editors-only/notes.html", "notes.html");
   expect(await pages(di)).toEqual(["notes.html"]);
   expect((await di("comment", { action: "reply", thread: thread.id, text: "Back" })).thread.comments).toHaveLength(2);

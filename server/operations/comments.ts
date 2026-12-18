@@ -16,7 +16,7 @@
 // A person types a comment in the box that the window around the page draws (client/common/comment-box.ts), and it
 // comes with their session: their @agent runs at once, and the answer says so (`agent`: working, or why not).
 // "@agent" typed in a page's text starts such a comment, on its paragraph (page-runtime/room/agent-tag.ts).
-// A document's page never writes comments directly: it uses the shell's narrow bridge (list, resolve, reopen, and a
+// A document's page never writes comments directly: it uses the shell's narrow bridge (list, seen, resolve, reopen, and a
 // picture's bytes).
 //
 // A comment's pictures (add, reply: `images`) are blobs, as a document's images are, stored before the comment; their
@@ -291,6 +291,7 @@ export const COMMENT_OPERATIONS = byContract([
         op: "list",
         page: typeof args.page == "string" && args.page.trim() ? pageOf(args.page) : null,
         all: args.all === true,
+        by: caller.who.login.toLowerCase(),
       });
       // (The tables answer a list with the threads, and a change with its one thread: the other is a defect.)
       if (!("threads" in r)) return yield* Effect.die(new Error("comments: the tables' answer to a list has no threads."));
@@ -345,6 +346,16 @@ export const COMMENT_OPERATIONS = byContract([
         const thread = yield* need(args, "thread", action),
           { text, images } = yield* wordsAndPictures(caller, args, action);
         call = { op: "reply", thread, text, by, via, ...(images.length ? { images } : {}) };
+      } else if (action == "seen") {
+        const replies = args.replies;
+        if (
+          !Array.isArray(replies) ||
+          !replies.length ||
+          replies.length > 100 ||
+          !replies.every((id) => typeof id == "string" && id && id.length <= 100)
+        )
+          return yield* refuse("seen needs 1 to 100 reply IDs.");
+        call = { op: "seen", thread: yield* need(args, "thread", action), by, replies };
       } else if (action == "resolve" || action == "reopen")
         call = {
           op: action,
@@ -356,7 +367,8 @@ export const COMMENT_OPERATIONS = byContract([
         call = { op: "edit", comment: yield* need(args, "comment", action), text: yield* textOf(args, action), by };
       else if (action == "delete") call = { op: "delete", comment: yield* need(args, "comment", action), by };
       else return yield* new OperationError({ message: `action: ${COMMENT_ACTIONS.join(", ")}.`, status: 400 });
-      const named = (t: Thread) => t.id == args.thread || t.comments.some((c) => c.id == args.comment);
+      const named = (t: Thread) =>
+        "thread" in call ? t.id == call.thread : "comment" in call && t.comments.some((c) => c.id == call.comment);
       if (call.op != "add" && !(yield* seenBy(caller, doc, named)))
         return yield* new OperationError({ message: "There's no such thread here.", status: 404 });
       const r = yield* ask(caller, doc, call);

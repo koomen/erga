@@ -46,6 +46,7 @@ export interface Comment {
   at: string;
   /** When it was last edited. */
   edited_at?: string;
+  unread?: true;
 }
 
 /** An open thread, as the server sends it. */

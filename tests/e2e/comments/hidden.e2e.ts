@@ -3,6 +3,9 @@
 //
 // C2, budget 1.8 s (tests/e2e/budget.ts). The risk it covers: A comment on an element that the page hides stays on the
 // screen, or one on an element that it shows again does not come back; hiding changes the comments' data.
+import { readFileSync } from "node:fs";
+import { onDisk } from "../helpers/drops";
+import { hold } from "../helpers/hold";
 import { agentClosed, expect, goto, journey, servers, settle, test } from "../helpers/fixtures";
 import { editor } from "../helpers/editor";
 import { runTool } from "../helpers/tools";
@@ -46,6 +49,7 @@ const HIDDEN_MOCK = `<!doctype html>
   </div>
   <div class="mock-panel" data-panel="admin" hidden>
     <p id="tab2-text">Admin setting note</p>
+    <p><br></p>
   </div>
   <script>
     (() => {
@@ -180,5 +184,38 @@ journey("comments on hidden elements", () => {
 
     // Comment data on the server is untouched: all 9 open threads still exist.
     expect((await threadsOf(s.root, id)).length).toBe(9);
+
+    // A picture-only reply on an empty line in the hidden tab. Its pin pulses until the picture itself appears.
+    const user = unique("cy");
+    expect((await runTool(s.root, "share_document", { document: id, login: user, role: "commenter" })).ok).toBe(true);
+    const addedLine = await runTool(s.root, "comment", {
+      document: id,
+      action: "add",
+      page: "index.html",
+      quote: "<p><br></p>",
+      text: "Map?",
+    });
+    const thread = addedLine.result!.thread.id;
+    const picture = await hold(tab.page, { url: /\/api\/comment-images\// });
+    const images = [{ base64: readFileSync(onDisk("map.png"), "base64") }];
+    expect((await runTool(s.root, "comment", { document: id, action: "reply", thread, images }, { user })).ok).toBe(true);
+    await clickEl("#tab-admin");
+    const pin = () => ed.comments<string>('C.querySelector(".pin")?.className');
+    await expect.poll(pin).toBe("pin unread");
+    await ed.clickIn("erga-comments", ".pin");
+    await expect.poll(() => picture.waiting()).toBe(1);
+    await expect.poll(pin).toBe("pin unread on");
+    await picture.end();
+    await expect.poll(pin).toBe("pin on");
+
+    // A reply behind the full-size map is still unread. Esc uncovers the card.
+    await ed.clickIn("erga-comments", ".th:not(.dim) .pic");
+    const whole = () => ed.comments<boolean>('!!C.querySelector("#whole")');
+    await expect.poll(whole).toBe(true);
+    expect((await runTool(s.root, "comment", { document: id, action: "reply", thread, text: "North entrance" }, { user })).ok).toBe(true);
+    await expect.poll(pin).toBe("pin unread on");
+    expect(await whole()).toBe(true);
+    await ed.press("Escape");
+    await expect.poll(pin).toBe("pin on");
   });
 });

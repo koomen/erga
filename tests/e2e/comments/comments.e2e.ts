@@ -418,8 +418,8 @@ journey("comments in the editor", () => {
     tab,
   }) => {
     const long = "May is mild, and the trams are less full. ".repeat(8).trim();
-    const reply = async (by: string) => {
-      expect((await runTool(s.root, "comment", { document: id, action: "reply", thread, text: `${by}: ${long}` })).ok).toBe(true);
+    const reply = async (by: string, user = "tester") => {
+      expect((await runTool(s.root, "comment", { document: id, action: "reply", thread, text: `${by}: ${long}` }, { user })).ok).toBe(true);
       await until(async () => (await cards(ed))?.some((c) => c.endsWith(`${by}: ${long}`)), 5000, `${by}'s long reply shows`);
     };
     for (const by of ["Ana", "Ben", "Cy"]) await reply(by);
@@ -449,8 +449,15 @@ journey("comments in the editor", () => {
     const held = await up(200);
     expect(held).toBeGreaterThan(0);
     // A reply that comes while the person reads there leaves them there; their own reply shows, at the thread's end.
-    await reply("Dee");
+    await reply("Dee", cy);
     expect(await scrollOf(ed)).toMatchObject({ top: held, newest: false });
+    // Only scrolling brings Dee's reply into view. Wait for the server before any other action redraws the card.
+    const unread = async () => (await threadsOf(s.root, id)).find((t) => t.id == thread)!.comments.at(-1)!.unread;
+    expect(await unread()).toBe(true);
+    await tab.page.mouse.move(f.x + msgs!.x, f.y + msgs!.y);
+    await tab.page.mouse.wheel(0, 4000);
+    await expect.poll(unread).toBeUndefined();
+    await up(200);
     await clickBox(ed, "Reply");
     await ed.type("May, then.");
     await ed.press("Enter");

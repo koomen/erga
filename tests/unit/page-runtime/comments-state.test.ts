@@ -2,6 +2,7 @@
 // Undo, and the server's list, apart from the page and the server.
 
 import { expect, test } from "bun:test";
+import { step as read } from "../../../page-runtime/room/comments-unread";
 import {
   agentOf,
   boxOf,
@@ -12,6 +13,27 @@ import {
   type State,
   type Thread,
 } from "../../../page-runtime/room/comments-state.ts";
+
+test("each reply needs its own continuous half second in sight, even in a thread already open", () => {
+  let state = new Map();
+  const view = (now: number, ...visible: string[]) => {
+    const r = read(state, { type: "view", visible, now });
+    state = r.state;
+    return r.save;
+  };
+  expect(view(0, "first")).toEqual([]);
+  expect(view(490)).toEqual([]);
+  expect(view(600, "first")).toEqual([]);
+  expect(view(1000, "first", "second")).toEqual([]);
+  expect(view(1100, "first", "second")).toEqual(["first"]);
+  state = read(state, { type: "saved", ids: ["first"] }).state;
+  expect(view(1500, "first", "second")).toEqual(["second"]);
+  state = read(state, { type: "failed", ids: ["second"] }).state;
+  expect(view(2500, "first", "second")).toEqual([]);
+  view(2600);
+  view(2700, "second");
+  expect(view(3200, "second")).toEqual(["second"]);
+});
 
 const ANCHOR = { start: "AQ==", end: "Ag==", quote: "Lisbon in May" };
 const thread = (id: string, ...texts: string[]): Thread => ({

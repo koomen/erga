@@ -615,10 +615,10 @@ export class Participants<S extends TabSocket = TabSocket> {
   }
 
   /** The document's comments changed: the tabs that hear it read them again. Opens nothing. */
-  commentsChanged(): void {
+  commentsChanged(only?: string): void {
     for (const socket of this.sockets.all()) {
       const tab = this.sockets.tabOf(socket);
-      if (tab?.comments) this.ends.say(socket, tab, JSON.stringify({ type: "comments" }));
+      if (tab?.comments && (!only || tab.person.id == only)) this.ends.say(socket, tab, JSON.stringify({ type: "comments" }));
     }
   }
 

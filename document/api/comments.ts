@@ -66,6 +66,8 @@ export interface Comment {
   images?: Picture[];
   at: string;
   edited_at?: string;
+  /** Only in the creator's copy of a reply they have yet to view. */
+  unread?: true;
 }
 
 export interface Thread {
@@ -92,7 +94,8 @@ export interface Author {
 
 /** What a caller asks of the tables. The caller checked the person may comment; `own` limits a change to their own thread. */
 export type CommentCall =
-  | { op: "list"; page?: string | null; all?: boolean }
+  | { op: "list"; page?: string | null; all?: boolean; by?: string }
+  | { op: "seen"; thread: string; replies: string[]; by: string }
   | ({
       op: "add";
       page: string;
@@ -200,6 +203,7 @@ export class CommentTables {
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS comments (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, by TEXT NOT NULL, via TEXT, text TEXT NOT NULL, at INTEGER NOT NULL, edited_at INTEGER)"
     );
+    this.sql.exec("CREATE TABLE IF NOT EXISTS comment_unread (comment_id TEXT PRIMARY KEY)");
     this.sql.exec("CREATE INDEX IF NOT EXISTS comments_thread ON comments (thread_id, at)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS comment_suggestions (thread_id TEXT PRIMARY KEY, text TEXT NOT NULL)");
     this.sql.exec(
@@ -211,7 +215,7 @@ export class CommentTables {
   private step(call: CommentCall, files: FileNames, now: number): CommentAnswer {
     const thread = (id: string) => {
       const r = this.row(id);
-      return r ? this.threadOf(r, files) : null;
+      return r ? this.threadOf(r, files, "by" in call ? call.by : undefined) : null;
     };
     switch (call.op) {
       case "list": {
@@ -221,7 +225,7 @@ export class CommentTables {
           `SELECT * FROM comment_threads WHERE (?1 IS NULL OR page = ?1)${call.all ? "" : " AND resolved_at IS NULL AND hidden = 0"} ORDER BY created_at, rowid`,
           file
         );
-        return { ok: true, threads: rows.map((r) => this.threadOf(r, files)).filter((t) => t.page) };
+        return { ok: true, threads: rows.map((r) => this.threadOf(r, files, call.by)).filter((t) => t.page) };
       }
       case "add": {
         const file = files.idAt(call.page);
@@ -252,9 +256,19 @@ export class CommentTables {
         return { ok: true, thread: thread(id) };
       }
       case "reply": {
-        if (!this.row(call.thread)) return no(404, `There's no thread "${call.thread}".`);
-        this.insert(call.thread, call, call.text, now, call.images);
+        const t = this.row(call.thread);
+        if (!t) return no(404, `There's no thread "${call.thread}".`);
+        const id = this.insert(call.thread, call, call.text, now, call.images);
+        if (call.by != t.created_by || call.via) this.sql.exec("INSERT INTO comment_unread VALUES (?)", id);
         return { ok: true, thread: thread(call.thread) };
+      }
+      case "seen": {
+        const t = this.row(call.thread);
+        if (!t) return no(404, `There's no thread "${call.thread}".`);
+        if (call.by != t.created_by) return no(403, "Only the thread creator can mark replies seen.");
+        for (const id of call.replies)
+          this.sql.exec("DELETE FROM comment_unread WHERE comment_id = (SELECT id FROM comments WHERE id = ? AND thread_id = ?)", id, t.id);
+        return { ok: true, thread: thread(t.id) };
       }
       case "resolve":
       case "reopen": {
@@ -280,6 +294,7 @@ export class CommentTables {
           this.sql.exec("UPDATE comments SET text = ?, edited_at = ? WHERE id = ?", call.text, now, c.id);
           return { ok: true, thread: thread(c.thread_id), before: c.text };
         }
+        this.sql.exec("DELETE FROM comment_unread WHERE comment_id = ?", c.id);
         this.sql.exec("DELETE FROM comments WHERE id = ?", c.id);
         this.sql.exec("DELETE FROM comment_images WHERE comment_id = ?", c.id);
         // A thread with no comments left goes with its last one.
@@ -300,7 +315,7 @@ export class CommentTables {
     }
   }
 
-  private insert(thread: string, who: Author, text: string, now: number, images: Picture[] = []): void {
+  private insert(thread: string, who: Author, text: string, now: number, images: Picture[] = []): string {
     const id = `c${randomToken(6)}`;
     this.sql.exec(
       "INSERT INTO comments (id, thread_id, by, via, text, at) VALUES (?, ?, ?, ?, ?, ?)",
@@ -314,14 +329,18 @@ export class CommentTables {
     images.forEach((p, n) =>
       this.sql.exec("INSERT INTO comment_images (comment_id, n, hash, type, size) VALUES (?, ?, ?, ?, ?)", id, n, p.id, p.type, p.size)
     );
+    return id;
   }
 
   private row(id: string): ThreadRow | undefined {
     return this.sql.exec<ThreadRow>("SELECT * FROM comment_threads WHERE id = ?", id)[0];
   }
 
-  private threadOf(r: ThreadRow, files: FileNames): Thread {
-    const comments = this.sql.exec<CommentRow>("SELECT * FROM comments WHERE thread_id = ? ORDER BY at, rowid", r.id);
+  private threadOf(r: ThreadRow, files: FileNames, reader: string | undefined): Thread {
+    const comments = this.sql.exec<CommentRow & { unread: number }>(
+      "SELECT *, EXISTS (SELECT 1 FROM comment_unread WHERE comment_id = comments.id) AS unread FROM comments WHERE thread_id = ? ORDER BY at, rowid",
+      r.id
+    );
     const suggested = this.sql.exec<{ text: string }>("SELECT text FROM comment_suggestions WHERE thread_id = ?", r.id)[0];
     return {
       id: r.id,
@@ -342,6 +361,7 @@ export class CommentTables {
         return {
           id: c.id,
           by: c.by,
+          ...(reader == r.created_by && c.unread ? { unread: true as const } : {}),
           ...(c.via ? { via: c.via } : {}),
           text: c.text,
           ...(images.length ? { images: images.map((p) => ({ id: p.hash, type: p.type, size: p.size })) } : {}),

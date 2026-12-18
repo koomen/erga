@@ -116,6 +116,7 @@ export type FromPage =
   | { type: "erga-comment-box"; raw: Record<string, unknown> }
   | { type: "erga-comment-op"; id: number; op: "list"; page?: string }
   | { type: "erga-comment-op"; id: number; op: "resolve" | "reopen"; thread: string }
+  | { type: "erga-comment-op"; id: number; op: "seen"; thread: string; replies: string[] }
   /** The editors to mention with "@" in the page's text (shared/browser/mention-state.ts). */
   | { type: "erga-comment-op"; id: number; op: "people" }
   /** A comment's picture's bytes (its id: their sha-256): the shell answers with a Blob. */
@@ -479,16 +480,20 @@ export function decodeFromPage(raw: unknown): FromPage | null {
     case "erga-comment-box":
       return { type: "erga-comment-box", raw };
     case "erga-comment-op": {
-      if (!num(raw.id)) return null;
-      if (raw.op === "list") {
+      const { id, op, thread, replies, image } = raw;
+      if (!num(id)) return null;
+      const base = { type: "erga-comment-op", id } as const;
+      if (op === "list") {
         const page = drawnFile(raw.page);
-        return { type: "erga-comment-op", id: raw.id, op: "list", ...(page ? { page } : {}) };
+        return { ...base, op, ...(page ? { page } : {}) };
       }
-      if (raw.op === "people") return { type: "erga-comment-op", id: raw.id, op: "people" };
-      if ((raw.op === "resolve" || raw.op === "reopen") && typeof raw.thread == "string" && raw.thread && raw.thread.length <= 100)
-        return { type: "erga-comment-op", id: raw.id, op: raw.op, thread: raw.thread };
-      if (raw.op === "image" && typeof raw.image == "string" && /^[0-9a-f]{64}$/.test(raw.image))
-        return { type: "erga-comment-op", id: raw.id, op: "image", image: raw.image };
+      if (op === "people") return { ...base, op };
+      if (op === "image" && typeof image == "string" && /^[0-9a-f]{64}$/.test(image)) return { ...base, op, image };
+      const valid = (v: unknown): v is string => typeof v == "string" && v.length > 0 && v.length <= 100;
+      if (!valid(thread)) return null;
+      if (op === "resolve" || op === "reopen") return { ...base, op, thread };
+      if (op === "seen" && Array.isArray(replies) && replies.length && replies.length <= 100 && [...replies].every(valid))
+        return { ...base, op, thread, replies };
       return null;
     }
     case "erga-keep-page": {

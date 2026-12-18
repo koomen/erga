@@ -425,6 +425,8 @@ export class ToyComments {
         const t = this.threads.get(c.thread_id);
         return { ok: true, thread: t ? this.materialize(t) : null };
       }
+      case "seen":
+        throw new Error("Workspace histories do not mark replies seen.");
       // (Pictures are out of this model: no history here adds one.)
       case "image":
         return { ok: true, image: null };

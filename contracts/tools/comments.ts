@@ -5,7 +5,7 @@ import { DOCUMENT, str, ToolContentList, type ToolSpec } from "./types.ts";
 import { COMMENT_IMAGE_MAX as IMAGE_MAX, COMMENT_IMAGES_MAX as IMAGES_MAX } from "../../shared/attach.ts";
 
 const PAGE = str('The page, e.g. "index.html"; or a text file that a page draws, e.g. "main.typ".');
-export const COMMENT_ACTIONS = ["add", "reply", "resolve", "reopen", "edit", "delete"] as const;
+export const COMMENT_ACTIONS = ["add", "reply", "resolve", "reopen", "edit", "delete", "seen"] as const;
 
 export const AnchorSchema = Schema.Struct({
   start: Schema.String,
@@ -26,6 +26,7 @@ export const CommentSchema = Schema.Struct({
   text: Schema.String,
   images: Schema.optionalKey(Schema.Array(PictureSchema)),
   at: Schema.String,
+  unread: Schema.optionalKey(Schema.Literal(true)),
   edited_at: Schema.optionalKey(Schema.String),
 });
 
@@ -75,8 +76,8 @@ export const COMMENT_TOOL_SPECS = {
     name: "comment",
     label: "Comment",
     activity: "commenting",
-    ui: "The editor: Comment on a selection, and a thread's reply, resolve, Undo, edit and delete",
-    description: "Adds, answers, resolves, reopens, edits or deletes a comment.",
+    ui: "The editor: Comment on a selection, and a thread's reply, read, resolve, Undo, edit and delete",
+    description: "Adds, answers, resolves, reopens, edits or deletes comments, or marks replies seen.",
     parameters: Schema.Struct({
       document: DOCUMENT,
       action: Schema.Literals(COMMENT_ACTIONS).annotate({ description: "edit and delete: your own comment only." }),
@@ -109,7 +110,12 @@ export const COMMENT_TOOL_SPECS = {
           description: `add, reply: pictures that go with it, each its bytes in base64: PNG, JPEG, GIF or WebP, at most ${IMAGES_MAX}, each up to ${IMAGE_MAX / 1024 / 1024} MB. With pictures, text may be "".`,
         })
       ),
-      thread: Schema.optionalKey(str("reply, resolve, reopen: the thread's id.")),
+      thread: Schema.optionalKey(str("reply, resolve, reopen, seen: the thread's id.")),
+      replies: Schema.optionalKey(
+        Schema.Array(Schema.String).annotate({
+          description: "seen: 1 to 100 IDs of replies viewed in a thread you started. Listing comments leaves them unread.",
+        })
+      ),
       comment: Schema.optionalKey(str("edit, delete: the comment's id.")),
     }),
     result: Schema.Struct({

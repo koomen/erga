@@ -64,6 +64,7 @@ import { ICON, PRESSES, RAIL, STYLE, svg, UNDER } from "./comments-look";
 import { EDGE, place } from "./comments-place";
 import { acceptAt, suggestHTML } from "./comments-suggest";
 import { src, type EditorCore } from "./core";
+import { replyPulse, replyViews } from "./comments-unread";
 import { watchMoves } from "./moves";
 
 /** What the comments ask of the editor on the page. */
@@ -229,6 +230,8 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
   /** The cards on the page, by thread ("" for the new comment's), with what each was drawn from. */
   const cards = new Map<string, { el: HTMLElement; drawn: string }>();
   const pics = commentPictures(win, root, o.picture, () => queue());
+  const reads = replyViews(win, root, o, queue);
+  const pulse = replyPulse(win);
   /** The cards in whose thread the person scrolled up, with where to: these keep that place (settle()). */
   const up = new WeakMap<HTMLElement, number>();
   /** Each thread's anchor, decoded once. */
@@ -513,9 +516,11 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       : [];
     const draft = !state.draft ? null : state.draft.anchor ? where(anchorFromJSON(state.draft.anchor)) : NOWHERE;
     syncObserved(wantObserved);
+    const unread = new Set(placed.filter((p) => reads.unread(p.t)).map((p) => p.t.id));
     paint(
       placed.filter((p) => p.t.id != state.active).flatMap((p) => p.ranges),
-      [...(placed.find((p) => p.t.id == state.active)?.ranges ?? []), ...(draft ? draft.ranges : [])]
+      [...(placed.find((p) => p.t.id == state.active)?.ranges ?? []), ...(draft ? draft.ranges : [])],
+      placed.filter((p) => unread.has(p.t.id)).flatMap((p) => p.ranges)
     );
     // The rail: beside the widest column of the threads' texts, where the room that shows there takes a card.
     const column = Math.max(...[...placed, ...(draft ? [draft] : [])].flatMap((p) => (p.el ? [columnRight(p.el) * z] : [])));
@@ -552,7 +557,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     const html = marks
       .map(({ id, rects: [r] }) => {
         const at = `left:${r.left * z}px;top:${r.top * z}px;width:${PIN * z}px;height:${r.height * z}px`;
-        return `<button type="button" class="pin${!id || id == state.active ? " on" : ""}" data-thread="${esc(id)}" aria-label="Comment on this line" style="${at}"></button>`;
+        return `<button type="button" class="pin${unread.has(id) ? " unread" : ""}${!id || id == state.active ? " on" : ""}" data-thread="${esc(id)}" aria-label="Comment on this line" style="${at}"></button>`;
       })
       .join("");
     if (pins.innerHTML != html) pins.innerHTML = html;
@@ -639,6 +644,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       if (!room.isConnected) box.append(room);
     }
     settle();
+    reads.view(open && unread.has(open) ? cards.get(open)?.el : undefined);
     askBox();
     pill.hidden = !state.resolved;
     if (o.button) placeButton(z, view);
@@ -703,11 +709,13 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     }
   }
 
-  function paint(dim: Range[], on: Range[]) {
+  function paint(dim: Range[], on: Range[], pending: Range[] = []) {
     if (!registry || !Highlight) return;
+    pulse(pending);
     for (const [name, ranges] of [
       ["erga-comment", dim],
       ["erga-comment-on", on],
+      ["erga-comment-unread", pending],
     ] as const)
       if (ranges.length) registry.set(name, new Highlight(...ranges));
       else registry.delete(name);
@@ -786,7 +794,8 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
         });
     if (state.editing?.comment == c.id) return who(false) + slotHTML(key, "Edit your comment", c.text);
     const text = state.sending[key] ?? c.text;
-    return who(true) + (text || !c.images?.length ? `<p class="msg">${messageHTML(text)}</p>` : "") + pics.html(c.images);
+    const mark = c.unread ? ` data-unread="${esc(c.id)}"` : "";
+    return who(true) + (text || !c.images?.length ? `<p class="msg"${mark}>${messageHTML(text)}</p>` : "") + pics.html(c.images, mark);
   }
   /**
    * The person's agent, asked by them in this thread: "Agent is typing…" while it works (whichever agent of theirs
@@ -854,6 +863,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
         card = msgs.closest?.<HTMLElement>(".card");
       if (!card) return;
       fade(card);
+      if (card.querySelector("[data-unread]") && !card.classList.contains("dim")) queue();
       // The person's place in the thread: its end, or where they scrolled up to.
       if (!msgs.classList.contains("msgs")) return;
       if (atEnd(msgs)) up.delete(card);
@@ -957,6 +967,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     remove() {
       gone = true;
       for (const t of timers) win.clearTimeout(t);
+      reads.remove();
       pics.remove();
       doc.removeEventListener("click", onClick, true);
       for (const type of ["toggle", "change", "input"]) doc.removeEventListener(type, onLayout, true);

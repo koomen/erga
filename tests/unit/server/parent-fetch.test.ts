@@ -333,6 +333,9 @@ test("narrow comment bridge and offline snapshot decoders reject unauthorized op
     op: "reopen",
     thread: "th_1",
   });
+  const seen = { ...list, op: "seen" as const, thread: "th_1", replies: ["c1"] };
+  expect(decodeFromPage(seen)).toEqual(seen);
+  for (const replies of [[], [false], ["x".repeat(101)], Array(101).fill("c1")]) expect(decodeFromPage({ ...seen, replies })).toBeNull();
   // Write actions (add, reply, edit, delete) and malformed threads are never bridged from the frame.
   expect(decodeFromPage({ type: "erga-comment-op", id: 4, op: "add", body: "hi" })).toBeNull();
   expect(decodeFromPage({ type: "erga-comment-op", id: 5, op: "reply", thread: "th_1", body: "hi" })).toBeNull();
@@ -350,7 +353,7 @@ test("narrow comment bridge and offline snapshot decoders reject unauthorized op
   expect(decodeFromPage({ type: "erga-keep-page", id: 2, path: "../secret.html", text: "<p>hi</p>" })).toBeNull();
   expect(decodeFromPage({ type: "erga-keep-page", id: 3, path: "index.html", text: "a".repeat(2_000_001) })).toBeNull();
 
-  // makeCommentBridge forwards only list/resolve/reopen to parent and rejects write ops locally without posting.
+  // makeCommentBridge forwards list/seen/resolve/reopen to parent and rejects write ops locally without posting.
   const posted: { msg: any; origin: string }[] = [];
   const prevWin = Object.getOwnPropertyDescriptor(globalThis, "window");
   Object.defineProperty(globalThis, "window", {

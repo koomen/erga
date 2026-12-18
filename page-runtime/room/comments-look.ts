@@ -82,6 +82,11 @@ ${BOX}
 .pin { position: fixed; z-index: 2147483644; box-sizing: border-box; border-radius: 2px; background: rgba(250, 204, 21, 0.3);
   border-bottom: 2px solid #e0b100; }
 .pin.on { background: rgba(250, 204, 21, 0.55); }
+.pin.unread { background: rgba(250, 204, 21, 0.74); }
+@media (prefers-reduced-motion: no-preference) {
+  .pin.unread { animation: pulse 2.4s ease-in-out infinite; }
+  @keyframes pulse { 0%, 100% {background: rgba(250,204,21,.34)} 50% {background: rgba(250,204,21,.65)} }
+}
 .err.edit { margin: 4px 0 6px 30px; }
 /* The person's agent, asked by them: "Agent is typing…" until its reply comes, or why there is none. */
 .msg.why, .msg.typing { color: var(--soft); }

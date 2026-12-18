@@ -215,6 +215,12 @@ journey("comments in the viewer", () => {
     const asked = await runTool<{ agent: unknown }>(s.root, "comment", { document: id, action: "reply", thread: mine, text }, { cookie });
     expect(asked.result?.agent).toEqual({ working: true });
     // Its reply comes to her open page by itself: in her thread's card, which a click on its highlight opens.
+    const pulsing = () => ed.frame<string>('[...(CSS.highlights.get("erga-comment-unread") ?? [])].join("")');
+    await expect.poll(pulsing).toBe("Lisbon in May");
+    // The card can finish opening in a background tab. Only returning to the page starts its read clock.
+    await ed.frame(
+      `Object.defineProperty(document, "hidden", { configurable: true, value: true }); document.dispatchEvent(new Event("visibilitychange"))`
+    );
     const lisbon = await ed.charAt("p", TEXT.indexOf("Lisbon") + 2);
     await ed.click(lisbon.x, lisbon.y);
     await until(
@@ -222,6 +228,9 @@ journey("comments in the viewer", () => {
       10_000,
       "her agent's reply shows"
     );
+    expect(await pulsing()).toBe("Lisbon in May");
+    await ed.frame(`delete document.hidden; document.dispatchEvent(new Event("visibilitychange"))`);
+    await expect.poll(pulsing).toBe("");
     const comments = (await threadsOf(s.root, id)).find((t) => t.id == mine)!.comments;
     expect(comments.at(-1)).toMatchObject({ by: ada, via: "their agent", text: "I can't edit it, only comment." });
     const log = await conversation(s.root, id, cookie);

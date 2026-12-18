@@ -119,6 +119,17 @@ test("idle, the document closes and tabs stay; presence passes between them with
   await until(async () => (await page()) == "<!-- a --><p>two one Hi</p>");
 });
 
+test("marking replies seen refreshes only the reader's tabs", async () => {
+  const w = await made();
+  const bo = { id: "bo", name: "Bo" };
+  const a = await w.connect(),
+    b = await w.connect(false, bo),
+    other = await w.connect(false, bo);
+  a.tab.comments = b.tab.comments = other.tab.comments = true;
+  w.tabs.commentsChanged("bo");
+  expect([a, b, other].map((t) => t.events.some((e) => (e as { type?: string }).type == "comments"))).toEqual([false, true, true]);
+});
+
 test("a tab whose sign-in has ended hears nothing more and says nothing more: it leaves the room and closes with 4401, awake and as the document wakes; a tab with no end, or one to come, stays", async () => {
   const real = Date.now;
   let ahead = 0;

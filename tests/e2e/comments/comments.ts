@@ -39,7 +39,14 @@ export const cards = (ed: Editor) =>
 export interface Thread {
   id: string;
   quote: string;
-  comments: { by: string; via?: string; text: string; edited_at?: string; images?: { id: string; type: string; size: number }[] }[];
+  comments: {
+    by: string;
+    via?: string;
+    unread?: true;
+    text: string;
+    edited_at?: string;
+    images?: { id: string; type: string; size: number }[];
+  }[];
 }
 
 /** A document's open threads, from its comment table, as its owner (DEV_LOGIN) reads them (the read op comments). */
