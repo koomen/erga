@@ -2,8 +2,8 @@
 //   1. `client.parent-fetch-loader.redirect-and-origin`: differential real-vs-toy law for top-level/nested
 //      redirect sanitization & erga-* query stripping, 4-in-5s reload-loop guard + persistence, and strict
 //      allowedParent(origin) checks (fixed appOrigin & localhost/127.0.0.1 port matching).
-//   2. `client.parent-fetch-loader.protocol`: virtual-clock protocol law for no-SW/blocked errors, a worker
-//      not active in time asking the window to load the frame again (erga-pf-retry), controlled vs uncontrolled /erga-sw.js registration, waitActive (installing/waiting/reg.active/
+//   2. `client.parent-fetch-loader.protocol`: virtual-clock protocol law for no-SW/blocked/failed-activate
+//      errors, controlled vs uncontrolled /erga-sw.js registration, waitActive (installing/waiting/reg.active/
 //      ready.active/redundant/4s-timeout controller preference), offline getRegistration("/") fallback, 21-ping
 //      cap, port dedup, controller swap before ack, oncontrollerchange guards, and 1500 ms fallback reload.
 // Imported by dev/oracles/client/parent-fetch-offline-laws.ts.
@@ -633,12 +633,11 @@ async function runLoaderProtocol(scenario: LoaderProtoScenario): Promise<string[
     try {
       parentFetchLoader("https://app.example.com");
       await settleMicro(24);
-      // No worker active: the window loads the frame again (erga-pf-retry), and the page shows no error of its own.
       checkEq(
         bad,
-        "no-active-sw-retry",
-        [e3.bodyChildren.length, e3.parentPosts.map((p) => (p.msg as { type?: string })?.type).at(-1)],
-        [0, "erga-pf-retry"]
+        "failed-activate-sw",
+        [e3.bodyChildren[1]?.textContent, e3.parentPosts.map((p) => (p.msg as { type?: string })?.type)],
+        ["The service worker failed to activate.", ["erga-pf-boot", "erga-pf-error"]]
       );
     } finally {
       e3.restore();
@@ -936,7 +935,7 @@ defineOracle<{ scenario: LoaderProtoScenario }, { scenario: LoaderProtoScenario 
   law: {
     id: "client.parent-fetch-loader.protocol.law",
     statement:
-      "parentFetchLoader reports no-SW/blocked errors with h1/p and erga-pf-error, asks the window to load again (erga-pf-retry) when no worker is active in time, prefers installing/waiting SW over stale active (using reg.active, ready.active, redundant fallback, or 4000 ms controller-preferring timeout), reuses active registration offline, caps erga-pf-ready pings at 21, each with its ask's number (a new one for a new worker), deduplicates port handoff, re-announces on controller swap, and reloads on ack or 1500 ms fallback while removing listeners.",
+      "parentFetchLoader reports no-SW/blocked/failed-activate errors with h1/p and erga-pf-error, prefers installing/waiting SW over stale active (using reg.active, ready.active, redundant fallback, or 4000 ms controller-preferring timeout), reuses active registration offline, caps erga-pf-ready pings at 21, each with its ask's number (a new one for a new worker), deduplicates port handoff, re-announces on controller swap, and reloads on ack or 1500 ms fallback while removing listeners.",
     authority: "client/inline/parent-fetch-loader.ts",
   },
   histories: {
