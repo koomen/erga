@@ -86,12 +86,29 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
   await owner(s, "set_setting", { key: "agent_service_url", value: SERVICE });
   await owner(s, "set_setting", { key: "agent_service_connect", value: FIRST });
   await owner(s, "set_setting", { key: "agent_service_name", value: "Team Agent" });
+  await owner(s, "set_setting", {
+    key: "agent_service_logo",
+    value: 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72"/>',
+  });
   await owner(s, "set_setting", { key: "embedded_agent", value: "service" });
   try {
     const ed = await openEditor(tab, s, "page");
     // (A service that is down or that knows nobody, and a thread with no session yet, are the browser's errors:
     // nothing else may be one.)
     tab.strict = false;
+    // The custom logo fills the round button before the panel opens.
+    const logo = await tab.page.locator("#agent-fab img.agent-logo").evaluate((img) => {
+      const button = img.parentElement!;
+      return {
+        image: [img.clientWidth, img.clientHeight],
+        button: [button.clientWidth, button.clientHeight],
+        radius: getComputedStyle(img).borderRadius,
+        shadow: getComputedStyle(img.closest(".agent-glass")!).boxShadow,
+      };
+    });
+    expect(logo.image).toEqual(logo.button);
+    expect(logo.radius).toBe("50%");
+    expect(logo.shadow).toContain("0px 5px 20px");
     await ed.openAgent();
     const pane = () =>
       ed.eval<{ hint: string; box: string; card: string; button: string | null }>(
@@ -246,6 +263,7 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
         "Helper answers, allows this Erga, and knows you as ada. This Erga's deploy trusts no app, so Erga asks each person to approve Helper."
       );
   } finally {
-    for (const key of ["embedded_agent", "agent_service_name", "agent_service_connect", "agent_service_url"]) await resetSetting(s, key);
+    for (const key of ["embedded_agent", "agent_service_logo", "agent_service_name", "agent_service_connect", "agent_service_url"])
+      await resetSetting(s, key);
   }
 }
