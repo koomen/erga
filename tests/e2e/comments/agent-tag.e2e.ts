@@ -8,14 +8,15 @@
 // one with other words than the tag, or with the note about the tag in the box, or on other text than the tag. Its
 // comment goes with other words, or takes the tag out of the text; a comment not sent changes the text. An address
 // opens a box. With the person's own agent connected to the document, the tag's comment goes elsewhere than to that
-// agent.
+// agent. A tag added with the pencil sends nothing, sends twice, or sends a newer reply instead.
 import { ErgaBridgeClient } from "../../../bridge/core/bridge-client";
 import type { ToBridge } from "../../../contracts/bridge/protocol";
 import { expect, journey, servers, test, until } from "../helpers/fixtures";
 import { F, openEditor, type Editor } from "../helpers/editor";
 import { newToken } from "../helpers/new-token";
+import { pressOn } from "../helpers/press";
 import { runTool } from "../helpers/tools";
-import { boxFocused, conversation, noteOf, theBox, threadsOf } from "./comments";
+import { boxFocused, cards, clickBox, conversation, noteOf, theBox, threadsOf } from "./comments";
 
 const s = await servers.main();
 
@@ -27,6 +28,7 @@ const request = (message: string) => message.split(ANSWER)[0];
 journey("@agent in the page's text", () => {
   let ed: Editor;
   let id = "";
+  const told = async () => (await conversation(s.root, id)).items.filter((i) => i.kind == "user").map((i) => i.text ?? "");
   /** Each paragraph's text, as the page shows it, to the letter. */
   const lines = () => ed.frame<string[]>(`[...${F}.querySelectorAll("p")].map((p) => p.textContent.replace(/\\u00a0/g, " "))`);
   /** The words that the page highlights for its comments. */
@@ -43,7 +45,6 @@ journey("@agent in the page's text", () => {
   }) => {
     ed = await openEditor(tab, s, "column");
     id = (await ed.eval<string>(`document.querySelector('meta[name="erga-base"]').content`)).replace(/^\/d\//, "");
-    const told = async () => (await conversation(s.root, id)).items.filter((i) => i.kind == "user").map((i) => i.text ?? "");
 
     // Esc: the box closes, the text is as typed, and the caret is back after the tag. An address opens no box.
     await ed.clickEnd("p");
@@ -87,6 +88,32 @@ journey("@agent in the page's text", () => {
     expect(await lines()).toEqual(["Costs @agent stay, mail a@agent.com", "Rent @agent", "Hello @agent"]);
     await expect.poll(lit).toEqual(["@agent"]);
     await until(async () => !(await conversation(s.root, id)).busy, 5_000, "the agent's turn ends");
+  });
+
+  test("pencil, @, Agent, Save asks once, even after a newer reply by the same person", async () => {
+    const before = (await told()).length;
+    await ed.press("Enter");
+    await ed.type("Budget");
+    for (let i = 0; i < 6; i++) await ed.press("Shift+ArrowLeft");
+    await ed.press("ControlOrMeta+Alt+m");
+    await boxFocused(ed, "Comment");
+    await ed.type("Check the total?");
+    await ed.press("Enter");
+    await clickBox(ed, "Reply");
+    await ed.type("Newer reply");
+    await ed.press("Enter");
+    const saved = async () => (await threadsOf(s.root, id)).find((t) => t.quote == "Budget");
+    await expect.poll(async () => (await saved())?.comments.length).toBe(2);
+    await ed.clickIn("erga-comments", ".th:not(.dim) [data-act=edit]");
+    await boxFocused(ed, "Edit your comment");
+    await ed.type(" @");
+    await pressOn(ed.page, "erga-comment-box >> [role=option]");
+    await pressOn(ed.page, "erga-comment-box >> .save");
+    const tagged = "Check the total? @agent";
+    await expect.poll(async () => (await saved())?.comments[0].text).toBe(tagged);
+    await expect.poll(async () => (await told()).slice(before).map(request)).toEqual([`In a comment on "Column": ${tagged}`]);
+    await expect.poll(async () => (await cards(ed))?.some((c) => c.includes(tagged) && c.includes("Its turn ended"))).toBe(true);
+    await ed.clickEnd("p:last-of-type");
   });
 
   test("with the person's own agent connected to the document, the tag's comment reaches that agent", async () => {

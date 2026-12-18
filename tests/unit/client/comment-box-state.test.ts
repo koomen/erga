@@ -71,7 +71,7 @@ test("the agent's turn ends: the page hears it; while a comment is on its way, a
   ]);
 });
 
-test("a new comment's box and a reply's say how to reach the agent; an edit's, which asks none, doesn't", () => {
+test("a new comment's box and a reply's say how to reach the agent; an edit's has no hint", () => {
   const hint = "Tag @agent to send this comment to the agent";
   expect(hintOf({ card: "", act: "add", anchor: { start: "AQ==", end: "Ag==", quote: "May" } })).toBe(hint);
   expect(hintOf({ card: "t1", act: "reply", thread: "t1" })).toBe(hint);

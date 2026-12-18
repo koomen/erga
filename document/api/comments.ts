@@ -114,6 +114,8 @@ export type CommentCall =
 export type CommentAnswer =
   | { ok: true; threads: Thread[] }
   | { ok: true; thread: Thread | null }
+  /** An edit alone returns the text it replaced, read in the same transaction as the write. */
+  | { ok: true; thread: Thread | null; before: string }
   | { ok: true; image: Picture | null }
   | { ok: false; status: number; error: string };
 
@@ -274,16 +276,17 @@ export class CommentTables {
         const c = this.sql.exec<CommentRow>("SELECT * FROM comments WHERE id = ?", call.comment)[0];
         if (!c) return no(404, `There's no comment "${call.comment}".`);
         if (c.by != call.by) return no(403, `You can ${call.op} only your own comments.`);
-        if (call.op == "edit") this.sql.exec("UPDATE comments SET text = ?, edited_at = ? WHERE id = ?", call.text, now, c.id);
-        else {
-          this.sql.exec("DELETE FROM comments WHERE id = ?", c.id);
-          this.sql.exec("DELETE FROM comment_images WHERE comment_id = ?", c.id);
-          // A thread with no comments left goes with its last one.
-          const left = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM comments WHERE thread_id = ?", c.thread_id)[0].n;
-          if (!left) {
-            this.sql.exec("DELETE FROM comment_threads WHERE id = ?", c.thread_id);
-            this.sql.exec("DELETE FROM comment_suggestions WHERE thread_id = ?", c.thread_id);
-          }
+        if (call.op == "edit") {
+          this.sql.exec("UPDATE comments SET text = ?, edited_at = ? WHERE id = ?", call.text, now, c.id);
+          return { ok: true, thread: thread(c.thread_id), before: c.text };
+        }
+        this.sql.exec("DELETE FROM comments WHERE id = ?", c.id);
+        this.sql.exec("DELETE FROM comment_images WHERE comment_id = ?", c.id);
+        // A thread with no comments left goes with its last one.
+        const left = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM comments WHERE thread_id = ?", c.thread_id)[0].n;
+        if (!left) {
+          this.sql.exec("DELETE FROM comment_threads WHERE id = ?", c.thread_id);
+          this.sql.exec("DELETE FROM comment_suggestions WHERE thread_id = ?", c.thread_id);
         }
         return { ok: true, thread: thread(c.thread_id) };
       }

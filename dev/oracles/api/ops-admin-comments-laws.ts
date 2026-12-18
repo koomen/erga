@@ -644,7 +644,7 @@ defineOracle<"mentions" | "comments-deep" | "feedback-deep">({
   law: {
     id: "ops-comments-feedback-deep",
     statement:
-      "Only callers who can comment may see mention choices, limited to the owner and named editors with server access. Comments enforce own-thread resolve/reopen for non-editors, anchor/quote precedence, exact 10k length, and @agent agentPrompt dispatch (never on via or edit); feedback enforces auth 401, context toggle, page precedence, and answerOf formatting.",
+      "Only callers who can comment may see mention choices, limited to the owner and named editors with server access. Comments enforce own-thread resolve/reopen for non-editors, anchor/quote precedence, exact 10k length, and @agent agentPrompt dispatch (only in person, on edits only for a newly added tag); feedback enforces auth 401, context toggle, page precedence, and answerOf formatting.",
     authority: "server/operations/comments.ts; server/operations/feedback.ts",
   },
   histories: {

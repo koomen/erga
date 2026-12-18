@@ -735,7 +735,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     via: string | undefined,
     when: string | null,
     resolve: boolean,
-    more: { edited?: string; edit?: string } = {}
+    more: { edited?: string; edit?: string; close?: boolean } = {}
   ): string {
     const p = o.person(login),
       agent = agentByline(p.name, via),
@@ -746,13 +746,13 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
         : `<span class="a" style="background:${esc(p.color)}">${initial}</span><span class="nm">${esc(p.name)}`
     }</span>${when ? `<span class="t">${esc(when)}</span>` : ""}${
       more.edited ? `<span class="t" title="Edited ${esc(new Date(more.edited).toLocaleString())}">· edited</span>` : ""
-    }${resolve || more.edit != null ? '<span class="sp"></span>' : ""}${
+    }${resolve || more.close || more.edit != null ? '<span class="sp"></span>' : ""}${
       more.edit != null
         ? `<button type="button" class="rs" data-act="edit" data-comment="${esc(more.edit)}" aria-label="Edit your comment" title="Edit">${svg(ICON.pen)}</button>`
         : ""
     }${
       resolve ? `<button type="button" class="rs" data-act="resolve" aria-label="Resolve" title="Resolve">${svg(ICON.check)}</button>` : ""
-    }</p>`;
+    }${more.close ? `<button type="button" class="rs" data-act="close" aria-label="Close (Esc)" title="Close  Esc">${svg(ICON.x)}</button>` : ""}</p>`;
   }
   /**
    * A card's place for the box, with the box as it looks (the window around the page draws what the person types, over
@@ -771,15 +771,16 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
   /** The comment a card sent, on its way: as it will show, with its ✎ (and its thread's ✓, on a new comment). */
   const sentHTML = (card: string, resolve: boolean) =>
     card in state.sending
-      ? whoHTML(o.me, undefined, shortTime(new Date().toISOString()), resolve, { edit: "" }) +
+      ? whoHTML(o.me, undefined, shortTime(new Date().toISOString()), resolve, { edit: "", close: resolve }) +
         `<p class="msg">${messageHTML(state.sending[card])}</p>`
       : "";
   /** One comment: as it is (an edit on its way: as edited), with ✎ on one's own (not an agent's); or its edit's box. */
-  function commentHTML(c: Comment, first: boolean) {
+  function commentHTML(c: Comment, first: boolean, on: boolean) {
     const key = editKey(c.id),
       edited = key in state.sending ? new Date().toISOString() : c.edited_at,
       who = (edit: boolean) =>
         whoHTML(c.by, c.via, shortTime(c.at), first, {
+          close: first && on && !state.editing,
           ...(edited ? { edited } : {}),
           ...(edit && c.by == o.me && !c.via ? { edit: c.id } : {}),
         });
@@ -811,11 +812,11 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     else o.explain("Only someone who edits can accept this.");
   }
   const threadHTML = (t: Thread, on: boolean) =>
-    `<div class="msgs">${aboutHTML(t.anchor ? "" : t.quote)}${suggestHTML(t.replace, accepts(t))}${t.comments.map((c, i) => commentHTML(c, i == 0)).join("") + sentHTML(t.id, false) + agentHTML(t)}</div><div class="more" hidden></div>` +
+    `<div class="msgs">${aboutHTML(t.anchor ? "" : t.quote)}${suggestHTML(t.replace, accepts(t))}${t.comments.map((c, i) => commentHTML(c, i == 0, on)).join("") + sentHTML(t.id, false) + agentHTML(t)}</div><div class="more" hidden></div>` +
     (!on ? "" : state.editing?.thread != t.id ? slotHTML(t.id, "Reply") : hint(" gap"));
   /** The new comment's card: who writes it, and its box; sent, as the thread that it will be. */
   const draftHTML = () =>
-    `<div class="msgs">${aboutHTML(state.draft?.about)}${sentHTML("", true) || whoHTML(o.me, undefined, null, false)}</div><div class="more" hidden></div>` +
+    `<div class="msgs">${aboutHTML(state.draft?.about)}${sentHTML("", true) || whoHTML(o.me, undefined, null, false, { close: true })}</div><div class="more" hidden></div>` +
     slotHTML("", "" in state.sending ? "Reply" : "Comment");
 
   // ------------------------------------------------------------ their events
@@ -830,6 +831,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     const act = (target.closest("button") as HTMLButtonElement | null)?.dataset.act;
     if (act == "resolve" && id != null) return press({ type: "resolve", id });
     if (act == "accept" && id != null) return accept(id);
+    if (act == "close") return press({ type: "cancel" });
     if (act == "pic") return pics.open((target.closest("button") as HTMLElement).dataset.pic ?? null);
     if (act == "keep" || act == "discard") {
       // (The keys back to the box that is open then: the one kept, or the one that the press opens.)

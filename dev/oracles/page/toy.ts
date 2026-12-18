@@ -437,14 +437,13 @@ function toyMove(was: CommentState, e: ToyMove): ToyStep {
       let next: CommentState = { ...s, threads };
       if (e.action === "add") {
         card = "";
-        next = { ...next, asked, draft: null, active: e.thread.id };
+        next = { ...next, draft: null, active: e.thread.id };
       } else if (e.action === "reply") {
         card = e.card ?? e.thread.id;
-        next = { ...next, asked };
       } else if (e.action === "edit") card = e.card;
       if (card == null) return out(next);
       const open = next.editing && toyEditKey(next.editing.comment) === card;
-      next = { ...next, editing: open ? null : next.editing, sending: omitKey(next.sending, card) };
+      next = { ...next, asked, editing: open ? null : next.editing, sending: omitKey(next.sending, card) };
       if (s.after?.card !== card) return out(next);
       // What was pressed on the comment while it was on its way.
       return toyPressed({ ...next, after: null }, s.after, tid, e.action === "edit" ? card.slice(2) : written?.id);

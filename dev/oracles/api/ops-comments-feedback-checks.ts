@@ -348,7 +348,7 @@ export async function runCommentsDeepChecks(): Promise<void> {
         promptCalls[0]!.name === "Ada Lovelace",
       "agentPrompt args"
     );
-    assert(promptCalls[0]!.text.startsWith('In a comment on "Notes": @agent polish this\n'), "lastOwn picked c2 (not c0 or c3 via)");
+    assert(promptCalls[0]!.text.startsWith('In a comment on "Notes": @agent polish this\n'), "the latest comment in person is c2");
 
     // b) reply in person -> also calls agentPrompt!
     promptCalls.length = 0;
@@ -408,12 +408,15 @@ export async function runCommentsDeepChecks(): Promise<void> {
       "no tag asks an agent only in a reply, in person, in a thread where an agent of the same person commented"
     );
 
-    // d) edit with @agent NEVER calls agentPrompt!
+    // d) Editing a tagged reply keeps its tag without asking again. An agent cannot ask by editing it either.
     promptCalls.length = 0;
-    const editRes = (await runOperation(commentOp, { document: doc.id, action: "edit", comment: "c2", text: "@agent edited" }, ada)) as {
-      agent?: unknown;
-    };
-    assert(!("agent" in editRes) && promptCalls.length === 0, "edit never triggers agentPrompt");
+    const edit = { document: doc.id, action: "edit", comment: "c2", text: "@agent edited" };
+    const edited = makeThread([{ id: "c2", by: "ada", text: edit.text, at: "2026-01-01T00:00:02.000Z" }]);
+    nextCommentAnswer = () => ({ ok: true, thread: edited, before: "thanks @Agent" });
+    const kept = (await runOperation(commentOp, edit, ada)) as object;
+    nextCommentAnswer = () => ({ ok: true, thread: edited, before: "thanks" });
+    const viaEdit = (await runOperation(commentOp, edit, adaVia)) as object;
+    assert(!("agent" in kept) && !("agent" in viaEdit) && promptCalls.length === 0, "a kept tag or an agent's edit asks nobody");
 
     // e) no matching own comment in returned thread -> "the comment is gone"
     promptCalls.length = 0;

@@ -6,7 +6,7 @@
 // take any thread for one who may edit, else only their own. Edit and delete take only one's own comment. Viewers see
 // no comments.
 //
-// "@agent" (shared/agent-tag.ts) in a comment a person writes in person (add, reply) is their request to their own agent
+// "@agent" (shared/agent-tag.ts) in a new comment or reply, or added by an edit, asks the person's own agent
 // (agents/person/): the one their panel for the document is on, Erga's own or one they connected. So is their reply,
 // with no tag, in a thread that has a comment of an agent of theirs. The agent gets the thread as its task, in their
 // panel's conversation, and replies in the thread with the comment tool: its message says so, with the thread's id
@@ -57,7 +57,11 @@ const pageOf = (page: string) => {
 };
 
 /** The tables' answer; or its error, as the operation's. */
-const ask = Effect.fnUntraced(function* (caller: Caller, doc: DocRow, call: CommentCall) {
+const ask = Effect.fnUntraced(function* (
+  caller: Caller,
+  doc: DocRow,
+  call: CommentCall
+): Effect.fn.Return<Exclude<CommentAnswer, { ok: false }>, OperationError | DocumentBehind> {
   const platform = yield* platformOf(caller);
   const r: CommentAnswer = yield* ofDocument(() => platform.docs.comments(doc, call));
   if (!r.ok) return yield* new OperationError({ message: r.error, status: r.status });
@@ -66,9 +70,6 @@ const ask = Effect.fnUntraced(function* (caller: Caller, doc: DocRow, call: Comm
 
 /** A reply that `by` wrote in person in `thread` asks their agent with no tag: an agent of theirs has a comment there. */
 const repliesToAgent = (thread: Thread, by: string) => thread.comments.some((c) => c.by == by && c.via);
-
-/** The comment that `by` wrote last in `thread`, in person: the one that asks their agent. */
-const lastOwn = (thread: Thread, by: string) => thread.comments.filter((c) => c.by == by && !c.via).at(-1);
 
 /**
  * The agent's task, from `asked`, the comment of `by` in `thread` that asks their agent: the message, as their panel
@@ -108,16 +109,17 @@ export function agentTask(doc: Pick<DocRow, "id" | "owner" | "slug" | "title">, 
   };
 }
 
-/** A person's comment with @agent, `asked`: their agent takes the thread. */
-const askAgent = Effect.fnUntraced(function* (
+/** Ask the person's agent with this comment. The card shows that it took the thread, or why not. */
+const agentFor = Effect.fnUntraced(function* (
   caller: Caller,
   doc: DocRow,
   thread: Thread,
-  asked: Comment
-): Effect.fn.Return<{ ok: boolean; reason?: string }, OperationError> {
+  asked: Comment | undefined
+): Effect.fn.Return<AgentNote, OperationError> {
+  if (!asked) return { reason: "the comment is gone" };
   const login = caller.who.login.toLowerCase(),
     origin = caller.origin;
-  if (!origin) return { ok: false, reason: "your agent can't be asked from here" };
+  if (!origin) return { reason: "your agent can't be asked from here" };
   const task = agentTask(doc, thread, asked);
   const platform = yield* platformOf(caller);
   // Its pictures go with it, each one the model takes as an attachment (shared/attach.ts); else the agent asks for it.
@@ -127,18 +129,11 @@ const askAgent = Effect.fnUntraced(function* (
     if ("data" in got && got.data.length <= MAX_IMAGE_DATA)
       attached.push({ name: `picture ${i + 1}`, kind: "image", mimeType: p.type, data: got.data, size: p.size, blob: p.id });
   }
-  return yield* Effect.promise(() =>
+  const r = yield* Effect.promise(() =>
     platform
       .personAgent(login)
       .agentPrompt(login, origin, task.text, task.context, attached.length ? attached : undefined, doc.id, caller.name)
   );
-});
-
-/** What a comment's answer says of the agent: it took the thread, or why not. */
-const agentFor = Effect.fnUntraced(function* (caller: Caller, doc: DocRow, thread: Thread): Effect.fn.Return<AgentNote, OperationError> {
-  const asked = lastOwn(thread, caller.who.login.toLowerCase());
-  if (!asked) return { reason: "the comment is gone" };
-  const r = yield* askAgent(caller, doc, thread, asked);
   return r.ok ? { working: true } : { reason: r.reason ?? "it didn't start" };
 });
 
@@ -369,9 +364,17 @@ export const COMMENT_OPERATIONS = byContract([
       const answer = { note: DATA, thread: r.thread };
       // In person only: an agent's own comment asks no agent.
       if (via || !answer.thread) return answer;
-      const asks =
-        ((call.op == "add" || call.op == "reply") && asksAgent(call.text)) || (call.op == "reply" && repliesToAgent(answer.thread, by));
-      return asks ? { ...answer, agent: yield* agentFor(caller, doc, answer.thread) } : answer;
+      // An edit may be well behind the author's latest reply. Only the first tag in this saved comment asks.
+      if (call.op == "edit" && "before" in r) {
+        if (asksAgent(r.before) || !asksAgent(call.text)) return answer;
+        const edited = answer.thread.comments.find((c) => c.id == call.comment);
+        if (!edited || edited.via) return answer;
+        return { ...answer, agent: yield* agentFor(caller, doc, answer.thread, edited) };
+      }
+      if (call.op != "add" && call.op != "reply") return answer;
+      if (!asksAgent(call.text) && !(call.op == "reply" && repliesToAgent(answer.thread, by))) return answer;
+      const asked = answer.thread.comments.filter((c) => c.by == by && !c.via).at(-1);
+      return { ...answer, agent: yield* agentFor(caller, doc, answer.thread, asked) };
     }),
   },
 ]);

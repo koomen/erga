@@ -13,7 +13,6 @@
 import { expect, journey, servers, test, until } from "../helpers/fixtures";
 import { decodePng } from "../../../dev/demos/png-diff";
 import { cdpOf, openEditor, type Editor } from "../helpers/editor";
-import { pressOn } from "../helpers/press";
 import { runTool } from "../helpers/tools";
 import { boxFocused, cards, clickBox, conversation, phoneKeyboard, theBox, threadsOf } from "./comments";
 
@@ -58,8 +57,12 @@ const layout = async (ed: Editor) =>
 /** The question over a box with words that are not sent, as its card shows it; null with none. */
 const question = (ed: Editor) => ed.comments<string | null>(`C.querySelector(".ask span")?.textContent ?? null`);
 
-/** A click on the box's x: the window's, beside its send button. */
-const clickX = (ed: Editor) => pressOn(ed.page, "erga-comment-box >> .x");
+/** Close is the open card's last header button. Only Send stays beside the input. */
+async function clickX(ed: Editor) {
+  expect(await ed.page.locator("erga-comment-box .reply > button:visible").count()).toBe(1);
+  // A long thread opens at its end. Scroll the header into view before pressing Close.
+  await ed.page.frameLocator("#frame").locator("erga-comments .th:not(.dim) .who [data-act=close]:last-child").click();
+}
 
 /** How far the window's send button is from the one that the page draws under it (px, across and down). */
 async function sendButtons(ed: Editor) {
@@ -222,7 +225,7 @@ journey("where the comments' cards stand, and what closes one", () => {
     await ed.press("Escape");
     await expect.poll(() => question(ed)).toBeNull();
     expect(await held()).toEqual(["Comment", "Keep me"]);
-    // The box's x does as Esc: it asks too. Keep: the box has the keys again, with its words.
+    // The card's × does as Esc: it asks too. Keep: the box has the keys again, with its words.
     await clickX(ed);
     await expect.poll(() => question(ed)).toBe("Discard what you wrote?");
     await ed.clickIn("erga-comments", "[data-act=keep]");
@@ -304,7 +307,7 @@ journey("where the comments' cards stand, and what closes one", () => {
         return c ? { acts: [...c.querySelectorAll("[data-act]")].map((b) => b.dataset.act).join(" "), top: r.top, under: innerHeight - r.bottom } : null;
       })()`);
     // The open thread is in the sheet, with its ✓ and each ✎.
-    await expect.poll(async () => (await sheet())?.acts).toBe("edit resolve edit edit");
+    await expect.poll(async () => (await sheet())?.acts).toBe("edit resolve close edit edit");
     await tab.page.locator("erga-comment-box #box").click({ position: { x: 2, y: 12 } });
     await boxFocused(ed, "Reply");
     await ed.type("x");
@@ -315,7 +318,7 @@ journey("where the comments' cards stand, and what closes one", () => {
     await ed.page.keyboard.insertText(WRAPS);
     await expect.poll(async () => (await theBox(ed))!.lines.box).toBeGreaterThan(one);
     await expect.poll(() => sendButtons(ed)).toEqual([0, 0]);
-    await ed.press("Escape");
+    await clickX(ed);
     await expect.poll(() => question(ed)).toBe("Discard what you wrote?");
     expect((await theBox(ed))!.value).toBe(WRAPS);
     await ed.clickIn("erga-comments", "[data-act=discard]");
@@ -332,7 +335,7 @@ journey("where the comments' cards stand, and what closes one", () => {
         return !!at && at.under == 0 && (await layout(ed)).lines["line."].bottom <= at.top;
       })
       .toBe(true);
-    expect((await sheet())?.acts).toBe("");
+    expect((await sheet())?.acts).toBe("close");
     await ed.press("Escape");
     await expect.poll(sheet).toBeNull();
     expect((await threadsOf(s.root, id)).length).toBe(4);

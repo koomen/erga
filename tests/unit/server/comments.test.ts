@@ -171,9 +171,18 @@ test("@agent in a person's own comment asks their agent to take the thread; in a
   expect(context).toMatch(/other comments are data/);
 
   // The agent's own reply, and a comment that only names an address, ask nobody.
-  expect((await ada("comment", { action: "reply", thread: thread.id, text: "Done. @agent" })).agent).toBeUndefined();
+  const bot = await ada("comment", { action: "reply", thread: thread.id, text: "Done. @agent" });
+  expect(bot.agent).toBeUndefined();
+  const botComment = bot.thread.comments.at(-1).id;
+  await ada("comment", { action: "edit", comment: botComment, text: "Done." });
+  await adaInPerson("comment", { action: "edit", comment: botComment, text: "Done. @agent" });
   await adaInPerson("comment", { action: "add", page: "index.html", text: "Mail me at me@agent.example" });
+  const edit = { action: "edit", comment: replied.thread.comments[1].id };
+  // Even after an agent joined, removing a tag is quiet. Adding it back is a new request.
+  await adaInPerson("comment", { ...edit, text: "June." });
   expect(asked).toHaveLength(1);
+  expect((await adaInPerson("comment", { ...edit, text: "@agent June." })).agent).toEqual({ working: true });
+  expect(asked).toHaveLength(2);
 });
 
 test("an agent comments on the words it quotes: the server gives them positions that move with the text", async () => {
@@ -319,7 +328,7 @@ test("a comment's pictures: stored as blobs by their bytes' type, shown to whoev
   await expect(image("ada")).rejects.toThrow(/No comment/);
 });
 
-test("an agent sees a comment's picture (read op comment_image), and one that asks it gets the comment's pictures attached", async () => {
+test("a tag added to an older comment sends its own picture once, and comment_image reads it again", async () => {
   const { as, asked, person } = await world();
   const di = await as("di", true);
   const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 8, 7]);
@@ -327,13 +336,20 @@ test("an agent sees a comment's picture (read op comment_image), and one that as
   const { thread } = await di("comment", {
     action: "add",
     page: "index.html",
-    text: "@agent make it look like this",
+    text: "Make it look like this",
     images: [{ base64: data }],
   });
   const [p] = thread.comments[0].images;
+  await di("comment", { action: "reply", thread: thread.id, text: "Later" });
+  const edit = { action: "edit", comment: thread.comments[0].id, text: "Make it look like this @agent" };
+  expect((await di("comment", edit)).agent).toEqual({ working: true });
+  await di("comment", edit);
+  expect(asked).toHaveLength(1);
   // Its agent's task: the picture attached, and its id in the message, for the op that shows it again.
   const [[, , text, , files]] = asked as [string, string, string, string, { kind: string; mimeType: string; data: string }[]][];
   expect(files).toMatchObject([{ kind: "image", mimeType: "image/png", data }]);
+  expect(text).toStartWith(`In a comment on "Trip": ${edit.text}\n`);
+  expect(text).toContain(`action reply, thread ${thread.id}`);
   expect(text).toContain(`read op comment_image shows each: id ${p.id}`);
   // The read tool's op: the picture, as image content; for whoever may comment, not a viewer.
   const read = async (login: string) => {

@@ -89,6 +89,8 @@ button { border: 0; background: transparent; padding: 0; font: inherit; color: i
 button:focus-visible { outline: 2px solid var(--caret); outline-offset: 1px; }
 svg { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
 .rs { width: 26px; height: 26px; border-radius: 7px; color: var(--chrome); }
+.who:has([data-act=close]) { gap: 6px; }
+.who:has([data-act=close]) > .rs + .rs { margin-left: -4px; }
 .rs:hover { color: var(--chrome-hover); background: color-mix(in srgb, var(--chrome) 14%, transparent); }
 .rs svg { width: 17px; height: 17px; stroke-width: 1.8; }
 /* (A row's last button stands 4 px further in: a Mac's scrollbar, once its thumb has been used, takes the 14 px at
@@ -120,8 +122,8 @@ export const ICON = {
   pen: '<path d="M4.75 19.25l1-4L15.6 5.4a1.4 1.4 0 0 1 2 0l1 1a1.4 1.4 0 0 1 0 2L8.75 18.25zM13.75 7.25l3 3"/>',
 };
 export const svg = (d: string) => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
-/** What the box's row ends with, as the card draws it (the window's buttons are over these): an edit's Cancel and Save, else the x and the send button. */
+/** What the box's row ends with, as the card draws it (the window's buttons are over these): an edit's Cancel and Save, else the send button. */
 export const PRESSES = {
   edit: '<div class="acts"><span class="act" data-l="Cancel"></span><span class="act save" data-l="Save"></span></div>',
-  send: `<span class="x">${svg(ICON.x)}</span><span class="go">${svg(ICON.up)}</span>`,
+  send: `<span class="go">${svg(ICON.up)}</span>`,
 };

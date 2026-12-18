@@ -129,7 +129,6 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
       <div class="field"><div class="marks" aria-hidden="true"></div>
       <textarea rows="1" aria-autocomplete="list" aria-controls="mentions" aria-describedby="hint" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore></textarea></div>
     </div>
-    <button type="button" class="x" aria-label="Close (Esc)" title="Close  Esc"></button>
     <button type="button" class="go" aria-label="Send (Enter)" title="Send  Enter"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V6M6.5 11.5 12 6l5.5 5.5"/></svg></button>
     <p class="hint" id="hint"></p>
     <div class="acts"><button type="button" class="act cancel" title="Cancel  Esc">Cancel</button><button type="button" class="act save" title="Save  Enter">Save</button></div>
@@ -465,7 +464,7 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
     if (on()) send({ type: "ended", why: String((e as CustomEvent).detail) });
   });
 
-  // Its keys are its own: Enter sends, Shift+Enter is a new line, Esc closes it (as its x does, and an edit's
+  // Its keys are its own: Enter sends, Shift+Enter is a new line, Esc closes it (as the card's × does, and an edit's
   // Cancel). (The window's shortcuts hear theirs first, at the window, as they come down.)
   root.addEventListener("keydown", (e) => {
     const k = e as KeyboardEvent;
@@ -549,7 +548,7 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
     if (list.kind == "open" && (area.selectionStart != list.end || area.selectionEnd != list.end)) closeList();
   });
   for (const b of box.querySelectorAll(".go, .save")) b.addEventListener("click", () => send({ type: "send", text: area.value }));
-  for (const b of box.querySelectorAll(".x, .cancel")) b.addEventListener("click", () => send({ type: "cancel", text: area.value }));
+  box.querySelector(".cancel")!.addEventListener("click", () => send({ type: "cancel", text: area.value }));
   box.addEventListener("mousedown", (e) => {
     if (e.target != area) e.preventDefault();
   });

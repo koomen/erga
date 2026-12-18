@@ -96,7 +96,7 @@ export const COMMENT_TOOL_SPECS = {
       ),
       text: Schema.optionalKey(
         str(
-          'add, reply, edit: what it says. "@agent" in a user\'s own comment asks their agent; so does their reply in a thread where an agent of theirs commented.'
+          "add, reply, edit: what it says. A person asks their agent by tagging @agent on a new comment or adding the tag in an edit, or by replying where their agent commented."
         )
       ),
       replace: Schema.optionalKey(

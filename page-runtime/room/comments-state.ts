@@ -90,7 +90,7 @@ export interface State {
   /** Monotonic resolve counter so stale timers from undone or failed resolves never match a newer resolve. */
   resolveSeq: number;
   /**
-   * Each thread whose agent this tab's person asked (@agent): their comment; why there is no reply (it didn't start, or
+   * Each thread whose agent this tab's person asked (@agent): its last comment at the time; why there is no reply (it didn't start, or
    * its turn ended); and, while the threads are read again after the turn's end, why that would be.
    */
   asked: Record<string, { after: string; reason?: string; ending?: string }>;
@@ -195,11 +195,11 @@ const without = <T>(r: Record<string, T>, key: string) => {
 const upsert = (threads: Thread[], t: Thread) =>
   threads.some((x) => x.id == t.id) ? threads.map((x) => (x.id == t.id ? t : x)) : [...threads, t];
 
-/** `s.asked` after a comment with @agent in `thread`: the comment just written, last in it, is what the agent answers. */
+/** Count agent replies only after the thread's end at the save, even when the tag was added to an older comment. */
 function askedIn(s: State, thread: Thread, agent: AgentNote | undefined): State["asked"] {
-  const mine = agent && thread.comments.at(-1);
-  if (!mine) return s.asked;
-  return { ...s.asked, [thread.id]: { after: mine.id, ...("reason" in agent ? { reason: `It didn't start: ${agent.reason}.` } : {}) } };
+  const last = agent && thread.comments.at(-1);
+  if (!last) return s.asked;
+  return { ...s.asked, [thread.id]: { after: last.id, ...("reason" in agent ? { reason: `It didn't start: ${agent.reason}.` } : {}) } };
 }
 
 /** ✎ or ✓ that was pressed on a comment on its way (`after`): done, now that `thread` has it as `comment`. */
@@ -354,7 +354,7 @@ function move(was: State, e: Exclude<CommentEvent, { type: "words" | "keep" | "d
       return done(s.resolved?.n == e.n ? { ...s, resolved: null } : s);
     case "answered": {
       if (e.action == "resolve" || !e.thread) return done(s);
-      // The comment just written: the last in the thread, as the answer has it.
+      // An add or reply is last in the thread as the answer has it.
       const last = e.thread.comments.at(-1);
       const asked = askedIn(s, e.thread, e.agent);
       // The list brought the comment before this answer (listed): the thread here is as new, or newer, and what its
@@ -367,12 +367,12 @@ function move(was: State, e: Exclude<CommentEvent, { type: "words" | "keep" | "d
       const next = {
         ...s,
         threads,
+        asked,
         editing: s.editing && editKey(s.editing.comment) == card ? null : s.editing,
         sending: without(s.sending, card),
         after: s.after?.card == card ? null : s.after,
       };
-      const state =
-        e.action == "add" ? { ...next, asked, draft: null, active: e.thread.id } : e.action == "reply" ? { ...next, asked } : next;
+      const state = e.action == "add" ? { ...next, draft: null, active: e.thread.id } : next;
       // ✎ or ✓ pressed before the answer: on the comment that the card sent (last in its thread; an edit's: its own).
       return s.after?.card == card ? pressed(state, s.after, e.thread.id, e.action == "edit" ? card.slice(2) : last?.id) : done(state);
     }

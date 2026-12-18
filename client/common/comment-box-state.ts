@@ -100,7 +100,7 @@ export const initial: State = { ask: null, was: null, busy: [], held: null, ende
 /** The pictures go: an effect only when the box had some. */
 const unpic = (s: State): Effect[] => (s.pics.length ? [{ do: "pics", pics: [] }] : []);
 
-/** The line at the bottom of a new comment's or a reply's box: how its words reach the agent. An edit asks none, and has no line. */
+/** The line at the bottom of a new comment's or a reply's box: how its words reach the agent. Edits have no hint. */
 export const hintOf = (ask: Ask): string | null => (ask.act != "edit" ? TAG_HINT : null);
 
 /**
