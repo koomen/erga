@@ -4,7 +4,7 @@
 //
 // - Inbound delivery: `hc send` (Claude Code in hc), `agy agentapi send-message`
 //   (Antigravity), `codex queue --thread` (Codex), or `erga-bridge wait` fallback
-//   (Claude Code outside hc).
+//   (Claude Code outside hc). A busy Codex steer goes only to its owning local app server.
 // - Outbound mirror: live O(new-bytes) JSONL transcript tailer (`transcript.ts`)
 //   mirroring BOTH pane-originated turns and terminal-typed turns, plus explicit
 //   `erga-bridge reply` fallback.
@@ -15,6 +15,7 @@ import type { watch } from "node:fs";
 import { isPidAlive, withoutHcTerminalIdentity } from "../core/daemon-io.ts";
 import { attachmentNote, DriverEvents, type AgentHandle, type LocalAttachment } from "../drivers/stdio.ts";
 import { probeHcTerminal, resolveTranscriptPath, type AttachTarget, type HcTerminalInfo } from "./detect.ts";
+import { steerCodex } from "./codex-steer.ts";
 import { INITIAL_MIRROR_STATE, mirrorStep, TranscriptTailer, type MirrorState } from "./transcript.ts";
 
 // ---------------------------------------------------------------- pure waiter state machine
@@ -84,7 +85,7 @@ export function formatPanePrompt(input: { rawText: string; attachments?: readonl
 // ---------------------------------------------------------------- injectable IO
 
 export interface AttachIO {
-  sendHc(terminalId: string, text: string, hcSocket?: string): Promise<void>;
+  sendHc(terminalId: string, text: string, hcSocket?: string, working?: boolean): Promise<void>;
   sendAntigravity(target: AttachTarget, text: string): Promise<void>;
   sendCodex(target: AttachTarget, text: string): Promise<void>;
   probeHc(terminalId: string, hcSocket?: string): Promise<HcTerminalInfo | null>;
@@ -112,6 +113,19 @@ async function runCliSend(cmd: string[], cwd: string, env: Record<string, string
   }
 }
 
+// hc send can fail after pasting. Only an explicit refusal proves nothing reached Claude.
+function hcFailure(err: unknown): "starting" | "refused" | "unknown" {
+  if (!(err instanceof Error)) return "unknown";
+  try {
+    const { error } = JSON.parse(err.message);
+    if (error.kind === "status_mismatch" || error.kind === "blocked") return "refused";
+    if (error.hint?.startsWith("nothing was typed")) return error.message?.includes("still starting") ? "starting" : "refused";
+  } catch {
+    /* No structured receipt. */
+  }
+  return "unknown";
+}
+
 /** Checks whether a live Antigravity CLI session is running, idle, or gone via its local language server. */
 export async function checkLiveAntigravityState(
   target: Pick<AttachTarget, "lsAddress" | "csrfToken" | "sessionId">
@@ -126,6 +140,7 @@ export async function checkLiveAntigravityState(
         "x-antigravity-csrf-token": target.csrfToken,
       },
       body: JSON.stringify({ conversationId: target.sessionId }),
+      redirect: "error",
       signal: AbortSignal.timeout(3_000),
     });
     if (!res.ok) return "gone";
@@ -137,8 +152,12 @@ export async function checkLiveAntigravityState(
 }
 
 export const defaultAttachIO: AttachIO = {
-  async sendHc(terminalId, text, hcSocket) {
-    await runCliSend(["hc", "send", terminalId, text], process.cwd(), hcSendEnv(process.env, hcSocket));
+  async sendHc(terminalId, text, hcSocket, working) {
+    await runCliSend(
+      ["hc", "send", ...(working ? ["--if", "working"] : []), terminalId, text],
+      process.cwd(),
+      hcSendEnv(process.env, hcSocket)
+    );
   },
   async sendAntigravity(target, text) {
     const bin = target.agyBin || process.env.AGY_BIN || "agy";
@@ -190,6 +209,7 @@ export interface AttachedHandleOptions {
 
 class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
   readonly attached = true as const;
+  readonly steer?: AgentHandle["steer"];
   readonly models = [] as const;
   readonly model = null;
   closed = false;
@@ -218,6 +238,78 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
       watch: opts.watch,
     });
     this.tailer.start();
+    if (
+      (target.agent == "claude-code" && target.delivery == "hc" && target.hcTerminalId) ||
+      (target.agent == "antigravity" && target.delivery == "antigravity")
+    ) {
+      this.steer = async ({ text, attachments }) => {
+        if (!text.trim() && !attachments?.length) return { ok: false, reason: "say something" };
+        const turn = this.mirror.finished;
+        const running = () => {
+          this.pokeTranscript();
+          return !this.closed && this.mirror.busy && turn === this.mirror.finished;
+        };
+        const idle = { ok: false, reason: "no turn is running" } as const;
+        if (!running()) return idle;
+        const hc = target.delivery === "hc" ? target.hcTerminalId : undefined;
+        const probe = () => (hc ? this.io.probeHc(hc, target.hcSocket) : null);
+        const before = await probe();
+        if (hc ? before?.statusState !== "working" : (await this.io.checkAntigravity(target)) !== "running") return idle;
+        if (!running()) return idle;
+        const pending = { text: formatPanePrompt({ rawText: text, attachments }) };
+        this.mirror = { ...this.mirror, steers: [...this.mirror.steers, pending] };
+        try {
+          if (hc) {
+            const send = () => this.io.sendHc(hc, pending.text, target.hcSocket, true);
+            try {
+              await send();
+            } catch (e) {
+              // hc refuses an animating terminal during startup. Retry only its explicit no-input verdict,
+              // and only if both hc and the transcript still name the same running turn.
+              if (hcFailure(e) !== "starting") throw e;
+              const now = await probe();
+              if (
+                before?.turn == null ||
+                before.pid == null ||
+                now?.turn !== before.turn ||
+                now.pid !== before.pid ||
+                now.statusState !== "working" ||
+                !running()
+              )
+                throw e;
+              await send();
+            }
+          } else await this.io.sendAntigravity(target, pending.text);
+          return { ok: true };
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : String(err);
+          if (!hc || hcFailure(err) === "unknown") return { ok: false, unconfirmed: true, reason };
+          this.mirror = { ...this.mirror, steers: this.mirror.steers.filter((s) => s !== pending) };
+          return { ok: false, reason: "the terminal declined the message" };
+        }
+      };
+    }
+    if (target.agent == "codex" && target.delivery == "codex") {
+      this.steer = async ({ id, text, attachments }) => {
+        const turn = this.mirror.codexTurn;
+        if (this.closed || !turn) return { ok: false, reason: "no attached Codex turn to steer. Try again when the turn ends" };
+        if (!text.trim() && !attachments?.length) return { ok: false, reason: "say something" };
+        const delivered = formatPanePrompt({ rawText: text, attachments });
+        // Register before sending so an immediate echo is hidden. A refusal releases only its own entry.
+        const pending = { text: delivered };
+        const result = await steerCodex(target, turn.id, id, delivered, () => {
+          const active = this.mirror.codexTurn;
+          if (this.closed || active?.id != turn.id) return false;
+          this.mirror = { ...this.mirror, codexTurn: { ...active, steers: [...active.steers, pending] } };
+          return true;
+        });
+        const current = this.mirror.codexTurn;
+        if (!result.ok && !result.unconfirmed && current?.id == turn.id) {
+          this.mirror = { ...this.mirror, codexTurn: { ...current, steers: current.steers.filter((s) => s !== pending) } };
+        }
+        return result;
+      };
+    }
     const livenessMs = opts.livenessMs ?? 3_000;
     if (livenessMs > 0) {
       this.livenessTimer = setInterval(() => void this.checkAlive(), livenessMs);

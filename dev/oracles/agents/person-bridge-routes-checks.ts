@@ -651,14 +651,14 @@ export async function checkRoutesDeep(): Promise<void> {
   assertEq(await rPrompt1.json(), { ok: true }, "prompt ok body");
   assertEq(
     promptCalls[0],
-    ["ada", "https://erga.example", "hi", "ctx", [], "doc1", "Ada Lovelace", "msg_1-ok", { p: 1 }],
+    ["ada", "https://erga.example", "hi", "ctx", [], "doc1", "Ada Lovelace", "msg_1-ok", { p: 1 }, false],
     "prompt args valid"
   );
 
   await run("POST", "/api/agent", { body: { context: 123, id: "bad id!" } });
   assertEq(
     promptCalls[1],
-    ["ada", "https://erga.example", "", null, undefined, null, "Ada Lovelace", undefined, undefined],
+    ["ada", "https://erga.example", "", null, undefined, null, "Ada Lovelace", undefined, undefined, false],
     "prompt nullish text/context & invalid id"
   );
 

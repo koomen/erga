@@ -38,6 +38,7 @@ export interface HcTerminalInfo {
   readonly exitCode?: number | null;
   readonly pid?: number | null;
   readonly statusState?: string | null;
+  readonly turn?: number;
 }
 
 /** Everything the daemon needs to attach to an already-running terminal session. */
@@ -299,6 +300,7 @@ export async function probeHcTerminal(
       exit_code?: number | null;
       pid?: number | null;
       status?: { state?: string | null } | null;
+      turn?: number;
     };
     return {
       address: raw.address || terminalId,
@@ -307,6 +309,7 @@ export async function probeHcTerminal(
       exitCode: raw.exit_code ?? null,
       pid: typeof raw.pid == "number" ? raw.pid : null,
       statusState: raw.status?.state ?? null,
+      turn: raw.turn,
     };
   } catch {
     return null;
@@ -385,8 +388,11 @@ export function findAntigravityTranscript(
   return existsSync(compact) ? compact : full;
 }
 
+/** Codex's home when the attached session names none (no CODEX_HOME). */
+export const defaultCodexHome = (): string => join(homedir(), ".codex");
+
 /** Locates a Codex thread's rollout JSONL under ~/.codex/sessions/YYYY/MM/DD/ (newest days first). */
-export function findCodexTranscript(threadId: string, codexHome = join(homedir(), ".codex")): string | null {
+export function findCodexTranscript(threadId: string, codexHome = defaultCodexHome()): string | null {
   if (!threadId) return null;
   const sessionsRoot = join(codexHome, "sessions");
   if (!existsSync(sessionsRoot)) return null;

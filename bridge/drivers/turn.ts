@@ -4,7 +4,8 @@
 //   idle     no prompt is with the agent.
 //   working  prompts are with the agent (`inFlight`): the first started the turn, and each later one steers it. The
 //            turn ends when the last of them is answered, never before. `held`: prompts that the agent refused while
-//            it worked; the first goes, alone, when the last prompt in flight is answered.
+//            it worked; the first goes, alone, when the last prompt in flight is answered. An explicit pane steer
+//            goes immediately even then. A refusal settles it with an error for the pane and never joins held.
 //
 // Trap: an agent may answer the first prompt's request the moment a second one comes, long before the turn ends
 // (Antigravity does; Claude Code and Codex also work on after the first answer). So one answer never says that the
@@ -16,12 +17,12 @@ export type AcpTurn<P> =
 
 export type AcpTurnEvent<P> =
   /** A message from Erga. */
-  | { readonly on: "prompt"; readonly prompt: P }
+  | { readonly on: "prompt"; readonly prompt: P; readonly immediate?: boolean }
   /**
    * The agent answered a prompt's request. `error`: why it failed, or null. `alone`: no other prompt was in flight
    * when this one went. A prompt that fails and was not alone was refused because the agent worked.
    */
-  | { readonly on: "answered"; readonly prompt: P; readonly error: string | null; readonly alone: boolean };
+  | { readonly on: "answered"; readonly prompt: P; readonly error: string | null; readonly alone: boolean; readonly immediate?: boolean };
 
 export type AcpTurnEffect<P> =
   | { readonly do: "send"; readonly prompt: P; readonly alone: boolean }
@@ -30,7 +31,7 @@ export type AcpTurnEffect<P> =
   | { readonly do: "held" }
   | { readonly do: "error"; readonly text: string }
   /** The prompt is done with: answered, or failed. */
-  | { readonly do: "settled"; readonly prompt: P }
+  | { readonly do: "settled"; readonly prompt: P; readonly error?: string }
   | { readonly do: "turn_done" };
 
 export const ACP_IDLE = { at: "idle" } as const;
@@ -59,16 +60,20 @@ export function acpTurnStep<P>(t: AcpTurn<P>, ev: AcpTurnEvent<P>): [AcpTurn<P>,
       ];
     const order = [...t.order, ev.prompt];
     // After a prompt that waits, in the order sent.
-    if (t.held.length) return [{ ...t, held: [...t.held, ev.prompt], order }, [{ do: "held" }]];
+    if (t.held.length && !ev.immediate) return [{ ...t, held: [...t.held, ev.prompt], order }, [{ do: "held" }]];
     return [{ ...t, inFlight: t.inFlight + 1, order }, [{ do: "send", prompt: ev.prompt, alone: false }]];
   }
   if (t.at == "idle") return [t, []];
-  const refused = ev.error != null && !ev.alone;
-  const order = refused ? t.order : withoutOne(t.order, ev.prompt);
-  const held = refused ? insertOrdered(t.held, ev.prompt, order) : t.held;
-  const effects: AcpTurnEffect<P>[] = refused
-    ? [{ do: "held" }]
-    : [...(ev.error != null ? [{ do: "error", text: ev.error } as const] : []), { do: "settled", prompt: ev.prompt }];
+  const retry = ev.error != null && !ev.alone && !ev.immediate;
+  const order = retry ? t.order : withoutOne(t.order, ev.prompt);
+  const held = retry ? insertOrdered(t.held, ev.prompt, order) : t.held;
+  const effects: AcpTurnEffect<P>[] = [];
+  if (retry) effects.push({ do: "held" });
+  else if (ev.immediate && ev.error != null) effects.push({ do: "settled", prompt: ev.prompt, error: ev.error });
+  else {
+    if (ev.error != null) effects.push({ do: "error", text: ev.error });
+    effects.push({ do: "settled", prompt: ev.prompt });
+  }
   if (t.inFlight > 1) return [{ at: "working", inFlight: t.inFlight - 1, held, order }, effects];
   const [first, ...rest] = held;
   if (first !== undefined)

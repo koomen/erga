@@ -15,9 +15,9 @@ import { BRIDGE_VERSION } from "./updater.ts";
 const PING_MS = 15_000;
 const MAX_QUEUED_FRAMES = 512;
 
-export type OutboundBridgeFrame = Extract<FromBridge, { type: "event" | "turn_done" }>;
+export type OutboundBridgeFrame = Extract<FromBridge, { type: "event" | "turn_done" | "steered" }>;
 
-/** Appends one outbound event/turn_done frame to a bounded reconnect queue, coalescing adjacent text/thinking deltas. */
+/** Appends one outbound event, end or receipt to a bounded reconnect queue, coalescing adjacent text/thinking deltas. */
 export function enqueueBridgeFrame(
   queue: readonly OutboundBridgeFrame[],
   frame: OutboundBridgeFrame,
@@ -58,6 +58,8 @@ export interface BridgeClientOptions {
   cwd?: string | null;
   model?: string | null;
   attached?: boolean;
+  /** The agent's handle can steer a turn (AgentHandle.steer): the hello says so. */
+  steer?: boolean;
   initialReconnect?: boolean;
   /** Base reconnect backoff in ms (defaults to 300; tests pass a smaller value). */
   reconnectMs?: number;
@@ -76,7 +78,7 @@ export class ErgaBridgeClient {
   private closed = false;
   /** Active document bindings replayed automatically on every reconnect. */
   private bindings = new Map<string, BridgeBinding>();
-  /** Outbound event/turn_done frames buffered across transient disconnects and flushed after hello + bind. */
+  /** Outbound event, end or receipts buffered across transient disconnects and flushed after hello + bind. */
   private queued: OutboundBridgeFrame[] = [];
   /** Docs currently in an active turn (by `doc ?? ""`), used to restore server busy state after a mid-turn drop. */
   private busyDocs = new Set<string>();
@@ -152,7 +154,7 @@ export class ErgaBridgeClient {
 
   private sendOrQueue(msg: OutboundBridgeFrame, wasBusy: boolean): boolean {
     if (this.ws?.readyState == WebSocket.OPEN && this.queued.length == 0 && this.reconnectBusyDocs.size == 0) {
-      if (this.send(msg)) return true;
+      if (this.write(msg)) return true;
       if (wasBusy) this.reconnectBusyDocs.add(msg.doc ?? "");
       for (const k of this.busyDocs) this.reconnectBusyDocs.add(k);
     }
@@ -175,7 +177,7 @@ export class ErgaBridgeClient {
     out.push(...this.queued);
     this.queued = [];
     for (let i = 0; i < out.length; i++) {
-      if (!this.send(out[i])) {
+      if (!this.write(out[i])) {
         this.queued = out.slice(i);
         break;
       }
@@ -183,6 +185,11 @@ export class ErgaBridgeClient {
   }
 
   send(msg: FromBridge): boolean {
+    if (msg.type === "steered") return !this.closed && this.hasConnected && this.sendOrQueue(msg, this.busyDocs.has(msg.doc ?? ""));
+    return this.write(msg);
+  }
+
+  private write(msg: FromBridge): boolean {
     if (this.ws?.readyState != WebSocket.OPEN) return false;
     try {
       this.ws.send(JSON.stringify(msg));
@@ -256,6 +263,7 @@ export class ErgaBridgeClient {
           ...(this.opts.cwd !== undefined ? { cwd: this.opts.cwd } : {}),
           ...(this.opts.model !== undefined ? { model: this.opts.model } : {}),
           ...(this.opts.attached ? { attached: true } : {}),
+          ...(this.opts.steer ? { steer: true } : {}),
           ...(reconnect ? { reconnect: true } : {}),
         });
         for (const [doc, info] of this.bindings) {

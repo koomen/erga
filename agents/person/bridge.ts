@@ -46,6 +46,8 @@ export interface ConnectedBridge {
   readonly cwd: string | null;
   /** True when the bridge attached an already-running terminal session (Detach, never kill). */
   readonly attached?: boolean;
+  /** Its agent takes a message into the turn that runs, and answers whether it did (protocol.ts, `steered`). */
+  readonly steer?: boolean;
   readonly connectedAt: number;
 }
 

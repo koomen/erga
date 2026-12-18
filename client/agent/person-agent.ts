@@ -68,6 +68,7 @@ import { CONNECT_CARD } from "./service-connect";
 import type { AgentServiceThreadSummary } from "./service-adapter";
 import { mountTurn, type TurnFacts } from "./turn-summary";
 import { mountVoice, type VoiceControl } from "./voice";
+import { postAnswer, steerRefusal } from "./sends";
 
 const $ = (id: string) => document.getElementById(id)!;
 watchViewport();
@@ -126,6 +127,8 @@ const talk = chat({
   },
 });
 const log = talk.log;
+/** The agent in use takes a message into the turn that runs (AgentState.steer); else a message during its turn is refused. */
+let steerable = false;
 let off: string | null = "Connecting to the agent…";
 let hintTimer = 0;
 /** The alert for a turn that failed while the panel was closed: it goes when the panel opens. */
@@ -299,7 +302,7 @@ let lastFabBusy: boolean | null = null;
 function renderSend(busy = log.busy || talk.sending(), disc = disconnectedReason()) {
   const why = off ?? disc ?? blocker();
   const disabled = String(!!why);
-  const title = why ?? (busy ? "Send (Enter); the agent will take it into account as it works" : "Send (Enter)");
+  const title = why ?? (busy && steerable && !service ? "Steer (Enter): into this turn, now" : "Send (Enter)");
   if (disabled != lastSendDisabled) {
     lastSendDisabled = disabled;
     send.setAttribute("aria-disabled", disabled);
@@ -321,7 +324,7 @@ function renderBusy() {
   if (nextBlocked.expand) window.ergaAgent?.show(true, { focus: false, persist: false });
   const disc = disconnectedReason();
   // The button is always Send, never Stop: a second click of a double-click meets an empty box, and does nothing. A
-  // message is the way to change what the agent does: it steers the turn that runs.
+  // message typed while the agent works steers its turn at once (ask), or is refused: it never waits for the turn's end.
   renderSend(busy, disc);
   if (busy != lastFabBusy) {
     lastFabBusy = busy;
@@ -335,8 +338,10 @@ function renderBusy() {
       : "The agent is off"
     : disc
       ? disc
-      : busy
-        ? "Add to this turn…"
+      : busy && !service
+        ? steerable
+          ? "Steer the agent's turn…"
+          : "This agent can't be steered during a turn"
         : service
           ? `Ask ${service.adapter.name}…`
           : "Ask the agent…";
@@ -399,33 +404,51 @@ function ask(text: string, ctx: string | null, files: Attachment[] = []) {
     return;
   }
   const page = feedbackContext();
-  const post = () => void postMessage(id, { text, context: ctx, files, id, page }, files.length > 0);
-  talk.pending(id, text, fileRefs(files), post);
+  // While the agent works (or a message of this tab's is on its way to it), the message steers that turn now: the
+  // server answers once the agent has it, or refuses it, and it shows Not sent; with no answer in time, it shows
+  // Delivery unconfirmed. It never waits for the turn's end. Try again goes by the agent's state then: into the turn
+  // that runs, or as a new message.
+  // A steer sent while this tab's earlier message is on its way can reach the server first (a slow upload): no turn
+  // runs yet, and the server refuses it at once ("no turn is running"), so it shows Not sent with Try again. On
+  // purpose: it can't wait for the earlier message's turn (it may never start), nor go as a prompt held for a later
+  // turn; neither is the steer the person sent now.
+  let steer = log.busy || talk.awaiting();
+  const post = () =>
+    void postMessage(id, { text, context: ctx, files, id, page, ...(steer ? { steer: true } : {}) }, files.length > 0, steer);
+  talk.pending(
+    id,
+    text,
+    fileRefs(files),
+    () => {
+      steer = log.busy;
+      post();
+    },
+    () => steer
+  );
   begin();
   post();
   // The agent shows at work from now, not from the server's first word of it.
   renderBusy();
 }
-async function postMessage(id: string, body: object, withFiles: boolean) {
+async function postMessage(id: string, body: object, withFiles: boolean, steer: boolean) {
   // While the server restarts (a redeploy) it doesn't answer, or its gateway says so: the message waits and goes once it's back.
-  const res = await retryPost(() =>
-    call("/api/agent", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(withFiles ? 60_000 : 15_000),
-    })
+  // A steer is tried once: replayed later, it would land in another turn. Refused, it shows Not sent, and Try again is
+  // the person's. Unanswered in time (the server's wait, or this one), the agent may still have it: Delivery unconfirmed.
+  const res = await retryPost(
+    () =>
+      call("/api/agent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        // (A steer waits for the agent's own answer: agents/person/steers.ts, STEER_WAIT_MS.)
+        signal: AbortSignal.timeout(withFiles ? 60_000 : steer ? 30_000 : 15_000),
+      }),
+    steer ? { deadlineMs: 0 } : {}
   );
-  if (!(res instanceof Response) || !res.ok) {
-    const reason =
-      res instanceof Response
-        ? (((await res.json().catch(() => null)) as { reason?: string; error?: string } | null)?.reason ??
-          `the server answered ${res.status}`)
-        : res.name == "TimeoutError"
-          ? "the server didn't answer in time"
-          : "the server didn't answer";
-    talk.failed(id, reason);
-  }
+  const reply = res instanceof Response && (steer || !res.ok) ? await res.json().catch(() => null) : null;
+  const ev = postAnswer(steer, res, reply);
+  if (ev?.t == "unconfirmed") talk.unconfirmed(id);
+  else if (ev?.t == "fail") talk.failed(id, ev.reason);
   renderBusy();
 }
 function sendPrompt(text: string, clearInput = false): boolean {
@@ -758,6 +781,7 @@ function applyState(m: Partial<AgentState>) {
   if (m.log) phase = panelStep(phase, { t: "loaded" }).state;
   loader.supersede(phase == "as-left" && !m.log);
   off = on ? null : `The agent is off: ${m.reason ?? "the server did not start it"}.`;
+  steerable = on && !!m.steer;
   renderModel(on ? { ...m, enabled: true } : null);
   syncConnection(connectionSync(m));
   applyThreadState(on ? m.thread : "embedded", m.log, on ? m.choice : null, on ? m.model : null, on && !!m.disconnected);
@@ -872,6 +896,7 @@ const loader = createAgentLoader({
     showLogo(a.logo ?? null);
     showName(null);
     off = a.enabled ? null : `The agent is off: ${a.reason ?? "the server did not start it"}.`;
+    steerable = a.enabled && !!a.steer;
     // The editor's buttons that ask the agent (an alert's fix: client/shell/alerts.ts) follow its state.
     window.dispatchEvent(new Event("erga:agent-state"));
     renderModel(a);
@@ -896,7 +921,7 @@ const events = liveSocket({
   up: () => void load(),
   message(e) {
     if (service) return;
-    let m: { type?: string; ev?: LogEvent } & Partial<AgentState>;
+    let m: { type?: string; ev?: LogEvent; id?: string; reason?: string } & Partial<AgentState>;
     try {
       m = JSON.parse(String(e.data));
     } catch {
@@ -907,6 +932,9 @@ const events = liveSocket({
       heard++;
       applyState(m);
     }
+    // (An unconfirmed steer, refused late.)
+    const refusal = steerRefusal(m, activeThread);
+    if (refusal) talk.failed(refusal.id, refusal.reason);
     if (m.type == "log" && m.log) {
       heard++;
       const step = threadEventStep(activeThread, { t: "log", thread: m.thread });

@@ -265,6 +265,7 @@ test("ErgaBridgeClient buffers and coalesces mid-turn events across a transient 
           expect(client.sendEvent("doc1", { t: "text", delta: "because its sign-in only handles browsers." })).toBe(true);
           expect(client.sendEvent("doc1", { t: "busy", busy: false })).toBe(true);
           expect(client.turnDone("doc1")).toBe(true);
+          expect(client.send({ type: "steered", doc: "doc1", id: "s1", ok: true })).toBe(true);
 
           // Reconnect timer fires: ws2 sends hello, bind, restored busy:true, then all buffered frames in order.
           timers.fireAll();
@@ -280,6 +281,7 @@ test("ErgaBridgeClient buffers and coalesces mid-turn events across a transient 
             "event:text",
             "event:busy",
             "turn_done",
+            "steered",
           ]);
           const textFrame = frames.find((f) => f.type == "event" && (f.ev as { t: string }).t == "text");
           expect((textFrame?.ev as { delta: string } | undefined)?.delta).toBe(

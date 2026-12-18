@@ -108,10 +108,11 @@ export class PersonAgent extends DurableObject<Env> implements PersonAgentObject
     doc?: string | null,
     name?: string,
     id?: string,
-    page?: unknown
+    page?: unknown,
+    steer?: boolean
   ) {
     await this.ensureAssets(origin);
-    return this.agents.agentPrompt(login, origin, text, context, attached, doc, name, id, page);
+    return this.agents.agentPrompt(login, origin, text, context, attached, doc, name, id, page, steer);
   }
   agentControl(login: string, doc: string | null, op: "reset" | "model" | "approve" | "deny", model?: string, choice?: string) {
     return this.agents.agentControl(login, doc, op, model, choice);

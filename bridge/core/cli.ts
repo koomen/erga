@@ -201,6 +201,7 @@ async function main(): Promise<void> {
 Usage:
   erga-bridge connect [doc-url] [--label <name>] [--new] [--agent <name>] [--acp "<cmd>"] [--cwd <dir>] [--resume <id>] [--model <id>] [--auto-approve]
       Mounts the document and attaches this running agent session to its chat pane (pass --new to start a separate agent).
+      --agent codex-app-server runs Codex through its app server: a message sent during its turn steers that turn.
   erga-bridge open    [doc-url] [--connect] [--label <name>] [--new] [--agent <name>] [--create] [--title <t>] [--from <dir>]
       Mounts the document: a live copy of its files in ~/.erga/docs/<host>/<owner>/<slug>/. Prints the folder ("dir").
   erga-bridge disconnect [id|doc-url]

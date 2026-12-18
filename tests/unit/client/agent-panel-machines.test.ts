@@ -4,7 +4,7 @@
 
 import { disconnectVerb, headHtml, type PickerOption } from "../../../client/agent/agent-picker";
 import { expect, test } from "bun:test";
-import { sendStep, type SendEvent, type SendState } from "../../../client/agent/sends";
+import { postAnswer, sendStep, steerRefusal, type SendEvent, type SendState } from "../../../client/agent/sends";
 import { canSend, type SendFacts } from "../../../client/agent/send-gate";
 import {
   blockedStep,
@@ -54,6 +54,31 @@ test("a message: its echo takes the dimmed one away; a failure says Not sent, an
 test("an echo after the time ran out ends the failed message: Try again can't send it a second time", () => {
   const r = run([{ t: "fail", reason: "the server didn't answer in time" }, { t: "echo" }, { t: "retry" }]);
   expect(r).toEqual({ state: "echoed", effects: ["show-failed", "remove"] });
+});
+
+test("a steer the agent didn't confirm in time says so, with no Try again; its late receipt, late refusal or a new conversation ends it", () => {
+  expect(run([{ t: "unconfirmed" }, { t: "retry" }, { t: "echo" }])).toEqual({ state: "echoed", effects: ["show-unconfirmed", "remove"] });
+  expect(run([{ t: "unconfirmed" }, { t: "reset" }])).toEqual({ state: "dropped", effects: ["show-unconfirmed", "remove"] });
+  // Refused late (the server's steer-refused): Not sent, and Try again sends it.
+  expect(run([{ t: "unconfirmed" }, { t: "fail", reason: "no turn is running" }, { t: "retry" }])).toEqual({
+    state: "pending",
+    effects: ["show-unconfirmed", "show-failed", "resend"],
+  });
+  // The pane takes that late refusal for its own conversation only: that message, Not sent.
+  expect(steerRefusal({ type: "steer-refused", thread: "t1", id: "m3", reason: "the turn has ended" }, "t1")).toEqual({
+    id: "m3",
+    reason: "the turn has ended",
+  });
+  expect(steerRefusal({ type: "steer-refused", thread: "t1", id: "m3" }, "t1")).toEqual({ id: "m3", reason: "the agent refused it" });
+  expect(steerRefusal({ type: "steer-refused", thread: "t2", id: "m3" }, "t1")).toBeNull();
+  expect(steerRefusal({ type: "log", thread: "t1", id: "m3" }, "t1")).toBeNull();
+  // The tab's own wait for a steer's answer ran out: the agent may have it, so unconfirmed; a plain message, Not sent.
+  const timeout = new DOMException("timed out", "TimeoutError");
+  expect(postAnswer(true, new TypeError("network error"), null)).toEqual({ t: "unconfirmed" });
+  expect(postAnswer(true, new Response(null, { status: 502 }), null)).toEqual({ t: "unconfirmed" });
+  expect(postAnswer(true, new Response(null, { status: 409 }), { reason: "idle" })).toEqual({ t: "fail", reason: "idle" });
+  expect(postAnswer(true, timeout, null)).toEqual({ t: "unconfirmed" });
+  expect(postAnswer(false, timeout, null)).toEqual({ t: "fail", reason: "the server didn't answer in time" });
 });
 
 test("a new conversation drops a failed message; one on its way stays", () => {

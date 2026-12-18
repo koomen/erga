@@ -13,6 +13,7 @@ import {
   endProcess,
   extractToolPath,
   readLines,
+  RpcRequests,
   spawnAgent,
   writeLine,
   type AgentDriver,
@@ -21,6 +22,7 @@ import {
   type LocalAttachment,
   type ModelOption,
   type OpenSessionOptions,
+  type Outcome,
 } from "./stdio.ts";
 import { ACP_IDLE, acpTurnStep, type AcpTurn, type AcpTurnEffect, type AcpTurnEvent } from "./turn.ts";
 
@@ -50,11 +52,6 @@ export interface AcpPermissionOption {
   readonly kind?: string;
 }
 
-interface PendingRpc {
-  resolve: (result: unknown) => void;
-  reject: (err: Error) => void;
-}
-
 interface PendingPermission {
   rpcId: string | number;
   toolName: string;
@@ -65,7 +62,8 @@ interface PendingPermission {
 /** One message from Erga, as ACP content blocks; `done`: its request is answered (or failed). */
 interface SentPrompt {
   readonly blocks: Record<string, unknown>[];
-  readonly done: () => void;
+  readonly immediate?: boolean;
+  readonly done: (error?: string) => void;
 }
 
 interface AcpSessionResult {
@@ -119,8 +117,7 @@ function pickDenyOption(options: readonly AcpPermissionOption[]): AcpPermissionO
 }
 
 class AcpHandle extends DriverEvents implements AgentHandle {
-  private nextId = 1;
-  private pending = new Map<number, PendingRpc>();
+  private rpc = new RpcRequests();
   private permissions = new Map<string, PendingPermission>();
   private activeTools = new Map<string, { name: string; path: string | null }>();
   private closeListeners = new Set<() => void>();
@@ -130,6 +127,7 @@ class AcpHandle extends DriverEvents implements AgentHandle {
   private _model: string | null = null;
   private availableModes: string[] = [];
   private autoApproveSession = false;
+  private nativeSteering = false;
   /** The turn (./turn.ts): the prompts with the agent, and those that wait for the turn's end. */
   private turn: AcpTurn<SentPrompt> = ACP_IDLE;
 
@@ -186,33 +184,11 @@ class AcpHandle extends DriverEvents implements AgentHandle {
 
   private request<T = unknown>(method: string, params?: unknown, timeoutMs?: number): Promise<T> {
     if (this._closed) return Promise.reject(new Error("ACP session is closed"));
-    const id = this.nextId++;
-    return new Promise<T>((resolve, reject) => {
-      let timer: ReturnType<typeof setTimeout> | null = null;
-      const done = (fn: () => void) => {
-        if (timer) {
-          clearTimeout(timer);
-          timer = null;
-        }
-        fn();
-      };
-      if (timeoutMs != null) {
-        timer = setTimeout(() => {
-          if (!this.pending.delete(id)) return;
-          reject(new Error(`ACP ${method} timed out after ${timeoutMs}ms`));
-        }, timeoutMs);
-      }
-      this.pending.set(id, {
-        resolve: (r) => done(() => resolve(r as T)),
-        reject: (err) => done(() => reject(err)),
-      });
-      try {
-        this.write({ jsonrpc: "2.0", id, method, ...(params !== undefined ? { params } : {}) });
-      } catch (e) {
-        this.pending.delete(id);
-        done(() => reject(e instanceof Error ? e : new Error(String(e))));
-      }
-    });
+    return this.rpc.request<T>(
+      (id) => this.write({ jsonrpc: "2.0", id, method, ...(params !== undefined ? { params } : {}) }),
+      timeoutMs,
+      `ACP ${method} timed out after ${timeoutMs}ms`
+    );
   }
 
   async init(opts: OpenSessionOptions): Promise<void> {
@@ -230,15 +206,14 @@ class AcpHandle extends DriverEvents implements AgentHandle {
         (msg) => this.handleMessage(msg),
         () => {
           if (this._closed) return;
-          for (const [, p] of this.pending) p.reject(new Error("ACP process exited unexpectedly"));
-          this.pending.clear();
+          this.rpc.rejectAll("ACP process exited unexpectedly");
           this.failPermissions("ACP process exited unexpectedly");
           this.activeTools.clear();
           this.markClosed();
         },
         this.log
       );
-      await this.request(
+      const init = await this.request<{ _meta?: { steering?: { supported?: boolean } } }>(
         "initialize",
         {
           protocolVersion: 1,
@@ -248,6 +223,7 @@ class AcpHandle extends DriverEvents implements AgentHandle {
         initTimeout
       );
 
+      this.nativeSteering = init?._meta?.steering?.supported === true;
       const mcpServers = (opts.mcpServers ?? []).map((s) => ({
         name: s.name,
         command: s.command,
@@ -302,8 +278,7 @@ class AcpHandle extends DriverEvents implements AgentHandle {
     }
   }
 
-  async prompt(input: { text: string; attachments?: readonly LocalAttachment[] }): Promise<void> {
-    if (this._closed) throw new Error("ACP session is closed");
+  private blocks(input: { text: string; attachments?: readonly LocalAttachment[] }): Record<string, unknown>[] {
     const blocks: Record<string, unknown>[] = [];
     if (input.text) blocks.push({ type: "text", text: input.text });
     for (const att of input.attachments ?? []) {
@@ -314,14 +289,61 @@ class AcpHandle extends DriverEvents implements AgentHandle {
         blocks.push({ type: "text", text: attachmentNote(att) });
       }
     }
+    return blocks;
+  }
+
+  async prompt(input: { text: string; attachments?: readonly LocalAttachment[] }): Promise<void> {
+    if (this._closed) throw new Error("ACP session is closed");
+    const blocks = this.blocks(input);
     if (!blocks.length) return;
-    // A prompt that comes while the agent works steers the turn; the promise ends when the agent answered this one.
-    await new Promise<void>((done) => this.go({ on: "prompt", prompt: { blocks, done } }));
+    await new Promise<void>((done) => this.go({ on: "prompt", prompt: { blocks, done: () => done() } }));
+  }
+
+  /**
+   * Native steering acknowledges injection directly. For agents such as Antigravity the concurrent prompt's
+   * answer may arrive only at the end. Neither path retries or queues a refusal.
+   */
+  async steer(input: { id: string; text: string; attachments?: readonly LocalAttachment[] }): Promise<Outcome> {
+    if (this._closed) return { ok: false, reason: "ACP session is closed" };
+    if (this.turn.at == "idle") return { ok: false, reason: "no turn is running" };
+    const blocks = this.blocks(input);
+    if (!blocks.length) return { ok: false, reason: "say something" };
+    // Claude Code, Pi and OpenCode advertise this extension. Without promptRequired an idle race starts a new turn.
+    if (this.nativeSteering) {
+      const result = await this.request<{ outcome?: string }>("_session/steering", {
+        sessionId: this._sessionId,
+        prompt: blocks,
+        _meta: { steering: { idleBehavior: "promptRequired" } },
+      }).catch(() => null);
+      switch (result?.outcome) {
+        case "injected":
+          return { ok: true };
+        case "promptRequired":
+          return { ok: false, reason: "no turn is running" };
+        case "failed":
+          return { ok: false, reason: "the agent refused the message" };
+        default:
+          return { ok: false, unconfirmed: true, reason: "ACP did not confirm steering" };
+      }
+    }
+    return new Promise((resolve) => {
+      const done = (error?: string) =>
+        resolve(
+          error == null
+            ? { ok: true }
+            : {
+                ok: false,
+                reason: error,
+                ...(this.closed || error.startsWith("ACP did not confirm") ? { unconfirmed: true as const } : {}),
+              }
+        );
+      this.go({ on: "prompt", prompt: { blocks, immediate: true, done } });
+    });
   }
 
   /** The turn takes an event (./turn.ts), and its effects happen here. */
   private go(ev: AcpTurnEvent<SentPrompt>): void {
-    const [next, effects] = acpTurnStep(this.turn, ev);
+    const [next, effects] = acpTurnStep(this.turn, { ...ev, immediate: ev.prompt.immediate });
     this.turn = next;
     for (const fx of effects) this.effect(fx);
   }
@@ -330,8 +352,14 @@ class AcpHandle extends DriverEvents implements AgentHandle {
     switch (fx.do) {
       case "send": {
         const { prompt, alone } = fx;
-        void this.request("session/prompt", { sessionId: this._sessionId, prompt: prompt.blocks }).then(
-          () => this.answered(prompt, null, alone),
+        void this.request<{ stopReason?: string }>("session/prompt", { sessionId: this._sessionId, prompt: prompt.blocks }).then(
+          (res) => {
+            // ACP only acknowledges session/prompt by answering that request. Stream updates can belong to any prompt.
+            const stop = res?.stopReason;
+            const accepted = stop == "end_turn" || stop == "max_tokens" || stop == "max_turn_requests";
+            const error = prompt.immediate && !accepted ? `ACP did not confirm the message (${stop || "missing stop reason"})` : null;
+            this.answered(prompt, error, alone);
+          },
           (e) => this.answered(prompt, e instanceof Error ? e.message : String(e), alone)
         );
         return;
@@ -352,7 +380,7 @@ class AcpHandle extends DriverEvents implements AgentHandle {
         this.emit({ t: "error", text: fx.text });
         return;
       case "settled":
-        fx.prompt.done();
+        fx.prompt.done(fx.error);
         return;
       case "turn_done":
         this.emit({ t: "turn_done" });
@@ -362,7 +390,7 @@ class AcpHandle extends DriverEvents implements AgentHandle {
 
   private answered(prompt: SentPrompt, error: string | null, alone: boolean): void {
     // A session that closed has no turn to end: its prompts end with it.
-    if (this._closed) prompt.done();
+    if (this._closed) prompt.done(error ?? "ACP session is closed");
     else this.go({ on: "answered", prompt, error, alone });
   }
 
@@ -427,13 +455,12 @@ class AcpHandle extends DriverEvents implements AgentHandle {
   async close(): Promise<void> {
     if (this._closed) return;
     this.markClosed();
-    for (const [, p] of this.pending) p.reject(new Error("ACP session closed"));
-    this.pending.clear();
+    this.rpc.rejectAll("ACP session closed");
     this.failPermissions("ACP session closed");
     this.activeTools.clear();
     if (this._sessionId) {
       try {
-        writeLine(this.proc, { jsonrpc: "2.0", id: this.nextId++, method: "session/close", params: { sessionId: this._sessionId } });
+        writeLine(this.proc, { jsonrpc: "2.0", id: this.rpc.takeId(), method: "session/close", params: { sessionId: this._sessionId } });
       } catch {
         /* process exiting */
       }
@@ -443,15 +470,8 @@ class AcpHandle extends DriverEvents implements AgentHandle {
 
   private handleMessage(msg: Record<string, unknown>): void {
     if (msg.method === undefined && typeof msg.id == "number") {
-      const p = this.pending.get(msg.id);
-      if (!p) return;
-      this.pending.delete(msg.id);
-      if (msg.error) {
-        const err = msg.error as { message?: string; code?: number };
-        p.reject(new Error(err.message || `ACP error ${err.code ?? ""}`));
-      } else {
-        p.resolve(msg.result);
-      }
+      const err = msg.error as { message?: string; code?: number } | undefined;
+      this.rpc.answer(msg.id, err ? new Error(err.message || `ACP error ${err.code ?? ""}`) : null, msg.result);
       return;
     }
 

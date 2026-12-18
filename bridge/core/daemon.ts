@@ -24,6 +24,7 @@ import { formatProblemNotice } from "../../shared/problem-hold.ts";
 import { attachConnectionId, canRestoreAttachedTarget, sanitizeAttachForDisk } from "../attach/detect.ts";
 import { createAttachedHandle, defaultAttachIO, type AttachedHandle } from "../attach/driver.ts";
 import { createAcpDriver } from "../drivers/acp.ts";
+import { CODEX_APP_ID, createCodexAppDriver } from "../drivers/codex-app.ts";
 import { detectAgents, resolveAgentPreset } from "../drivers/presets.ts";
 import type { AgentDriver, AgentHandle, DriverEvent, McpServerSpec } from "../drivers/stdio.ts";
 import {
@@ -39,17 +40,16 @@ import {
   type PendingOAuthLoopback,
 } from "./auth.ts";
 import { ErgaBridgeClient } from "./bridge-client.ts";
+import { Deliveries, deliverPrompt } from "./deliveries.ts";
 import {
   acquireDaemonLock,
   appendEvent,
-  buildPromptText,
   buildSystemPrompt,
   copyIntoManaged,
   daemonSocketPath,
   localCopyNote,
   removeMountedFolder,
   resolveDocument,
-  saveAttachmentsToDisk,
   unlinkSocketIfOwned,
   type DaemonLockHandle,
   type FileIdentity,
@@ -98,7 +98,7 @@ const urlOf = (m: MountedDoc) => `${m.origin}/${m.owner}/${m.slug}`;
 const mountRef = (m?: MountedDoc) =>
   m ? { title: m.title, url: urlOf(m), dir: m.dir, template: m.template, textEditor: m.textEditor } : undefined;
 const copyNote = (m: MountedDoc) => localCopyNote(mountRef(m)!);
-const usesSystemPrompt = (driverId?: string) => driverId == "antigravity";
+const usesSystemPrompt = (driverId?: string) => driverId == "antigravity" || driverId == CODEX_APP_ID;
 
 export class ErgaDaemon {
   private readonly version: string;
@@ -542,7 +542,9 @@ export class ErgaDaemon {
     } else {
       driver =
         this.opts.driverFactory?.(req) ??
-        createAcpDriver(resolveAgentPreset({ agent: req.agent, acp: req.acp, label: req.label }), this.log);
+        (req.agent == CODEX_APP_ID && !req.acp
+          ? createCodexAppDriver(this.log)
+          : createAcpDriver(resolveAgentPreset({ agent: req.agent, acp: req.acp, label: req.label }), this.log));
       const mcpServers: McpServerSpec[] = this.opts.selfCmd
         ? [{ name: "erga", command: this.opts.selfCmd.command, args: [...this.opts.selfCmd.prefix, "mcp", "--server", origin] }]
         : [];
@@ -581,6 +583,7 @@ export class ErgaDaemon {
       cwd,
       model: handle.model,
       attached,
+      steer: typeof handle.steer == "function",
       initialReconnect: req.reconnect,
       token: async () => {
         const t = await getAccessToken(origin, CLIENT_NAME, { interactive: false, log: this.log });
@@ -612,6 +615,7 @@ export class ErgaDaemon {
       unsubClose: () => {},
       client,
       busy: false,
+      delivered: new Deliveries(),
       sentInitialNotes: Boolean(attach || (mount && usesSystemPrompt(driver?.id))),
     };
 
@@ -736,18 +740,13 @@ export class ErgaDaemon {
       return;
     }
 
-    if (msg.type == "prompt") {
-      if (!conn.docId) conn.activeDocId = msg.doc;
-      const mount = msg.doc ? this.mounts.get(mountKey(conn.origin, msg.doc)) : undefined;
-      const attachments = saveAttachmentsToDisk(conn.cwd, msg.files);
-      const sendNotes = !conn.attached && !conn.sentInitialNotes;
-      const text = conn.attached ? msg.text : buildPromptText(msg, mountRef(mount), sendNotes);
-      if (sendNotes && mount) conn.sentInitialNotes = true;
-      // (steer: the agent works, so the message joins its turn.)
-      this.event("prompt", conn, { chars: msg.text.length, files: attachments.length, steer: conn.busy });
-      await conn.handle.prompt({ text, rawText: msg.text, attachments });
-      return;
-    }
+    // Once per message id, and a steer into the running turn or refused (deliveries.ts).
+    if (msg.type == "prompt")
+      return deliverPrompt(conn, msg, {
+        mount: (doc) => mountRef(this.mounts.get(mountKey(conn.origin, doc))),
+        event: (c, facts) => this.event("prompt", c, facts),
+        log: this.log,
+      });
 
     if (msg.type == "answer") {
       this.event("answer", conn, { approve: msg.approve });

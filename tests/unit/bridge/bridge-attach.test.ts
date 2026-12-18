@@ -479,17 +479,23 @@ test("ErgaDaemon attaches live sessions, mirrors pane & terminal-typed turns, su
 
   const hcSent: Array<{ terminalId: string; text: string }> = [];
   let hcAlive = true;
+  let starting = true;
   let acpSpawned = 0;
 
   const mockIO: AttachIO = {
-    async sendHc(terminalId, text) {
+    async sendHc(terminalId, text, _socket, working) {
+      expect(Boolean(working)).toBe(hcSent.length > 0);
+      if (working && starting) {
+        starting = false;
+        throw Error('{"error":{"kind":"unavailable","message":"t1 is still starting","hint":"nothing was typed"}}');
+      }
       hcSent.push({ terminalId, text });
     },
     async sendAntigravity() {},
     async sendCodex() {},
     async probeHc(terminalId) {
       return hcAlive
-        ? { address: terminalId, name: "manager", state: "live", exitCode: null, pid: 1234 }
+        ? { address: terminalId, name: "manager", state: "live", exitCode: null, pid: 1234, statusState: "working", turn: 1 }
         : { address: terminalId, state: "exited", exitCode: 0 };
     },
     async checkAntigravity() {
@@ -544,9 +550,18 @@ test("ErgaDaemon attaches live sessions, mirrors pane & terminal-typed turns, su
     await until(() => hcSent.length == 1);
     expect(hcSent[0]).toEqual({ terminalId: "t1", text: "[erga-pane] What's our codename?" });
 
+    const steer = { type: "prompt", doc: "doc1", text: "In capitals", context: null, id: "s1", steer: true };
+    ws.send(JSON.stringify(steer));
+    await until(() => fromBridge.some((m) => m.type === "steered"));
+    expect(fromBridge.find((m) => m.type === "steered")).toMatchObject({ id: "s1", ok: true });
+    expect(starting).toBe(false);
+    expect(hcSent.slice(1)).toEqual([{ terminalId: "t1", text: "[erga-pane] In capitals" }]);
+
     appendFileSync(
       ccTranscript,
       JSON.stringify({ type: "user", message: { role: "user", content: "[erga-pane] What's our codename?" } }) +
+        "\n" +
+        JSON.stringify({ type: "user", message: { role: "user", content: "[erga-pane] In capitals" } }) +
         "\n" +
         JSON.stringify({ type: "assistant", message: { stop_reason: "end_turn", content: [{ type: "text", text: "CORAL-742" }] } }) +
         "\n"
@@ -652,6 +667,34 @@ test("ErgaDaemon attaches live sessions, mirrors pane & terminal-typed turns, su
       csrfToken: "SUPER_SECRET_CSRF",
     };
     await daemon.connectAgent({ origin, document: "/d/doc1", attach: agyTarget });
+    const sent: string[] = [];
+    let running = false;
+    const agy = createAttachedHandle(
+      { ...agyTarget, transcriptPath: join(root, "unused.jsonl") },
+      {
+        io: {
+          ...mockIO,
+          checkAntigravity: async () => (running ? "running" : "idle"),
+          sendAntigravity: async (_, text) => {
+            if (sent.length === 2) throw Error("lost");
+            sent.push(text);
+          },
+        },
+        livenessMs: 0,
+        watch: noopWatch,
+      }
+    );
+    try {
+      await agy.prompt({ text: "draft" });
+      const steer = (text: string) => agy.steer!({ id: text, text });
+      expect(await steer("idle")).toEqual({ ok: false, reason: "no turn is running" });
+      running = true;
+      expect(await steer("shorter")).toEqual({ ok: true });
+      expect(await steer("lost")).toMatchObject({ ok: false, unconfirmed: true });
+      expect(sent).toEqual(["[erga-pane] draft", "[erga-pane] shorter"]);
+    } finally {
+      await agy.close();
+    }
     const bindingsText = readFileSync(join(home, "state", "bindings.json"), "utf8");
     expect(bindingsText).not.toContain("SUPER_SECRET_CSRF");
 
@@ -740,6 +783,43 @@ test("CLI --help lists --label and --new, and connect refuses mismatched agent c
   const parsed = JSON.parse(refOut) as { ok: boolean; error: string };
   expect(parsed.ok).toBe(false);
   expect(parsed.error).toContain("--new");
+});
+
+test("a terminal turn ending during delivery never receives a retry, and a lost receipt is uncertain", async () => {
+  const root = mkdtempSync("/tmp/erga-attach-turn-");
+  const transcriptPath = join(root, "turn.jsonl");
+  let turn = 1,
+    sends = 0;
+  const handle = createAttachedHandle(
+    { agent: "claude-code", delivery: "hc", sessionId: "s1", label: "Claude", cwd: root, hcTerminalId: "t1", transcriptPath },
+    {
+      livenessMs: 0,
+      io: {
+        ...defaultAttachIO,
+        probeHc: async (address) => ({ address, pid: 1234, turn, statusState: "working" }),
+        async sendHc() {
+          if (++sends === 1) {
+            turn++;
+            throw Error('{"error":{"message":"still starting","hint":"nothing was typed"}}');
+          }
+          throw Error("Lost terminal connection");
+        },
+      },
+    }
+  );
+  try {
+    const steer = () => handle.steer!({ id: "a", text: "Shorter" });
+    expect((await steer()).ok).toBe(false);
+    appendFileSync(transcriptPath, JSON.stringify({ type: "user", message: { content: "Start" } }) + "\n");
+    handle.pokeTranscript();
+    expect(await steer()).toEqual({ ok: false, reason: "the terminal declined the message" });
+    expect(sends).toBe(1);
+    expect(await steer()).toMatchObject({ ok: false, unconfirmed: true });
+    expect(sends).toBe(2);
+  } finally {
+    await handle.close();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("hcSendEnv and defaultAttachIO.sendHc strip inherited hc terminal identity while keeping HC_TERMINAL_SOCKET", async () => {
