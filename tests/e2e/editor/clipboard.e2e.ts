@@ -40,8 +40,8 @@ const RICH = {
 };
 /** A copy of the quote (a chat message, with its fonts and colours): plain paragraphs, no quote and no "> ". */
 const QUOTE = {
-  html: `<p>Send to <strong>YC platform</strong>:</p><p>Line two with <a href="https://example.com/y">a link</a>.</p>`,
-  text: "Send to YC platform:\n\nLine two with a link.",
+  html: `<p>Send to <strong>the archive</strong>:</p><p>Line two with <a href="https://example.com/y">a link</a>.</p>`,
+  text: "Send to the archive:\n\nLine two with a link.",
 };
 /** A copy of the paragraph of links, the picture and the last heading, in a document at `doc`: its HTML. */
 const linksHtml = (doc: string) =>
