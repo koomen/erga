@@ -102,9 +102,11 @@ const agentGroup = HttpApiBuilder.group(AgentApi, "panel", (h) =>
             docOf(a.url),
             a.me.name,
             typeof b.id == "string" && /^[\w-]{1,64}$/.test(b.id) ? b.id : undefined,
-            b.page
+            b.page,
+            b.steer === true
           )
         );
+        if (r.unconfirmed) return { ok: true as const, unconfirmed: true as const };
         return r.ok ? { ok: true as const } : yield* Effect.fail({ ok: false as const, reason: r.reason });
       })
     )

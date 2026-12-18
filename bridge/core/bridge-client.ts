@@ -58,6 +58,8 @@ export interface BridgeClientOptions {
   cwd?: string | null;
   model?: string | null;
   attached?: boolean;
+  /** The agent's handle can steer a turn (AgentHandle.steer): the hello says so. */
+  steer?: boolean;
   initialReconnect?: boolean;
   /** Base reconnect backoff in ms (defaults to 300; tests pass a smaller value). */
   reconnectMs?: number;
@@ -256,6 +258,7 @@ export class ErgaBridgeClient {
           ...(this.opts.cwd !== undefined ? { cwd: this.opts.cwd } : {}),
           ...(this.opts.model !== undefined ? { model: this.opts.model } : {}),
           ...(this.opts.attached ? { attached: true } : {}),
+          ...(this.opts.steer ? { steer: true } : {}),
           ...(reconnect ? { reconnect: true } : {}),
         });
         for (const [doc, info] of this.bindings) {

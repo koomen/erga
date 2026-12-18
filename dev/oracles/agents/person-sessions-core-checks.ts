@@ -548,8 +548,8 @@ export async function runCoreSessionsCase(kind: CoreSessionsCase): Promise<boole
     };
     await pa.agentState("ada", "doc1", "https://erga.example", "Ada", true);
     check(
-      wDoc.events.some((m) => m.type === "model" && m.enabled === true && m.thread === "embedded"),
-      "modelChanged emits embedded model event when not on local bridge"
+      wDoc.events.some((m) => m.type === "model" && m.enabled === true && m.thread === "embedded" && m.steer === true),
+      "modelChanged emits embedded model event (still steerable) when not on local bridge"
     );
 
     // Now connect a local bridge on doc1 so isLocalSelected is true -> modelChanged & embedded agent events suppressed

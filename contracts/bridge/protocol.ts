@@ -46,6 +46,7 @@ export type BridgeModel = typeof BridgeModel.Type;
  * `event`: streams one LogEvent (text, thinking, tool, asking, user, busy, error, reset) for a document thread.
  * `log`: replaces the stored transcript for a document thread.
  * `turn_done`: tells Erga that a turn finished on `doc`, so the document cuts a version.
+ * `steered`: the answer to a `prompt` with `steer`: the agent took message `id` into its running turn (`ok`), or not.
  */
 const FromBridge = Schema.Union([
   Struct({
@@ -61,6 +62,8 @@ const FromBridge = Schema.Union([
     model: opt(doc),
     models: opt(Schema.Array(BridgeModel)),
     attached: opt(Bool),
+    /** Its agent takes a message into the turn that runs (`prompt` with `steer`), and answers with `steered`. */
+    steer: opt(Bool),
     reconnect: opt(Bool),
   }),
   Struct({
@@ -85,12 +88,14 @@ const FromBridge = Schema.Union([
     }) as unknown as Schema.Codec<Log>,
   }),
   Struct({ type: Literal("turn_done"), doc }),
+  Struct({ type: Literal("steered"), doc, id: Str, ok: Bool, reason: opt(Str) }),
 ]);
 export type FromBridge = typeof FromBridge.Type;
 
 /**
  * Messages PersonAgent sends to the local bridge daemon.
- * `prompt`: a user message from the browser chat panel (or @agent comment) for `doc`; it steers a turn that runs.
+ * `prompt`: a user message from the browser chat panel (or @agent comment) for `doc`. With `steer`: into the turn that
+ *   runs now or not at all, and the bridge answers `steered`; without it, the agent takes it as it can (one that works may hold it for the turn's end).
  * `reset`: start a fresh conversation on `doc`.
  * `disconnect`: the person disconnected this agent from the page: the bridge ends its session and forgets it.
  * `answer`: the user's Approve/Deny answer to a pending permission/question card `id`.
@@ -106,6 +111,7 @@ const ToBridge = Schema.Union([
     context: doc,
     files: opt(Schema.Array(objectAs<Attachment>())),
     id: opt(Str),
+    steer: opt(Bool),
   }),
   Struct({ type: Literal("reset"), doc, threadId: opt(Str) }),
   Struct({ type: Literal("answer"), doc, id: Str, approve: Bool, choice: opt(Str) }),

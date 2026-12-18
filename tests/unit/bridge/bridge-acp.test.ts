@@ -71,6 +71,9 @@ rl.on("line", (line) => {
   if (msg.method == "session/prompt") {
     const text = (msg.params?.prompt ?? []).map((b) => (b.type == "image" ? "[image:" + b.mimeType + "]" : b.text || "")).join(" ");
     if (text.includes("long")) return void (longId = msg.id);
+    if (text == "exit") return process.exit(0);
+    if (text == "empty") return out({ jsonrpc: "2.0", id: msg.id, result: {} });
+    if (text == "cancel") return out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "cancelled" } });
     if (longId != null && text.includes("join")) {
       end(longId);
       longId = null;
@@ -237,6 +240,52 @@ test("a message during a turn steers it: the agent stays at work until the last 
     expect(kinds()).toEqual(["busy true", "held", "Long done", "Echo: refuse this", "busy false", "turn_done"]);
     await handle.close();
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an explicit ACP steer goes now, waits for its own answer and never replays a refusal", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "erga-acp-send-"));
+  const driver = createAcpDriver({ id: "fake", label: "Fake ACP", command: process.execPath, args: [writeFakeAcpServer(dir)] });
+  const handle = await driver.open({ cwd: dir });
+  const events: DriverEvent[] = [];
+  handle.onEvent((e) => events.push(e));
+  const steer = (text: string) => handle.steer!({ id: text, text });
+  try {
+    expect((await steer("idle")).ok).toBe(false);
+    const first = handle.prompt({ text: "long" });
+    let confirmed = false;
+    const join = steer("join").then((answer) => {
+      confirmed = true;
+      return answer;
+    });
+    await first; // The fake answers the first request only when the steer reaches it.
+    expect(confirmed).toBe(false);
+    expect(events).toEqual([{ t: "busy", busy: true }]);
+    const finish = await steer("finish");
+    expect(finish.ok).toBe(true);
+    expect(await join).toEqual(finish);
+    expect(events).toEqual([{ t: "busy", busy: true }, { t: "text", delta: "Joined" }, { t: "busy", busy: false }, { t: "turn_done" }]);
+
+    events.length = 0;
+    const next = handle.prompt({ text: "long" });
+    expect(await steer("refuse")).toEqual({ ok: false, reason: "A prompt is already running" });
+    expect((await steer("empty")).ok).toBe(false);
+    expect((await steer("cancel")).ok).toBe(false);
+    expect(events).toEqual([{ t: "busy", busy: true }]);
+    await handle.setModel?.("m2");
+    await next;
+    expect(events).toEqual([{ t: "busy", busy: true }, { t: "text", delta: "Long done" }, { t: "busy", busy: false }, { t: "turn_done" }]);
+
+    // A normal prompt is already waiting. The explicit steer still reaches the agent now, and sees it disconnect.
+    const pending = handle.prompt({ text: "long" });
+    const held = handle.prompt({ text: "refuse this" });
+    await until(() => events.some((e) => e.t == "held"));
+    expect(await steer("exit")).toEqual({ ok: false, reason: "ACP process exited unexpectedly" });
+    await Promise.all([pending, held]);
+    expect((await steer("after exit")).ok).toBe(false);
+  } finally {
+    await handle.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

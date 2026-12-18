@@ -23,6 +23,9 @@ export interface LocalAttachment {
   readonly path?: string;
 }
 
+/** A delivery's answer (a steer's, bridge/core/deliveries.ts): the agent has it, or why not. */
+export type Outcome = { readonly ok: true } | { readonly ok: false; readonly reason: string };
+
 export interface ModelOption {
   readonly id: string;
   readonly label: string;
@@ -62,8 +65,15 @@ export interface AgentHandle {
   readonly models: readonly ModelOption[];
   readonly model: string | null;
   readonly closed: boolean;
-  /** A message; while the agent works it steers the turn. Ends when the agent answered it. */
+  /** A message; while the agent works it steers the turn, or waits for its end (`held`). Ends when the agent answered it. */
   prompt(input: { text: string; rawText?: string; attachments?: readonly LocalAttachment[] }): Promise<void>;
+  /**
+   * The pane's message `id` into the turn that runs now, or not at all: ok only once the agent confirmed it has it.
+   * Codex's app server confirms at once (bridge/drivers/codex-app.ts). ACP answers a prompt only at its turn's end
+   * (bridge/drivers/acp.ts), so its steer may be unconfirmed meanwhile (agents/person/steers.ts). A handle without this
+   * refuses a message sent during its turn (bridge/core/deliveries.ts), never holds it for the next one.
+   */
+  steer?(input: { id: string; text: string; attachments?: readonly LocalAttachment[] }): Promise<Outcome>;
   /** Delivers a direct Erga system notice (e.g. `[erga] path:line ...`) into the session without pane wrapping. */
   notify?(text: string): Promise<void>;
   answer(callId: string, approve: boolean, choice?: string): Promise<boolean>;
@@ -129,6 +139,54 @@ export class DriverEvents {
 
   protected emit(ev: DriverEvent): void {
     for (const fn of [...this.listeners]) fn(ev);
+  }
+}
+
+/**
+ * A JSON-RPC client's requests on their way: their ids, the answers they wait for, their timeouts, and their failure
+ * when the session ends. The wire format (ACP's `jsonrpc` field, Codex's plain envelope) stays the caller's.
+ */
+export class RpcRequests {
+  private nextId = 1;
+  private pending = new Map<number, { resolve: (r: unknown) => void; reject: (e: Error) => void }>();
+
+  /** An id for a message whose answer nobody waits for. */
+  takeId(): number {
+    return this.nextId++;
+  }
+
+  /** Sends request `id` with `send`: its answer, or `timedOut` once `timeoutMs` (if any) passes without one. */
+  request<T>(send: (id: number) => void, timeoutMs: number | undefined, timedOut: string): Promise<T> {
+    const id = this.nextId++;
+    return new Promise<T>((resolve, reject) => {
+      const timer = timeoutMs == null ? null : setTimeout(() => this.pending.delete(id) && reject(new Error(timedOut)), timeoutMs);
+      const settle = (fn: () => void) => {
+        if (timer) clearTimeout(timer);
+        fn();
+      };
+      this.pending.set(id, { resolve: (r) => settle(() => resolve(r as T)), reject: (e) => settle(() => reject(e)) });
+      try {
+        send(id);
+      } catch (e) {
+        this.pending.delete(id);
+        settle(() => reject(e instanceof Error ? e : new Error(String(e))));
+      }
+    });
+  }
+
+  /** The answer to request `id`: its `error`, else its result. One that nobody waits for (late, unknown) is dropped. */
+  answer(id: number, error: Error | null, result: unknown): void {
+    const p = this.pending.get(id);
+    if (!p) return;
+    this.pending.delete(id);
+    if (error) p.reject(error);
+    else p.resolve(result);
+  }
+
+  /** Fails each request on its way with `message` (the session closed, or its process exited). */
+  rejectAll(message: string): void {
+    for (const p of this.pending.values()) p.reject(new Error(message));
+    this.pending.clear();
   }
 }
 

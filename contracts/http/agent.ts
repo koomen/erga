@@ -79,6 +79,8 @@ export const AgentState = Schema.Struct({
   disconnected: Schema.optional(Schema.Boolean),
   /** The disconnected agent's bridge restarts for an update (it said so as it closed: BRIDGE_UPDATING). */
   updating: Schema.optional(Schema.Boolean),
+  /** The agent takes a message into the turn that runs, and says so (POST /api/agent's `steer`); else one is refused. */
+  steer: Schema.optional(Schema.Boolean),
   models: Schema.optional(Schema.Array(AgentModelOption)),
   log: Schema.optional(LogCodec),
   service: Schema.optional(AgentServiceConfig),
@@ -93,6 +95,11 @@ export const PromptBody = Schema.Struct({
   files: Schema.optional(Schema.Unknown),
   id: Schema.optional(Schema.Unknown),
   page: Schema.optional(Schema.Unknown),
+  /**
+   * The pane's message while the agent works: into the turn that runs now, or refused (409), never held for the next;
+   * with no answer from the agent in time, `unconfirmed` (it may still take it).
+   */
+  steer: Schema.optional(Schema.Boolean),
 });
 export type PromptBody = typeof PromptBody.Type;
 
@@ -128,6 +135,8 @@ export const PersonKeySchema = Schema.Struct({
 export type PersonKey = typeof PersonKeySchema.Type;
 
 export const ActionOk = Schema.Struct({ ok: Schema.Literal(true) });
+/** POST /api/agent answer: sent; for a steer, the agent has it, or (`unconfirmed`) it didn't say so in time. */
+export const PromptOk = Schema.Struct({ ok: Schema.Literal(true), unconfirmed: Schema.optional(Schema.Literal(true)) });
 export const ControlOk = Schema.Struct({
   ok: Schema.Literal(true),
   enabled: Schema.optional(Schema.Boolean),
@@ -136,6 +145,7 @@ export const ControlOk = Schema.Struct({
   choice: Schema.optional(Schema.NullOr(Schema.String)),
   thread: Schema.optional(Schema.String),
   disconnected: Schema.optional(Schema.Boolean),
+  steer: Schema.optional(Schema.Boolean),
   models: Schema.optional(Schema.Array(ControlModelOption)),
   log: Schema.optional(LogCodec),
 });
@@ -192,7 +202,7 @@ export const AgentApi = HttpApi.make("agent").add(
       HttpApiEndpoint.post("prompt", "/api/agent", {
         query: docQuery,
         payload: PromptBody,
-        success: ActionOk,
+        success: PromptOk,
         error: ActionConflict,
       }).annotate(Audited, { action: "A message to your agent", ...PANEL_ROW })
     )

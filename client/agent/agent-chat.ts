@@ -3,7 +3,7 @@
 // It renders the transcript into the panel's log, keeps it
 // following the agent's output as a terminal does, and shows a message the
 // moment it's sent, dimmed until the agent's host echoes it back (or with
-// "Not sent" and a way to try again): sends.ts has each message's states. The
+// "Not sent" and a way to try again, or "Delivery unconfirmed"): sends.ts has each message's states. The
 // styles are style.css's (.agent-log, .msg-*), so both panels look the same.
 //
 // While the agent works and the log's last line does not show it (contracts/http/agent-log.ts, showsWork), the log ends with
@@ -110,8 +110,12 @@ export interface Chat {
   pending(id: string, text: string, files: FileRef[] | undefined, resend: () => void): void;
   /** The message `id` wasn't sent: it says so, with Try again. */
   failed(id: string, reason: string): void;
+  /** The steer `id` may or may not have reached the agent: it says so, with no Try again. */
+  unconfirmed(id: string): void;
   /** A message is on its way: sent, and the transcript doesn't have it yet. */
   sending(): boolean;
+  /** A message of this tab's is on its way, or the transcript has it and the agent hasn't said it works on it yet. */
+  awaiting(): boolean;
   /** Drops pending/failed outgoing bubbles when switching to a different thread. */
   clearPending(): void;
 }
@@ -758,13 +762,23 @@ export function chat(opts: ChatOptions): Chat {
     if (state == "echoed" || state == "dropped") sends.delete(id);
     if (effect?.t == "remove") m.el.remove();
     else if (effect?.t == "show-failed") {
-      m.el.classList.replace("pending", "failed");
+      m.el.classList.remove("pending", "unconfirmed");
+      m.el.classList.add("failed");
+      m.el.querySelector(".send-unconfirmed")?.remove();
       const note = document.createElement("span");
       note.className = "send-failed";
       note.textContent = `Not sent: ${effect.reason}. `;
       const again = Object.assign(document.createElement("button"), { type: "button", textContent: "Try again" });
       again.addEventListener("click", () => step(id, { t: "retry" }));
       note.append(again);
+      m.el.append(note);
+      pin();
+    } else if (effect?.t == "show-unconfirmed") {
+      m.el.classList.replace("pending", "unconfirmed");
+      const note = document.createElement("span");
+      note.className = "send-unconfirmed";
+      note.textContent =
+        "Delivery unconfirmed: the agent hasn't said it has this message. It may have it, even after this turn ends; it shows here as sent once it does, or Not sent if it refuses it.";
       m.el.append(note);
       pin();
     } else if (effect?.t == "resend") {
@@ -901,7 +915,9 @@ export function chat(opts: ChatOptions): Chat {
     pin,
     pending,
     failed: (id, reason) => step(id, { t: "fail", reason }),
+    unconfirmed: (id) => step(id, { t: "unconfirmed" }),
     sending,
+    awaiting: () => awaited || sending(),
     clearPending,
   };
 }

@@ -17,6 +17,8 @@ export interface TrackedTool {
 }
 
 export interface MirrorState {
+  /** A turn seen on the attached Codex rollout, with the pane's tagged steers still awaiting an echo. */
+  readonly codexTurn?: { readonly id: string; readonly steers: readonly { readonly text: string }[] };
   /** Normalized keys of prompts injected from Erga's browser pane, awaiting their transcript echo. */
   readonly pendingPanePrompts: readonly string[];
   /** True while a mirrored turn is running in the attached session. */
@@ -213,7 +215,7 @@ function finishTurn(state: MirrorState, events: DriverEvent[]): MirrorStepResult
     events.push({ t: "busy", busy: false }, { t: "turn_done" });
   }
   return {
-    state: { ...state, busy: false, emittedText: false, tools: {}, agyPendingTools: [] },
+    state: { ...state, busy: false, emittedText: false, tools: {}, agyPendingTools: [], codexTurn: undefined },
     events,
   };
 }
@@ -434,6 +436,8 @@ function stepCodexLine(state: MirrorState, obj: Record<string, unknown>): Mirror
   if (type == "event_msg") {
     const pt = payload.type;
     if (pt == "task_started") {
+      const id = payload.turn_id;
+      state = { ...state, codexTurn: typeof id == "string" && id ? { id, steers: [] } : undefined };
       if (state.busy) return { state, events: [] };
       return { state: { ...state, busy: true, emittedText: false }, events: [{ t: "busy", busy: true }] };
     }
@@ -471,7 +475,15 @@ function stepCodexLine(state: MirrorState, obj: Record<string, unknown>): Mirror
           .map((b) => String(b.text))
           .filter((t) => !isSyntheticCodexUser(t));
         if (!texts.length) return { state, events: [] };
-        return handleUserPrompt(state, texts.join("\n"));
+        const text = texts.join("\n");
+        const turn = state.codexTurn;
+        const echo = turn?.steers.find((s) => s.text == text);
+        if (turn && echo) {
+          // Only the full tagged pane text matches. An identical untagged terminal message still belongs in the log.
+          const steers = turn.steers.filter((s) => s !== echo);
+          return { state: { ...state, codexTurn: { ...turn, steers } }, events: [] };
+        }
+        return handleUserPrompt(state, text);
       }
       if (role == "assistant") {
         const texts = content

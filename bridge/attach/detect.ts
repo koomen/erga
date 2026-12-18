@@ -385,8 +385,11 @@ export function findAntigravityTranscript(
   return existsSync(compact) ? compact : full;
 }
 
+/** Codex's home when the attached session names none (no CODEX_HOME). */
+export const defaultCodexHome = (): string => join(homedir(), ".codex");
+
 /** Locates a Codex thread's rollout JSONL under ~/.codex/sessions/YYYY/MM/DD/ (newest days first). */
-export function findCodexTranscript(threadId: string, codexHome = join(homedir(), ".codex")): string | null {
+export function findCodexTranscript(threadId: string, codexHome = defaultCodexHome()): string | null {
   if (!threadId) return null;
   const sessionsRoot = join(codexHome, "sessions");
   if (!existsSync(sessionsRoot)) return null;

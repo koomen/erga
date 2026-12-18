@@ -4,7 +4,7 @@
 //
 // - Inbound delivery: `hc send` (Claude Code in hc), `agy agentapi send-message`
 //   (Antigravity), `codex queue --thread` (Codex), or `erga-bridge wait` fallback
-//   (Claude Code outside hc).
+//   (Claude Code outside hc). A busy Codex steer goes only to its owning local app server.
 // - Outbound mirror: live O(new-bytes) JSONL transcript tailer (`transcript.ts`)
 //   mirroring BOTH pane-originated turns and terminal-typed turns, plus explicit
 //   `erga-bridge reply` fallback.
@@ -15,6 +15,7 @@ import type { watch } from "node:fs";
 import { isPidAlive, withoutHcTerminalIdentity } from "../core/daemon-io.ts";
 import { attachmentNote, DriverEvents, type AgentHandle, type LocalAttachment } from "../drivers/stdio.ts";
 import { probeHcTerminal, resolveTranscriptPath, type AttachTarget, type HcTerminalInfo } from "./detect.ts";
+import { steerCodex } from "./codex-steer.ts";
 import { INITIAL_MIRROR_STATE, mirrorStep, TranscriptTailer, type MirrorState } from "./transcript.ts";
 
 // ---------------------------------------------------------------- pure waiter state machine
@@ -190,6 +191,7 @@ export interface AttachedHandleOptions {
 
 class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
   readonly attached = true as const;
+  readonly steer?: AgentHandle["steer"];
   readonly models = [] as const;
   readonly model = null;
   closed = false;
@@ -218,6 +220,27 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
       watch: opts.watch,
     });
     this.tailer.start();
+    if (target.agent == "codex" && target.delivery == "codex") {
+      this.steer = async ({ id, text, attachments }) => {
+        const turn = this.mirror.codexTurn;
+        if (this.closed || !turn) return { ok: false, reason: "no attached Codex turn to steer. Try again when the turn ends" };
+        if (!text.trim() && !attachments?.length) return { ok: false, reason: "say something" };
+        const delivered = formatPanePrompt({ rawText: text, attachments });
+        // Register before sending so an immediate echo is hidden. A refusal releases only its own entry.
+        const pending = { text: delivered };
+        const result = await steerCodex(target, turn.id, id, delivered, () => {
+          const active = this.mirror.codexTurn;
+          if (this.closed || active?.id != turn.id) return false;
+          this.mirror = { ...this.mirror, codexTurn: { ...active, steers: [...active.steers, pending] } };
+          return true;
+        });
+        const current = this.mirror.codexTurn;
+        if (!result.ok && current?.id == turn.id) {
+          this.mirror = { ...this.mirror, codexTurn: { ...current, steers: current.steers.filter((s) => s !== pending) } };
+        }
+        return result;
+      };
+    }
     const livenessMs = opts.livenessMs ?? 3_000;
     if (livenessMs > 0) {
       this.livenessTimer = setInterval(() => void this.checkAlive(), livenessMs);
