@@ -133,7 +133,7 @@ interface Entry extends Participant {
   /** Its user's tabs that are joined to the open room, by the tab's id. */
   tabs: Map<string, Connection>;
   work: Work;
-  timer: Fiber.Fiber<void> | null;
+  timer: { due: number; fiber: Fiber.Fiber<void> } | null;
   /** What it does now, for its presence ("editing index.html"). */
   activity: string | null;
   workspace: Workspace | null;
@@ -330,7 +330,7 @@ export class Participants<S extends TabSocket = TabSocket> {
   /** The document closed: the sockets wait for it to open again, and what was in memory goes. */
   detach(): void {
     for (const e of this.all.values()) {
-      if (e.timer) stop(e.timer);
+      if (e.timer) stop(e.timer.fiber);
       e.undo?.destroy();
       e.presence?.destroy();
     }
@@ -358,6 +358,8 @@ export class Participants<S extends TabSocket = TabSocket> {
       this.host.greet((msg) => json({ type: "view", ...msg }));
       return true;
     }
+    // A join can beat a late timer. Both the shell and the page get the room's current presence below.
+    for (const e of this.all.values()) this.expire(e);
     // The editor's shell (?shell=1): hears hello, its user's events, and JSON presence — never joins Yjs sync unless relay=1.
     if (tab.shell && !tab.relay) {
       this.of(tab.person, null, this.mine(tab.person.id).length ? undefined : !tab.readOnly);
@@ -743,15 +745,12 @@ export class Participants<S extends TabSocket = TabSocket> {
       // Its undo history starts before its first change.
       if (e.act.via) this.history(e);
     }
+    this.expire(e);
     e.activity = call.activity;
-    if (this.go(e, { on: "call", turn: call.turn }).includes("mark")) {
-      // The turn begins: its place in the undo history ("Undo the turn"), and a version of the document before it.
-      const turn: Turn = { id: call.turn!, from: e.undo?.count("undo") ?? 0, version: null, files: new Set() };
-      e.turn = turn;
-      this.seq++;
-      turn.version = await this.host.cutVersion().catch(() => null);
-    }
     try {
+      // go counts the call before it tells the tabs. Even a failure telling them must release that call.
+      const { marked } = this.go(e, { on: "call", turn: call.turn });
+      if (marked) await marked;
       const answer = await run();
       // What the call changed is in the journal before its answer: with nobody in the room, no tab holds it.
       if (call.changes) await Effect.runPromise(room.save);
@@ -765,7 +764,7 @@ export class Participants<S extends TabSocket = TabSocket> {
   /** The participant's turn is done (its user's own agent says so): it works here no more. */
   done(p: Participant): void {
     const e = p as Entry;
-    const effects = this.go(e, { on: "done" });
+    const { effects } = this.go(e, { on: "done" });
     if (!effects.includes("ended") && e.work.calls == 0) {
       const before = e.lastTurn;
       e.lastTurn = this.host.cutVersion().catch(() => before);
@@ -866,27 +865,53 @@ export class Participants<S extends TabSocket = TabSocket> {
 
   // ---------------------------------------------------------------- the owner of each participant's work
 
+  /** If the idle timer is overdue, end the run before anyone sees or extends it. A running call has no timer. */
+  private expire(e: Entry): boolean {
+    if (!e.timer || Date.now() < e.timer.due) return false;
+    stop(e.timer.fiber);
+    e.timer = null;
+    this.go(e, { on: "idle" });
+    return true;
+  }
+
   /** Takes a step of a participant's work, and does what it says. Answers the effects. */
-  private go(e: Entry, event: WorkEvent): WorkEffect[] {
+  private go(e: Entry, event: WorkEvent): { effects: WorkEffect[]; marked: Promise<void> | null } {
+    const starting = event.on == "call" && !working(e.work);
     const { work, effects } = step(e.work, event);
     e.work = work;
+    let marked: Promise<void> | null = null;
     for (const f of effects) {
-      if ((f == "stop" || f == "wait") && e.timer) stop(e.timer);
-      if (f == "stop") e.timer = null;
-      else if (f == "wait")
-        e.timer = later(IDLE_MS, () => {
-          e.timer = null;
-          this.go(e, { on: "idle" });
-        });
-      else if (f == "ended") {
+      if ((f == "stop" || f == "wait") && e.timer) stop(e.timer.fiber);
+      if (f == "mark") {
+        // Record the new turn before announcing it: even if that fails, later calls use this turn for Undo.
+        const turn: Turn = { id: work.turn!, from: e.undo?.count("undo") ?? 0, version: null, files: new Set() };
+        e.turn = turn;
+        this.seq++;
+        marked = this.host
+          .cutVersion()
+          .catch(() => null)
+          .then((version) => {
+            turn.version = version;
+          });
+      } else if (f == "stop") e.timer = null;
+      else if (f == "wait") {
+        e.timer = {
+          due: Date.now() + IDLE_MS,
+          fiber: later(IDLE_MS, () => {
+            e.timer = null;
+            this.go(e, { on: "idle" });
+          }),
+        };
+      } else if (f == "ended") {
         // The run of calls ended: the document cuts a version of it.
         const before = e.lastTurn;
         e.lastTurn = this.host.cutVersion().catch(() => before);
       }
     }
+    // The idle avatar badge uses the last edit's position. A new run must not revive it as a live caret.
     const on = working(work);
-    this.present(e, { busy: on, activity: on ? (e.activity ?? "working") : null });
-    return effects;
+    this.present(e, { busy: on, activity: on ? (e.activity ?? "working") : null, ...(starting ? { cursor: null } : {}) });
+    return { effects, marked };
   }
 
   /**
@@ -900,9 +925,11 @@ export class Participants<S extends TabSocket = TabSocket> {
     if (!aw) {
       aw = e.presence = new Awareness(new Y.Doc());
       const mine = aw;
-      aw.on("update", ({ added, updated, removed }: AwarenessChange) =>
-        applyAwarenessUpdate(this.room.awareness, encodeAwarenessUpdate(mine, [...added, ...updated, ...removed]), e)
-      );
+      aw.on("update", ({ added, updated, removed }: AwarenessChange) => {
+        // A renewal after the deadline publishes the idle state instead (expire calls present).
+        if (updated.length && this.expire(e)) return;
+        applyAwarenessUpdate(this.room.awareness, encodeAwarenessUpdate(mine, [...added, ...updated, ...removed]), e);
+      });
       aw.setLocalState({ user: e.author, busy: false, activity: null, cursor: null });
     }
     aw.setLocalState({ ...aw.getLocalState(), user: e.author, ...patch });

@@ -6,9 +6,11 @@
 // joined to it.
 
 import * as Effect from "effect/Effect";
-import { expect, spyOn, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
+import type { Participant } from "../../../document/room/room";
+import { IDLE_MS, type ShellPresence } from "../../../document/room/participants";
 import * as Y from "yjs";
-import { Awareness, Encoder, Decoder, applyAwarenessUpdate, encodeAwarenessUpdate } from "../../../contracts/room/yjs";
+import { Awareness, OUTDATED_MS, Encoder, Decoder, applyAwarenessUpdate, encodeAwarenessUpdate } from "../../../contracts/room/yjs";
 import { KEYS } from "../../../document/store/storage";
 import { DocSet, authorOf, authors, idAt, introduce, textAt } from "../../../document/model/content";
 import { colorFor, type Author } from "../../../shared/author";
@@ -35,6 +37,80 @@ const awareness = (bytes: number[]) => {
   e.writeBytes(new Uint8Array(bytes));
   return e.toBytes();
 };
+
+const presenceIn = (tab: FakeTab) =>
+  ([...tab.events].reverse().find((e) => (e as { type: string }).type == "presence") as { list: ShellPresence[] }).list;
+const agentIn = (tab: FakeTab) => presenceIn(tab).find((p) => p.user.kind == "agent");
+
+// The socket adapter fails as the room announces the call, before its body runs.
+async function failedStart(w: World, p: Participant, turn: string | null) {
+  const sockets = spyOn(w.sockets, Symbol.iterator).mockImplementationOnce(() => {
+    throw new Error("no socket list");
+  });
+  try {
+    await expect(w.tabs.during(p, { turn, activity: "reading", changes: false }, async () => {})).rejects.toThrow("no socket list");
+  } finally {
+    sockets.mockRestore();
+  }
+}
+
+test("a failed announcement on the first call of a turn still marks the turn for Undo", async () => {
+  const w = await made(undefined, 0);
+  await w.connectShell();
+  const p = w.tabs.of({ id: "ada", name: "Ada" }, "their agent", true);
+  await failedStart(w, p, "next");
+  await w.tabs.during(p, { turn: "next", activity: "editing", changes: true }, async () => w.tabs.edited(p, "index.html", 4));
+  w.tabs.done(p);
+  expect(w.tabs.undoable("ada").turn?.files).toEqual(["index.html"]);
+});
+
+test("an outside agent's failed start leaves no call running after an overlapping edit finishes", async () => {
+  const w = await made(undefined, 0);
+  const tab = await w.connectShell();
+  const p = w.tabs.of({ id: "ada", name: "Ada" }, "a shared agent (Ink)", true);
+  const check = { turn: null, activity: "reading", changes: false };
+  jest.useFakeTimers();
+  try {
+    await w.tabs.during(p, { ...check, activity: "editing", changes: true }, async () => {
+      w.tabs.edited(p, "index.html", 4);
+      await failedStart(w, p, null);
+      jest.advanceTimersByTime(IDLE_MS + 1);
+      expect(agentIn(tab)).toMatchObject({ busy: true, cursorPath: "index.html" });
+    });
+    // One last check restarts the wait. Crossing the first deadline must not end this one.
+    jest.advanceTimersByTime(1);
+    await w.tabs.during(p, check, async () => {});
+    jest.advanceTimersByTime(IDLE_MS - 1);
+    expect(agentIn(tab)).toMatchObject({ busy: true, cursorPath: "index.html" });
+    jest.advanceTimersByTime(1);
+    expect(w.tabs.working()).toBe(false);
+    expect(agentIn(tab)).toMatchObject({ busy: false, activity: null, cursorPath: "index.html" });
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test.each(["join", "renewal", "read"])("an agent's idle deadline passes before the timer runs: %s", async (next) => {
+  const w = await made(undefined, 0);
+  const tab = await w.connectShell();
+  const p = w.tabs.of({ id: "ada", name: "Ada" }, "a shared agent (Pen)", true);
+  if (next == "renewal") jest.useFakeTimers();
+  try {
+    await w.tabs.during(p, { turn: null, activity: "editing", changes: true }, async () => w.tabs.edited(p, "index.html", 4));
+    // Idle keeps the avatar badge. A new call must not light up the last edit again.
+    const clock = spyOn(Date, "now").mockReturnValue(Date.now() + OUTDATED_MS);
+    try {
+      if (next == "join") expect(agentIn(await w.connectShell())).toMatchObject({ busy: false, cursorPath: "index.html" });
+      else if (next == "renewal") jest.advanceTimersByTime(OUTDATED_MS / 10);
+      else await w.tabs.during(p, { turn: null, activity: "reading", changes: false }, async () => {});
+      expect(agentIn(tab)).toMatchObject({ busy: next == "read", cursorPath: next == "read" ? null : "index.html" });
+    } finally {
+      clock.mockRestore();
+    }
+  } finally {
+    if (next == "renewal") jest.useRealTimers();
+  }
+});
 
 test("idle, the document closes and tabs stay; presence passes between them without opening it; an edit wakes it, in a new object too", async () => {
   const w = await made();
@@ -508,11 +584,7 @@ test("a shell tab (?shell=1) gets zero binary Yjs frames, receives hello, JSON p
   });
   w.deliver(bo, awareness([...encodeAwarenessUpdate(boAw, [bo.doc.clientID])]));
   await w.settle();
-  const lastPresence = [...shell.events].reverse().find((e) => (e as { type?: string }).type == "presence") as {
-    type: "presence";
-    list: { client: number; user: Author; cursorPath?: string | null; activeAt?: number; tab?: string }[];
-  };
-  expect(lastPresence.list).toContainEqual({
+  expect(presenceIn(shell)).toContainEqual({
     client: bo.doc.clientID,
     user: { user: "bo", name: "Bo", color: colorFor("bo"), kind: "person" },
     cursorPath: "index.html",
