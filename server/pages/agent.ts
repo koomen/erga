@@ -39,7 +39,7 @@ const PANEL = `<div class="agent-glass">
 <p class="agent-hint" id="agent-hint" role="status" hidden></p>
 <div class="agent-banner" id="agent-banner" role="status" hidden></div>
 <form class="agent-compose" id="agent-form">
-<div class="agent-field" id="agent-field"><textarea id="agent-input" rows="1" placeholder="Ask the agent…" aria-label="Message the agent" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore></textarea></div>
+<div class="agent-field" id="agent-field"><textarea id="agent-input" data-live-skip rows="1" placeholder="Ask the agent…" aria-label="Message the agent" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore></textarea></div>
 <button type="submit" class="agent-send" id="agent-send">Send</button>
 </form>
 <div class="agent-ask" id="agent-ask" hidden><div class="box" role="alertdialog" aria-modal="true" aria-labelledby="agent-ask-q"><p id="agent-ask-q"></p><div class="acts"><button type="button" class="cancel">Cancel</button><button type="button" class="go">New conversation</button></div></div></div>

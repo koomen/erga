@@ -37,6 +37,9 @@ export interface Panel {
   drawn: Drawn | null;
 }
 
+/** Sign-out signals other tabs to clear the pane. Only a timestamp goes into localStorage. */
+export const PANEL_SIGN_OUT = "erga:agent-sign-out";
+
 const SETTINGS = "erga:settings:v1",
   LAST = "erga:agent:v1",
   OPEN = LAST + ":",

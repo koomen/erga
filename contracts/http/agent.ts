@@ -71,6 +71,8 @@ export type AgentServiceConfig = typeof AgentServiceConfig.Type;
 
 /** GET /api/agent answer: whether the agent is on, its active model/thread, menu options, and conversation log. */
 export const AgentState = Schema.Struct({
+  /** On a fresh check before retrying a refused message, the server's authenticated person. */
+  person: Schema.optional(Schema.String),
   enabled: Schema.Boolean,
   reason: Schema.optional(Schema.String),
   model: Schema.optional(Schema.NullOr(Schema.String)),
@@ -90,6 +92,10 @@ export type AgentState = typeof AgentState.Type;
 
 /** POST /api/agent payload: a message, optional page context, attachments, tab message id, and editor context. */
 export const PromptBody = Schema.Struct({
+  /** A person retrying an ordinary send after sign-in. Never steer or follow a changed destination. */
+  retry: Schema.optional(
+    Schema.Struct({ thread: Schema.String, choice: Schema.NullOr(Schema.String), first: Schema.NullOr(Schema.Number) })
+  ),
   text: Schema.optional(Schema.Unknown),
   context: Schema.optional(Schema.Unknown),
   files: Schema.optional(Schema.Unknown),

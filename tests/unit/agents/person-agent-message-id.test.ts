@@ -73,3 +73,24 @@ test("the same message sent again (Try again after a late answer) goes once", as
     { length: 5, id: "m-3" },
   ]);
 });
+
+test("an ordinary retry can't follow a changed thread or steer a busy agent", async () => {
+  const a = agents();
+  const state = await a.agentState("ada", null, "http://x");
+  if (!state.enabled) throw new Error("script off");
+  const target = { thread: state.thread, choice: state.choice, first: null };
+  const send = (thread: string) =>
+    a.agentPrompt("ada", "http://x", "Wait", null, [], null, "Ada", "again", undefined, false, { ...target, thread });
+  expect((await send("another")).ok).toBe(false);
+  for (const [id, steer, first] of [
+    ["again", true, null],
+    [undefined, false, null],
+    ["again", false, 123],
+  ] as const) {
+    const result = await a.agentPrompt("ada", "http://x", "Wait", null, [], null, "Ada", id, undefined, steer, { ...target, first });
+    expect(result.ok).toBe(false);
+  }
+  await a.agentPrompt("ada", "http://x", '@script [{"text":"Done","delay":80}]', null, [], null, "Ada", "first");
+  expect((await send(target.thread)).ok).toBe(false);
+  expect((await users(a)).map((m) => m.id)).toEqual(["first"]);
+});

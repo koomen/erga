@@ -95,3 +95,44 @@ test("a page that says one address six times as it loads, then nothing: the tab 
   const { checks } = await asks((t, missed) => t < 6000 && missed(FILE("gone")));
   expect(checks.filter((t) => t > 6000)).toEqual([MISS_MS, 60_000]);
 });
+
+test("a release 401 warns once without signing out or retrying; a new release waits for unsent pane rows even hidden", async () => {
+  let calls = 0;
+  await withLiveEnv(
+    {
+      url: "https://app.example.com/doc/a",
+      withIdle: false,
+      fetchImpl: async (url) => {
+        if (String(url) != "/api/release") return new Response("");
+        if (++calls == 1) return new Response("", { status: 401 });
+        return json({ version: "next", wire: -1, files: { "frame.js": "/_erga/frame-bbbb2222.js" } });
+      },
+    },
+    async (env) => {
+      const account = env.doc.createElement("div");
+      account.setAttribute("data-erga-account", "in");
+      env.doc.body.append(account);
+      env.win.ergaBuilt = { "frame.js": "/_erga/frame-aaaa1111.js" };
+      await loadLive();
+      let out = false;
+      env.api().signedOut(() => {
+        out = true;
+      });
+      await env.advance(30_000);
+      expect(calls).toBe(1);
+      const note = () => env.doc.body.children.find((c) => c.className == "erga-live-note");
+      expect(note()?.querySelector("a")?.textContent).toBe("Sign in");
+      expect(out).toBe(false);
+      const panel = { unsent: true };
+      env.win.ergaAgentPanel = panel;
+      env.doc.visibilityState = "hidden";
+      env.win.dispatchEvent({ type: "focus" });
+      await env.advance(5000);
+      expect(note()).toBeUndefined();
+      expect(env.reloaded).toBe(0);
+      panel.unsent = false;
+      await env.advance(5000);
+      expect(env.reloaded).toBe(1);
+    }
+  );
+});

@@ -16,6 +16,7 @@ import { act, openCard } from "../documents/tree-rows";
 import { barOpacity } from "../viewer/viewer";
 import { soon } from "./shell";
 import { pressOn } from "../helpers/press";
+import { hold } from "../helpers/hold";
 import { goOffline, watchSockets, withoutOffline } from "../sync/room";
 
 const s = await servers.main();
@@ -348,6 +349,16 @@ journey("offline, and back; then sign-out", () => {
     await soon(() => ed.frame(KEPT)).toEqual(ALL);
     await soon(() => ed.eval(KEPT)).toEqual(APP);
     expect((await ed.eval<string[]>(SHELL_KEYS)).length).toBeGreaterThan(0);
+    // A pane refusal can be recovered after temporary expiry, never after deliberate sign-out.
+    await ed.openAgent();
+    const refused = await hold(tab.page, { url: /\/api\/agent\?/, method: "POST" });
+    await tab.page.focus("#agent-input");
+    await tab.page.keyboard.insertText("Unsent");
+    await tab.page.keyboard.press("Enter");
+    await refused.answer(401, {});
+    await refused.end();
+    await tab.page.waitForSelector(".msg-user.failed .send-failed a");
+    await tab.page.keyboard.insertText("Draft");
     // Tab B signs out.
     const b = await tab.page.context().newPage();
     await b.goto(`${new URL(ed.address).origin}/auth/logout`);
@@ -357,6 +368,9 @@ journey("offline, and back; then sign-out", () => {
       "tab B signed out"
     );
     await b.close();
+    await soon(() => tab.page.locator(".agent-recovery").textContent()).toBe("You are signed out.");
+    expect(await tab.page.locator(".msg-user.failed").count()).toBe(0);
+    expect(await tab.page.inputValue("#agent-input")).toBe("");
     await soon(async () => ({ app: await ed.eval(KEPT), pages: await ed.frame(KEPT) })).toEqual({ app: NONE, pages: NONE });
     expect(await ed.eval<string[]>(SHELL_KEYS)).toEqual([]);
 

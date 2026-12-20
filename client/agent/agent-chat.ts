@@ -107,9 +107,14 @@ export interface Chat {
    * A message just sent (with what's attached), with the tab's id for it: shown dimmed until the transcript has a
    * message with that id. `resend` sends it again, with the same id (Try again).
    */
-  pending(id: string, text: string, files: FileRef[] | undefined, resend: () => void, steering?: () => boolean): void;
+  pending(id: string, text: string, files: FileRef[] | undefined, resend: (recover: boolean) => void, steering?: () => boolean): void;
   /** The message `id` wasn't sent: it says so, with Try again. */
-  failed(id: string, reason: string): void;
+  failed(id: string, reason: string, session?: boolean): void;
+  /** The tab is the only copy until the server has it. */
+  unsent(): boolean;
+  recovering(): boolean;
+  /** Sends refused at sign-in. A late echo or reset removes the action with the row. */
+  refused(): { note: HTMLElement; retry: () => void }[];
   /** The steer `id` may or may not have reached the agent: it says so, with no Try again. */
   unconfirmed(id: string): void;
   /** A message is on its way: sent, and the transcript doesn't have it yet. */
@@ -752,7 +757,10 @@ export function chat(opts: ChatOptions): Chat {
   }
 
   // Outgoing messages shown dimmed until echoed by the host (sends.ts).
-  const sends = new Map<string, { state: SendState; el: HTMLElement; resend: () => void; steering?: () => boolean }>();
+  const sends = new Map<
+    string,
+    { state: SendState; el: HTMLElement; resend: (recover: boolean) => void; steering?: () => boolean; session?: boolean }
+  >();
   const sending = () => [...sends.values()].some((m) => m.state == "pending" && !m.steering?.());
   function step(id: string, ev: SendEvent) {
     const m = sends.get(id);
@@ -774,6 +782,8 @@ export function chat(opts: ChatOptions): Chat {
       m.el.append(note);
       pin();
     } else if (effect?.t == "show-unconfirmed") {
+      // We can't offer another retry or wait forever for a receipt that might never come.
+      m.session = false;
       m.el.classList.replace("pending", "unconfirmed");
       const note = document.createElement("span");
       note.className = "send-unconfirmed";
@@ -786,7 +796,7 @@ export function chat(opts: ChatOptions): Chat {
       m.el.classList.replace("failed", "pending");
       logEl.append(m.el);
       follow(true);
-      m.resend();
+      m.resend(!!m.session);
     }
     mark();
   }
@@ -879,7 +889,7 @@ export function chat(opts: ChatOptions): Chat {
     pin();
   }
 
-  function pending(id: string, text: string, files: FileRef[] | undefined, resend: () => void, steering?: () => boolean) {
+  function pending(id: string, text: string, files: FileRef[] | undefined, resend: (recover: boolean) => void, steering?: () => boolean) {
     const el = document.createElement("div");
     el.className = "msg-user pending";
     userMessage(el, text, files, Date.now());
@@ -915,7 +925,22 @@ export function chat(opts: ChatOptions): Chat {
     follow,
     pin,
     pending,
-    failed: (id, reason) => step(id, { t: "fail", reason }),
+    failed(id, reason, session) {
+      const m = sends.get(id);
+      if (m) m.session = session;
+      step(id, { t: "fail", reason });
+    },
+    unsent: () => [...sends.values()].some((m) => m.state == "pending" || m.session),
+    recovering: () => [...sends.values()].some((m) => m.session),
+    refused() {
+      const rows = [];
+      for (const [id, m] of sends) {
+        if (!m.session || m.state != "failed") continue;
+        const note = m.el.querySelector<HTMLElement>(".send-failed")!;
+        rows.push({ note, retry: () => step(id, { t: "retry" }) });
+      }
+      return rows;
+    },
     unconfirmed: (id) => step(id, { t: "unconfirmed" }),
     sending,
     awaiting: () => awaited || sending(),

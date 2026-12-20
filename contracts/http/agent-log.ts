@@ -95,6 +95,17 @@ export interface Log {
   undoable: number;
 }
 
+/** A connected agent names its thread. The embedded agent reuses its name on reset, so check the
+ * beginning of an existing conversation too. A second failed message can follow the first one's retry. */
+export function sameConversation(
+  target: { thread: string; choice: string | null; first: number | null },
+  thread: string | undefined,
+  choice: string | null | undefined,
+  log: Log
+): boolean {
+  return target.thread == thread && target.choice === choice && (target.first == null || target.first === log.items[0]?.at);
+}
+
 export const emptyLog = (): Log => ({ items: [], busy: false, undoable: 0 });
 
 /**

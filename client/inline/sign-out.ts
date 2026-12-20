@@ -8,7 +8,7 @@
 // agent's panel (client/agent/person-agent.ts keeps it for the tab's next page), the messages half typed to the agent,
 // and the quick search's record of the person's documents (client/common/quick-search.ts).
 
-import { forgetDrafts, savePanel } from "../common/agent-panel";
+import { forgetDrafts, PANEL_SIGN_OUT, savePanel } from "../common/agent-panel";
 import { clearOffline } from "../../shared/browser/offline";
 import { KEPT } from "../common/quick-search";
 import { CLEAR_PATH, ORIGINS_KEY } from "../../shared/offline";
@@ -22,6 +22,12 @@ export default function signOut(C: { to: string }): void {
     origins = (JSON.parse(localStorage.getItem(ORIGINS_KEY) ?? "[]") as unknown[]).filter(
       (o): o is string => typeof o == "string" && /^https?:\/\/[^/]+$/.test(o)
     );
+  } catch {
+    /* no storage */
+  }
+  // No account or content crosses tabs. An open agent pane must drop private, in-memory sends too.
+  try {
+    localStorage.setItem(PANEL_SIGN_OUT, String(Date.now()));
   } catch {
     /* no storage */
   }

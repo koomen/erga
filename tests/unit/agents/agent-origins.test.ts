@@ -29,3 +29,37 @@ test("no other origin: not to read, write or listen", async () => {
   ])
     expect((await fetch(`${site}${path}`, { method, headers: { Origin: "https://ops.example" } })).status, path).toBe(403);
 });
+
+test("a pane check and its POST both stop before the agent after an account switch or revoked document access", async () => {
+  for (const method of ["GET", "POST"]) {
+    for (const [login, doc] of [
+      ["other", ""],
+      ["bob", "?doc=lost"],
+    ]) {
+      const result = await respond(
+        agentApi,
+        new Request(site + "/api/agent" + doc, {
+          method,
+          headers: { Origin: site, "X-Erga-Person": login, "X-Erga-Check": "pane" },
+        }),
+        fakePlatform({
+          sessionOf: async () => ({ login: "bob", name: "Bob" }),
+          directory: { openAs: async () => null },
+          personAgent: () => {
+            throw new Error("a denied request reached the agent");
+          },
+        })
+      );
+      expect(result.status).toBe(403);
+    }
+  }
+});
+
+test("a retry must carry the account check", async () => {
+  const r = await fetch(site + "/api/agent", {
+    method: "POST",
+    headers: { Origin: site, "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "Again", id: "m", retry: { thread: "embedded", choice: null, first: null } }),
+  });
+  expect(r.status).toBe(409);
+});

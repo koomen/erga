@@ -27,7 +27,7 @@ import type { AgentState } from "../../contracts/http/agent";
 import { live } from "../live/client";
 import { liveSocket } from "../live/socket";
 import { restoredFor } from "../live/restore";
-import { createAgentLoader, retryPost } from "./agent-sync";
+import { createAgentLoader } from "./agent-sync";
 import { COALESCE_DEBOUNCE_MS, COALESCE_MAX_WAIT_MS, createCoalescer } from "../../shared/coalesce";
 import { AGENT_CONNECTED, CONNECT_AGENT } from "../common/agent-prompt";
 import { asUser } from "../common/tools";
@@ -68,7 +68,8 @@ import { CONNECT_CARD } from "./service-connect";
 import type { AgentServiceThreadSummary } from "./service-adapter";
 import { mountTurn, type TurnFacts } from "./turn-summary";
 import { mountVoice, type VoiceControl } from "./voice";
-import { postAnswer, steerRefusal } from "./sends";
+import { paneSends } from "./pane-sends";
+import { steerRefusal } from "./sends";
 
 const $ = (id: string) => document.getElementById(id)!;
 watchViewport();
@@ -127,6 +128,24 @@ const talk = chat({
   },
 });
 const log = talk.log;
+const sends = paneSends({
+  talk,
+  call,
+  update: applyState,
+  refresh: renderBusy,
+  pause() {
+    loader.dispose();
+    events.stop();
+    begun = false;
+  },
+  resume: begin,
+  forget() {
+    pendingDrafts.clear();
+    input.value = "";
+    att.clear();
+    savePanel({ drawn: null });
+  },
+});
 /** The agent in use takes a message into the turn that runs (AgentState.steer); else a message during its turn is refused. */
 let steerable = false;
 let off: string | null = "Connecting to the agent…";
@@ -292,7 +311,9 @@ function syncConnection(ev: ConnectionEvent) {
 }
 /** Why a message can't go by this path now (send-gate.ts), or null if it can. */
 const gate = (path: SendPath, text: string) =>
-  canSend(path, { off, disconnected: disconnectedReason(), reading: att.reading, text, files: att.files.length });
+  sends.locked()
+    ? "Check sign-in first."
+    : canSend(path, { off, disconnected: disconnectedReason(), reading: att.reading, text, files: att.files.length });
 /** Why Send can't send right now, or null if it can. */
 const blocker = () => gate("box", input.value);
 let lastSendDisabled = "";
@@ -313,6 +334,7 @@ function renderSend(busy = log.busy || talk.sending(), disc = disconnectedReason
   }
 }
 function renderBusy() {
+  sends.render();
   busyChanged();
   // At work: as the server says, or a message of this tab's on its way to it.
   const busy = log.busy || talk.sending();
@@ -403,52 +425,24 @@ function ask(text: string, ctx: string | null, files: Attachment[] = []) {
     renderBusy();
     return;
   }
-  const page = feedbackContext();
-  // While the agent works (or a message of this tab's is on its way to it), the message steers that turn now: the
-  // server answers once the agent has it, or refuses it, and it shows Not sent; with no answer in time, it shows
-  // Delivery unconfirmed. It never waits for the turn's end. Try again goes by the agent's state then: into the turn
-  // that runs, or as a new message.
-  // A steer sent while this tab's earlier message is on its way can reach the server first (a slow upload): no turn
-  // runs yet, and the server refuses it at once ("no turn is running"), so it shows Not sent with Try again. On
-  // purpose: it can't wait for the earlier message's turn (it may never start), nor go as a prompt held for a later
-  // turn; neither is the steer the person sent now.
+  const body = { text, context: ctx, files, id, page: feedbackContext() };
+  const original = { thread: activeThread ?? "embedded", choice, first: log.items[0]?.at ?? null };
+  // A message during a turn steers it. A retry after sign-in must stay an ordinary send,
+  // even when a later turn began before the person returned.
   let steer = log.busy || talk.awaiting();
-  const post = () =>
-    void postMessage(id, { text, context: ctx, files, id, page, ...(steer ? { steer: true } : {}) }, files.length > 0, steer);
   talk.pending(
     id,
     text,
     fileRefs(files),
-    () => {
-      steer = log.busy;
-      post();
+    (recover) => {
+      steer = !recover && log.busy;
+      void sends.send(body, original, steer, recover);
+      renderBusy();
     },
     () => steer
   );
   begin();
-  post();
-  // The agent shows at work from now, not from the server's first word of it.
-  renderBusy();
-}
-async function postMessage(id: string, body: object, withFiles: boolean, steer: boolean) {
-  // While the server restarts (a redeploy) it doesn't answer, or its gateway says so: the message waits and goes once it's back.
-  // A steer is tried once: replayed later, it would land in another turn. Refused, it shows Not sent, and Try again is
-  // the person's. Unanswered in time (the server's wait, or this one), the agent may still have it: Delivery unconfirmed.
-  const res = await retryPost(
-    () =>
-      call("/api/agent", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-        // (A steer waits for the agent's own answer: agents/person/steers.ts, STEER_WAIT_MS.)
-        signal: AbortSignal.timeout(withFiles ? 60_000 : steer ? 30_000 : 15_000),
-      }),
-    steer ? { deadlineMs: 0 } : {}
-  );
-  const reply = res instanceof Response && (steer || !res.ok) ? await res.json().catch(() => null) : null;
-  const ev = postAnswer(steer, res, reply);
-  if (ev?.t == "unconfirmed") talk.unconfirmed(id);
-  else if (ev?.t == "fail") talk.failed(id, ev.reason);
+  void sends.send(body, original, steer, false);
   renderBusy();
 }
 function sendPrompt(text: string, clearInput = false): boolean {
@@ -777,6 +771,7 @@ function renderModel(m: AgentState | null) {
 }
 /** The panel as the server's state `m` has it: the menu, the notice of a dropped agent, the thread and its conversation. */
 function applyState(m: Partial<AgentState>) {
+  if (!sends.accept(m)) return;
   const on = m.enabled !== false;
   if (m.log) phase = panelStep(phase, { t: "loaded" }).state;
   loader.supersede(phase == "as-left" && !m.log);
@@ -813,6 +808,7 @@ const loader = createAgentLoader({
   isService: () => !!service,
   heard: () => heard,
   async onService(a, signal) {
+    if (!sends.accept(a)) return;
     events.stop();
     syncConnection({ t: "sync", choice: null, label: null, disconnected: false });
     updateThreadChrome(null, null, false);
@@ -883,6 +879,7 @@ const loader = createAgentLoader({
     renderBusy();
   },
   onState(a, l) {
+    if (!sends.accept(a)) return;
     if (service) {
       service.destroy();
       service = null;
@@ -908,7 +905,7 @@ const loader = createAgentLoader({
     renderBusy();
   },
 });
-const load = (tries = 0, fresh = false) => loader.load(tries, fresh);
+const load = (tries = 0, fresh = false) => (sends.paused() ? undefined : loader.load(tries, fresh));
 
 // The agent's events, to this person only; a reconnect reads the whole conversation again. They come over a
 // WebSocket, not an EventSource: over HTTP/1.1 an EventSource holds one of the browser's six connections to the host
@@ -920,7 +917,7 @@ const events = liveSocket({
   ping: true,
   up: () => void load(),
   message(e) {
-    if (service) return;
+    if (service || sends.paused()) return;
     let m: { type?: string; ev?: LogEvent; id?: string; reason?: string } & Partial<AgentState>;
     try {
       m = JSON.parse(String(e.data));
@@ -947,6 +944,7 @@ const events = liveSocket({
       renderBusy();
     }
     if (m.type == "agent" && m.ev) {
+      if (m.ev.t == "reset" && !sends.accept({ enabled: false })) return;
       heard++;
       // A new conversation: what was typed for the old one goes with it.
       const ended = m.thread ?? activeThread;
@@ -986,7 +984,7 @@ const events = liveSocket({
 // opens its sockets to one host one at a time).
 let begun = false;
 function begin() {
-  if (begun || service) return;
+  if (begun || service || sends.paused()) return;
   begun = true;
   events.start();
 }
@@ -995,7 +993,7 @@ const serviceKeyOf = (a: AgentState) => (a.service ? [a.service.kind, a.service.
 // The person is back at the tab: an admin's change to the service's settings shows now, with no reload (asked only
 // of a service's pane, or one that is off); else a pane that waits for the service asks it again.
 const serviceAgain = async () => {
-  if (!service && !off) return;
+  if (sends.paused() || (!service && !off)) return;
   const a = await call("/api/agent?fresh")
     .then((r) => r.json() as Promise<AgentState>)
     .catch(() => null);
@@ -1023,6 +1021,7 @@ else
 window.addEventListener("pagehide", () => {
   loader.dispose();
   service?.destroy();
+  if (sends.locked()) return;
   const l = $("agent-log"),
     model = $("agent-model");
   const { save } = panelStep(phase, {
@@ -1040,19 +1039,22 @@ window.addEventListener("pagehide", () => {
   if (save) savePanel({ drawn: save });
 });
 
-// A new release, or a reload by hand: the page comes back as it was. The draft, the panel and its layout are kept
-// anyway; this keeps the files attached to the next message. Only here: a second keeper of them put them back twice.
+// Draft text already has a person and thread (draftScope), so the generic live field snapshot
+// skips the box. Bind its files to that person too. Never persist a failed send's files here.
 interface Kept {
-  files?: Attachment[];
+  person: string;
+  files: Attachment[];
 }
 live((l) => {
   l.hold(() => (voice?.armed ? "Voice Mode is on" : att.reading ? "files are being read" : null));
   // (By hand too, where the editor's shell is: it keeps its page by hand already. Elsewhere, an admin page's fields show
   // the server's state, and a reload by hand that kept them would show the old ones.)
-  l.keep("agent", (): Kept => ({ files: att.files }), { everyReload: () => window.ergaPage != null });
+  l.keep("agent", (): Kept => ({ person: $("agent").dataset.person!, files: sends.locked() ? [] : att.files }), {
+    everyReload: () => window.ergaPage != null,
+  });
 });
 const back = restoredFor<Kept>("agent");
-if (back?.files?.length) att.restore(back.files);
+if (back?.files.length && back.person == $("agent").dataset.person) att.restore(back.files);
 
 // ---------------------------------------------------------------- the document open
 
@@ -1113,6 +1115,7 @@ declare global {
       ask(text: string, context: string | null): void;
       readonly off: string | null;
       readonly busy: boolean;
+      readonly unsent: boolean;
     };
   }
 }
@@ -1126,6 +1129,9 @@ window.ergaAgentPanel = {
   },
   get off() {
     return off ?? disconnectedReason();
+  },
+  get unsent() {
+    return talk.unsent();
   },
   get busy() {
     return log.busy;

@@ -48,6 +48,7 @@
 import { retried } from "../common/module-retry";
 import { RESTORE_KEY, restored, type Saved } from "./restore";
 import type { ConnectionState, Live } from "./client";
+import { signInLink } from "./sign-in";
 import {
   CHECK_START,
   checkStep,
@@ -249,6 +250,8 @@ export function mountLive(restore: () => Saved | null = restored): void {
   // the browser itself says it's offline. A connection that is gone (its document was deleted) says so at once, and stays. It says what the connection asked it to (the editor's room: that the edits sync
   // later), and goes when every connection is back. In the editor's colours where the page has them (client/style.css,
   // client/styles/editor.css).
+  const unsent = () => !!window.ergaAgentPanel?.unsent;
+  let warning = false;
   let note: HTMLElement | null = null,
     updated: HTMLElement | null = null,
     noteTimer = 0;
@@ -269,12 +272,12 @@ export function mountLive(restore: () => Saved | null = restored): void {
     const gone = [...connections.values()].filter((c) => c.state == "gone");
     // (A connection with the note null says nothing while it's down: the editor's room, whose own note tells of edits not saved.)
     const down = gone.length ? gone : [...connections.values()].filter((c) => c.state == "down" && c.wasUp && c.note !== null);
-    if (!out && !down.length) {
+    if (!out && !warning && !down.length) {
       note?.remove();
       note = null;
       return;
     }
-    const left = !out && navigator.onLine && !gone.length ? Math.min(...down.map((c) => c.since)) + NOTE_AFTER_MS - now() : 0;
+    const left = !out && !warning && navigator.onLine && !gone.length ? Math.min(...down.map((c) => c.since)) + NOTE_AFTER_MS - now() : 0;
     if (left > 0) {
       // (None down for long enough: the note goes, with the words of a connection that may be back by now.)
       note?.remove();
@@ -286,17 +289,15 @@ export function mountLive(restore: () => Saved | null = restored): void {
       updated?.remove();
       note = pill();
     }
-    // Signed out: the note says so, with the way back in, to this page. It stays.
-    if (out) {
-      if (note.querySelector("a")) return;
-      const a = Object.assign(document.createElement("a"), { textContent: "Sign in", href: "/auth/sign-in" });
-      a.style.cssText = "color:var(--fg-strong,#1c1c1f);font-weight:600";
-      a.addEventListener("click", () => {
-        a.href = `/auth/sign-in?next=${encodeURIComponent(location.pathname + location.search + location.hash)}`;
-      });
-      note.setAttribute("role", "alert");
+    // The release check can meet the sign-in gate first. Keep editing and the live connections intact.
+    if (out || warning) {
+      const keepOpen = !out || unsent();
+      if (!keepOpen && note.querySelector('a[href^="/auth/sign-in"]')) return;
+      const link = signInLink(keepOpen);
+      link.style.cssText = "color:var(--fg-strong,#1c1c1f);font-weight:600";
+      if (out) note.setAttribute("role", "alert");
       note.style.pointerEvents = "auto";
-      note.replaceChildren("You are signed out. ", a);
+      note.replaceChildren(out ? "You are signed out. " : "Sign-in needed. Keep this tab open. ", link);
       return;
     }
     note.textContent = down.find((c) => c.note)?.note ?? "Reconnecting…";
@@ -383,8 +384,20 @@ export function mountLive(restore: () => Saved | null = restored): void {
 
   async function run(why: string): Promise<void> {
     const r = await nativeFetch("/api/release", { cache: "no-store", credentials: "same-origin" });
+    // A 401 isn't a restarting server. Finish this check so it doesn't start a retry loop.
+    if (r.status == 401) {
+      if (asMe("/api/release") && !warning) {
+        warning = true;
+        showNote();
+      }
+      return;
+    }
     if (!r.ok) throw new Error(`release: ${r.status}`);
     const { files, version, wire } = (await r.json()) as { files: Record<string, string>; version?: string; wire: number };
+    if (warning) {
+      warning = false;
+      showNote();
+    }
     const changed: string[] = [];
     const have = inUse();
     for (const [n, url] of Object.entries(files)) {
@@ -451,6 +464,8 @@ export function mountLive(restore: () => Saved | null = restored): void {
   // ------------------------------------------------------------------ reloading, at a safe moment
 
   function blocker(): string | null {
+    // A pending pane row can hold the tab's only copy of an attachment, even while signing in elsewhere.
+    if (unsent()) return "unsent agent messages";
     if (document.visibilityState == "hidden") return null;
     if (composing) return "composing";
     if (pointerHeld) return "pointer";
@@ -725,8 +740,14 @@ export function mountLive(restore: () => Saved | null = restored): void {
   window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     try {
       const r = await nativeFetch(input, init);
-      if (r.status == 401 && asMe(input, init)) signedOut();
+      // An ordinary pane send owns its 401 and checks the original account on return.
       const url = typeof input == "string" ? input : input instanceof URL ? input.href : input.url;
+      if (r.status == 401 && asMe(input, init)) {
+        if (unsent() && /^\/api\/agent(?:\/|$)/.test(new URL(url, location.href).pathname)) {
+          warning = true;
+          showNote();
+        } else if (new Headers(init?.headers).get("X-Erga-Check") != "pane") signedOut();
+      }
       const api = /\/api\//.test(url);
       if (r.status == 400 && api) check(REFUSED);
       else if (r.status == 404 && api) refused(url, (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase());
@@ -753,6 +774,9 @@ export function mountLive(restore: () => Saved | null = restored): void {
   });
   // (Every minute: one small answer, the files' builds and the release; the page itself only when the release changed.)
   const POLL_MS = (window as { __ergaLivePoll?: number }).__ergaLivePoll ?? 60_000;
+  addEventListener("focus", () => {
+    if (warning && !out) check("shown");
+  });
   setInterval(() => check("every minute"), POLL_MS);
   // The first look: the builds of the files this page uses, before any redeploy could change them.
   check("loaded");

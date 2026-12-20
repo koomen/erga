@@ -44,6 +44,11 @@ interface Asked {
 
 class AgentCall extends Context.Service<AgentCall, Asked>()("erga/AgentCall") {}
 
+async function accessibleDoc(platform: Platform, login: string, id: string) {
+  const at = await platform.directory?.openAs({ login }, "d", id);
+  return at && roleMay(at.role, "open") ? at.doc : null;
+}
+
 const control = (what: "reset" | "model" | "approve" | "deny", model?: string, choice?: string) =>
   Effect.gen(function* () {
     const a = yield* AgentCall;
@@ -85,13 +90,16 @@ const agentGroup = HttpApiBuilder.group(AgentApi, "panel", (h) =>
               ...(logo ? { logo } : {}),
             };
           }
-          return a.h.agentState(a.me.login, docOf(a.url), a.url.origin, a.me.name, fresh);
+          const state = await a.h.agentState(a.me.login, docOf(a.url), a.url.origin, a.me.name, fresh);
+          return a.request.headers.get("x-erga-check") == "pane" ? { ...state, person: a.me.login } : state;
         })
       )
     )
     .handle("prompt", ({ payload: b }) =>
       Effect.gen(function* () {
         const a = yield* AgentCall;
+        if (b.retry && a.request.headers.get("x-erga-check") != "pane")
+          return yield* Effect.fail({ ok: false as const, reason: "check sign-in first" });
         const r = yield* call(() =>
           a.h.agentPrompt(
             a.me.login,
@@ -103,7 +111,8 @@ const agentGroup = HttpApiBuilder.group(AgentApi, "panel", (h) =>
             a.me.name,
             typeof b.id == "string" && /^[\w-]{1,64}$/.test(b.id) ? b.id : undefined,
             b.page,
-            b.steer === true
+            b.steer === true,
+            ...(b.retry ? [b.retry] : [])
           )
         );
         if (r.unconfirmed) return { ok: true as const, unconfirmed: true as const };
@@ -124,10 +133,9 @@ const agentGroup = HttpApiBuilder.group(AgentApi, "panel", (h) =>
         call(async () => {
           // The person's own agents (their object holds only theirs), each document with its title and address while
           // the person may open it: a document taken from them since shows as its id alone.
-          const who = { login: a.me.login };
           const named = async (id: string) => {
-            const at = await a.platform.directory?.openAs(who, "d", id).catch(() => null);
-            return at && roleMay(at.role, "open") ? { id, title: at.doc.title, href: addressOf(at.doc) } : { id, title: null, href: null };
+            const doc = await accessibleDoc(a.platform, a.me.login, id).catch(() => null);
+            return doc ? { id, title: doc.title, href: addressOf(doc) } : { id, title: null, href: null };
           };
           const rows = await a.h.connectedAgents(a.me.login);
           const agents = await Promise.all(
@@ -197,6 +205,15 @@ const agentRoutes = (origin: string): Route =>
     if (!me)
       return json({ error: "Sign in as yourself to talk to your agent." }, (yield* call(() => platform.sessionOf(request))) ? 403 : 401);
     if (request.method != "GET" && request.headers.get("origin") != origin) return json({ error: "Forbidden" }, 403);
+    // The tab names the person it was made for. This can only restrict the verified session.
+    const expected = request.headers.get("x-erga-person");
+    if (expected != null && expected !== me.login) return json({ error: "Account changed" }, 403);
+    if (path == "/api/agent" && request.headers.get("x-erga-check") == "pane") {
+      if (!expected) return json({ error: "Missing account" }, 403);
+      const doc = docOf(url);
+      if (url.searchParams.has("doc") && (!doc || !(yield* call(() => accessibleDoc(platform, me.login, doc)))))
+        return json({ error: "Access denied" }, 403);
+    }
     let agentObj: ReturnType<Platform["personAgent"]> | undefined;
     const asked: Asked = {
       request,

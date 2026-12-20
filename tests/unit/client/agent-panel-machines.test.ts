@@ -4,6 +4,7 @@
 
 import { disconnectVerb, headHtml, type PickerOption } from "../../../client/agent/agent-picker";
 import { expect, test } from "bun:test";
+import { recoveryStep } from "../../../client/agent/pane-sends";
 import { postAnswer, sendStep, steerRefusal, type SendEvent, type SendState } from "../../../client/agent/sends";
 import { canSend, type SendFacts } from "../../../client/agent/send-gate";
 import {
@@ -479,4 +480,17 @@ test("connectionSync reads the server's panel state: off says nothing, and a bri
     disconnected: false,
     updating: false,
   });
+});
+
+test("a return that meets another 401 stays private, a stale answer can't undo a switch or sign-out", () => {
+  const left = recoveryStep("signin", "leave");
+  expect(left).toBe("away");
+  const checking = recoveryStep(left, "check");
+  expect(recoveryStep(checking, "401")).toBe("away");
+  for (const stop of ["changed", "denied", "out"] as const) {
+    const state = recoveryStep(checking, stop);
+    expect(recoveryStep(state, "verified")).toBe(stop);
+  }
+  expect(recoveryStep("out", "check")).toBe("out");
+  expect(recoveryStep("ready", "empty")).toBe("normal");
 });

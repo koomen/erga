@@ -14,6 +14,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { STALE_MS } from "../../agents/chat-store";
+import type { PromptBody } from "../../contracts/http/agent.ts";
 import { PersonAgents, type PersonAgentObject } from "../../agents/person/sessions.ts";
 import type { AgentSocketAttachment, BridgeInfo, BridgeSocketEntry, PanelSocketEntry } from "../../agents/person/sockets.ts";
 import type { DeliveredProblem, PendingProblem } from "../../shared/problem-hold.ts";
@@ -109,10 +110,11 @@ export class PersonAgent extends DurableObject<Env> implements PersonAgentObject
     name?: string,
     id?: string,
     page?: unknown,
-    steer?: boolean
+    steer?: boolean,
+    retry?: PromptBody["retry"]
   ) {
     await this.ensureAssets(origin);
-    return this.agents.agentPrompt(login, origin, text, context, attached, doc, name, id, page, steer);
+    return this.agents.agentPrompt(login, origin, text, context, attached, doc, name, id, page, steer, retry);
   }
   agentControl(login: string, doc: string | null, op: "reset" | "model" | "approve" | "deny", model?: string, choice?: string) {
     return this.agents.agentControl(login, doc, op, model, choice);

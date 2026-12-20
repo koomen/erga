@@ -11,6 +11,7 @@ import type { ToBridge } from "../../../contracts/bridge/protocol";
 import { openEditor } from "../helpers/editor";
 import { expect, settle, until, type Server, type Tab } from "../helpers/fixtures";
 import { hold } from "../helpers/hold";
+import { onDisk } from "../helpers/drops";
 import { newToken } from "../helpers/new-token";
 import { answered, answers, atPlace, logPlace, newConversation, paneOpen, say } from "./panel";
 import { clickOn, pressOn } from "../helpers/press";
@@ -321,6 +322,85 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
     bridge.sendEvent(docId, { t: "busy", busy: false });
     bridge.turnDone(docId);
     await answered(tab.page, "Renamed.", 5_000);
+
+    // Sign-in refuses two ordinary browser sends while the bridge stays connected. A later GET must
+    // leave the sign-in link opening elsewhere and the pane able to reconnect and hear both answers.
+    received.length = 0;
+    const attempts: { id: string; text: string; files: { data: string }[]; steer?: boolean }[] = [];
+    const since = tab.errors.length;
+    await page.route(
+      (url) => url.pathname == "/api/agent",
+      (route) => {
+        if (route.request().method() == "POST") {
+          attempts.push(route.request().postDataJSON());
+          if (attempts.length <= 2 || attempts.length == 5) return route.fulfill({ status: 401 });
+          if (attempts.length == 6) return route.fulfill({ status: 503 });
+        }
+        return route.continue();
+      }
+    );
+    const failed = page.locator("#agent-log .msg-user.failed").filter({ hasText: "Trail" });
+    await say(page, "Trail notes");
+    await failed.getByText("Sign in").waitFor();
+    await page.setInputFiles("#agent-form input[type=file]", onDisk("trail.png"));
+    await page.waitForSelector(".agent-attachments .image:not(.reading)");
+    await say(page, "Trail map");
+    await failed.locator("img").waitFor();
+    await page.focus("#agent-input");
+    await page.keyboard.insertText("Still writing");
+    await page.route("**/api/agent", (r) => r.fulfill({ status: 401 }), { times: 1 });
+    expect(await ed.eval<number>('fetch("/api/agent").then(r => r.status)')).toBe(401);
+    expect(await page.getAttribute(".erga-live-note a", "target")).toBe("_blank");
+    expect(await failed.locator('a[target="_blank"][rel~="noopener"]').count()).toBe(2);
+    // A return from sign-in. The browser in this test keeps every tab focused. A failed check
+    // can't unlock anything. Only the third one, with the original account, restores the rows.
+    const back = () => page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    const cover = page.locator(".agent-recovery");
+    for (const status of [503, 403]) {
+      await page.route("**/api/agent?fresh*", (r) => r.fulfill({ status }), { times: 1 });
+      await back();
+      await expect.poll(() => cover.textContent()).toContain(status == 503 ? "Couldn’t check sign-in" : "cannot access");
+      expect(await failed.first().isVisible()).toBe(false);
+      expect(await page.isVisible("#agent-input")).toBe(false);
+      expect(await failed.locator("img").isVisible()).toBe(false);
+    }
+    await back();
+    const again = failed.getByText("Try again");
+    await expect.poll(() => again.count()).toBe(2);
+    expect(attempts.length).toBe(2);
+    expect(received).toEqual([]);
+    for (const n of [1, 0]) {
+      await again.nth(n).dblclick();
+      await until(() => received.length == 2 - n, 5000, "only the chosen message reaches the bridge");
+      const before = attempts[n];
+      const after = attempts.at(-1)!;
+      expect([after.id, after.text, after.files, after.steer]).toEqual([before.id, before.text, before.files, undefined]);
+      const last = received.at(-1);
+      if (last?.type != "prompt") throw new Error("Expected a prompt");
+      expect([last.id, last.text, last.steer, last.files?.[0]?.data]).toEqual([before.id, before.text, undefined, before.files[0]?.data]);
+      bridge.sendEvent(docId, { t: "text", delta: "Got " + before.text });
+      bridge.sendEvent(docId, { t: "busy", busy: false });
+      bridge.turnDone(docId);
+      await answered(page, "Got " + before.text, 5000);
+    }
+    expect(attempts.length).toBe(4);
+    expect(attempts[1].files[0].data.length).toBeGreaterThan(0);
+    expect(await failed.count()).toBe(0);
+    expect(await typed()).toBe("Still writing");
+    await page.fill("#agent-input", "");
+    // A retry with no receipt is ambiguous. Don't offer to send it again or hold every future reload.
+    const canLeave = () => page.evaluate(() => window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+    await say(page, "Trail conditions");
+    await failed.getByText("Check again").waitFor();
+    expect(await canLeave()).toBe(false);
+    await failed.getByText("Check again").click();
+    await again.click();
+    const unknown = page.locator(".msg-user.unconfirmed").filter({ hasText: "Trail conditions" });
+    await unknown.getByText(/Delivery unconfirmed/).waitFor();
+    expect(await unknown.getByText("Try again").count()).toBe(0);
+    expect(await canLeave()).toBe(true);
+    expect(attempts.length).toBe(6);
+    tab.errors.splice(since, Infinity, ...tab.errors.slice(since).filter((s) => !/status of (401|403|503)/.test(s)));
     plain = false;
 
     await pressOn(tab.page, "#agent-close");

@@ -120,7 +120,10 @@ body.layout-dragging, body.layout-dragging * { cursor: grabbing !important; user
 .send-unconfirmed { display: block; margin-top: 4px; font-size: 12.5px; }
 .msg-user.failed { box-shadow: inset 0 0 0 1px #d0453a; }
 .send-failed { display: block; margin-top: 4px; color: #d0453a; font-size: 12.5px; }
-.send-failed button { border: 0; background: none; padding: 0; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
+.agent-card.agent-locked > :not(.agent-recovery) { display: none !important; }
+.agent-recovery:not([hidden]) { display: grid; justify-items: center; align-content: center; text-align: center; gap: 12px; flex: 1; padding: 22px; }
+.agent-recovery a, .agent-recovery button, .send-failed a, .send-failed button { border: 0; background: none; padding: 0; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
+.send-failed button:disabled { opacity: .55; cursor: default; }
 .msg-user { align-self: flex-end; max-width: 88%; background: var(--code-bg); border-radius: 12px; padding: 7px 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* An answer is Markdown (client/agent/markdown.ts). It reads as one calm column: a heading is the answer's own size
    (14px; the two top levels 15px), and space sets it apart, not size. Bold has a heading's weight, so a bold list item

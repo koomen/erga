@@ -25,7 +25,8 @@ import { turnDone, type Caller } from "../../server/operations/index.ts";
 import { roleMay, type Directory, type Route as DocRoute } from "../../server/directory/index.ts";
 import { assetManifest, loadAssets } from "../../server/pages/index.ts";
 import { isModelChoice, type AgentSettings } from "../models.ts";
-import { emptyLog, reduce, stamp, type Log, type LogEvent } from "../../contracts/http/agent-log.ts";
+import type { PromptBody } from "../../contracts/http/agent.ts";
+import { emptyLog, reduce, sameConversation, stamp, type Log, type LogEvent } from "../../contracts/http/agent-log.ts";
 import { checkAttachments, fileRefs } from "../../shared/attach.ts";
 import { VIA } from "../../shared/attribution.ts";
 import {
@@ -499,14 +500,15 @@ export class PersonAgents {
     name?: string,
     id?: string,
     page?: unknown,
-    steer = false
+    steer = false,
+    retry?: PromptBody["retry"]
   ): Promise<SteerAnswer> {
     const targetDoc = doc ?? null;
     const ctx = context?.slice(0, 4000) || null;
     this.origins.set(login, origin);
-    // Steer (the pane's message while the agent works): into the turn that runs now, or refused, and the pane shows it
-    // Not sent; never held for a next turn. Unanswered in time, it is unconfirmed (steers.ts). It needs its id: the
-    // transcript's copy, the agent's receipt, carries it.
+    // A steer needs a receipt from this turn. A retry after sign-in must never steer.
+    const changed = { ok: false, reason: "the agent is busy or the conversation changed" };
+    if (retry && (steer || !id)) return changed;
     if (steer && !id) return { ok: false, reason: "a steer needs the message's id" };
     const active = activeBridge(this.bridgesOf(login), targetDoc);
     if (active) {
@@ -514,6 +516,7 @@ export class PersonAgents {
       const thread = localThreadKey(active.id, tid);
       const log = this.localLogOf(login, targetDoc, active.id, tid);
       if (id && log.items.some((i) => i.kind == "user" && i.id == id)) return { ok: true };
+      if (retry && (log.busy || !sameConversation(retry, thread, localChoice(active.id), log))) return changed;
       if (steer && !active.steer) return { ok: false, reason: `${bridgeLabelFor(active, targetDoc)} can't take a message during its turn` };
       if (steer && !log.busy) return { ok: false, reason: "no turn is running" };
       const files = checkAttachments(attached);
@@ -576,7 +579,11 @@ export class PersonAgents {
     const turn = current && this.ended.get(current);
     const s = await this.session(login, targetDoc, origin, name);
     if (typeof s == "string") return { ok: false, reason: `the agent is off: ${s}` };
-    s.page = page ?? null;
+    const moved = () =>
+      retry &&
+      (s.agent.log().busy ||
+        !sameConversation(retry, selectedThreadKey(this.bridgesOf(login), targetDoc), s.agent.modelChoice, s.agent.log()));
+    if (moved()) return changed;
     if (id && s.agent.log().items.some((i) => i.kind == "user" && i.id == id)) return { ok: true };
     // (While a run goes, prompt() steers it: agents/turn.ts.)
     if (steer && !s.agent.log().busy) return { ok: false, reason: "no turn is running" };
@@ -592,6 +599,8 @@ export class PersonAgents {
         }
     if (steer && (s.agent !== current || this.ended.get(s.agent) !== turn || !s.agent.log().busy))
       return { ok: false, reason: "no turn is running" };
+    if (moved()) return changed;
+    s.page = page ?? null;
     s.agent.prompt(text.slice(0, 20000), ctx, files, id);
     return { ok: true };
   }
