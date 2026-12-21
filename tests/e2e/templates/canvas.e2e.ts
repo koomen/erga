@@ -18,6 +18,7 @@ import {
   exportPdfCheck,
   frameAt,
   inPage,
+  linkJourney,
   near,
   newDoc,
   openTab,
@@ -315,3 +316,11 @@ journey("the canvas template served as it is, on a plain server", () => {
     await expect.poll(() => has(".tools")).toBe(false);
   });
 });
+
+linkJourney(
+  s,
+  "canvas",
+  '<div class="canvas"></div>',
+  (link) => `<div class="canvas"><div class="box" id="b1" style="left:40px;top:40px;width:200px;height:90px"><p>${link}</p></div></div>`,
+  ".canvas-ui .erga-handle"
+);

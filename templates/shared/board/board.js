@@ -34,7 +34,7 @@
 // after it.
 
 import { button, icons, menuKey, openMenu, sep } from "../controls.js";
-import { editorHistory } from "../local.js";
+import { editorHistory, followsLink } from "../local.js";
 import { handlePoints, resize } from "../place.js";
 import { createStage } from "../stage.js";
 import { FAR, find } from "./find.js";
@@ -725,7 +725,7 @@ const dragged = (e) => !!down && Math.hypot(e.clientX - down.x, e.clientY - down
 addEventListener(
   "click",
   (e) => {
-    if (!editing() || e.target == tools || dragged(e)) return;
+    if (!editing() || e.target == tools || dragged(e) || followsLink(e)) return;
     const t = document.elementFromPoint(e.clientX, e.clientY),
       f = frameOf(t);
     shut();

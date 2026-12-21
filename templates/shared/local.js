@@ -2,6 +2,12 @@
 // own edits (<meta name="erga-api">), applying their DOM operations, keeping drafts in localStorage, downloading a copy
 // of the page, and serializing ergaEditor.call edits.
 
+/** Leave a ⌘-click (Ctrl elsewhere) to the page's link handler before an editor can capture the pointer for a drag. */
+export function followsLink(e) {
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  return e.button == 0 && !e.altKey && (mac ? e.metaKey : e.ctrlKey) && !!e.target.closest?.("a[href]");
+}
+
 /** Escapes text for HTML text and double-quoted attribute values. */
 export const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 

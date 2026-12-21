@@ -22,7 +22,7 @@
 import { DISK_MS, F, openEditor, type Editor } from "../helpers/editor";
 import { expect, journey, servers, test } from "../helpers/fixtures";
 import { idOf } from "../helpers/tools";
-import { dragTo, escape, full, touch } from "./templates";
+import { dragTo, escape, full, linkJourney, touch } from "./templates";
 import { pointerOnPage } from "../helpers/press";
 import { apisOf, person } from "../agent/panel";
 
@@ -757,3 +757,11 @@ async function runOldDeckChecks(ed: Editor, write: (oldText: string, newText: st
   await ed.drag(f.x + r[0] + r[2] * 0.02, f.y + r[1] + r[3] * 0.95, f.x + r[0] + r[2] * 0.9, f.y + r[1] + r[3] * 0.1, 1);
   expect(await ed.frame<number>(`${F}.querySelector("deck-editor").shadowRoot.querySelectorAll(".fr.sel").length`)).toBe(0);
 }
+
+linkJourney(
+  s,
+  "slides",
+  '<div class="box title"',
+  (link) => `<div class="box" data-erga-noedit style="left:30%;top:10%;width:40%">${link}</div><div class="box title"`,
+  "deck-editor .fr.sel:not(.text)"
+);

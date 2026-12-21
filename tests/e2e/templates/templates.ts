@@ -7,16 +7,48 @@ import { join } from "node:path";
 import type { Frame, Page } from "playwright-core";
 import { SIGN } from "../helpers/drops";
 import { ROOT } from "../helpers/env";
-import { agentClosed, goto, settle, until, type Server, type Tab } from "../helpers/fixtures";
-import { runTool } from "../helpers/tools";
+import { agentClosed, expect, goto, journey, settle, test, until, type Server, type Tab } from "../helpers/fixtures";
+import { idOf, runTool } from "../helpers/tools";
 import { hold } from "../helpers/hold";
-import { pointerOnPage, pressOn } from "../helpers/press";
+import { clickInPage, pointerOnPage, pressOn } from "../helpers/press";
 
 /** Makes a document from a template (/new?template=<id>): the answer's status, and the document's address (no ?edit). */
 export async function newDoc(server: Server, template: string) {
   const r = await fetch(`${server.root}/new?template=${template}`, { redirect: "manual" });
   const location = r.headers.get("location") ?? "";
   return { status: r.status, address: server.root + location.replace(/[?&]edit=?$/, "") };
+}
+
+/** The object editor must leave a modified click on a link to Erga, even over a draggable object. */
+export function linkJourney(server: Server, template: string, oldText: string, insert: (link: string) => string, selected: string) {
+  journey(`${template} links in edit mode`, () => {
+    test("⌘-click opens another page in the editor, with Shift in a new tab, without selecting the object", async ({ tab }) => {
+      const { page } = tab;
+      const { address } = await newDoc(server, template);
+      const document = await idOf(address);
+      const newText = insert('<a href="details.html"><strong>Details</strong></a>');
+      expect((await runTool(server.root, "edit", { document, path: "index.html", edits: [{ oldText, newText }] })).ok).toBe(true);
+      expect((await runTool(server.root, "write", { document, path: "details.html", content: "<h1>Further reading</h1>" })).ok).toBe(true);
+      await openTab(tab, address + "?edit", { width: 1200, height: 800 });
+      await editorReady(page);
+      const frame = page.frameLocator("#frame");
+      const label = frame.locator("body a strong");
+      const [opened] = await Promise.all([
+        page.context().waitForEvent("page"),
+        clickInPage(page, label, { modifiers: ["ControlOrMeta", "Shift"] }),
+      ]);
+      await expect.poll(() => opened.url()).toBe(address + "/details");
+      await opened.close();
+      expect(await frame.locator(selected).count()).toBe(0);
+      if (template == "canvas") {
+        await clickInPage(page, label);
+        await expect.poll(() => frame.locator(selected).count()).toBe(4);
+        expect(page.url().split("#")[0]).toBe(address + "?edit");
+      }
+      await clickInPage(page, label, { modifiers: ["ControlOrMeta"] });
+      await expect.poll(() => page.url()).toBe(address + "/details?edit");
+    });
+  });
 }
 
 /**

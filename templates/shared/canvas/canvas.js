@@ -28,7 +28,7 @@
 // beside the page's <body> (which holds only what the source has). The arrows' lines are in a layer under the body:
 // the body is clear (this script sees to it), and the page's ground is on <html>.
 
-import { esc } from "../local.js";
+import { esc, followsLink } from "../local.js";
 import { createStage } from "../stage.js";
 
 const NS = "http://www.w3.org/2000/svg";
@@ -311,8 +311,9 @@ async function start() {
     if (t.closest("button, input, textarea, select, label, [data-erga-text]")) return true;
     // (The canvas's own bars, between their buttons too.)
     if (path.some((n) => n instanceof Element && n.matches(".tools, .selbar, .own, .back"))) return true;
-    // (A link is the reader's to follow; in the editor it is a part of its thing.)
+    // The stage captures the pointer for drags. Leave link presses on the original target.
     if (!html.classList.contains("canvas-edit") && t.closest("a[href]")) return true;
+    if ((e.type == "pointerdown" || e.type == "mousedown") && followsLink(e)) return true;
     const own = t.closest("[contenteditable]");
     return !!own && own.getAttribute("contenteditable") != "false" && own != document.body;
   };

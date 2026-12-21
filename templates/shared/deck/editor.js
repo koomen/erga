@@ -27,6 +27,7 @@
 // editor), and each edit puts Erga's caret in the text. So the text mode follows the caret (selectionchange), and
 // after an edit the focus goes back where this editor's state says it is (settle).
 
+import { followsLink } from "../local.js";
 import { openMenu } from "../controls.js";
 import { makeDrags } from "./drags.js";
 import { clamp, flowTop, isLong, isOver, placeIn, r1, under } from "./hands.js";
@@ -660,7 +661,7 @@ export async function mount(deck) {
     document,
     "pointerdown",
     (e) => {
-      if (e.button || e.composedPath().includes(host)) return;
+      if (e.button || e.composedPath().includes(host) || followsLink(e)) return;
       closeMenu();
       const t = e.target.nodeType == 1 ? e.target : e.target.parentElement,
         el = t?.closest?.("body > section > .box");
@@ -695,7 +696,7 @@ export async function mount(deck) {
     (e) => {
       const came = caretCame;
       caretCame = null;
-      if (!e.shiftKey || !many || v.touch) return;
+      if (!e.shiftKey || !many || v.touch || followsLink(e)) return;
       const t = e.composedPath()[0],
         el = t.closest?.(".edge") ? t.closest(".fr")._el : t.closest?.("body > section > .box");
       if (!el || el.parentElement != slide()) return;

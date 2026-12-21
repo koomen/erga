@@ -9,7 +9,7 @@
 
 import { createEdits } from "./editor-edits.js";
 import { createUi } from "./editor-ui.js";
-import { dropFiles } from "../local.js";
+import { dropFiles, followsLink } from "../local.js";
 import { away, bounds, center, inside, overlap, resize, snapMove, stretch } from "../place.js";
 
 const POINT = /^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/;
@@ -728,8 +728,8 @@ export default function start(C) {
     if (onEl != hover) (hover = onEl), paint();
   };
   stops.push(() => ((stage.press = null), (stage.hover = null), stage.cancel()));
-  // (A link in a thing is a part of the thing here: a click does not follow it.)
-  on(document, "click", (e) => C.root.contains(e.target) && e.target.closest?.("a[href]") && e.preventDefault());
+  // A plain click selects the thing. Stop navigation before the reader handles the click.
+  on(document, "click", (e) => C.root.contains(e.target) && e.target.closest?.("a[href]") && !followsLink(e) && e.preventDefault(), true);
 
   // --- Keys, the clipboard ------------------------------------------------------------------------------------------
   function setTool(name) {

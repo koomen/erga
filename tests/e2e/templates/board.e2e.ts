@@ -35,7 +35,19 @@ import { dragTo, onDisk } from "../helpers/drops";
 import { expect, goto, journey, servers, settle, test, type Page } from "../helpers/fixtures";
 import { clickInPage, pointerOnPage } from "../helpers/press";
 import { idOf, runTool, textOf } from "../helpers/tools";
-import { clickTextEnd, editorReady, ergaScripts, expected, exportPdfCheck, frameAt, inPage, newDoc, openTab, sign } from "./templates";
+import {
+  clickTextEnd,
+  editorReady,
+  ergaScripts,
+  expected,
+  exportPdfCheck,
+  frameAt,
+  inPage,
+  linkJourney,
+  newDoc,
+  openTab,
+  sign,
+} from "./templates";
 
 const s = await servers.main();
 
@@ -774,3 +786,5 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
     await expect.poll(() => whole("f2")).toBe(true);
   });
 });
+
+linkJourney(s, "design-board", "<h1>Plan trips together</h1>", (link) => `<h1 data-erga-noedit>${link}</h1>`, "board-tools .bar:visible");
