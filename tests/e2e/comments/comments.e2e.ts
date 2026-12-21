@@ -818,59 +818,48 @@ journey("comments in the editor", () => {
       false
     );
 
-    // Esc closes the bar, clears highlights, and returns focus to the document frame.
-    await page.keyboard.press("Escape");
+    // The close button clears highlights and returns focus to the document frame.
+    await clickOn(page, "#erga-find-close");
     await expect.poll(async () => (await barState()).open).toBe(false);
     await expect.poll(async () => (await highlights()).total).toBe(0);
     await expect.poll(() => page.evaluate(() => document.activeElement?.id)).toBe("frame");
 
-    // Selecting text inside the document frame and pressing Cmd/Ctrl+F pre-fills the search box.
-    // A deferred image makes a panel scrollable while Find has the keys. The page shifts too.
-    // Both the panel and the window must scroll back for the same word to be visible.
+    // A selection fills Find. A late image pushes the next Lisbon down inside the scrolling article.
     await ed.frame(`{
       document.documentElement.style.overflowAnchor="none";
       document.body.style.minHeight="240vh";
-      const pic = new Image();
-      pic.id="delayed";
-      pic.style.cssText="display:block;width:80px;height:auto";
-      const p = document.querySelector("p");
-      const pane = document.createElement("div");
-      pane.id="article";
+      const p=document.querySelector("p"), pane=document.createElement("div");
       pane.style.cssText="max-height:300px;overflow:auto;overflow-anchor:none";
       p.before(pane);
-      pane.append(pic,p);
+      pane.append(p);
+      pane.insertAdjacentHTML("beforeend", '<img id="delayed" style="display:block;width:80px"><div id="port" style="margin-bottom:300px">Lisbon harbour</div>');
     }`);
-    const selection = () =>
-      ed.frame<{ top: number; text: string }>(`(() => {
-      const s=getSelection();
-      return {top:s.rangeCount?s.getRangeAt(0).getBoundingClientRect().top:-1,text:s.toString()};
-    })()`);
     const spot = await ed.charAt("p", TEXT.indexOf("Lisbon"));
     await ed.click(spot.x, spot.y);
     for (let i = 0; i < 6; i++) await ed.press("Shift+ArrowRight");
-    const before = await selection();
-    expect(before.text).toBe("Lisbon");
     await ed.press("ControlOrMeta+f");
-    await expect.poll(async () => (await barState()).open).toBe(true);
-    expect(await page.evaluate(() => (document.getElementById("erga-find-input") as HTMLInputElement).value)).toBe("Lisbon");
-    await expect.poll(async () => (await barState()).count).toBe("1 of 1");
+    await expect.poll(async () => (await barState()).count).toBe("1 of 2");
+    expect(await page.locator("#erga-find-input").inputValue()).toBe("Lisbon");
     await ed.frame(`(async () => {
       const pic=document.getElementById("delayed");
       pic.src='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="860"></svg>');
       await pic.decode();
-      const spacer=document.createElement("div");
-      spacer.style.height="350px";
-      pic.parentElement.append(spacer);
       pic.parentElement.style.marginTop="140px";
     })()`);
-    await expect.poll(async () => Math.abs((await selection()).top - before.top)).toBeGreaterThan(400);
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => (await barState()).count).toBe("2 of 2");
+    const port = page.frameLocator("#frame").locator("#port");
+    await expect.poll(() => port.evaluate((el) => el.parentElement!.scrollTop)).toBeGreaterThan(600);
+    // Escape leaves the visible result in place, even after focus returns to the original selection.
+    const before = await port.boundingBox();
+    expect(before).not.toBeNull();
     await page.keyboard.press("Escape");
     await expect.poll(async () => (await barState()).open).toBe(false);
-
     await expect.poll(async () => (await highlights()).total).toBe(0);
-    await expect.poll(async () => Math.abs((await selection()).top - before.top)).toBeLessThan(1);
-    expect((await selection()).text).toBe("Lisbon");
-    expect(await ed.frame<number>('document.getElementById("article").scrollTop')).toBeGreaterThan(600);
+    await expect.poll(() => ed.frame<boolean>("document.hasFocus()")).toBe(true);
+    await settle(page);
+    expect(await port.boundingBox()).toEqual(before);
+    expect(await ed.frame<string>("String(getSelection())")).toBe("Lisbon");
 
     await clickOn(page, "#agent-close");
     await until(() => page.evaluate(() => !document.body.classList.contains("agent-open")), 3000, "agent pane closes");

@@ -173,46 +173,6 @@ export interface PageFind {
   close(): void;
 }
 
-// Find paints highlights without moving the selection. Track the selection’s position on screen
-// because a picture can grow above it while the keys are in the Find box.
-function rememberPlace(win: Window) {
-  const sel = win.getSelection();
-  if (!sel?.rangeCount) return;
-  const range = sel.getRangeAt(0).cloneRange();
-  const start = range.startContainer;
-  const before = range.getClientRects()[0];
-  if (!before || before.bottom < 0 || before.top >= win.innerHeight) return;
-  const panes: { el: HTMLElement; top: number; left: number }[] = [];
-  for (let el = start.parentElement; el && el !== win.document.scrollingElement; el = el.parentElement) {
-    // A pane may only start overflowing after Find opens.
-    const css = win.getComputedStyle(el);
-    if (css.overflowY !== "visible" || css.overflowX !== "visible") {
-      const box = el.getBoundingClientRect();
-      panes.push({ el, top: before.top - box.top, left: before.left - box.left });
-    }
-  }
-  return () => {
-    // Leave a newer selection alone, including a click into the page while Find is open.
-    if (!start.isConnected || !sel.rangeCount) return;
-    const current = sel.getRangeAt(0);
-    if (
-      current.startContainer !== start ||
-      current.startOffset !== range.startOffset ||
-      current.endContainer !== range.endContainer ||
-      current.endOffset !== range.endOffset
-    )
-      return;
-    for (const { el, top, left } of panes) {
-      const now = range.getClientRects()[0];
-      if (!now) return;
-      const box = el.getBoundingClientRect();
-      el.scrollBy({ top: now.top - box.top - top, left: now.left - box.left - left, behavior: "instant" });
-    }
-    const now = range.getClientRects()[0];
-    if (now) win.scrollBy({ top: now.top - before.top, left: now.left - before.left, behavior: "instant" });
-  };
-}
-
 /** Mounts the in-frame matcher, CSS.highlights painter, keyboard shortcuts, and parent message bridge. */
 export function mountPageFind(win: Window, tell: (m: unknown) => void, shellOrigin: string): PageFind {
   const doc = win.document;
@@ -221,7 +181,6 @@ export function mountPageFind(win: Window, tell: (m: unknown) => void, shellOrig
   const Highlight = (win as Window & { Highlight?: HighlightCtor }).Highlight;
 
   let open = false;
-  let returnTo: (() => void) | undefined;
   let handingOff = false;
   let handoffTimer = 0;
   let query = "";
@@ -371,7 +330,6 @@ export function mountPageFind(win: Window, tell: (m: unknown) => void, shellOrig
   });
 
   function search(nextQuery: string, nextIndex = 0) {
-    if (!open) returnTo = rememberPlace(win);
     open = true;
     query = nextQuery;
     if (!query) {
@@ -413,8 +371,6 @@ export function mountPageFind(win: Window, tell: (m: unknown) => void, shellOrig
     index = -1;
     stopWatching();
     paint();
-    returnTo?.();
-    returnTo = undefined;
   }
 
   return {
