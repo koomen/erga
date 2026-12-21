@@ -121,7 +121,7 @@ export function workerMetadata(
       named.add(name);
     }
   if (o.deployer) bindings.push({ type: "service", name: "DEPLOYER", service: deployerName(target.worker) });
-  // Where documents' pages run: one origin per document under a separate registrable domain.
+  // Where documents' pages run: one origin per document under the pages domain.
   bindings.push({ type: "plain_text", name: "PAGES_DOMAIN", text: target.pages.domain ?? target.pages.zoneName });
   // Durable Objects as declarative exports, as `cf deploy` sends them: the platform makes each namespace on the first
   // deploy and matches it after, with no migration tags, so a deploy run again (or retried) is the same deploy.

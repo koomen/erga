@@ -347,7 +347,13 @@ async function deploy(
       "Name the instance: bun erga deploy [<commit>] <host> [--no-tests] [--build-here] [--write-spec] [--domain <domain>]... [--remove-domain <domain> [--dry-run]]..."
     );
   const [commit, host] = args.length == 2 ? [args[0], await hostOf(args[1])] : [undefined, await hostOf(args[0])];
-  const { ergaDir } = await import("./config");
+  const { ergaDir, entryOf, isAws, readConfig } = await import("./config");
+  const entry = entryOf(readConfig(ergaDir()), host);
+  if (entry && !isAws(entry)) {
+    const { siblingPages, pagesWarning } = await import("../own/plan");
+    const pages = entry.pages.domain ?? entry.pages.zoneName;
+    if (siblingPages(host, pages)) say(pagesWarning(host, pages));
+  }
   if (dry) {
     if (!removeDomains.length) fail("--dry-run goes with --remove-domain: it says what the removal does.");
     const { removalPlan } = await import("./remove-domain");

@@ -59,7 +59,7 @@ export interface Env {
   /** The Anthropic key, a Worker secret: the fallback while an admin has stored none on /admin/agents (server/directory/api-keys.ts; read by agents/models.ts). */
   ANTHROPIC_API_KEY: string;
   /**
-   * Where documents' pages run: one origin each under this separate registrable domain
+   * Where documents' pages run: one origin each under this domain, a separate site by default
    * (<id>-<owner>.<PAGES_DOMAIN>, a wildcard route; deploy/hosts/cloudflare/pipeline.ts sets it).
    */
   PAGES_DOMAIN?: string;

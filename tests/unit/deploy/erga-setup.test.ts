@@ -165,8 +165,18 @@ test("from the answers to a healthy deploy: the entry, the secrets one time, no 
 
   // A second instance, set up later with a branch of its own: the same path, its own names, secrets and database.
   // Nothing of the first one goes to it. (A deploy that has a GitHub app of its own names it: the verify suite's.)
-  mock.state.zones.push({ id: "zone-pages-2", name: "ada-pages-2.net", status: "active" });
-  expect(await firstDeploy({ ...first(mock, SECOND, { branch: "staging", pages: "ada-pages-2.net" }), github: "Iv1.second" })).toBe(HEAD);
+  const pages = "pages.ada-example.com";
+  const nextInstance = first(mock, SECOND, { branch: "staging", pages, allowSameSitePages: true });
+  const zone = mock.state.zones[0].id;
+  const check = async () => observe(nextInstance.answers, dir, async () => ({ cf, net: mock.fetch, token: "mock-machine-token" }));
+  // The zone's universal certificate covers the app, but each document is another level down.
+  expect((await check()).pagesCertificate).toBeNull();
+  mock.state.domains.push({ hostname: `*.${pages}`, zone_id: zone, service: "erga-next-ada-example-com" });
+  expect(step(nextInstance.answers, await check()).state).toEqual({ at: "build" });
+  expect(await firstDeploy({ ...nextInstance, github: "Iv1.second" })).toBe(HEAD);
+  expect(mock.state.dns[zone].some((r) => r.name == `*.${pages}`)).toBe(true);
+  expect(mock.state.routes[zone]).toContainEqual({ pattern: `*.${pages}/*`, script: "erga-next-ada-example-com" });
+  expect(bindingsOf(mock.state, "erga-next-ada-example-com").PAGES_DOMAIN.text).toBe(pages);
   expect(readConfig(dir).instances.map((e) => [e.host, e.branch])).toEqual([
     [HOST, "main"],
     [SECOND, "staging"],
@@ -468,6 +478,40 @@ test("an Erga that runs at the address, set up from another clone: setup takes i
     for (const d of [first, second]) rmSync(join(d, ".."), { recursive: true, force: true });
   }
 }, 120_000);
+
+test("setup warns agents before a dry run or build and stops before writing without consent and coverage", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "erga-setup-"));
+  try {
+    Bun.spawnSync(["git", "init", "-q", tmp]);
+    const args = ["trial.example.com", "--host", "cloudflare", "--pages", "pages.example.com", "--deploys", "local"];
+    for (const option of ["--dry-run", "--allow-same-site-pages"]) {
+      const p = Bun.spawnSync([process.execPath, join(ROOT, "deploy/cli/main.ts"), "setup", ...args, option], {
+        env: { ...process.env, GIT_DIR: join(tmp, ".git") },
+        stdin: "ignore",
+      });
+      const out = p.stdout.toString() + p.stderr.toString();
+      expect(p.exitCode).toBe(1);
+      expect(out).toContain("SECURITY WARNING");
+      expect(out).toContain("agent-generated scripts");
+      expect(out).toContain("explicit agreement");
+      expect(out).toContain(option == "--dry-run" ? "disabled by default" : "active TLS certificate for *.pages.example.com");
+      expect(existsSync(join(tmp, ".erga"))).toBe(false);
+    }
+    const target = next({ pages: { kind: "zone", zoneName: "example.com", domain: "pages.example.com" }, domains: ["blog.example.org"] });
+    const saved = { host: "next.example.com", repo: "github.com/koomen/erga", branch: "main", ...targetFacts(target) };
+    writeConfig(join(tmp, ".erga"), { instances: [saved] });
+    const deploy = Bun.spawnSync(
+      [process.execPath, join(ROOT, "deploy/cli/main.ts"), "deploy", saved.host, "--remove-domain", "blog.example.org", "--dry-run"],
+      {
+        env: { ...process.env, GIT_DIR: join(tmp, ".git") },
+      }
+    );
+    expect(deploy.exitCode).toBe(0);
+    expect(deploy.stdout.toString()).toContain("SECURITY WARNING  next.example.com and *.pages.example.com");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
 
 test("the dry run in a new clone, as the user's agent runs it: the plan is the take-over and the instance's next step, and nothing is made", () => {
   const tmp = mkdtempSync(join(tmpdir(), "erga-setup-"));

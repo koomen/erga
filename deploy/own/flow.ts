@@ -58,6 +58,7 @@ import {
   namesOf,
   pagesOf,
   pagesProblem,
+  siblingPages,
   sso,
   ssoAnswers,
   type TextAnswer,
@@ -127,6 +128,8 @@ export interface Seen {
   accounts: Account[] | null;
   /** The database of the release that runs can keep an account for its person (its people table has `login`). */
   keepable: boolean;
+  /** Status of the exact wildcard for sibling pages, or null if unavailable. */
+  pagesCertificate: string | null;
   /**
    * Cloudflare, the entry's pages on a domain: what their zone has of their address (pipeline.ts, pagesAddressOf). Its
    * wildcard DNS record, and the route to the instance's Worker; `taken`: another Worker that has the route's pattern.
@@ -160,6 +163,7 @@ export const nothingSeen: Seen = {
   entryAccount: "",
   accounts: null,
   keepable: false,
+  pagesCertificate: null,
   pagesAddress: null,
 };
 
@@ -487,6 +491,15 @@ export function deployerOf(a: Answers, s: Seen): Extract<State, { at: "deployer"
 /** The first step that is still open. */
 export function stateOf(a: Answers, s: Seen): State {
   if (!s.login?.ok) return { at: "login", ...(s.login ? { why: s.login.why } : {}) };
+  if (a.allowSameSitePages && s.account && siblingPages(a.host, a.pages)) {
+    const problem = pagesProblem(a, s.zones);
+    if (problem) return { at: "stop", why: problem };
+    if (s.pagesCertificate != "active")
+      return {
+        at: "stop",
+        why: `Cloudflare could not confirm an active TLS certificate for *.${a.pages} (${s.pagesCertificate ?? "missing or unreadable"}). Check certificate read access and provision that exact wildcard before setup. A parent wildcard does not cover it.`,
+      };
+  }
   if (s.adopt) return { at: "adopt", worker: s.adopt };
   const deployer = deployerOf(a, s);
   if (s.admin) return withAdmin(a, s, deployer);
@@ -620,6 +633,7 @@ export function checksOf(a: Answers, s: Seen): string[] {
   return [
     "Signed in to Cloudflare",
     `The account ${accountName(a, s)} holds ${zoneOf(a.host, s.zones)}`,
+    ...(s.pagesCertificate == "active" ? [`Active TLS certificate for *.${a.pages}`] : []),
     ...(s.live?.version ? [] : [`${a.host} is free`]),
   ];
 }
@@ -766,6 +780,8 @@ export function planText(a: Answers, s: Seen): string[] {
     ...agentsLine,
     tracks,
     deploysText(a),
-    "It costs $5 a month: the Workers Paid plan.",
+    a.allowSameSitePages
+      ? "The Workers Paid plan costs $5 a month. Wildcard TLS coverage may cost extra."
+      : "It costs $5 a month: the Workers Paid plan.",
   ];
 }

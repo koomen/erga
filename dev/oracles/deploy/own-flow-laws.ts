@@ -831,7 +831,7 @@ defineOracle<DomainRule, DomainRule, DomainRuleObs>({
   law: {
     id: "DEPLOY.DOMAIN.SEPARATE_REGISTRABLE",
     statement:
-      "Setup requires the documents' domain to be a separate registrable domain from the app and rejects every same-site configuration (child pages.<app>, sibling pages.<base>, parent <base>, exact host, multi-label eTLD+1 siblings, and same-site defaults) in both OAuth and SSO modes; the domain is a whole domain of the Cloudflare account, so one outside the account, a name under one of its domains, and any domain while no zone is read are rejected.",
+      "By default, setup requires the documents' domain to be a separate registrable domain from the app and rejects every same-site configuration (child pages.<app>, sibling pages.<base>, parent <base>, exact host, multi-label eTLD+1 siblings, and same-site defaults) in both OAuth and SSO modes; the domain is a whole domain of the Cloudflare account, so one outside the account, a name under one of its domains, and any domain while no zone is read are rejected.",
     authority: "deploy/own/plan.ts",
   },
   arbitrary: Arbitrary.schema(DomainRuleSchema),

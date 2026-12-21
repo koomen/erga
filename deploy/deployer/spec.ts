@@ -47,7 +47,7 @@ const Cloudflare = Schema.Struct({
     Schema.Struct({ kind: Schema.Literal("workers.dev") }),
     Schema.Struct({ kind: Schema.Literal("domain"), zoneName: Host, hostname: Host }),
   ]),
-  /** Documents' pages: one origin per document under a separate registrable domain of a zone. */
+  /** Documents' pages: one origin per document under the pages domain of a zone. */
   pages: Schema.Struct({ kind: Schema.Literal("zone"), zoneName: Host, domain: Schema.optionalKey(Host) }),
   /** The custom domains for publishing. */
   domains: Schema.optionalKey(Schema.Array(Host).check(Schema.isUnique())),

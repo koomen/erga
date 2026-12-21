@@ -5,6 +5,7 @@
 
 import { expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
+import { certificateOf } from "../../../deploy/hosts/cloudflare/account";
 import { Cloudflare } from "../../../deploy/hosts/cloudflare/deployer/cloudflare-api";
 import { DeployError } from "../../../deploy/deployer/http";
 import { uploadAssets } from "../../../deploy/hosts/cloudflare/deployer/cloudflare";
@@ -85,4 +86,18 @@ test("an answer with no upload token, or not Cloudflare's JSON, says what Cloudf
   const q = cloudflare(new Response(`{"jwt": "secret-session", "oops`, { status: 200 }));
   const c = await run(q.cf.request("POST", "/x", "start uploading"));
   expect(c._tag == "Failure" && (c.failure as DeployError).message).not.toContain("secret-session");
+});
+
+test("an active pages wildcard still covers documents during certificate renewal", async () => {
+  const hosts = ["*.pages.example.com"];
+  const { cf } = cloudflare(
+    Response.json({
+      success: true,
+      result: [
+        { hosts, status: "pending_validation" },
+        { hosts, status: "active" },
+      ],
+    })
+  );
+  expect(await certificateOf(cf, "zone", hosts[0])).toBe("active");
 });

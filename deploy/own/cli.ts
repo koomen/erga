@@ -16,8 +16,11 @@
 //       --branch <branch>      the branch of it that the instance tracks (default: main): its first deploy, and each
 //                              deploy after, takes that branch's head. bun erga track <host> changes both later.
 //       --account <name|id>    Cloudflare: the account, when two hold the domain
-//       --pages <domain>       a second domain of the account, for the documents' pages: each document gets a
-//                              subdomain of its own there.
+//       --pages <domain>       a separate domain for documents (recommended). Each document gets its own subdomain.
+//       --allow-same-site-pages
+//                              Allow sibling hosts such as erga.example.com and pages.example.com. Document scripts
+//                              lose a layer of isolation. Explain the risk and get the user's explicit agreement first.
+//                              Requires an active wildcard certificate for *.pages.example.com.
 //       --deploys cloud|local  who deploys each new release. cloud: a deployer Worker in the user's account, installed
 //                              with no token (the user makes its token for the instance's Worker and the deployer's and
 //                              pastes it on the server). local: the user, with bun erga deploy; no credential in the
@@ -106,7 +109,18 @@ import {
   type State,
   step,
 } from "./flow";
-import { type Answers, type Keep, noAnswers, parseAnswer, parseKeep, parseRedirectUri, sso, type TextAnswer } from "./plan";
+import {
+  type Answers,
+  type Keep,
+  noAnswers,
+  pagesWarning,
+  parseAnswer,
+  parseKeep,
+  parseRedirectUri,
+  siblingPages,
+  sso,
+  type TextAnswer,
+} from "./plan";
 import { DIR, loadSecrets, namesAt, putSecret, saveSecrets, SSO_SECRET } from "./store";
 
 /** How long one run waits for the user: under the ten minutes that an agent's command may take. */
@@ -116,7 +130,7 @@ const WAIT_MS = 8 * 60_000;
 const OPTIONS = Object.fromEntries(
   Object.entries(OPTION_NAMES).flatMap(([key, option]) => (option.startsWith("--") ? [[option, key as TextAnswer]] : []))
 ) as Record<string, TextAnswer>;
-const FLAGS = ["--dry-run", "--no-tests", "--yes", "--remote"];
+const FLAGS = ["--allow-same-site-pages", "--dry-run", "--no-tests", "--yes", "--remote"];
 
 interface Run {
   dryRun: boolean;
@@ -507,7 +521,22 @@ async function setUp(a: Answers, o: Run): Promise<"done" | "dry" | "wait" | "pag
 /** `bun erga setup <host> --host ... --deploys ...`: the instance. */
 async function run(a: Answers, o: Run) {
   const existing = entryOf(readConfig(DIR), a.host);
-  const need = missing(existing && !a.pages ? { ...a, pages: entryFacts(existing).pages ?? "" } : a);
+  if (existing && !a.pages) a = { ...a, pages: entryFacts(existing).pages ?? "" };
+  if (siblingPages(a.host, a.pages)) {
+    say(pagesWarning(a.host, a.pages));
+    say("Agents must explain this risk to the user and get explicit agreement before using --allow-same-site-pages.");
+    if (!a.allowSameSitePages)
+      return fail(
+        "Same-site pages are disabled by default.",
+        "Choose a separate --pages domain or explicitly opt in with --allow-same-site-pages."
+      );
+  } else if (a.allowSameSitePages) {
+    return fail(
+      "--allow-same-site-pages requires distinct sibling hosts, such as erga.example.com and pages.example.com.",
+      "Use a separate domain and omit the flag."
+    );
+  }
+  const need = missing(a);
   if (need.length)
     return fail(`The command needs: ${need.join(" ")}`, "Ask the user what the README's setup asks, then run the command again.");
   const end = await setUp(a, o);
@@ -630,7 +659,11 @@ export function readOptions(host: string, args: string[]): { answers: Answers; p
     else if (flags.has(x)) problems.push(`${x} is there 2 times: give it one time.`);
     else flags.add(x);
   }
-  return { answers: { ...answers, keep, oauthRedirects, trustedRedirects, given }, problems, rest };
+  return {
+    answers: { ...answers, allowSameSitePages: flags.has("--allow-same-site-pages"), keep, oauthRedirects, trustedRedirects, given },
+    problems,
+    rest,
+  };
 }
 
 /**

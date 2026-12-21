@@ -5,7 +5,17 @@ import { expect, test } from "bun:test";
 import { openTerminal } from "../../../deploy/own/browser";
 import { readOptions } from "../../../deploy/own/cli";
 import { checksOf, deploysText, missing, nothingSeen, planText, type Seen, step } from "../../../deploy/own/flow";
-import { agentsOf, type Answers, namesOf, noAnswers, parseAnswer, setupEntry, ssoSetting, varsOf } from "../../../deploy/own/plan";
+import {
+  agentsOf,
+  type Answers,
+  movedEntry,
+  namesOf,
+  noAnswers,
+  parseAnswer,
+  setupEntry,
+  ssoSetting,
+  varsOf,
+} from "../../../deploy/own/plan";
 
 const HOST = "erga.example.com";
 const ADA = "a".repeat(32);
@@ -202,6 +212,32 @@ test("the command stops where only the user can go on: two accounts, no domain, 
     });
 });
 
+test("sibling document hosts need explicit consent and an active wildcard certificate in their zone", () => {
+  const pages = "pages.example.com";
+  const args = ["--host", "cloudflare", "--pages", pages, "--deploys", "local"];
+  const flag = "--allow-same-site-pages";
+  const { answers, problems } = options(...args, flag);
+  expect(problems).toEqual([]);
+  const ready = { ...CF, pagesCertificate: "active" };
+  expect(run(options(...args).answers, CF, ready).state).toMatchObject({ at: "stop", why: expect.stringContaining(flag) });
+  for (const pagesCertificate of [null, "pending_validation"]) {
+    expect(run(answers, CF, { ...CF, pagesCertificate }).state).toMatchObject({
+      at: "stop",
+      why: expect.stringContaining("*.pages.example.com"),
+    });
+  }
+  const a = run(answers, CF, ready).answers;
+  expect(checksOf(a, seen(ready))).toContain("Active TLS certificate for *.pages.example.com");
+  expect(planText(a, seen(ready)).join(" ")).toContain("Wildcard TLS coverage may cost extra");
+  const entry = setupEntry(a, { zones: ready.zones! });
+  expect(entry.pages).toEqual({ kind: "zone", zoneName: "example.com", domain: pages });
+  // Retrying a move after the entry was written must keep the parent DNS zone.
+  expect(movedEntry(entry, a, { vars: [], pages }).pages).toEqual(entry.pages);
+  for (const other of [HOST, "example.com", "child." + HOST, "pages.elsewhere.com", "deep.pages.example.com"]) {
+    expect(run({ ...answers, pages: other }, CF, ready).state.at).toBe("stop");
+  }
+});
+
 test("a new server's settings: public sharing on for OAuth, off for single sign-on", () => {
   const a = { ...noAnswers(HOST), where: "cloudflare" as const };
   expect(JSON.parse(varsOf(a, undefined).SERVER_DEFAULTS)).toEqual({
@@ -226,7 +262,7 @@ test("a new server's settings: public sharing on for OAuth, off for single sign-
   });
   expect(run({ ...sso, pages: "pages.example.com" }, CF2, CF2).state).toMatchObject({
     at: "stop",
-    why: expect.stringContaining("a whole domain of their own"),
+    why: expect.stringContaining("--allow-same-site-pages"),
   });
   expect(run({ ...sso, pages: "shared" }, CF2, CF2).state).toMatchObject({
     at: "stop",

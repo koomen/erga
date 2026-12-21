@@ -71,10 +71,21 @@ do not choose for the user.
        user allows `https://<address>/auth/signed-out` for the client there
        as its address after sign-out (post-logout redirect URI): setup
        can't. Without it, a sign-out ends on the issuer's own page.
-5. **Which domain holds the documents' pages?** A second domain on Cloudflare,
-   not the app's domain and not a subdomain of it: a document's scripts must not
-   share the app's site or its cookies. Each document gets a subdomain of
-   its own there (`--pages <domain>`).
+5. **Which domain holds the documents' pages?** Use a second Cloudflare
+   domain by default (`--pages example-pages.com`). Each document gets its
+   own subdomain there.
+
+   **Security warning** — With sibling hosts such as `erga.example.com` and
+   `pages.example.com`, browsers treat requests from document scripts to
+   Erga and other apps on the site as same-site. That weakens cookie
+   protections. Only use this option if you trust all editors and all
+   document code, including imported and agent-generated scripts.
+
+   Agents must explain the risk and get the user's explicit agreement before
+   adding `--allow-same-site-pages` to setup. Include it in the dry run and
+   the actual setup. Cloudflare must show an active certificate for
+   `*.pages.example.com` in the zone. The usual `*.example.com` certificate
+   covers only the first level. Setup checks coverage and buys nothing.
 6. **Does Erga update by itself when a new release comes out?**
    - Yes (`--deploys cloud`): a small deployer Worker in the user's own account
      deploys each new release with a token for two Workers only (the server's
@@ -91,7 +102,7 @@ do not choose for the user.
 Then run the dry run. It makes nothing, and prints the plan:
 
     bun erga setup <address> --host cloudflare [--repo <repo>] [--branch <branch>] \
-      [--account <name>] --pages <domain> --deploys cloud|local \
+      [--account <name>] --pages <domain> [--allow-same-site-pages] --deploys cloud|local \
       [--auto-deploy off|releases|commits] \
       [--sign-in sso --team <name> [--aud <tag>] | --sign-in sso --issuer <URL> --client <ID>] --dry-run
 

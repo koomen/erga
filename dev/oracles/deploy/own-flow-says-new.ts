@@ -127,6 +127,7 @@ const NOTHING: Answers = {
   agentServiceName: "",
   agentServiceLogo: "",
   pages: "",
+  allowSameSitePages: false,
   deploys: "",
   auto: "",
   remote: false,

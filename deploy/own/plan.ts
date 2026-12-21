@@ -64,8 +64,10 @@ export interface Answers {
   agentServiceName: string;
   /** --agent-service-logo <url>: custom logo URL (https:// or data:image/...) for the round agent button. */
   agentServiceLogo: string;
-  /** Documents' pages: a separate registrable domain from the app. "": not answered yet. */
+  /** Documents' pages: a separate domain by default. "": not answered yet. */
   pages: string;
+  /** Explicit consent for sibling hosts on this setup run only. */
+  allowSameSitePages: boolean;
   /**
    * --deploys: who deploys each new release. cloud: a deployer in the user's own account, by itself (it holds a token
    * for the instance's Worker and its own). local: the user, with `bun erga deploy`: no credential stays in the cloud.
@@ -97,7 +99,7 @@ export interface Keep {
 }
 
 /** The answers that an option gives as text. */
-export type TextAnswer = Exclude<keyof Answers, "remote" | "keep" | "oauthRedirects" | "trustedRedirects" | "given">;
+export type TextAnswer = Exclude<keyof Answers, "allowSameSitePages" | "remote" | "keep" | "oauthRedirects" | "trustedRedirects" | "given">;
 
 export const noAnswers = (host: string): Answers => ({
   host,
@@ -121,6 +123,7 @@ export const noAnswers = (host: string): Answers => ({
   agentServiceName: "",
   agentServiceLogo: "",
   pages: "",
+  allowSameSitePages: false,
   deploys: "",
   auto: "",
   remote: false,
@@ -136,10 +139,7 @@ export const agentsOf = (a: Pick<Answers, "agents">): AgentMode => a.agents || "
 /** Single sign-on on Cloudflare with Cloudflare Access in front (--team, --aud); else an OIDC issuer signs people in (--issuer, --client). */
 export const viaAccess = (a: Pick<Answers, "signIn" | "team" | "aud">) => sso(a) && !!(a.team || a.aud);
 
-/**
- * Where documents' pages run: always a separate registrable domain from the app ("" when not answered yet).
- * Neither a shared pages host nor a subdomain under the app's registrable domain is allowed.
- */
+/** Where documents' pages run ("" when not answered yet). */
 export const pagesOf = (a: Answers): string => a.pages;
 
 const HOST = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
@@ -312,11 +312,18 @@ export function registrableDomain(rawHost: string): string | null {
   return `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
 }
 
-/**
- * Why the pages' domain can't be `pages`, or null. `zones`: the Cloudflare account's domains.
- * The documents' domain must be a separate registrable domain from the app so untrusted document scripts can never
- * share the app's site.
- */
+/** Only siblings qualify. The pages wildcard must never cover the app or sit under it. */
+export function siblingPages(host: string, pages: string): boolean {
+  return (
+    host != pages && host.slice(host.indexOf(".")) == pages.slice(pages.indexOf(".")) && registrableDomain(host) == registrableDomain(pages)
+  );
+}
+
+export const pagesWarning = (host: string, pages: string) =>
+  `SECURITY WARNING  ${host} and *.${pages} share a site. Document scripts can make requests that browsers treat as same-site, weakening cookie protections for Erga and other apps on this site.\n` +
+  "Only continue if you trust every editor and all document code, including imported and agent-generated scripts. A separate domain is safer.";
+
+/** Why the pages' domain can't be used, or null. `zones`: the Cloudflare account's domains. */
 export function pagesProblem(a: Answers, zones: string[]): string | null {
   const pages = pagesOf(a);
   if (!pages) return null;
@@ -327,6 +334,11 @@ export function pagesProblem(a: Answers, zones: string[]): string | null {
   if (!pagesSite) return `"${pages}" isn't a valid domain for the documents' pages.`;
   const appZone = zoneOf(a.host, zones);
   const pagesZone = zoneOf(pages, zones);
+  if (siblingPages(a.host, pages) && appZone && pagesZone) {
+    return a.allowSameSitePages
+      ? null
+      : "Choose a separate registrable domain or explicitly accept the risks with --allow-same-site-pages.";
+  }
   if (!zones.includes(pages)) return `${pages} isn't a domain of this Cloudflare account: the pages need a whole domain of their own.`;
   if (appSite == pagesSite || (appZone != null && appZone == pagesZone))
     return "The documents' pages need a separate registrable domain from the app: a page's script must not share the app's site.";
@@ -436,7 +448,9 @@ export function movedEntry(
   if (!change.pages) return { ...had, vars };
   // The workers.dev subdomain is for a shared pages address, or a workers.dev app: an entry with neither names none.
   const { subdomain, ...rest } = had;
-  return { ...(had.app.kind == "domain" ? rest : had), pages: { kind: "zone", zoneName: change.pages }, vars };
+  const pages: CloudflareEntry["pages"] =
+    change.pages == (had.pages.domain ?? had.pages.zoneName) ? had.pages : { kind: "zone", zoneName: change.pages };
+  return { ...(had.app.kind == "domain" ? rest : had), pages, vars };
 }
 
 /**
@@ -467,13 +481,14 @@ export const callbackOf = (host: string, alb = false) => `https://${host}${alb ?
 export function setupEntry(a: Answers, o: { zones: string[]; github?: string; oidc?: Endpoints | null }): CloudflareEntry {
   const n = namesOf(a.host);
   const pages = pagesOf(a);
+  const zoneName = zoneOf(pages, o.zones)!;
   const target: Target = {
     label: a.host,
     accountId: a.account,
     workerName: n.worker,
     databaseName: n.database,
     app: { kind: "domain", zoneName: zoneOf(a.host, o.zones)!, hostname: a.host },
-    pages: { kind: "zone", zoneName: pages },
+    pages: { kind: "zone", zoneName, ...(pages == zoneName ? {} : { domain: pages }) },
     vars: varsOf(a, o.github, o.oidc),
     secrets: {},
   };

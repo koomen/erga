@@ -10,9 +10,10 @@ import type { Fetch } from "../deployer/http";
 import { d1, d1Api, healthRow, liveDeployment, liveRelease, readHealth, WORKER_TAG } from "../hosts/cloudflare/deployer/cloudflare";
 import { keptLogin } from "../local-credential";
 import { DEPLOYER_TAG, deployerName } from "../hosts/cloudflare/deployer";
+import { certificateOf } from "../hosts/cloudflare/account";
 import { pagesAddressOf } from "../hosts/cloudflare/pipeline";
 import { nothingSeen, type Seen } from "./flow";
-import { type Answers, type Endpoints, sso, varsOf, viaAccess, zoneOf } from "./plan";
+import { type Answers, type Endpoints, siblingPages, sso, varsOf, viaAccess, zoneOf } from "./plan";
 import { accountsOf, adminOn, databaseOf } from "./first";
 import { DIR, loadSecrets, namesAt, SSO_SECRET } from "./store";
 
@@ -168,6 +169,11 @@ export async function observe(a: Answers, dir = DIR, connect = cloudflare): Prom
   if (!account) return seen;
   seen.account = account.id;
   seen.zones = account.zones.map((z) => z.name);
+  if (a.allowSameSitePages && siblingPages(a.host, a.pages)) {
+    const pagesZone = zoneOf(a.pages, seen.zones);
+    const zone = account.zones.find((z) => z.name == pagesZone);
+    if (zone) seen.pagesCertificate = await certificateOf(cf, zone.id, `*.${a.pages}`);
+  }
   const acc = `/accounts/${account.id}`;
   seen.subdomain =
     (

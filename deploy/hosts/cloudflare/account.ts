@@ -81,8 +81,9 @@ export async function certificateOf(cf: Cloudflare, zoneId: string, hostname: st
     )
     .catch(() => null);
   const wild = `*.${hostname.split(".").slice(1).join(".")}`;
-  const pack = packs?.find((p) => p.hosts?.includes(hostname)) ?? packs?.find((p) => p.hosts?.includes(wild));
-  return pack?.status ?? null;
+  const exact = packs?.filter((p) => p.hosts?.includes(hostname));
+  const matches = exact?.length ? exact : packs?.filter((p) => p.hosts?.includes(wild));
+  return matches?.some((p) => p.status == "active") ? "active" : (matches?.[0]?.status ?? null);
 }
 
 /** A D1 database's id by name, or null. */

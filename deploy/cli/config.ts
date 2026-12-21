@@ -20,7 +20,7 @@ const App = Schema.Union([
     hostname: Schema.String,
   }),
 ]);
-/** Where documents' pages run: one origin per document under a separate registrable domain (Target's pages). */
+/** Where documents' pages run: one origin per document under the pages domain (Target's pages). */
 const Pages = Schema.Struct({
   kind: Schema.Literal("zone"),
   zoneId: Schema.optionalKey(Schema.String),
