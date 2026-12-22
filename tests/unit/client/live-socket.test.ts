@@ -3,6 +3,7 @@
 
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 import { liveSocket } from "../../../client/live/socket";
+import { setGlobals } from "../../helpers/fake-browser.ts";
 
 class FakeSocket {
   static OPEN = 1;
@@ -26,17 +27,17 @@ class FakeSocket {
   }
 }
 
-const KEYS = ["window", "location", "navigator", "WebSocket", "fetch"] as const;
-const saved = Object.fromEntries(KEYS.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+let restore = () => {};
 const random = Math.random;
 beforeEach(() => {
   FakeSocket.all = [];
-  const set = (k: string, value: unknown) => Object.defineProperty(globalThis, k, { value, configurable: true, writable: true });
-  set("window", {});
-  set("location", new URL("https://erga.example/documents"));
-  set("navigator", { onLine: true });
-  set("WebSocket", FakeSocket);
-  set("fetch", async () => new Response(null, { status: 204 }));
+  restore = setGlobals({
+    window: {},
+    location: new URL("https://erga.example/documents"),
+    navigator: { onLine: true },
+    WebSocket: FakeSocket,
+    fetch: async () => new Response(null, { status: 204 }),
+  });
   // (The wait's jitter at its middle: 500 ms the first time, 1000 the second.)
   Math.random = () => 0.5;
   jest.useFakeTimers();
@@ -44,10 +45,7 @@ beforeEach(() => {
 afterEach(() => {
   jest.useRealTimers();
   Math.random = random;
-  for (const k of KEYS) {
-    if (saved[k]) Object.defineProperty(globalThis, k, saved[k]);
-    else delete (globalThis as Record<string, unknown>)[k];
-  }
+  restore();
 });
 
 // A live socket has no first exchange to wait for: it is ready as it opens, so each loss starts the count again.

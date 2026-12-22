@@ -13,6 +13,8 @@
 // would have sent, so a paused reader would miss edits; a tab that comes back gets the document whole. Not a refusal:
 // a reader who may read loses nothing but the reconnect. In `admits`, an error is a no.
 
+import { keep } from "../../shared/keep.ts";
+
 export const ROOM_CHECK_MS = 3_000;
 /** How long the room refuses someone it refused without asking again: more than an isolate remembers a yes (10 s). */
 export const REFUSED_MS = 30_000;
@@ -167,8 +169,7 @@ export class RoomSocketQueue<S extends object> {
     }
     // Push evict() may have revoked this socket while D1 was in flight: never re-populate checkedAt or re-join the room.
     if (this.revoked.has(ws)) return false;
-    if (this.checkedAt.size > 1_000) this.checkedAt.clear();
-    this.checkedAt.set(key, now);
+    keep(this.checkedAt, key, now, 1_000);
     return true;
   }
 }

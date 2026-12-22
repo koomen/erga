@@ -5,20 +5,10 @@
 
 import * as Effect from "effect/Effect";
 import { call, ctx, html, NO_STORE, type Route, text } from "../http.ts";
-import { appPage, inlineScript, inlineStyle, pageBars, signInFirst } from "../pages/index.ts";
-import { cmdBox } from "./authorize.ts";
+import { inlineScript, signInFirst } from "../pages/index.ts";
+import { cmdBox, page } from "./authorize.ts";
 import { agentModeOf } from "./mode.ts";
 import { makerOf } from "./tokens-page.ts";
-
-const page = (session: Parameters<typeof pageBars>[0], body: string) =>
-  appPage(
-    "Approve an agent",
-    inlineStyle("tokens"),
-    `${pageBars(session, { agent: false })}<main>
-  <header><div><h1>Approve an agent</h1></div></header>
-  ${body}
-</main>`
-  );
 
 /** GET /oauth/device/done: displays the one-time PKCE authorization code for a remote terminal (stateless). */
 export const deviceDone: Route = Effect.gen(function* () {

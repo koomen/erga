@@ -104,6 +104,9 @@ test("checkHtml checks editor HTML faults plus inline <script> and <style> with 
   // JSON script, src script, and valid module script produced no errors.
   expect(problems.length).toBe(3);
 
+  // (A type with no quotes is read to its end.)
+  expect(checkHtml("<script type=text/javascript>const const bad = 2;</script>")).toHaveLength(1);
+
   // Unclosed HTML comment, unclosed open tag, and stray closing tag.
   expect(checkHtml("<p>hi</p>\n<!-- forgot to close")[0]).toMatchObject({ line: 2, kind: "html" });
   expect(checkHtml('<div class="oops')[0].kind).toBe("html");

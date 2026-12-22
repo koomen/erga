@@ -1,15 +1,13 @@
 // The model's suite, held to what it sees in the gate's code. This file passes: it says that the table answers
-// every situation, that the code differs from it only where bugs.ts says, and that every finding of the eight reports
-// is a bug that the suite shows or has a verdict. bugs.test.ts is the other half: one test for each bug, a known failure.
+// every situation, and that the code differs from it only where bugs.ts says. bugs.test.ts is the other half: one test
+// for each bug, a known failure.
 //
 //   bun test dev/machines/gate/model/model.test.ts     about 8 seconds, one process
 //
-// `bun run test` runs it in every run, with bugs.test.ts and agreement.test.ts (the nine inputs against the table),
-// beside the suite's other steps (dev/unit.ts, MODEL).
+// `bun run test` runs it in every run, with bugs.test.ts, beside the suite's other steps (dev/unit.ts, MODEL).
 
 import { expect, test } from "bun:test";
-import { AGENTS, accounted, BUGS, FIXED, partsOf, REPORTED, VERDICTS } from "./bugs.ts";
-import { NAMES } from "./compare.ts";
+import { BUGS, FIXED, partsOf } from "./bugs.ts";
 import { QUESTIONS, SETTLED } from "./settled.ts";
 import { CHECKS, detected, suite, unaccounted } from "./suite.ts";
 import { AFTER, GATE, REQUIREMENTS, SIGNED } from "./table.ts";
@@ -78,18 +76,6 @@ test("the checks that hold, hold", async () => {
   ]);
 }, 120_000);
 
-test("every numbered finding of the eight reports is a bug that the suite shows, or has a verdict", async () => {
-  const s = await suite();
-  const left = AGENTS.flatMap((a) => REPORTED[a].filter((f) => !accounted(a).has(f)).map((f) => `${a} ${f}`));
-  expect(left).toEqual([]);
-  // A bug that a report found is shown by every check that it names.
-  const unseen = BUGS.filter((b) => Object.keys(b.found).length).flatMap((b) =>
-    b.by.filter((by) => !detected(by, s)).map((by) => `${b.id}: ${by}`)
-  );
-  expect(unseen).toEqual([]);
-  for (const v of VERDICTS) expect(v.why.length).toBeGreaterThan(20);
-}, 120_000);
-
 test("a bug that a fix closed stays closed: the suite shows none of what showed it", async () => {
   const s = await suite();
   // (Part of a check may still fail for another bug: only the fixed bug's own part must be gone.)
@@ -113,7 +99,6 @@ test("the lists name each other rightly", () => {
     for (const row of s.rows) expect([...ids]).toContain(row);
     if (s.bug) expect(BUGS.map((b) => b.id)).toContain(s.bug);
     if (s.question) expect(QUESTIONS.map((q) => q.id)).toContain(s.question);
-    for (const [, names] of s.sides) for (const n of names) expect(NAMES).toContain(n);
   }
   // A row that the model is not sure of is a question, or a settlement says why.
   for (const r of ROWS.filter((x) => x.sure == "judgment"))

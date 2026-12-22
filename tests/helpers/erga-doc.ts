@@ -1,112 +1,160 @@
-// An Erga server for the bridge's tests, with one document, and a home for the bridge (ERGA_HOME) with its sign-in.
+// An Erga server for the bridge's tests, and a home for the bridge (ERGA_HOME) with its sign-in.
 
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdtempSync, realpathSync, rmSync, type watch } from "node:fs";
 import { join } from "node:path";
 import * as Y from "yjs";
 import { saveToken } from "../../bridge/core/auth.ts";
-import { encodeStart } from "../../contracts/room/socket.ts";
-import { Decoder, Encoder, readSyncMessage, writeSyncStep1, writeUpdate } from "../../contracts/room/yjs.ts";
+import { encodeStart, PING, PONG } from "../../contracts/room/socket.ts";
+import { Decoder, MSG_SYNC, readSyncMessage, roomMessage, writeSyncStep1, writeUpdate } from "../../contracts/room/yjs.ts";
 import { DocSet, filePaths, roomInfo, putAsset, putText, textAt } from "../../document/model/content.ts";
-
 import { digest } from "../../document/room/room.ts";
 
-/** An Erga server with one document (doc1, /ada/trip): its start state, its room, its files that aren't text, and the agents' socket. */
-export function ergaWith(texts: Record<string, string>, blobs: Record<string, Uint8Array>) {
+/** A watch that sees nothing: the bridge finds each change by its own reads of the folder. */
+export const noopWatch = (() => ({ close() {} })) as unknown as typeof watch;
+
+/** A document with these texts, by path. */
+export function docOf(texts: Record<string, string>, epoch = "ep-1") {
   const doc = new DocSet();
-  const stored = new Map(Object.entries(blobs));
   doc.transact(() => {
-    roomInfo(doc).set("epoch", "ep-1");
-    for (const [path, text] of Object.entries(texts)) {
-      const t = new Y.Text();
-      t.insert(0, text);
-      putText(doc, path, t);
-    }
-    for (const [path, bytes] of stored) putAsset(doc, path, digest(bytes));
+    roomInfo(doc).set("epoch", epoch);
+    for (const [path, text] of Object.entries(texts)) putText(doc, path, new Y.Text(text));
   });
-  const sockets = new Set<Bun.ServerWebSocket<{ room: boolean }>>();
+  return doc;
+}
+
+type Socket = Bun.ServerWebSocket<{ doc?: DocSet; tell?: (update: Uint8Array, origin: unknown) => void }>;
+type Answer = Response | undefined;
+
+/**
+ * An Erga server with `docs`, by ID: each one's name (/ada/<id>), start state and room, and the agents' socket.
+ * `route` is asked first: what it answers, the server answers.
+ */
+export function fakeErga(docs: Record<string, DocSet>, route: (path: string, req: Request) => Answer | Promise<Answer> = () => undefined) {
+  /** The sockets of the rooms now, and each that the bridge's agents opened. */
+  const rooms = new Set<Socket>();
+  const bridges: Socket[] = [];
+  /** What the bridge's agents sent, and the codes that their sockets closed with. */
   const fromBridge: Record<string, unknown>[] = [];
-  const server = Bun.serve<{ room: boolean }>({
+  const closed: number[] = [];
+  const server = Bun.serve<Socket["data"]>({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(req, srv) {
       const path = decodeURIComponent(new URL(req.url).pathname);
-      if (path == "/d/doc1/api/doc") return Response.json({ docName: { id: "doc1", owner: "ada", slug: "trip", title: "Trip" } });
-      if (path == "/d/doc1/api/start")
-        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, ["", Y.encodeStateAsUpdate(doc.tree)])));
-      if (path == "/d/doc1/api/room" && srv.upgrade(req, { data: { room: true } })) return undefined;
-      if (path == "/api/agent/bridge" && srv.upgrade(req, { data: { room: false } })) return undefined;
-      if (req.method == "PUT" && path.startsWith("/d/doc1/api/files/")) {
-        const bytes = new Uint8Array(await req.arrayBuffer());
-        stored.set(path.slice("/d/doc1/api/files/".length), bytes);
-        putAsset(doc, path.slice("/d/doc1/api/files/".length), digest(bytes));
-        return Response.json({ ok: true });
-      }
-      const blob = path.startsWith("/d/doc1/doc/") ? stored.get(path.slice("/d/doc1/doc/".length)) : undefined;
-      return blob ? new Response(new Uint8Array(blob)) : new Response("not found", { status: 404 });
+      const answer = await route(path, req);
+      if (answer) return answer;
+      const [, id, what] = /^\/d\/([^/]+)\/api\/(doc|start|room)$/.exec(path) ?? [];
+      const doc = id ? docs[id] : undefined;
+      if (doc && what == "doc") return Response.json({ docName: { id, owner: "ada", slug: id, title: id } });
+      if (doc && what == "start")
+        return new Response(encodeStart({ type: "hello", epoch: roomInfo(doc).get("epoch") }, ["", Y.encodeStateAsUpdate(doc.tree)]));
+      if ((doc || path == "/api/agent/bridge") && srv.upgrade(req, { data: { doc } })) return undefined;
+      return new Response("not found", { status: 404 });
     },
     websocket: {
       open(ws) {
-        if (!ws.data.room) return;
-        sockets.add(ws);
-        const e = new Encoder();
-        e.writeUint(0);
-        writeSyncStep1(e, doc.tree);
-        ws.send(e.toBytes());
+        const { doc } = ws.data;
+        if (!doc) return void bridges.push(ws);
+        rooms.add(ws);
+        doc.tree.on("update", (ws.data.tell = (u, from) => from !== ws && ws.send(roomMessage(MSG_SYNC, (e) => writeUpdate(e, u)))));
+        ws.send(roomMessage(MSG_SYNC, (e) => writeSyncStep1(e, doc.tree)));
       },
       message(ws, data) {
-        if (typeof data == "string") {
-          if (!ws.data.room && data.startsWith("{")) fromBridge.push(JSON.parse(data) as Record<string, unknown>);
-          return;
+        const { doc } = ws.data;
+        if (data == PING) ws.send(PONG);
+        else if (typeof data == "string") !doc && fromBridge.push(JSON.parse(data) as Record<string, unknown>);
+        else if (doc) {
+          const d = new Decoder(new Uint8Array(data));
+          if (d.readUint() != MSG_SYNC) return;
+          const reply = roomMessage(MSG_SYNC, (e) => readSyncMessage(d, e, doc.tree, ws));
+          if (reply.length > 1) ws.send(reply);
         }
-        const d = new Decoder(new Uint8Array(data));
-        if (d.readUint() != 0) return;
-        const reply = new Encoder();
-        reply.writeUint(0);
-        readSyncMessage(d, reply, doc.tree, ws);
-        if (reply.length > 1) ws.send(reply.toBytes());
       },
-      close(ws) {
-        sockets.delete(ws);
+      close(ws, code) {
+        if (!ws.data.doc) return void closed.push(code);
+        rooms.delete(ws);
+        ws.data.doc.tree.off("update", ws.data.tell!);
       },
     },
   });
-  doc.tree.on("update", (u: Uint8Array, origin: unknown) => {
-    const e = new Encoder();
-    e.writeUint(0);
-    writeUpdate(e, u);
-    for (const s of sockets) if (s !== origin) s.send(e.toBytes());
-  });
-  const origin = `http://127.0.0.1:${server.port}`;
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "erga-offline-")));
+  return {
+    origin: `http://127.0.0.1:${server.port}`,
+    docs,
+    rooms,
+    bridges,
+    fromBridge,
+    closed,
+    stop() {
+      server.stop(true);
+      for (const doc of Object.values(docs)) doc.destroy();
+    },
+  };
+}
+
+/** A home for the bridge, in ERGA_HOME until `close`, with its sign-in at `origin`. (In /tmp: a socket's path is short.) */
+export function bridgeHome(origin: string) {
+  const root = realpathSync(mkdtempSync("/tmp/erga-bridge-"));
   const home = join(root, "home");
-  const prevHome = process.env.ERGA_HOME;
-  const prevToken = process.env.ERGA_TOKEN;
+  const before = { ERGA_HOME: process.env.ERGA_HOME, ERGA_TOKEN: process.env.ERGA_TOKEN };
   process.env.ERGA_HOME = home;
   delete process.env.ERGA_TOKEN;
   /** The bridge's sign-in, in the home as it is now. */
-  const signIn = () => saveToken({ origin, clientName: "Erga Bridge", clientId: "c1", accessToken: "tok", expiresAt: Date.now() + 60_000 });
+  const signIn = () =>
+    saveToken({ origin, clientName: "Erga Bridge", clientId: "c1", accessToken: "tok", expiresAt: Date.now() + 86_400_000 });
   signIn();
+  return {
+    root,
+    home,
+    signIn,
+    close() {
+      for (const [name, value] of Object.entries(before))
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+/** Answers the files of `doc` that aren't text, by path in `stored`: a GET of one, and the bridge's PUT. */
+export function filesRoute(doc: DocSet, stored: Map<string, Uint8Array>, asked = { gets: [] as string[], puts: [] as string[] }) {
+  return async (path: string, req: Request) => {
+    const [, get, put] = /^\/d\/[^/]+\/(?:doc\/(.+)|api\/files\/(.+))$/.exec(path) ?? [];
+    if (put && req.method == "PUT") {
+      const bytes = new Uint8Array(await req.arrayBuffer());
+      asked.puts.push(put);
+      stored.set(put, bytes);
+      putAsset(doc, put, digest(bytes));
+      return Response.json({ ok: true });
+    }
+    if (!get) return undefined;
+    asked.gets.push(get);
+    const bytes = stored.get(get);
+    return bytes && new Response(new Uint8Array(bytes));
+  };
+}
+
+/** An Erga server with one document (doc1, /ada/doc1) of texts and other files, and the bridge's home. */
+export function ergaWith(texts: Record<string, string>, blobs: Record<string, Uint8Array>) {
+  const doc = docOf(texts);
+  const stored = new Map(Object.entries(blobs));
+  for (const [path, bytes] of stored) putAsset(doc, path, digest(bytes));
+  const erga = fakeErga({ doc1: doc }, filesRoute(doc, stored));
+  const { home, signIn, close } = bridgeHome(erga.origin);
   return {
     doc,
     stored,
-    origin,
+    origin: erga.origin,
     home,
     signIn,
-    /** What the bridge's agents sent to Erga. */
-    fromBridge,
+    fromBridge: erga.fromBridge,
     /** The document's files, as Erga holds them. */
     paths: () => filePaths(doc),
     /** True when no bridge syncs the document: each change that one sent before is in the document by then. */
-    closed: () => sockets.size == 0,
+    closed: () => erga.rooms.size == 0,
     text: (path: string) => textAt(doc, path)?.toString(),
     close() {
-      if (prevHome === undefined) delete process.env.ERGA_HOME;
-      else process.env.ERGA_HOME = prevHome;
-      if (prevToken !== undefined) process.env.ERGA_TOKEN = prevToken;
-      server.stop(true);
-      doc.destroy();
-      rmSync(root, { recursive: true, force: true });
+      close();
+      erga.stop();
     },
   };
 }

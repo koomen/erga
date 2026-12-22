@@ -157,10 +157,8 @@ class CodexAppHandle extends DriverEvents implements AgentHandle {
   private approvals = new Map<string, { rpcId: string | number; name: string; path: string | null }>();
   /** Messages whose text came as deltas: their completed item adds nothing. */
   private streamed = new Set<string>();
-  private closeListeners = new Set<() => void>();
   private turn: CodexTurn<Sent> = CODEX_IDLE;
   private threadId = "";
-  private _closed = false;
 
   constructor(
     private readonly port: CodexPort,
@@ -172,12 +170,9 @@ class CodexAppHandle extends DriverEvents implements AgentHandle {
   get sessionId(): string {
     return this.threadId;
   }
-  get closed(): boolean {
-    return this._closed;
-  }
 
   private request<T>(method: string, params: unknown, timeoutMs = 30_000): Promise<T> {
-    if (this._closed) return Promise.reject(new Error("Codex is closed"));
+    if (this.closed) return Promise.reject(new Error("Codex is closed"));
     return this.rpc.request<T>((id) => this.port.send({ id, method, params }), timeoutMs, `Codex ${method} timed out`);
   }
 
@@ -198,7 +193,7 @@ class CodexAppHandle extends DriverEvents implements AgentHandle {
       (msg) => this.handle(msg),
       () => {
         this.rpc.rejectAll("Codex exited");
-        this.markClosed();
+        this.end();
       }
     );
     await this.request("initialize", { clientInfo: { name: "erga-bridge", title: "Erga", version: BRIDGE_VERSION } });
@@ -228,14 +223,14 @@ class CodexAppHandle extends DriverEvents implements AgentHandle {
   }
 
   async prompt(input: { text: string; attachments?: readonly LocalAttachment[] }): Promise<void> {
-    if (this._closed) throw new Error("Codex is closed");
+    if (this.closed) throw new Error("Codex is closed");
     const items = codexInput(input.text, input.attachments);
     if (!items.length) return;
     await new Promise<void>((done) => this.go({ on: "prompt", prompt: { input: items, done } }));
   }
 
   async steer(input: { id: string; text: string; attachments?: readonly LocalAttachment[] }): Promise<Outcome> {
-    if (this._closed) return { ok: false, reason: "Codex is closed" };
+    if (this.closed) return { ok: false, reason: "Codex is closed" };
     const target = steerTarget(this.turn);
     if ("reason" in target) return { ok: false, reason: target.reason };
     const items = codexInput(input.text, input.attachments);
@@ -304,29 +299,18 @@ class CodexAppHandle extends DriverEvents implements AgentHandle {
     return true;
   }
 
-  onClose(listener: () => void): () => void {
-    if (this._closed) {
-      listener();
-      return () => {};
-    }
-    this.closeListeners.add(listener);
-    return () => this.closeListeners.delete(listener);
-  }
-
-  private markClosed(): void {
-    if (this._closed) return;
-    this._closed = true;
-    this.active?.done();
-    this.active = undefined;
-    for (const p of this.turn.held) p.done();
-    this.turn = CODEX_IDLE;
-    for (const fn of [...this.closeListeners]) fn();
-    this.closeListeners.clear();
+  /** Closed: each prompt ends with the session. */
+  private end(): boolean {
+    return this.markClosed(() => {
+      this.active?.done();
+      this.active = undefined;
+      for (const p of this.turn.held) p.done();
+      this.turn = CODEX_IDLE;
+    });
   }
 
   async close(): Promise<void> {
-    if (this._closed) return;
-    this.markClosed();
+    if (!this.end()) return;
     this.rpc.rejectAll("Codex closed");
     this.port.close();
   }

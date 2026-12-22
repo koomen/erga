@@ -3,32 +3,16 @@
 // The Codex here is a scripted executable in a temp folder that answers the app server's start and records its argv.
 
 import { expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync, type watch } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { saveToken } from "../../../bridge/core/auth.ts";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
+import { bridgeHome, fakeErga, noopWatch } from "../../helpers/erga-doc.ts";
 import { until } from "../../helpers/until.ts";
 
-const noopWatch = (() => ({ close() {} })) as unknown as typeof watch;
-
 test("--agent codex-app-server runs CODEX_BIN app-server, opens its thread, and says hello with steer", async () => {
-  const fromBridge: Record<string, unknown>[] = [];
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch(req, srv) {
-      if (new URL(req.url).pathname == "/api/agent/bridge" && srv.upgrade(req)) return undefined;
-      return new Response("not found", { status: 404 });
-    },
-    websocket: {
-      message(_ws, data) {
-        if (typeof data == "string" && data.startsWith("{")) fromBridge.push(JSON.parse(data) as Record<string, unknown>);
-      },
-    },
-  });
-
-  const root = mkdtempSync("/tmp/erga-codex-app-daemon-");
-  const home = join(root, "home");
+  const erga = fakeErga({});
+  const { origin, fromBridge } = erga;
+  const { root, home, close } = bridgeHome(origin);
   const record = join(root, "codex.log");
   const codex = join(root, "codex");
   writeFileSync(
@@ -52,12 +36,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   );
   chmodSync(codex, 0o755);
 
-  const prev = { home: process.env.ERGA_HOME, token: process.env.ERGA_TOKEN, codex: process.env.CODEX_BIN };
-  process.env.ERGA_HOME = home;
+  const prevCodex = process.env.CODEX_BIN;
   process.env.CODEX_BIN = codex;
-  delete process.env.ERGA_TOKEN;
-  const origin = `http://127.0.0.1:${server.port}`;
-  saveToken({ origin, clientName: "Erga Bridge", clientId: "c1", accessToken: "tok", expiresAt: Date.now() + 60_000 });
 
   // No driverFactory: the daemon's own routing picks the Codex app server driver.
   const daemon = new ErgaDaemon({ home, defaultOrigin: origin, watch: noopWatch, pollEveryMs: 40, log: () => {} });
@@ -83,14 +63,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     await daemon.disconnectAgent(res.id);
   } finally {
     await daemon.stop().catch(() => {});
-    server.stop(true);
-    for (const [key, value] of [
-      ["ERGA_HOME", prev.home],
-      ["ERGA_TOKEN", prev.token],
-      ["CODEX_BIN", prev.codex],
-    ] as const)
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    rmSync(root, { recursive: true, force: true });
+    if (prevCodex === undefined) delete process.env.CODEX_BIN;
+    else process.env.CODEX_BIN = prevCodex;
+    close();
+    erga.stop();
   }
 }, 20_000);

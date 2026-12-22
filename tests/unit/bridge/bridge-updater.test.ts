@@ -9,7 +9,6 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import * as Y from "yjs";
 import { saveToken } from "../../../bridge/core/auth.ts";
 import { daemonRpc, daemonSocketPath, isPidAlive, readDaemonLock } from "../../../bridge/core/daemon-io.ts";
 import {
@@ -22,12 +21,10 @@ import {
   updateStep,
   writePinnedOrigin,
 } from "../../../bridge/core/updater.ts";
-import { DocSet, roomInfo, putText } from "../../../document/model/content.ts";
 import { respond } from "../../../server/http.ts";
 import { serveBridgeBundle, serveBridgeInstaller, serveBridgeLatest, useAssets } from "../../../server/pages/index.ts";
 import { launcherScript } from "../../../shared/bridge-install.ts";
-import { encodeStart } from "../../../contracts/room/socket.ts";
-import { Decoder, Encoder, readSyncMessage, writeSyncStep1 } from "../../../contracts/room/yjs.ts";
+import { bridgeHome, docOf, fakeErga } from "../../helpers/erga-doc.ts";
 import { fakePlatform } from "../../helpers/platform.ts";
 import { until } from "../../helpers/until.ts";
 
@@ -324,61 +321,13 @@ test("the server's installer installs the bridge: the program, its launcher, the
 });
 
 test("erga-bridge connect starts daemon when stopped, replaces stale legacy daemon, and never returns ok without a connection", async () => {
-  const serverDoc = new DocSet();
-  serverDoc.transact(() => {
-    roomInfo(serverDoc).set("epoch", "ep-1");
-    const t = new Y.Text();
-    t.insert(0, "<h1>Connect</h1>");
-    putText(serverDoc, "index.html", t);
-  });
-
   let rejectBridgeWs = false;
-  const server = Bun.serve<{ path: string }>({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch(req, srv) {
-      const url = new URL(req.url);
-      if (url.pathname == "/d/doc1/api/doc") return Response.json({ docName: { id: "doc1", owner: "ada", slug: "demo", title: "Demo" } });
-      if (url.pathname == "/d/doc1/api/start") {
-        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, ["", Y.encodeStateAsUpdate(serverDoc.tree)])));
-      }
-      if (url.pathname == "/api/agent/bridge" && rejectBridgeWs) return new Response("unauthorized", { status: 401 });
-      if (
-        (url.pathname == "/d/doc1/api/room" || url.pathname == "/api/agent/bridge") &&
-        srv.upgrade(req, { data: { path: url.pathname } })
-      ) {
-        return undefined;
-      }
-      return new Response("not found", { status: 404 });
-    },
-    websocket: {
-      open(ws) {
-        if (ws.data.path != "/d/doc1/api/room") return;
-        const e = new Encoder();
-        e.writeUint(0);
-        writeSyncStep1(e, serverDoc.tree);
-        ws.send(e.toBytes());
-      },
-      message(ws, data) {
-        if (typeof data == "string") return;
-        const d = new Decoder(new Uint8Array(data));
-        if (d.readUint() != 0) return;
-        const reply = new Encoder();
-        reply.writeUint(0);
-        readSyncMessage(d, reply, serverDoc.tree, ws);
-        if (reply.length > 1) ws.send(reply.toBytes());
-      },
-    },
-  });
-
-  const home = mkdtempSync("/tmp/erga-cli-conn-");
+  const erga = fakeErga({ doc1: docOf({ "index.html": "<h1>Connect</h1>" }) }, (path) =>
+    path == "/api/agent/bridge" && rejectBridgeWs ? new Response("unauthorized", { status: 401 }) : undefined
+  );
+  const { origin } = erga;
+  const { home, close } = bridgeHome(origin);
   const acpScript = writeMinimalAcpScript(home);
-  const origin = `http://127.0.0.1:${server.port}`;
-  const prevHome = process.env.ERGA_HOME;
-  const prevTok = process.env.ERGA_TOKEN;
-  process.env.ERGA_HOME = home;
-  delete process.env.ERGA_TOKEN;
-  saveToken({ origin, clientName: "Erga Bridge", clientId: "c1", accessToken: "tok", expiresAt: Date.now() + 60_000 });
 
   const env = {
     ...process.env,
@@ -496,12 +445,8 @@ test("erga-bridge connect starts daemon when stopped, replaces stale legacy daem
       rmSync(sock, { force: true });
     }
     await cleanupTestHome(home, trackedPids, new Set(), activeProcs, () => runCli(["stop"]));
-    if (prevHome === undefined) delete process.env.ERGA_HOME;
-    else process.env.ERGA_HOME = prevHome;
-    if (prevTok === undefined) delete process.env.ERGA_TOKEN;
-    else process.env.ERGA_TOKEN = prevTok;
-    server.stop(true);
-    serverDoc.destroy();
+    close();
+    erga.stop();
   }
   expect(existsSync(home)).toBe(false);
   for (const pid of trackedPids) expect(isPidAlive(pid)).toBe(false);

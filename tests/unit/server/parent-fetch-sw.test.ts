@@ -8,146 +8,15 @@ import offlineWorker from "../../../client/inline/offline-sw.ts";
 import parentFetchWorker from "../../../client/inline/parent-fetch-sw.ts";
 import viewerFrames from "../../../client/inline/viewer-frames.ts";
 import { keepOffline } from "../../../shared/browser/offline.ts";
+import { fakeEvents, runWorker, setGlobals, viewerPage } from "../../helpers/fake-browser.ts";
+import { until } from "../../helpers/until.ts";
 import { keptAddress, LOADER_CACHE, OFFLINE_CACHE, PAGE_HEADER, PF_HEADER } from "../../../shared/offline.ts";
-
-async function waitFor(ok: () => boolean | Promise<boolean>) {
-  for (let i = 0; i < 50 && !(await ok()); i++) await new Promise((r) => setTimeout(r, 5));
-}
-
-/** Runs a service worker entrypoint in a stubbed SW global with in-memory CacheStorage + WindowClients. */
-function runSw(
-  origin: string,
-  start: () => void,
-  opts: {
-    fetcher: (r: Request, init?: RequestInit) => Promise<Response>;
-    onLine?: boolean;
-    clients?: { id: string; url?: string; posted: unknown[] }[];
-  }
-) {
-  const listeners = new Map<string, ((e: any) => void)[]>();
-  const store = new Map<string, Map<string, Response>>();
-  const keys = ["self", "location", "fetch", "caches", "navigator"] as const;
-  const saved = Object.fromEntries(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
-  let online = opts.onLine ?? true;
-  const clients = opts.clients ?? [];
-  const swSelf = {
-    addEventListener(type: string, fn: (e: any) => void) {
-      (listeners.get(type) ?? (listeners.set(type, []), listeners.get(type)!)).push(fn);
-    },
-    skipWaiting: async () => {},
-    clients: {
-      claim: async () => {},
-      get: async (id: string) => {
-        const c = clients.find((x) => x.id == id);
-        return c ? { id: c.id, url: c.url, postMessage: (m: unknown) => c.posted.push(m) } : undefined;
-      },
-      matchAll: async () => clients.map((c) => ({ id: c.id, url: c.url, postMessage: (m: unknown) => c.posted.push(m) })),
-    },
-  };
-  Object.defineProperty(globalThis, "self", { value: swSelf, configurable: true, writable: true });
-  Object.defineProperty(globalThis, "location", { value: new URL(origin), configurable: true, writable: true });
-  Object.defineProperty(globalThis, "fetch", {
-    value: (input: RequestInfo | URL, init?: RequestInit) =>
-      opts.fetcher(
-        typeof input == "object" && input != null && "url" in input && !(input instanceof URL)
-          ? (input as Request)
-          : new Request(new URL(String(input), origin), init),
-        init
-      ),
-    configurable: true,
-    writable: true,
-  });
-  Object.defineProperty(globalThis, "caches", {
-    value: {
-      open: async (name: string) => {
-        let m = store.get(name);
-        if (!m) store.set(name, (m = new Map()));
-        return {
-          put: async (k: string | Request, res: Response) => {
-            m!.set(typeof k == "string" ? new URL(k, origin).href : k.url, res.clone());
-          },
-          match: async (k: string | Request) => m!.get(typeof k == "string" ? new URL(k, origin).href : k.url)?.clone(),
-          keys: async () => [...m!.keys()].map((u) => new Request(u)),
-          delete: async (k: string | Request) => m!.delete(typeof k == "string" ? new URL(k, origin).href : k.url),
-        };
-      },
-      match: async (k: string | Request, o?: { cacheName?: string }) => {
-        const url = typeof k == "string" ? new URL(k, origin).href : k.url;
-        if (o?.cacheName) return store.get(o.cacheName)?.get(url)?.clone();
-        for (const m of store.values()) if (m.has(url)) return m.get(url)!.clone();
-        return undefined;
-      },
-      delete: async (name: string) => store.delete(name),
-    },
-    configurable: true,
-    writable: true,
-  });
-  Object.defineProperty(globalThis, "navigator", {
-    value: {
-      get onLine() {
-        return online;
-      },
-    },
-    configurable: true,
-    writable: true,
-  });
-  start();
-  const fire = async (type: string, extra: Record<string, unknown> = {}) => {
-    const waited: Promise<unknown>[] = [];
-    for (const fn of listeners.get(type) ?? []) fn({ ...extra, waitUntil: (p: Promise<unknown>) => waited.push(p) });
-    await Promise.all(waited);
-  };
-  const dispatchFetch = (
-    req: Omit<Partial<Request>, "headers"> & { url: string; headers?: HeadersInit; clientId?: string; resultingClientId?: string }
-  ) => {
-    const fakeReq = {
-      url: req.url,
-      method: req.method ?? "GET",
-      headers: new Headers(req.headers),
-      mode: req.mode ?? "same-origin",
-      destination: req.destination ?? "",
-      cache: req.cache ?? "default",
-      credentials: req.credentials ?? "same-origin",
-      referrerPolicy: req.referrerPolicy ?? "",
-    } as unknown as Request;
-    let responded = null as Promise<Response> | Response | null;
-    const waited: Promise<unknown>[] = [];
-    for (const fn of listeners.get("fetch") ?? [])
-      fn({
-        request: fakeReq,
-        clientId: req.clientId ?? "",
-        resultingClientId: req.resultingClientId ?? "",
-        respondWith(p: Promise<Response> | Response) {
-          responded = p;
-        },
-        waitUntil(p: Promise<unknown>) {
-          waited.push(p);
-        },
-      });
-    return { responded: responded as Promise<Response> | Response | null, waited };
-  };
-  return {
-    store,
-    fire,
-    dispatchFetch,
-    setOnline: (v: boolean) => {
-      online = v;
-    },
-    restore: () => {
-      for (const k of keys) {
-        const desc = saved[k];
-        if (desc) Object.defineProperty(globalThis, k, desc);
-        else delete (globalThis as Record<string, unknown>)[k];
-      }
-    },
-  };
-}
 
 test("app-origin offline-sw caches parent-fetch /d/<id>/files/* cleanly (page vs raw separated) and serves offline", async () => {
   let failNet = false;
   const pageUrl = "https://erga.example/d/abcd1234/files/index.html";
   const cssUrl = "https://erga.example/d/abcd1234/files/style.css";
-  const w = runSw("https://erga.example", () => offlineWorker(), {
+  const w = runWorker("https://erga.example", () => offlineWorker(), {
     fetcher: async (r) => {
       if (failNet) throw new TypeError("offline");
       if (r.url == pageUrl && r.headers.get(PAGE_HEADER) == "1")
@@ -204,7 +73,7 @@ test("app-origin offline-sw caches parent-fetch /d/<id>/files/* cleanly (page vs
 test("parent-fetch-sw caches /erga-loader offline, broadcasts need-port on activate, relays /_erga/*, and streams large files with cancel", async () => {
   let failNet = false;
   const win = { id: "client-1", posted: [] as unknown[] };
-  const w = runSw("https://abcd1234-ada.erga-pages.example", parentFetchWorker, {
+  const w = runWorker("https://abcd1234-ada.erga-pages.example", parentFetchWorker, {
     clients: [win],
     fetcher: async (r) => {
       if (failNet) throw new TypeError("offline");
@@ -306,7 +175,7 @@ test("parent-fetch-sw caches /erga-loader offline, broadcasts need-port on activ
     expect(bigRes.status).toBe(206);
     expect(bigRes.headers.get("content-range")).toBe("bytes 0-5/10");
     expect(new Uint8Array(await bigRes.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4, 5, 6]));
-    await waitFor(() => pulls > 0);
+    await until(() => pulls > 0);
     expect(pulls).toBeGreaterThan(0);
 
     // Cancelling a stream notifies shell via erga-pf-cancel.
@@ -315,12 +184,12 @@ test("parent-fetch-sw caches /erga-loader offline, broadcasts need-port on activ
       clientId: "client-1",
     }).responded!;
     await cancelRes.body!.cancel();
-    await waitFor(() => cancelledId != null);
+    await until(() => cancelledId != null);
     expect(cancelledId).not.toBeNull();
 
     // Sign-out clear drops port (sending erga-pf-bye) and deletes LOADER_CACHE.
     await w.fire("message", { data: { type: "erga-pf-clear" } });
-    await waitFor(() => shellMsgs.some((m) => m?.type == "erga-pf-bye"));
+    await until(() => shellMsgs.some((m) => m?.type == "erga-pf-bye"));
     expect(shellMsgs.some((m) => m?.type == "erga-pf-bye")).toBe(true);
     expect(w.store.has(LOADER_CACHE)).toBe(false);
     ch.port1.close();
@@ -332,7 +201,7 @@ test("parent-fetch-sw caches /erga-loader offline, broadcasts need-port on activ
 
 test("parent-fetch-sw does not refetch /erga-loader on warm hits after install already cached it", async () => {
   let loaderFetches = 0;
-  const w = runSw("https://abcd1234-ada.erga-pages.example", parentFetchWorker, {
+  const w = runWorker("https://abcd1234-ada.erga-pages.example", parentFetchWorker, {
     fetcher: async (r) => {
       if (new URL(r.url).pathname == "/erga-loader") {
         loaderFetches++;
@@ -364,77 +233,24 @@ test("parent-fetch-sw does not refetch /erga-loader on warm hits after install a
 test("viewerFrames.boot prefetches the initial page in parallel and consumes it once on erga-pf-fetch", async () => {
   const PAGES = "https://abcd1234-ada.erga-pages.example";
   const APP = "https://erga.example";
-  const keys = ["window", "document", "location", "addEventListener", "fetch"] as const;
-  const saved = Object.fromEntries(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
-  const listeners = new Map<string, ((e: any) => void)[]>();
-  const postedToFrame: { msg: any; transfer?: Transferable[] }[] = [];
-  const fakeFrame = {
-    id: "frame",
-    src: "",
-    style: { cssText: "", opacity: "" },
-    contentWindow: {
-      get location(): never {
-        throw new DOMException("cross-origin");
-      },
-      postMessage(msg: any, _origin: string, transfer?: Transferable[]) {
-        postedToFrame.push({ msg, transfer });
-      },
-    },
-    addEventListener() {},
-  };
-  const metas: Record<string, string> = {
-    "erga-doc": "abcd1234",
-    "erga-pages": `${PAGES}/ada/notes/`,
-    "erga-page": "index.html",
-  };
+  const page = viewerPage(APP, PAGES);
   const fetches: { url: string; headers: Record<string, string>; aborted: boolean }[] = [];
-  const win: Record<string, unknown> = {};
-  Object.defineProperty(globalThis, "window", { value: win, configurable: true, writable: true });
-  Object.defineProperty(globalThis, "location", { value: new URL(`${APP}/ada/notes`), configurable: true, writable: true });
-  Object.defineProperty(globalThis, "document", {
-    value: {
-      activeElement: null,
-      body: { append() {} },
-      getElementById: (id: string) => (id == "frame" ? fakeFrame : null),
-      querySelector: (sel: string) => {
-        const m = /meta\[name="([^"]+)"\]/.exec(sel);
-        return m ? { content: metas[m[1]] ?? "" } : null;
-      },
-    },
-    configurable: true,
-    writable: true,
-  });
-  Object.defineProperty(globalThis, "addEventListener", {
-    value: (type: string, fn: (e: any) => void) => {
-      const list = listeners.get(type) ?? [];
-      list.push(fn);
-      listeners.set(type, list);
-    },
-    configurable: true,
-    writable: true,
-  });
-  Object.defineProperty(globalThis, "fetch", {
-    value: async (url: string, init?: RequestInit) => {
-      const rec = { url, headers: Object.fromEntries(new Headers(init?.headers).entries()), aborted: false };
-      init?.signal?.addEventListener("abort", () => {
-        rec.aborted = true;
-      });
-      fetches.push(rec);
-      return new Response(`<h1>page-${fetches.length}</h1>`, {
-        status: 200,
-        headers: { "content-type": "text/html; charset=utf-8", "x-erga-frame-csp": `frame-ancestors ${APP}` },
-      });
-    },
-    configurable: true,
-    writable: true,
-  });
+  const fetch = async (url: string, init?: RequestInit) => {
+    const rec = { url, headers: Object.fromEntries(new Headers(init?.headers).entries()), aborted: false };
+    init?.signal?.addEventListener("abort", () => {
+      rec.aborted = true;
+    });
+    fetches.push(rec);
+    return new Response(`<h1>page-${fetches.length}</h1>`, {
+      status: 200,
+      headers: { "content-type": "text/html; charset=utf-8", "x-erga-frame-csp": `frame-ancestors ${APP}` },
+    });
+  };
+  const restore = setGlobals({ ...page.globals, fetch });
 
   try {
     viewerFrames(PAGES);
-    const framesApi = win.ergaFrames as {
-      boot: (url: string) => void;
-      pfFetched: { url: string; page: boolean }[];
-    };
+    const framesApi = page.frames() as { boot: (url: string) => void; pfFetched: { url: string; page: boolean }[] };
     // 1. boot() fires the first page fetch immediately, before the iframe loader or SW even speaks.
     framesApi.boot(`${PAGES}/ada/notes/index.html?erga-edit`);
     expect(fetches.length).toBe(1);
@@ -443,33 +259,28 @@ test("viewerFrames.boot prefetches the initial page in parallel and consumes it 
     expect(fetches[0].headers[PAGE_HEADER]).toBe("1");
 
     // 2. When erga-pf-fetch arrives for that page, it consumes the in-flight prefetch (total fetch budget = 1).
-    for (const fn of listeners.get("message") ?? [])
-      fn({ source: fakeFrame.contentWindow, origin: PAGES, data: { type: "erga-pf-ready" } });
-    const port = postedToFrame[0].transfer![0] as MessagePort;
+    page.emit({ type: "erga-pf-ready" });
+    const port = page.posted[0].transfer![0] as MessagePort;
     const replies: any[] = [];
     port.onmessage = (ev) => {
       if (ev.data?.status != null) replies.push(ev.data);
     };
     port.postMessage({ type: "erga-pf-fetch", id: 1, path: "/ada/notes/index.html", search: "?erga-edit", method: "GET", navigate: true });
-    await waitFor(() => replies.length == 1);
+    await until(() => replies.length == 1);
     expect(fetches.length).toBe(1);
     expect(new TextDecoder().decode(replies[0].body)).toBe("<h1>page-1</h1>");
     expect(framesApi.pfFetched).toEqual([{ url: `${APP}/d/abcd1234/files/index.html`, page: true }]);
 
     // 3. Single-use: a second navigation for the same page fetches fresh.
     port.postMessage({ type: "erga-pf-fetch", id: 2, path: "/ada/notes/index.html", search: "", method: "GET", navigate: true });
-    await waitFor(() => replies.length == 2);
+    await until(() => replies.length == 2);
     expect(fetches.length).toBe(2);
     expect(new TextDecoder().decode(replies[1].body)).toBe("<h1>page-2</h1>");
 
     port.postMessage({ type: "erga-pf-bye" });
     port.close();
   } finally {
-    for (const k of keys) {
-      const desc = saved[k];
-      if (desc) Object.defineProperty(globalThis, k, desc);
-      else delete (globalThis as Record<string, unknown>)[k];
-    }
+    restore();
   }
 });
 
@@ -478,7 +289,7 @@ test("parent-fetch-sw isolates documents on a shared pages host and enforces cro
   const winA = { id: "win-a", url: `${origin}/ada/doc-a/index.html`, posted: [] as unknown[] };
   const winB = { id: "win-b", url: `${origin}/ada/doc-b/index.html`, posted: [] as unknown[] };
   const crossCalls: { url: string; credentials: RequestCredentials | undefined }[] = [];
-  const w = runSw(origin, parentFetchWorker, {
+  const w = runWorker(origin, parentFetchWorker, {
     clients: [winA, winB],
     fetcher: async (r, init) => {
       if (new URL(r.url).pathname == "/erga-loader")
@@ -654,7 +465,7 @@ test("ShellRoom relay mode bridges binary Yjs frames over MessagePort and querie
   // (Each port hears of the start first, none here: tests/unit/client/shell-room.test.ts.)
   ch1.port2.onmessage = (e) => e.data?.type != "start" && got1.push(e.data);
   room.attachRoomPort(ch1.port1);
-  await waitFor(() => got1.length >= 3);
+  await until(() => got1.length >= 3);
   expect(got1.length).toBe(3);
   expect(got1[0]).toEqual({ type: "open" });
   expect(new Uint8Array(got1[1] as ArrayBuffer)).toEqual(new Uint8Array([0, 0, 1, 0]));
@@ -662,13 +473,13 @@ test("ShellRoom relay mode bridges binary Yjs frames over MessagePort and querie
 
   // Comments JSON event relays to frame over roomPort.
   wsHandler!.onmessage?.({ data: JSON.stringify({ type: "comments" }) });
-  await waitFor(() => got1.length >= 4);
+  await until(() => got1.length >= 4);
   expect(got1[3]).toEqual({ type: "text", data: JSON.stringify({ type: "comments" }) });
 
   // Frame sends Yjs update over port -> forwarded to WebSocket.
   const out = new Uint8Array([0, 2, 9, 9]).buffer;
   ch1.port2.postMessage(out, [out]);
-  await waitFor(() => sent.some((m) => m instanceof ArrayBuffer && new Uint8Array(m)[1] == 2));
+  await until(() => sent.some((m) => m instanceof ArrayBuffer && new Uint8Array(m)[1] == 2));
   expect(sent.some((m) => m instanceof ArrayBuffer && new Uint8Array(m)[1] == 2)).toBe(true);
 
   // Second port (after frame reload) gets open + cached MSG_STORED + triggers MSG_QUERY_AWARENESS (tag 3).
@@ -676,7 +487,7 @@ test("ShellRoom relay mode bridges binary Yjs frames over MessagePort and querie
   const got2: unknown[] = [];
   ch2.port2.onmessage = (e) => e.data?.type != "start" && got2.push(e.data);
   room.attachRoomPort(ch2.port1);
-  await waitFor(() => got2.length >= 2 && sent.some((m) => m instanceof Uint8Array && m.length == 1 && m[0] == 3));
+  await until(() => got2.length >= 2 && sent.some((m) => m instanceof Uint8Array && m.length == 1 && m[0] == 3));
   expect(got2[0]).toEqual({ type: "open" });
   expect(new Uint8Array(got2[1] as ArrayBuffer)).toEqual(new Uint8Array([4, 0]));
   expect(sent.some((m) => m instanceof Uint8Array && m.length == 1 && m[0] == 3)).toBe(true);
@@ -689,112 +500,58 @@ test("ShellRoom relay mode bridges binary Yjs frames over MessagePort and querie
 test("viewerFrames streams >256 KiB files over MessagePort with backpressure, aborts on cancel, and suppresses silent retry on erga-pf-boot", async () => {
   const PAGES = "https://abcd1234-ada.erga-pages.example";
   const APP = "https://erga.example";
-  const keys = ["window", "document", "location", "addEventListener", "fetch"] as const;
-  const saved = Object.fromEntries(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
-  const listeners = new Map<string, ((e: any) => void)[]>();
-  const postedToFrame: { msg: any; transfer?: Transferable[] }[] = [];
-  const loadHandlers: (() => void)[] = [];
-  const fakeFrame = {
-    id: "frame",
-    style: { cssText: "", opacity: "" },
-    contentWindow: {
-      get location(): never {
-        throw new DOMException("cross-origin");
-      },
-      postMessage(msg: any, _origin: string, transfer?: Transferable[]) {
-        postedToFrame.push({ msg, transfer });
-      },
-    },
-    addEventListener(type: string, fn: () => void) {
-      if (type == "load") loadHandlers.push(fn);
-    },
-  };
-  const metas: Record<string, string> = {
-    "erga-doc": "abcd1234",
-    "erga-pages": `${PAGES}/ada/notes/`,
-    "erga-page": "index.html",
-  };
+  const page = viewerPage(APP, PAGES);
   const big = new Uint8Array(600 * 1024);
   for (let i = 0; i < big.length; i++) big[i] = (i * 31) & 0xff;
   let aborted = false;
-  const win: Record<string, unknown> = {};
-  Object.defineProperty(globalThis, "window", { value: win, configurable: true, writable: true });
-  Object.defineProperty(globalThis, "location", { value: new URL(`${APP}/ada/notes`), configurable: true, writable: true });
-  Object.defineProperty(globalThis, "document", {
-    value: {
-      activeElement: null,
-      body: { append() {} },
-      getElementById: (id: string) => (id == "frame" ? fakeFrame : null),
-      querySelector: (sel: string) => {
-        const m = /meta\[name="([^"]+)"\]/.exec(sel);
-        return m ? { content: metas[m[1]] ?? "" } : null;
-      },
-    },
-    configurable: true,
-    writable: true,
-  });
-  Object.defineProperty(globalThis, "addEventListener", {
-    value: (type: string, fn: (e: any) => void) => {
-      const list = listeners.get(type) ?? [];
-      list.push(fn);
-      listeners.set(type, list);
-    },
-    configurable: true,
-    writable: true,
-  });
-  Object.defineProperty(globalThis, "fetch", {
-    value: async (url: string, init?: RequestInit) => {
-      if (url.endsWith("/files/large.bin")) {
-        let off = 0;
-        const stream = new ReadableStream<Uint8Array>({
-          pull(ctrl) {
-            if (off >= big.length) return ctrl.close();
-            const end = Math.min(off + 64 * 1024, big.length);
-            ctrl.enqueue(big.subarray(off, end));
-            off = end;
-          },
-        });
-        return new Response(stream, {
-          status: 200,
-          headers: { "content-type": "application/octet-stream", "content-length": String(big.length) },
-        });
-      }
-      if (url.endsWith("/files/hang.bin")) {
-        const stream = new ReadableStream<Uint8Array>({
-          start(ctrl) {
-            // Emit >256 KiB so streaming starts, then wait for abort.
-            ctrl.enqueue(new Uint8Array(300 * 1024));
-            init?.signal?.addEventListener("abort", () => {
-              aborted = true;
-              try {
-                ctrl.close();
-              } catch {}
-            });
-          },
-        });
-        return new Response(stream, { status: 200, headers: { "content-type": "application/octet-stream" } });
-      }
-      return new Response("not found", { status: 404 });
-    },
-    configurable: true,
-    writable: true,
-  });
+  const fetch = async (url: string, init?: RequestInit) => {
+    if (url.endsWith("/files/large.bin")) {
+      let off = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(ctrl) {
+          if (off >= big.length) return ctrl.close();
+          const end = Math.min(off + 64 * 1024, big.length);
+          ctrl.enqueue(big.subarray(off, end));
+          off = end;
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "content-type": "application/octet-stream", "content-length": String(big.length) },
+      });
+    }
+    if (url.endsWith("/files/hang.bin")) {
+      const stream = new ReadableStream<Uint8Array>({
+        start(ctrl) {
+          // Emit >256 KiB so streaming starts, then wait for abort.
+          ctrl.enqueue(new Uint8Array(300 * 1024));
+          init?.signal?.addEventListener("abort", () => {
+            aborted = true;
+            try {
+              ctrl.close();
+            } catch {}
+          });
+        },
+      });
+      return new Response(stream, { status: 200, headers: { "content-type": "application/octet-stream" } });
+    }
+    return new Response("not found", { status: 404 });
+  };
+  const restore = setGlobals({ ...page.globals, fetch });
 
   try {
     viewerFrames(PAGES);
-    const emit = (data: unknown) => {
-      for (const fn of listeners.get("message") ?? []) fn({ source: fakeFrame.contentWindow, origin: PAGES, data });
-    };
-    const framesApi = () => win.ergaFrames as { send: (m: unknown) => boolean; pfFetched?: { url: string; page: boolean }[] };
+    const { emit, posted } = page;
+    const framesApi = page.frames as () => { send: (m: unknown) => boolean; pfFetched?: { url: string; page: boolean }[] };
     // Loader boots -> sends erga-pf-boot; ergaFrames.send must stay blocked (not yet spoke) until real page sends erga-hello.
     emit({ type: "erga-pf-boot" });
     expect(framesApi().send({ type: "erga-mode", mode: "edit" })).toBe(false);
-    expect(postedToFrame).toEqual([]);
+    expect(posted).toEqual([]);
 
     // Loader asks for a port -> shell transfers port2.
     emit({ type: "erga-pf-ready" });
-    expect(postedToFrame.length).toBe(1);
-    const port = postedToFrame[0].transfer![0] as MessagePort;
+    expect(posted.length).toBe(1);
+    const port = posted[0].transfer![0] as MessagePort;
     const chunks: Uint8Array[] = [];
     let headMsg: any = null;
     let ended = false;
@@ -809,7 +566,7 @@ test("viewerFrames streams >256 KiB files over MessagePort with backpressure, ab
 
     // Request 600 KiB file -> streams via erga-pf-head + erga-pf-chunk + erga-pf-end and records in pfFetched.
     port.postMessage({ type: "erga-pf-fetch", id: 1, path: "/ada/notes/large.bin", method: "GET" });
-    await waitFor(() => ended);
+    await until(() => ended);
     expect(headMsg?.status).toBe(200);
     expect(chunks.length).toBeGreaterThan(1);
     const joined = new Uint8Array(chunks.reduce((n, c) => n + c.byteLength, 0));
@@ -827,47 +584,31 @@ test("viewerFrames streams >256 KiB files over MessagePort with backpressure, ab
       if (ev.data?.type == "erga-pf-head" && ev.data.id == 2) hangHead = true;
     };
     port.postMessage({ type: "erga-pf-fetch", id: 2, path: "/ada/notes/hang.bin", method: "GET" });
-    await waitFor(() => hangHead);
+    await until(() => hangHead);
     port.postMessage({ type: "erga-pf-cancel", id: 2 });
-    await waitFor(() => aborted);
+    await until(() => aborted);
     expect(aborted).toBe(true);
 
     port.postMessage({ type: "erga-pf-bye" });
     port.close();
   } finally {
-    for (const k of keys) {
-      const desc = saved[k];
-      if (desc) Object.defineProperty(globalThis, k, desc);
-      else delete (globalThis as Record<string, unknown>)[k];
-    }
+    restore();
   }
 });
 
 test("keepOffline retries transient SW registration failure and forwards late parent-fetch URLs and controllerchange", async () => {
-  const keys = ["window", "document", "navigator", "performance", "indexedDB", "addEventListener"] as const;
-  const saved: Record<string, PropertyDescriptor | undefined> = {};
-  for (const k of keys) saved[k] = Object.getOwnPropertyDescriptor(globalThis, k);
-
   const posted: unknown[] = [];
-  const swListeners = new Map<string, Set<() => void>>();
+  const events = fakeEvents();
   let regAttempts = 0;
   let controller: object | null = null;
   const active = { postMessage: (m: unknown) => posted.push(m) };
   const pfFetched: { url: string; page: boolean }[] = [];
   const pfWatchers = new Set<(item: { url: string; page: boolean }) => void>();
-  const win: Record<string, unknown> = {
-    ergaFrames: {
-      pfFetched,
-      pfWatch: (cb: (item: { url: string; page: boolean }) => void) => pfWatchers.add(cb),
-    },
+  const ergaFrames = {
+    pfFetched,
+    pfWatch: (cb: (item: { url: string; page: boolean }) => void) => pfWatchers.add(cb),
   };
-  const setG = (k: string, value: unknown) => Object.defineProperty(globalThis, k, { value, configurable: true, writable: true });
-  setG("window", win);
-  setG("document", { readyState: "complete" });
-  setG("performance", { getEntriesByType: () => [] });
-  setG("indexedDB", { databases: async () => [] });
-  setG("addEventListener", () => {});
-  setG("navigator", {
+  const navigator = {
     onLine: true,
     serviceWorker: {
       get controller() {
@@ -880,25 +621,29 @@ test("keepOffline retries transient SW registration failure and forwards late pa
       },
       getRegistration: async () => undefined,
       ready: Promise.resolve({ active }),
-      addEventListener: (type: string, fn: () => void) => {
-        let s = swListeners.get(type);
-        if (!s) swListeners.set(type, (s = new Set()));
-        s.add(fn);
-      },
+      addEventListener: events.addEventListener,
     },
+  };
+  const restore = setGlobals({
+    window: { ergaFrames },
+    document: { readyState: "complete" },
+    performance: { getEntriesByType: () => [] },
+    indexedDB: { databases: async () => [] },
+    addEventListener() {},
+    navigator,
   });
 
   try {
     const ok = await keepOffline("https://app.example/ada/doc");
     expect(ok).toBe(true);
     expect(regAttempts).toBe(2);
-    await waitFor(() => posted.length >= 1);
+    await until(() => posted.length >= 1);
 
     // A parent-fetch file requested AFTER sw.ready resolved (while controller is still null) must still be forwarded.
     const lateItem = { url: "https://app.example/d/abcd1234/files/style.css", page: false };
     pfFetched.push(lateItem);
     for (const cb of pfWatchers) cb(lateItem);
-    await waitFor(() =>
+    await until(() =>
       posted.some(
         (m) => Array.isArray((m as { pf?: unknown[] }).pf) && (m as { pf: { url: string }[] }).pf.some((x) => x.url == lateItem.url)
       )
@@ -914,17 +659,13 @@ test("keepOffline retries transient SW registration failure and forwards late pa
     const ctrlItem = { url: "https://app.example/d/abcd1234/files/dot.svg", page: false };
     pfFetched.push(ctrlItem);
     controller = active;
-    for (const fn of swListeners.get("controllerchange") ?? []) fn();
-    await waitFor(() => posted.length > beforeCtrl);
+    events.fire("controllerchange");
+    await until(() => posted.length > beforeCtrl);
     const last = posted[posted.length - 1] as { type?: string; page?: string; pf?: { url: string }[] };
     expect(last.type).toBe("erga-keep");
     expect(last.page).toBeUndefined();
     expect(last.pf).toEqual([ctrlItem]);
   } finally {
-    for (const k of keys) {
-      const desc = saved[k];
-      if (desc) Object.defineProperty(globalThis, k, desc);
-      else delete (globalThis as Record<string, unknown>)[k];
-    }
+    restore();
   }
 });

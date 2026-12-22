@@ -3,26 +3,23 @@
 // Single-module invariants live in their owning oracles (dev/oracles/{workspace,api,agents,bridge}/).
 
 import { expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, type watch } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Redacted } from "effect";
 import * as Y from "yjs";
 import { PersonAgents } from "../../../agents/person/sessions.ts";
-import { saveToken } from "../../../bridge/core/auth.ts";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { writePinnedOrigin } from "../../../bridge/core/updater.ts";
 import { DriverEvents, type AgentDriver, type AgentHandle, type OpenSessionOptions } from "../../../bridge/drivers/stdio.ts";
-import { encodeStart } from "../../../contracts/room/socket.ts";
-import { Decoder, Encoder, readSyncMessage, writeSyncStep1, writeUpdate } from "../../../contracts/room/yjs.ts";
-import { DocSet, dropFile, putText, roomInfo, textAt } from "../../../document/model/content.ts";
+import { dropFile, putText, textAt } from "../../../document/model/content.ts";
 import { MCP_GUIDE_TTL_MS } from "../../../server/api.ts";
 import { BRIDGE_GENERATED_MARKER } from "../../../shared/instructions.ts";
 import { pageUsesTextEditor, resolvePageKind } from "../../../shared/page-editor.ts";
+import { bridgeHome, docOf, fakeErga, noopWatch } from "../../helpers/erga-doc.ts";
 import { mcp, mint, person, server } from "../../helpers/app.ts";
 import { objectSql } from "../../helpers/memory-sql.ts";
 import { until } from "../../helpers/until.ts";
 
-const noopWatch = (() => ({ close() {} })) as unknown as typeof watch;
 const TEMPLATES_DIR = new URL("../../../templates/", import.meta.url).pathname;
 const templateIndex = (folder: string) => readFileSync(join(TEMPLATES_DIR, folder, "index.html"), "utf8");
 
@@ -354,96 +351,17 @@ test("built-in page and non-doc agents deliver right guides at startup and injec
 });
 
 test("bridge ACP delivers first-turn-only notes (and re-delivers on reset for non-Antigravity, never for agy alias) and updates disk guides on live rewrite", async () => {
-  const docs = new Map<string, { id: string; slug: string; title: string; template: string; ydoc: DocSet }>();
-  const roomSockets = new Map<string, Set<Bun.ServerWebSocket<{ docId: string | null }>>>();
-  const makeYDoc = (id: string, html: string) => {
-    const d = new DocSet();
-    d.transact(() => {
-      roomInfo(d).set("epoch", "ep-1");
-      putText(d, "index.html", new Y.Text(html));
-    });
-    d.tree.on("update", (u: Uint8Array, origin: unknown) => {
-      const e = new Encoder();
-      e.writeUint(0);
-      writeUpdate(e, u);
-      for (const s of roomSockets.get(id) ?? []) if (s !== origin) s.send(e.toBytes());
-    });
-    return d;
+  const slidesYDoc = docOf({ "index.html": templateIndex("slides") });
+  const sheetYDoc = docOf({ "index.html": templateIndex("spreadsheet") });
+  const names: Record<string, object> = {
+    "/d/doc-slides/api/doc": { id: "doc-slides", owner: "ada", slug: "deck", title: "Deck", starterTemplate: "slides" },
+    "/d/doc-sheet/api/doc": { id: "doc-sheet", owner: "ada", slug: "sheet", title: "Sheet", starterTemplate: "spreadsheet" },
   };
-  docs.set("doc-slides", {
-    id: "doc-slides",
-    slug: "deck",
-    title: "Deck",
-    template: "slides",
-    ydoc: makeYDoc("doc-slides", templateIndex("slides")),
-  });
-  docs.set("doc-sheet", {
-    id: "doc-sheet",
-    slug: "sheet",
-    title: "Sheet",
-    template: "spreadsheet",
-    ydoc: makeYDoc("doc-sheet", templateIndex("spreadsheet")),
-  });
-
-  const bridgeSockets: Bun.ServerWebSocket<{ docId: string | null }>[] = [];
-  const fakeServer = Bun.serve<{ docId: string | null }>({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch(req, srv) {
-      const path = new URL(req.url).pathname;
-      const m = /^\/d\/([^/]+)\/api\/(doc|start|room)$/.exec(path);
-      if (m) {
-        const entry = docs.get(m[1]!);
-        if (!entry) return new Response("not found", { status: 404 });
-        if (m[2] == "doc") {
-          return Response.json({
-            docName: { id: entry.id, owner: "ada", slug: entry.slug, title: entry.title, starterTemplate: entry.template },
-          });
-        }
-        if (m[2] == "start") {
-          return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, ["", Y.encodeStateAsUpdate(entry.ydoc.tree)])));
-        }
-        if (m[2] == "room" && srv.upgrade(req, { data: { docId: entry.id } })) return undefined;
-      }
-      if (path == "/api/agent/bridge" && srv.upgrade(req, { data: { docId: null } })) return undefined;
-      return new Response("not found", { status: 404 });
-    },
-    websocket: {
-      open(ws) {
-        if (!ws.data.docId) return void bridgeSockets.push(ws);
-        let set = roomSockets.get(ws.data.docId);
-        if (!set) roomSockets.set(ws.data.docId, (set = new Set()));
-        set.add(ws);
-        const entry = docs.get(ws.data.docId)!;
-        const e = new Encoder();
-        e.writeUint(0);
-        writeSyncStep1(e, entry.ydoc.tree);
-        ws.send(e.toBytes());
-      },
-      close(ws) {
-        if (ws.data.docId) roomSockets.get(ws.data.docId)?.delete(ws);
-      },
-      message(ws, data) {
-        if (typeof data == "string" || !ws.data.docId) return;
-        const entry = docs.get(ws.data.docId)!;
-        const d = new Decoder(new Uint8Array(data));
-        if (d.readUint() != 0) return;
-        const reply = new Encoder();
-        reply.writeUint(0);
-        readSyncMessage(d, reply, entry.ydoc.tree, ws);
-        if (reply.length > 1) ws.send(reply.toBytes());
-      },
-    },
-  });
-
-  const root = mkdtempSync("/tmp/erga-bi-");
-  const home = join(root, "home");
-  const prevHome = process.env.ERGA_HOME;
-  const prevToken = process.env.ERGA_TOKEN;
-  process.env.ERGA_HOME = home;
-  delete process.env.ERGA_TOKEN;
-  const origin = `http://127.0.0.1:${fakeServer.port}`;
-  saveToken({ origin, clientName: "Erga Bridge", clientId: "c1", accessToken: "tok", expiresAt: Date.now() + 60_000 });
+  const erga = fakeErga({ "doc-slides": slidesYDoc, "doc-sheet": sheetYDoc }, (path) =>
+    path in names ? Response.json({ docName: names[path] }) : undefined
+  );
+  const { origin, bridges } = erga;
+  const { home, close } = bridgeHome(origin);
   writePinnedOrigin(origin, home);
 
   const promptsByDriver = new Map<string, string[]>();
@@ -457,7 +375,6 @@ test("bridge ACP delivers first-turn-only notes (and re-delivers on reset for no
         class FakeHandle extends DriverEvents implements AgentHandle {
           readonly models = [{ id: "sonnet", label: "Sonnet" }];
           model: string | null = "sonnet";
-          closed = false;
           readonly sessionId = opts.resumeId ?? `${canonical}-${Math.random().toString(36).slice(2, 6)}`;
           async prompt(input: { text: string }): Promise<void> {
             let list = promptsByDriver.get(canonical);
@@ -472,9 +389,8 @@ test("bridge ACP delivers first-turn-only notes (and re-delivers on reset for no
           async answer() {
             return true;
           }
-          onClose = () => () => {};
           async close() {
-            this.closed = true;
+            this.markClosed();
           }
         }
         return new FakeHandle();
@@ -511,8 +427,8 @@ test("bridge ACP delivers first-turn-only notes (and re-delivers on reset for no
     expect(deckGuide).toContain(`# Deck (${origin}/ada/deck)`);
     expect(deckGuide).toContain("# Erga text editor");
     expect(deckGuide).toContain("# Template: Slides (`slides`)");
-    await until(() => bridgeSockets.length >= 1);
-    const ccWs = bridgeSockets[0]!;
+    await until(() => bridges.length >= 1);
+    const ccWs = bridges[0]!;
     ccWs.send(JSON.stringify({ type: "prompt", doc: "doc-slides", text: "First turn", context: null }));
     await until(() => (promptsByDriver.get("claude-code")?.length ?? 0) == 1);
     expect(promptsByDriver.get("claude-code")![0]).toContain("# Erga text editor");
@@ -535,15 +451,14 @@ test("bridge ACP delivers first-turn-only notes (and re-delivers on reset for no
     if (!agy.ok) throw new Error("failed to connect agy");
     expect(readFileSync(join(agy.dir!, "AGENTS.md"), "utf8")).toContain("# Template: Spreadsheet (`spreadsheet`)");
     expect(readFileSync(join(agy.dir!, "AGENTS.md"), "utf8")).not.toContain("# Erga text editor");
-    await until(() => bridgeSockets.length >= 2);
-    const agyWs = bridgeSockets[1]!;
+    await until(() => bridges.length >= 2);
+    const agyWs = bridges[1]!;
     agyWs.send(JSON.stringify({ type: "reset", doc: "doc-sheet", threadId: "t-agy-reset" }));
     agyWs.send(JSON.stringify({ type: "prompt", doc: "doc-sheet", text: "Clean turn", context: null }));
     await until(() => (promptsByDriver.get("antigravity")?.length ?? 0) == 1);
     expect(promptsByDriver.get("antigravity")![0]).toBe("Clean turn");
 
     // 3. Rewriting a mounted Slides doc into a custom opt-out game updates disk guides automatically.
-    const slidesYDoc = docs.get("doc-slides")!.ydoc;
     slidesYDoc.transact(() => {
       const t = textAt(slidesYDoc, "index.html")!;
       t.delete(0, t.length);
@@ -555,7 +470,6 @@ test("bridge ACP delivers first-turn-only notes (and re-delivers on reset for no
 
     // 4. A person's own AGENTS.md comes into the document: it stays as they wrote it, and the guide goes beside it,
     //    where Claude Code (.claude/rules) and Codex (AGENTS.override.md, then their text) still find it.
-    const sheetYDoc = docs.get("doc-sheet")!.ydoc;
     const theirs = "# Our team's rules\n\nWrite in British English.\n";
     sheetYDoc.transact(() => void putText(sheetYDoc, "AGENTS.md", new Y.Text(theirs)));
     const rules = join(agy.dir!, ".claude", "rules", "erga.md");
@@ -573,11 +487,7 @@ test("bridge ACP delivers first-turn-only notes (and re-delivers on reset for no
     expect([existsSync(rules), existsSync(override)]).toEqual([false, false]);
   } finally {
     await daemon.stop();
-    fakeServer.stop(true);
-    if (prevHome === undefined) delete process.env.ERGA_HOME;
-    else process.env.ERGA_HOME = prevHome;
-    if (prevToken === undefined) delete process.env.ERGA_TOKEN;
-    else process.env.ERGA_TOKEN = prevToken;
-    rmSync(root, { recursive: true, force: true });
+    close();
+    erga.stop();
   }
 });

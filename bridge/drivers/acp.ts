@@ -120,8 +120,6 @@ class AcpHandle extends DriverEvents implements AgentHandle {
   private rpc = new RpcRequests();
   private permissions = new Map<string, PendingPermission>();
   private activeTools = new Map<string, { name: string; path: string | null }>();
-  private closeListeners = new Set<() => void>();
-  private _closed = false;
   private _sessionId = "";
   private _models: ModelOption[] = [];
   private _model: string | null = null;
@@ -148,27 +146,13 @@ class AcpHandle extends DriverEvents implements AgentHandle {
   get model(): string | null {
     return this._model;
   }
-  get closed(): boolean {
-    return this._closed;
-  }
 
-  onClose(listener: () => void): () => void {
-    if (this._closed) {
-      listener();
-      return () => {};
-    }
-    this.closeListeners.add(listener);
-    return () => this.closeListeners.delete(listener);
-  }
-
-  private markClosed(): void {
-    if (this._closed) return;
-    this._closed = true;
-    // The prompts that waited for the turn's end end with the session.
-    if (this.turn.at == "working") for (const p of this.turn.held) p.done();
-    this.turn = ACP_IDLE;
-    for (const fn of [...this.closeListeners]) fn();
-    this.closeListeners.clear();
+  /** Closed: the prompts that waited for the turn's end end with the session. */
+  private end(): boolean {
+    return this.markClosed(() => {
+      if (this.turn.at == "working") for (const p of this.turn.held) p.done();
+      this.turn = ACP_IDLE;
+    });
   }
 
   private failPermissions(detail: string): void {
@@ -179,11 +163,11 @@ class AcpHandle extends DriverEvents implements AgentHandle {
   }
 
   private write(msg: object): void {
-    if (!this._closed) writeLine(this.proc, msg);
+    if (!this.closed) writeLine(this.proc, msg);
   }
 
   private request<T = unknown>(method: string, params?: unknown, timeoutMs?: number): Promise<T> {
-    if (this._closed) return Promise.reject(new Error("ACP session is closed"));
+    if (this.closed) return Promise.reject(new Error("ACP session is closed"));
     return this.rpc.request<T>(
       (id) => this.write({ jsonrpc: "2.0", id, method, ...(params !== undefined ? { params } : {}) }),
       timeoutMs,
@@ -205,11 +189,11 @@ class AcpHandle extends DriverEvents implements AgentHandle {
         "acp",
         (msg) => this.handleMessage(msg),
         () => {
-          if (this._closed) return;
+          if (this.closed) return;
           this.rpc.rejectAll("ACP process exited unexpectedly");
           this.failPermissions("ACP process exited unexpectedly");
           this.activeTools.clear();
-          this.markClosed();
+          this.end();
         },
         this.log
       );
@@ -293,7 +277,7 @@ class AcpHandle extends DriverEvents implements AgentHandle {
   }
 
   async prompt(input: { text: string; attachments?: readonly LocalAttachment[] }): Promise<void> {
-    if (this._closed) throw new Error("ACP session is closed");
+    if (this.closed) throw new Error("ACP session is closed");
     const blocks = this.blocks(input);
     if (!blocks.length) return;
     await new Promise<void>((done) => this.go({ on: "prompt", prompt: { blocks, done: () => done() } }));
@@ -304,7 +288,7 @@ class AcpHandle extends DriverEvents implements AgentHandle {
    * answer may arrive only at the end. Neither path retries or queues a refusal.
    */
   async steer(input: { id: string; text: string; attachments?: readonly LocalAttachment[] }): Promise<Outcome> {
-    if (this._closed) return { ok: false, reason: "ACP session is closed" };
+    if (this.closed) return { ok: false, reason: "ACP session is closed" };
     if (this.turn.at == "idle") return { ok: false, reason: "no turn is running" };
     const blocks = this.blocks(input);
     if (!blocks.length) return { ok: false, reason: "say something" };
@@ -390,7 +374,7 @@ class AcpHandle extends DriverEvents implements AgentHandle {
 
   private answered(prompt: SentPrompt, error: string | null, alone: boolean): void {
     // A session that closed has no turn to end: its prompts end with it.
-    if (this._closed) prompt.done(error ?? "ACP session is closed");
+    if (this.closed) prompt.done(error ?? "ACP session is closed");
     else this.go({ on: "answered", prompt, error, alone });
   }
 
@@ -453,8 +437,7 @@ class AcpHandle extends DriverEvents implements AgentHandle {
   }
 
   async close(): Promise<void> {
-    if (this._closed) return;
-    this.markClosed();
+    if (!this.end()) return;
     this.rpc.rejectAll("ACP session closed");
     this.failPermissions("ACP session closed");
     this.activeTools.clear();

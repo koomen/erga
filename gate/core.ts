@@ -118,8 +118,7 @@ export interface Port {
   enc(text: string): string;
   dec(text: string): string | null;
   /**
-   * Behind Cloudflare Access (idp "access"): who the request's proof names (access.ts, `accessCaller`). A Worker's
-   * port has it. CloudFront's has none: Access is never in front of it, and its functions have no room for the code.
+   * Behind Cloudflare Access (idp "access"): who the request's proof names (access.ts, `accessCaller`).
    */
   access?(q: Req, c: Config, now: number): Proven;
 }

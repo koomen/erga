@@ -33,6 +33,9 @@ test("an element by tag, class, id, attribute, position and combinator: its whol
   expect(text("g:last-child")).toBe(`<g class="mark"></g>`);
   expect(text("h2 ~ p:last-child")).toBe("<p>Second</p>");
   expect(selectInSource(PAGE, "p:nth-child(odd)")).toHaveLength(1);
+  const links = `<a href=/docs/>Docs</a><svg><path d=M0/></svg>`;
+  expect(selectInSource(links, 'a[href="/docs/"]')).toHaveLength(1);
+  expect(selectInSource(links, '[d="M0"]')).toHaveLength(1);
   const r = findInSource(PAGE, "index.html", { selector: "#logo" });
   expect(typeof r != "string" && r.lines).toEqual([13, 13]);
 });

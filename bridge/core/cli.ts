@@ -23,6 +23,7 @@ import { resolveConnectAttach, runAttachCommand } from "../attach/cli-ops.ts";
 import { detectAgents } from "../drivers/presets.ts";
 import { defaultOrigin, ergaHome, login, LoginCancelledError, normalizeOrigin } from "./auth.ts";
 import { ErgaDaemon } from "./daemon.ts";
+import type { UpdateResult } from "./daemon-types.ts";
 import { daemonRpc, daemonSocketPath, isPidAlive, parseDocumentRef, readDaemonLock, withoutHcTerminalIdentity } from "./daemon-io.ts";
 import { runMcpServer } from "./mcp-server.ts";
 import { BRIDGE_VERSION, bridgeDir, downloadAndSwap, fetchUpdateManifest, readPinnedOrigin } from "./updater.ts";
@@ -38,15 +39,8 @@ interface DaemonStatus {
   mounts?: unknown[];
 }
 
-interface UpdateRpcResult {
-  ok?: boolean;
-  updated?: boolean;
-  pendingRestart?: boolean;
-  restarted?: boolean;
-  version?: string;
-  latest?: string;
-  error?: string;
-}
+/** A command's answer on stdout. */
+const print = (answer: unknown) => console.log(JSON.stringify(answer, null, 2));
 
 function realOrResolve(p: string): string {
   try {
@@ -117,7 +111,8 @@ async function stopRunningDaemon(prevPid?: number, timeoutMs = 5_000): Promise<b
   return false;
 }
 
-async function spawnDaemon(cmd: { command: string; prefix: string[] }, server: string, timeoutMs = 8_000): Promise<DaemonStatus> {
+/** Starts the daemon in the background: it outlives this process. */
+function launchDaemon(cmd: { command: string; prefix: string[] }, server: string) {
   const child = Bun.spawn([cmd.command, ...cmd.prefix, "daemon", "--server", server], {
     cwd: process.cwd(),
     env: withoutHcTerminalIdentity(process.env, { ERGA_BUN_BIN: process.execPath }),
@@ -127,6 +122,11 @@ async function spawnDaemon(cmd: { command: string; prefix: string[] }, server: s
     detached: true,
   });
   child.unref();
+  return child;
+}
+
+async function spawnDaemon(cmd: { command: string; prefix: string[] }, server: string, timeoutMs = 8_000): Promise<DaemonStatus> {
+  const child = launchDaemon(cmd, server);
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const ok = await daemonRpc<DaemonStatus>("/status", undefined, 1_000);
@@ -138,6 +138,14 @@ async function spawnDaemon(cmd: { command: string; prefix: string[] }, server: s
     await Bun.sleep(60);
   }
   throw new Error("Timed out waiting for local Erga bridge daemon to start.");
+}
+
+/** Ctrl-C and a kill stop the daemon in order. The answer does the same. */
+function stopOnSignal(daemon: ErgaDaemon): () => void {
+  const shutdown = () => void daemon.stop({ exiting: true }).then(() => process.exit(0));
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+  return shutdown;
 }
 
 async function claimDaemonSlot(daemon: ErgaDaemon): Promise<boolean> {
@@ -242,7 +250,7 @@ A file you delete there is deleted for everyone. What changes while the bridge i
   }
 
   if (cmd == "agents") {
-    console.log(JSON.stringify({ ok: true, agents: detectAgents() }, null, 2));
+    print({ ok: true, agents: detectAgents() });
     return;
   }
 
@@ -267,16 +275,7 @@ A file you delete there is deleted for everyone. What changes while the bridge i
         restarting = true;
         setTimeout(() => {
           void daemon.stop({ exiting: true, updating: true }).finally(() => {
-            const nextCmd = installedCommand() ?? self;
-            const child = Bun.spawn([nextCmd.command, ...nextCmd.prefix, "daemon", "--server", server], {
-              cwd: process.cwd(),
-              env: withoutHcTerminalIdentity(process.env, { ERGA_BUN_BIN: process.execPath }),
-              stdin: "ignore",
-              stdout: "ignore",
-              stderr: "ignore",
-              detached: true,
-            });
-            child.unref();
+            launchDaemon(installedCommand() ?? self, server);
             process.exit(0);
           });
         }, 50);
@@ -285,9 +284,7 @@ A file you delete there is deleted for everyone. What changes while the bridge i
     if (!(await claimDaemonSlot(daemon))) return;
     process.on("exit", () => daemon.cleanupOwnedFiles());
     void daemon.start().catch((e) => log(`daemon startup error: ${e instanceof Error ? e.message : e}`));
-    const shutdown = () => void daemon.stop({ exiting: true }).then(() => process.exit(0));
-    process.on("SIGINT", shutdown);
-    process.on("SIGTERM", shutdown);
+    const shutdown = stopOnSignal(daemon);
     // Optional test-only parent watchdog so detached daemons never survive a hard-killed test runner.
     const parentPid = Number(process.env.ERGA_DAEMON_PARENT_PID);
     if (Number.isInteger(parentPid) && parentPid > 1) {
@@ -302,25 +299,38 @@ A file you delete there is deleted for everyone. What changes while the bridge i
     await new Promise(() => {});
   }
 
-  if (cmd == "connect") {
+  if (cmd == "connect" || cmd == "open") {
     const docArg = pos[0];
     const targetOrigin = docArg ? parseDocumentRef(docArg, server).origin : server;
-    const resolved = await resolveConnectAttach(flags);
+    const resolved = cmd == "connect" || flags.connect ? await resolveConnectAttach(flags) : { kind: "spawn" as const };
     if (resolved.kind == "refuse") {
-      console.log(JSON.stringify({ ok: false, error: resolved.error }, null, 2));
+      print({ ok: false, error: resolved.error });
       process.exit(1);
     }
+    const text = (flag: string) => {
+      const value = flags[flag];
+      return typeof value == "string" ? value : undefined;
+    };
     const req = {
       origin: targetOrigin,
-      ...(docArg ? { document: parseDocumentRef(docArg, targetOrigin).ref } : {}),
-      ...(typeof flags.agent == "string" ? { agent: flags.agent } : {}),
-      ...(typeof flags.acp == "string" ? { acp: flags.acp } : {}),
-      ...(typeof flags.label == "string" ? { label: flags.label } : {}),
-      ...(typeof flags.cwd == "string" ? { cwd: flags.cwd } : {}),
-      ...(typeof flags.resume == "string" ? { resumeId: flags.resume } : {}),
-      ...(typeof flags.model == "string" ? { model: flags.model } : {}),
-      ...(flags["auto-approve"] ? { autoApprove: true } : {}),
-      ...(resolved.kind == "attach" ? { attach: resolved.target } : {}),
+      document: docArg && parseDocumentRef(docArg, targetOrigin).ref,
+      agent: text("agent"),
+      acp: text("acp"),
+      label: text("label"),
+      cwd: text("cwd"),
+      model: text("model"),
+      autoApprove: flags["auto-approve"] ? true : undefined,
+      attach: resolved.kind == "attach" ? resolved.target : undefined,
+    };
+    const connecting = { ...req, resumeId: text("resume") };
+    const opening = {
+      ...req,
+      create: Boolean(flags.create),
+      title: text("title"),
+      slug: text("slug"),
+      template: text("template"),
+      fromDir: text("from"),
+      connect: Boolean(flags.connect),
     };
     if (flags.foreground) {
       const daemon = new ErgaDaemon({ defaultOrigin: targetOrigin, selfCmd: self, log });
@@ -329,86 +339,31 @@ A file you delete there is deleted for everyone. What changes while the bridge i
       }
       process.on("exit", () => daemon.cleanupOwnedFiles());
       await daemon.start();
-      const res = await daemon.connectAgent(req);
-      console.log(JSON.stringify(res, null, 2));
+      const res = cmd == "connect" ? await daemon.connectAgent(connecting) : await daemon.openDocument(opening);
+      print(res);
       if (!res.ok) {
         await daemon.stop({ exiting: true });
         process.exit(1);
       }
-      const shutdown = () => void daemon.stop({ exiting: true }).then(() => process.exit(0));
-      process.on("SIGINT", shutdown);
-      process.on("SIGTERM", shutdown);
+      stopOnSignal(daemon);
       await new Promise(() => {});
     }
     await ensureDaemonRunning(targetOrigin);
-    const res = await daemonRpc<Record<string, unknown>>("/connect", { ...req, nonBlockingAuth: true });
+    const res = await daemonRpc<Record<string, unknown>>(`/${cmd}`, {
+      ...(cmd == "connect" ? connecting : opening),
+      nonBlockingAuth: true,
+    });
     if (!res) throw new Error("Could not reach local Erga bridge daemon.");
-    if (res.ok && (typeof res.id != "string" || !res.id || typeof res.sessionId != "string" || !res.sessionId)) {
-      console.log(
-        JSON.stringify(
-          {
-            ok: false,
-            error: "Local Erga bridge daemon did not establish an agent connection. Run `erga-bridge stop` and retry.",
-            response: res,
-          },
-          null,
-          2
-        )
-      );
+    const said = (key: string) => typeof res[key] == "string" && res[key] != "";
+    if (cmd == "connect" && res.ok && !(said("id") && said("sessionId"))) {
+      print({
+        ok: false,
+        error: "Local Erga bridge daemon did not establish an agent connection. Run `erga-bridge stop` and retry.",
+        response: res,
+      });
       process.exit(1);
     }
-    console.log(JSON.stringify(res, null, 2));
-    if (!res.ok && !res.needsAuth) process.exit(1);
-    return;
-  }
-
-  if (cmd == "open") {
-    const docArg = pos[0];
-    const targetOrigin = docArg ? parseDocumentRef(docArg, server).origin : server;
-    const resolved = flags.connect ? await resolveConnectAttach(flags) : { kind: "spawn" as const };
-    if (resolved.kind == "refuse") {
-      console.log(JSON.stringify({ ok: false, error: resolved.error }, null, 2));
-      process.exit(1);
-    }
-    const req = {
-      origin: targetOrigin,
-      ...(docArg ? { document: parseDocumentRef(docArg, targetOrigin).ref } : {}),
-      ...(flags.create ? { create: true } : {}),
-      ...(typeof flags.title == "string" ? { title: flags.title } : {}),
-      ...(typeof flags.slug == "string" ? { slug: flags.slug } : {}),
-      ...(typeof flags.template == "string" ? { template: flags.template } : {}),
-      ...(typeof flags.from == "string" ? { fromDir: flags.from } : {}),
-      ...(flags.connect ? { connect: true } : {}),
-      ...(typeof flags.agent == "string" ? { agent: flags.agent } : {}),
-      ...(typeof flags.acp == "string" ? { acp: flags.acp } : {}),
-      ...(typeof flags.label == "string" ? { label: flags.label } : {}),
-      ...(typeof flags.cwd == "string" ? { cwd: flags.cwd } : {}),
-      ...(typeof flags.model == "string" ? { model: flags.model } : {}),
-      ...(flags["auto-approve"] ? { autoApprove: true } : {}),
-      ...(resolved.kind == "attach" ? { attach: resolved.target } : {}),
-    };
-    if (flags.foreground) {
-      const daemon = new ErgaDaemon({ defaultOrigin: targetOrigin, selfCmd: self, log });
-      if (!(await claimDaemonSlot(daemon))) {
-        throw new Error("Another Erga bridge daemon is already running for this ERGA_HOME.");
-      }
-      process.on("exit", () => daemon.cleanupOwnedFiles());
-      await daemon.start();
-      const res = await daemon.openDocument(req);
-      console.log(JSON.stringify(res, null, 2));
-      if (!res.ok) {
-        await daemon.stop({ exiting: true });
-        process.exit(1);
-      }
-      const shutdown = () => void daemon.stop({ exiting: true }).then(() => process.exit(0));
-      process.on("SIGINT", shutdown);
-      process.on("SIGTERM", shutdown);
-      await new Promise(() => {});
-    }
-    await ensureDaemonRunning(targetOrigin);
-    const res = await daemonRpc<Record<string, unknown>>("/open", { ...req, nonBlockingAuth: true });
-    if (!res) throw new Error("Could not reach local Erga bridge daemon.");
-    console.log(JSON.stringify(res, null, 2));
+    print(res);
     if (!res.ok && !res.needsAuth) process.exit(1);
     return;
   }
@@ -423,7 +378,7 @@ A file you delete there is deleted for everyone. What changes while the bridge i
     if (!docId) throw new Error("Provide a document id to unmount (from `erga-bridge status`).");
     const body = typeof flags.server == "string" ? { origin: server, docId } : { docId };
     const res = await daemonRpc<{ ok?: boolean }>("/unmount", body, 60_000);
-    console.log(JSON.stringify(res ?? { ok: false }, null, 2));
+    print(res ?? { ok: false });
     if (!res?.ok) process.exit(1);
     return;
   }
@@ -432,38 +387,38 @@ A file you delete there is deleted for everyone. What changes while the bridge i
     const checkOnly = Boolean(flags.check);
     const before = await daemonRpc<DaemonStatus>("/status", undefined, 2_000);
     if (before?.ok) {
-      const res = await daemonRpc<UpdateRpcResult>("/update", { checkOnly }, 25_000);
+      const res = await daemonRpc<UpdateResult>("/update", { checkOnly }, 25_000);
       if (checkOnly) {
         if (res && typeof res.ok == "boolean") {
-          console.log(JSON.stringify(res, null, 2));
+          print(res);
           if (!res.ok) process.exit(1);
           return;
         }
       } else if (res?.ok) {
         if (res.pendingRestart) {
-          console.log(JSON.stringify(res, null, 2));
+          print(res);
           return;
         }
         if (res.updated && res.latest) {
           const next = await waitForDaemonVersion(res.latest, before.pid);
           if (next?.ok && next.version == res.latest) {
-            console.log(JSON.stringify({ ...res, restarted: true }, null, 2));
+            print({ ...res, restarted: true });
             return;
           }
           if (!next?.ok || (next.activeTurns ?? 0) == 0) {
             await restartDaemonToCurrent(server, self);
-            console.log(JSON.stringify({ ...res, restarted: true }, null, 2));
+            print({ ...res, restarted: true });
             return;
           }
-          console.log(JSON.stringify({ ...res, pendingRestart: true, restarted: false }, null, 2));
+          print({ ...res, pendingRestart: true, restarted: false });
           return;
         }
         if (isStaleDaemon(before) && (before.activeTurns ?? 0) == 0) {
           const restarted = await restartDaemonToCurrent(server, self);
-          console.log(JSON.stringify({ ...res, restarted: true, latest: restarted.version ?? res.latest }, null, 2));
+          print({ ...res, restarted: true, latest: restarted.version ?? res.latest });
           return;
         }
-        console.log(JSON.stringify(res, null, 2));
+        print(res);
         return;
       }
     }
@@ -476,37 +431,31 @@ A file you delete there is deleted for everyone. What changes while the bridge i
     const manifest = await fetchUpdateManifest(pinned);
     const currentVer = before?.ok && typeof before.version == "string" ? before.version : BRIDGE_VERSION;
     if (checkOnly || manifest.version == currentVer) {
-      console.log(JSON.stringify({ ok: true, updated: false, version: currentVer, latest: manifest.version }, null, 2));
+      print({ ok: true, updated: false, version: currentVer, latest: manifest.version });
       return;
     }
     const swapped = await downloadAndSwap(pinned, manifest);
     if (before?.ok) {
       const after = await daemonRpc<DaemonStatus>("/status", undefined, 1_500);
       if (after?.ok && after.version == swapped.version) {
-        console.log(JSON.stringify({ ok: true, updated: true, restarted: true, version: currentVer, latest: swapped.version }, null, 2));
+        print({ ok: true, updated: true, restarted: true, version: currentVer, latest: swapped.version });
         return;
       }
       if (after?.ok && (after.activeTurns ?? 0) > 0) {
-        console.log(
-          JSON.stringify(
-            { ok: true, updated: true, pendingRestart: true, restarted: false, version: currentVer, latest: swapped.version },
-            null,
-            2
-          )
-        );
+        print({ ok: true, updated: true, pendingRestart: true, restarted: false, version: currentVer, latest: swapped.version });
         return;
       }
       await restartDaemonToCurrent(server, self);
-      console.log(JSON.stringify({ ok: true, updated: true, restarted: true, version: currentVer, latest: swapped.version }, null, 2));
+      print({ ok: true, updated: true, restarted: true, version: currentVer, latest: swapped.version });
       return;
     }
-    console.log(JSON.stringify({ ok: true, updated: true, version: BRIDGE_VERSION, latest: swapped.version }, null, 2));
+    print({ ok: true, updated: true, version: BRIDGE_VERSION, latest: swapped.version });
     return;
   }
 
   if (cmd == "status") {
     const res = await daemonRpc("/status", undefined, 3_000);
-    console.log(JSON.stringify(res ?? { running: false, version: BRIDGE_VERSION }, null, 2));
+    print(res ?? { running: false, version: BRIDGE_VERSION });
     return;
   }
 

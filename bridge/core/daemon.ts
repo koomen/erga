@@ -62,6 +62,8 @@ import {
   markCurrentHealthy,
   readPinnedOrigin,
   updateStep,
+  type UpdateEffect,
+  type UpdateEvent,
   type UpdateManifest,
   type UpdateState,
 } from "./updater.ts";
@@ -78,6 +80,7 @@ import type {
   PersistedMount,
   PersistedState,
   UnmountResult,
+  UpdateResult,
 } from "./daemon-types.ts";
 import { retryStep, type Failing, type RetryEvent } from "./mount-retry.ts";
 import { stamp } from "./folder-files.ts";
@@ -1063,74 +1066,57 @@ export class ErgaDaemon {
     }
   }
 
-  async checkForUpdate(
-    checkOnly = false
-  ): Promise<{ ok: boolean; updated?: boolean; pendingRestart?: boolean; version?: string; latest?: string; error?: string }> {
+  async checkForUpdate(checkOnly = false): Promise<UpdateResult> {
     const pinned = readPinnedOrigin(this.home);
     if (!pinned) return { ok: true, updated: false, version: this.version };
-    const step1 = updateStep(this.updateState, { on: "check" });
-    this.updateState = step1.state;
-    if (!step1.effects.length) {
-      return {
-        ok: true,
-        updated: false,
-        pendingRestart: this.updateState.at == "pending_restart",
-        version: this.version,
-      };
-    }
+    if (!this.update({ on: "check" }).length) return this.notNow();
     try {
       const manifest = await fetchUpdateManifest(pinned);
       if (checkOnly || manifest.version == this.version) {
-        this.updateState = updateStep(this.updateState, { on: "up_to_date" }).state;
+        this.update({ on: "up_to_date" });
         return { ok: true, updated: false, version: this.version, latest: manifest.version };
       }
       return await this.applyUpdateOffer(manifest);
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      this.updateState = updateStep(this.updateState, { on: "fail", message: msg }).state;
-      return { ok: false, version: this.version, error: msg };
+      return this.updateFailed(e);
     }
   }
 
-  async applyUpdateOffer(
-    manifest: UpdateManifest
-  ): Promise<{ ok: boolean; updated?: boolean; pendingRestart?: boolean; version?: string; latest?: string; error?: string }> {
+  async applyUpdateOffer(manifest: UpdateManifest): Promise<UpdateResult> {
     const pinned = readPinnedOrigin(this.home);
     if (!pinned) return { ok: true, updated: false, version: this.version };
-    const step = updateStep(this.updateState, { on: "manifest", manifest });
-    this.updateState = step.state;
-    if (!step.effects.length) {
-      return {
-        ok: true,
-        updated: false,
-        pendingRestart: this.updateState.at == "pending_restart",
-        version: this.version,
-        latest: manifest.version,
-      };
-    }
+    if (!this.update({ on: "manifest", manifest }).length) return { ...this.notNow(), latest: manifest.version };
     try {
-      const swapped = await downloadAndSwap(pinned, manifest, this.home);
-      const done = updateStep(this.updateState, {
-        on: "swapped",
-        nextVersion: swapped.version,
-        bundlePath: swapped.bundlePath,
-        busy: this.activeTurns > 0,
-      });
-      this.updateState = done.state;
+      const { version, bundlePath } = await downloadAndSwap(pinned, manifest, this.home);
+      const effects = this.update({ on: "swapped", nextVersion: version, bundlePath, busy: this.activeTurns > 0 });
       this.persistBindings();
-      if (done.state.at == "pending_restart") {
-        this.log(`bridge update ${swapped.version} verified — waiting for active turn to finish before restarting`);
-        return { ok: true, updated: true, pendingRestart: true, version: this.version, latest: swapped.version };
+      if (this.updateState.at == "pending_restart") {
+        this.log(`bridge update ${version} verified — waiting for active turn to finish before restarting`);
+        return { ok: true, updated: true, pendingRestart: true, version: this.version, latest: version };
       }
-      if (done.effects.some((ef) => ef.do == "restart")) {
-        this.opts.onRestart?.(swapped.version);
-      }
-      return { ok: true, updated: true, version: this.version, latest: swapped.version };
+      if (effects.some((ef) => ef.do == "restart")) this.opts.onRestart?.(version);
+      return { ok: true, updated: true, version: this.version, latest: version };
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      this.updateState = updateStep(this.updateState, { on: "fail", message: msg }).state;
-      return { ok: false, version: this.version, error: msg };
+      return this.updateFailed(e);
     }
+  }
+
+  /** The update's next state (updateStep), and what to do. */
+  private update(event: UpdateEvent): UpdateEffect[] {
+    const { state, effects } = updateStep(this.updateState, event);
+    this.updateState = state;
+    return effects;
+  }
+
+  /** An update is on already, or waits for a turn's end. */
+  private notNow(): UpdateResult {
+    return { ok: true, updated: false, pendingRestart: this.updateState.at == "pending_restart", version: this.version };
+  }
+
+  private updateFailed(e: unknown): UpdateResult {
+    const message = e instanceof Error ? e.message : String(e);
+    this.update({ on: "fail", message });
+    return { ok: false, version: this.version, error: message };
   }
 
   /**
@@ -1148,9 +1134,7 @@ export class ErgaDaemon {
 
   private maybeCompletePendingRestart(): void {
     if (this.activeTurns > 0 || this.updateState.at != "pending_restart") return;
-    const step = updateStep(this.updateState, { on: "turn_idle" });
-    this.updateState = step.state;
-    const restart = step.effects.find((ef) => ef.do == "restart");
+    const restart = this.update({ on: "turn_idle" }).find((ef) => ef.do == "restart");
     if (restart) {
       this.persistBindings();
       this.opts.onRestart?.(restart.nextVersion);

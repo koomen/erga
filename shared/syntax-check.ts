@@ -4,6 +4,7 @@
 // well-formedness matching the editor's own rules, and a single-pass CSS parser for .css and inline <style>.
 
 import { parse as parseJs } from "acorn";
+import { openAttrs } from "./html.ts";
 import * as M from "./manuscript.ts";
 
 /** One syntax or structural problem found in a file. */
@@ -174,6 +175,23 @@ export function checkCss(src: string): SyntaxProblem[] {
     missingSemi = null;
   };
 
+  /** The statement starts here, at column `at`, unless it has started. */
+  const begin = (at: number) => {
+    if (stmtTokens) return;
+    stmtTokens = true;
+    stmtLine = line;
+    stmtCol = at;
+  };
+  /** The statement's next token: of its value after the colon, else of its property. (Inside ( or [, a token is neither.) */
+  const note = (text: string, at = col()) => {
+    if (nonBraceDepth != 0) return;
+    begin(at);
+    if (stmtColon) {
+      stmtValTokens = true;
+      afterNewlineInVal = false;
+    } else stmtProp += text;
+  };
+
   const braceDepth = () => stack.length - nonBraceDepth;
 
   const checkStatement = (term: ";" | "}" | "eof") => {
@@ -259,17 +277,7 @@ export function checkCss(src: string): SyntaxProblem[] {
       const quote = c;
       const sl = line;
       const sc = col();
-      if (nonBraceDepth == 0) {
-        if (!stmtTokens) {
-          stmtTokens = true;
-          stmtLine = sl;
-          stmtCol = sc;
-        }
-        if (stmtColon) {
-          stmtValTokens = true;
-          afterNewlineInVal = false;
-        } else stmtProp += src[i];
-      }
+      note(src[i]);
       prevIdent = "";
       i++;
       let closed = false;
@@ -297,17 +305,7 @@ export function checkCss(src: string): SyntaxProblem[] {
 
     // Backslash escape outside string
     if (c == 92 /* \ */) {
-      if (nonBraceDepth == 0) {
-        if (!stmtTokens) {
-          stmtTokens = true;
-          stmtLine = line;
-          stmtCol = col();
-        }
-        if (stmtColon) {
-          stmtValTokens = true;
-          afterNewlineInVal = false;
-        } else stmtProp += src.slice(i, i + 2);
-      }
+      note(src.slice(i, i + 2));
       prevIdent = "";
       i++;
       if (i < n) advance();
@@ -352,17 +350,7 @@ export function checkCss(src: string): SyntaxProblem[] {
     if (c == 40 /* ( */) {
       const sl = line;
       const sc = col();
-      if (nonBraceDepth == 0) {
-        if (!stmtTokens) {
-          stmtTokens = true;
-          stmtLine = sl;
-          stmtCol = sc;
-        }
-        if (stmtColon) {
-          stmtValTokens = true;
-          afterNewlineInVal = false;
-        } else stmtProp += "(";
-      }
+      note("(");
       const isUrl = prevIdent.toLowerCase() == "url";
       prevIdent = "";
       i++;
@@ -400,17 +388,7 @@ export function checkCss(src: string): SyntaxProblem[] {
     }
 
     if (c == 91 /* [ */) {
-      if (nonBraceDepth == 0) {
-        if (!stmtTokens) {
-          stmtTokens = true;
-          stmtLine = line;
-          stmtCol = col();
-        }
-        if (stmtColon) {
-          stmtValTokens = true;
-          afterNewlineInVal = false;
-        } else stmtProp += "[";
-      }
+      note("[");
       stack.push({ ch: "[", line, col: col() });
       nonBraceDepth++;
       prevIdent = "";
@@ -441,11 +419,7 @@ export function checkCss(src: string): SyntaxProblem[] {
     }
 
     if (c == 58 /* : */ && nonBraceDepth == 0) {
-      if (!stmtTokens) {
-        stmtTokens = true;
-        stmtLine = line;
-        stmtCol = col();
-      }
+      begin(col());
       if (!stmtColon) stmtColon = true;
       else stmtValTokens = true;
       prevIdent = "";
@@ -455,17 +429,8 @@ export function checkCss(src: string): SyntaxProblem[] {
 
     // At-keyword (@media, @import, ...)
     if (c == 64 /* @ */) {
-      if (nonBraceDepth == 0) {
-        if (!stmtTokens) {
-          stmtTokens = true;
-          stmtLine = line;
-          stmtCol = col();
-          stmtIsAt = true;
-        } else if (stmtColon) {
-          stmtValTokens = true;
-          afterNewlineInVal = false;
-        } else stmtProp += "@";
-      }
+      if (nonBraceDepth == 0 && !stmtTokens) stmtIsAt = true;
+      note("@");
       prevIdent = "";
       i++;
       continue;
@@ -474,50 +439,23 @@ export function checkCss(src: string): SyntaxProblem[] {
     // Identifier (also detects `url(` and missing `;` before next-line `prop:`)
     if (isIdentStart(c)) {
       const start = i;
-      const sl = line;
       const sc = col();
       i++;
       while (i < n && isIdentChar(src.charCodeAt(i))) i++;
       const word = src.slice(start, i);
       prevIdent = word;
-      if (nonBraceDepth == 0) {
-        if (!stmtTokens) {
-          stmtTokens = true;
-          stmtLine = sl;
-          stmtCol = sc;
-        }
-        if (stmtColon) {
-          // Detect missing semicolon: newline in non-custom value followed immediately by `prop:`
-          if (afterNewlineInVal && !missingSemi && !stmtIsAt && !stmtProp.trim().startsWith("--")) {
-            let k = i;
-            while (k < n && (src.charCodeAt(k) == 32 || src.charCodeAt(k) == 9)) k++;
-            if (src.charCodeAt(k) == 58 /* : */ && src.charCodeAt(k + 1) != 58) {
-              missingSemi = { line: sl, col: sc };
-            }
-          }
-          stmtValTokens = true;
-          afterNewlineInVal = false;
-        } else {
-          stmtProp += (stmtProp ? " " : "") + word;
-        }
+      // Detect missing semicolon: newline in non-custom value followed immediately by `prop:`
+      if (nonBraceDepth == 0 && stmtColon && afterNewlineInVal && !missingSemi && !stmtIsAt && !stmtProp.trim().startsWith("--")) {
+        let k = i;
+        while (k < n && (src.charCodeAt(k) == 32 || src.charCodeAt(k) == 9)) k++;
+        if (src.charCodeAt(k) == 58 /* : */ && src.charCodeAt(k + 1) != 58) missingSemi = { line, col: sc };
       }
+      note((stmtProp ? " " : "") + word, sc);
       continue;
     }
 
     // Any other token character
-    if (nonBraceDepth == 0) {
-      if (!stmtTokens) {
-        stmtTokens = true;
-        stmtLine = line;
-        stmtCol = col();
-      }
-      if (stmtColon) {
-        stmtValTokens = true;
-        afterNewlineInVal = false;
-      } else {
-        stmtProp += src[i];
-      }
-    }
+    note(src[i]);
     prevIdent = "";
     i++;
   }
@@ -534,14 +472,6 @@ export function checkCss(src: string): SyntaxProblem[] {
 
 const block = (n: M.SourceNode): n is M.ElementNode =>
   n.kind == "element" && n.tag != "br" && !M.INLINE.has(n.tag) && !M.ATOMIC.has(n.tag) && !M.TRANSPARENT.has(n.tag);
-
-/** Reads an HTML attribute value (case-insensitive name) from an element's opening tag slice. */
-function readAttr(openTag: string, name: string): string | null {
-  const re = new RegExp(`\\s${name}(?:\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s/>]+)))?(?=[\\s/>])`, "i");
-  const m = re.exec(openTag);
-  if (!m) return null;
-  return m[1] ?? m[2] ?? m[3] ?? "";
-}
 
 /**
  * Checks HTML well-formedness matching the editor's own rules (unclosed elements and loose text beside blocks,
@@ -618,9 +548,9 @@ export function htmlCodeAndTagProblems(src: string): SyntaxProblem[] {
         skipSpans.push([c.openTo, c.closeFrom]);
       }
       if (c.tag == "script" && c.closeFrom > c.openTo) {
-        const openTag = src.slice(c.from, c.openTo);
-        if (readAttr(openTag, "src") == null) {
-          const rawType = (readAttr(openTag, "type") ?? "").split(";")[0].trim().toLowerCase();
+        const attrs = [...openAttrs(src.slice(c.from, c.openTo))];
+        if (!attrs.some((a) => a.name == "src")) {
+          const rawType = (attrs.find((a) => a.name == "type")?.value ?? "").split(";")[0].trim().toLowerCase();
           const mode = rawType == "module" ? "module" : JS_MIME.has(rawType) ? "script" : null;
           if (mode) {
             const body = src.slice(c.openTo, c.closeFrom);

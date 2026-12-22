@@ -4,7 +4,7 @@
 // an edit in the room comes to its file. A file made while the bridge was away comes to the folder as it connects again.
 
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, type watch } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as Effect from "effect/Effect";
@@ -16,11 +16,10 @@ import { Room, type Connection } from "../../../document/room/room.ts";
 import { COMPACT, FileStore, fileStoreOf, KEYS, StateStore, stateStoreOf } from "../../../document/store/storage.ts";
 import { nextDocsStart, readVectors, startParts } from "../../../contracts/room/socket.ts";
 import { docOfMessage, Encoder, MSG_SYNC, SYNC_UPDATE } from "../../../contracts/room/yjs.ts";
+import { noopWatch } from "../../helpers/erga-doc.ts";
 import { MemoryStorage } from "../../helpers/memory-store.ts";
 import { connect, participant } from "../../helpers/join-local.ts";
 import { until } from "../../helpers/until.ts";
-
-const noopWatch = (() => ({ close() {} })) as unknown as typeof watch;
 
 /** The server of after this bridge: a start answer of another version (contracts/room/socket.ts, OtherVersion). */
 const otherVersion = (() => {

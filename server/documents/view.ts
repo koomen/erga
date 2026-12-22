@@ -56,10 +56,14 @@ import {
 import { esc } from "../../shared/html.ts";
 import { pageToken } from "../sites/index.ts";
 
-const HALF_HOUR = 1_800_000;
 import { sha256 } from "../../shared/bytes.ts";
 import { addressOf, HOME_OWNER } from "../../document/model/names.ts";
 import { colorFor } from "../../shared/author.ts";
+import { keep } from "../../shared/keep.ts";
+
+const HALF_HOUR = 1_800_000;
+/** The most entries that each map below keeps. */
+const MOST_KEPT = 5000;
 
 /** How long a decision (who may see what at an address) is kept: as long as the directory keeps who's an admin (users.ts). */
 export const DECISION_MS = 10_000;
@@ -175,14 +179,16 @@ async function deleteEdgeKeys(platform: Platform | undefined, keys: Iterable<str
   await Promise.all(list.map((k) => cache.delete(k).catch(() => false)));
 }
 
-interface DecisionStamp {
-  all: number;
-  doc: number;
-  reqAddr: string | null;
-  reqAddrEpoch: number;
-  rowAddr: string | null;
-  rowAddrEpoch: number;
-}
+const epochOf = (epochs: Map<string, number>, key: string | null) => (key == null ? 0 : (epochs.get(key) ?? 0));
+const bump = (epochs: Map<string, number>, key: string) => keep(epochs, key, epochOf(epochs, key) + 1, MOST_KEPT);
+
+/** The counters as a decision's making starts, before the directory is asked. */
+const stampAsked = (reqAddr: string | null) => ({ all: allEpoch, reqAddr, reqAddrEpoch: epochOf(addressEpoch, reqAddr) });
+/** The same, with those of the document found (`row` null: asked for by its id). */
+const stampFound = (asked: ReturnType<typeof stampAsked>, id: string, row: DocRow | null) => {
+  const rowAddr = row ? normAddress(addressOf(row)) : null;
+  return { ...asked, doc: epochOf(docEpoch, id), rowAddr, rowAddrEpoch: epochOf(addressEpoch, rowAddr) };
+};
 
 async function keptDecision<D extends Seen>(platform: Platform, key: string, reqAddr: string | null): Promise<D | null> {
   const mine = decisions.get(key) as { at: number; d: D } | undefined;
@@ -202,19 +208,17 @@ async function keptDecision<D extends Seen>(platform: Platform, key: string, req
   return kept.d;
 }
 
-function keepDecision(platform: Platform, key: string, d: Seen, stamp: DecisionStamp): void {
+function keepDecision(platform: Platform, key: string, d: Seen, stamp: ReturnType<typeof stampFound>): void {
   if (
     allEpoch != stamp.all ||
-    (docEpoch.get(d.id) ?? 0) != stamp.doc ||
-    (stamp.reqAddr && (addressEpoch.get(stamp.reqAddr) ?? 0) != stamp.reqAddrEpoch) ||
-    (stamp.rowAddr && (addressEpoch.get(stamp.rowAddr) ?? 0) != stamp.rowAddrEpoch)
+    epochOf(docEpoch, d.id) != stamp.doc ||
+    epochOf(addressEpoch, stamp.reqAddr) != stamp.reqAddrEpoch ||
+    epochOf(addressEpoch, stamp.rowAddr) != stamp.rowAddrEpoch
   )
     return;
   const kept = { at: Date.now(), d };
-  if (decisions.size > 5000) decisions.clear();
-  decisions.set(key, kept);
-  if (keptAt.size > 5000) keptAt.clear();
-  keptAt.set(key.slice(0, key.indexOf("?who=")), kept.at);
+  keep(decisions, key, kept, MOST_KEPT);
+  keep(keptAt, key.slice(0, key.indexOf("?who=")), kept.at, MOST_KEPT);
   const cache = platform.edge.cache;
   if (cache)
     platform.edge.background(
@@ -228,42 +232,17 @@ function keepDecision(platform: Platform, key: string, d: Seen, stamp: DecisionS
  * from `platform.edge.cache` so other isolates in the same POP drop stale mappings immediately.
  */
 export function forgetDecisions(id?: string, platform?: Platform, opts?: ForgetOptions): Promise<void> {
-  const edgeKeys = new Set<string>();
   if (id == null) {
     allChanged = Date.now();
     allEpoch++;
-    for (const key of decisions.keys()) edgeKeys.add(key);
+    const edgeKeys = [...decisions.keys()];
     decisions.clear();
     keptAt.clear();
     return deleteEdgeKeys(platform, edgeKeys);
   }
-  const now = Date.now();
-  if (changed.size > 5000) changed.clear();
-  changed.set(id, now);
-  if (docEpoch.size > 5000) docEpoch.clear();
-  docEpoch.set(id, (docEpoch.get(id) ?? 0) + 1);
-  const norm = opts?.address ? normAddress(opts.address) : null;
-  if (norm) {
-    if (addressChanged.size > 5000) addressChanged.clear();
-    addressChanged.set(norm, now);
-    if (addressEpoch.size > 5000) addressEpoch.clear();
-    addressEpoch.set(norm, (addressEpoch.get(norm) ?? 0) + 1);
-  }
-  for (const [key, { d }] of decisions) {
-    if (d.id == id || (norm && keyMatchesAddress(key, norm))) {
-      edgeKeys.add(key);
-      decisions.delete(key);
-      keptAt.delete(key.slice(0, key.indexOf("?who=")));
-    }
-  }
-  if (norm) {
-    for (const k of keptAt.keys()) if (keyMatchesAddress(k, norm)) keptAt.delete(k);
-  }
-  const origin = edgeOriginOf(platform, opts?.origin);
-  if (origin && opts?.address) {
-    for (const k of edgeKeysFor(origin, opts.address, opts)) edgeKeys.add(k);
-  }
-  return deleteEdgeKeys(platform, edgeKeys);
+  keep(changed, id, Date.now(), MOST_KEPT);
+  bump(docEpoch, id);
+  return forgetAt(id, opts?.address, platform, opts);
 }
 
 /**
@@ -271,23 +250,26 @@ export function forgetDecisions(id?: string, platform?: Platform, opts?: ForgetO
  * renamed onto a slug previously held by another document.
  */
 export function forgetAddress(address: string, platform?: Platform, opts?: Omit<ForgetOptions, "address">): Promise<void> {
-  const norm = normAddress(address);
-  if (addressChanged.size > 5000) addressChanged.clear();
-  addressChanged.set(norm, Date.now());
-  if (addressEpoch.size > 5000) addressEpoch.clear();
-  addressEpoch.set(norm, (addressEpoch.get(norm) ?? 0) + 1);
+  return forgetAt(null, address, platform, opts);
+}
+
+/** Forgets what is kept of a document, of an address and the pages under it, or of both: here and at the edge. */
+function forgetAt(id: string | null, address: string | undefined, platform?: Platform, opts?: ForgetOptions): Promise<void> {
+  const norm = address ? normAddress(address) : null;
   const edgeKeys = new Set<string>();
-  for (const key of decisions.keys()) {
-    if (keyMatchesAddress(key, norm)) {
+  for (const [key, { d }] of decisions) {
+    if (d.id == id || (norm && keyMatchesAddress(key, norm))) {
       edgeKeys.add(key);
       decisions.delete(key);
       keptAt.delete(key.slice(0, key.indexOf("?who=")));
     }
   }
-  for (const k of keptAt.keys()) if (keyMatchesAddress(k, norm)) keptAt.delete(k);
-  const origin = edgeOriginOf(platform, opts?.origin);
-  if (origin) {
-    for (const k of edgeKeysFor(origin, address, opts)) edgeKeys.add(k);
+  if (address && norm) {
+    keep(addressChanged, norm, Date.now(), MOST_KEPT);
+    bump(addressEpoch, norm);
+    for (const k of keptAt.keys()) if (keyMatchesAddress(k, norm)) keptAt.delete(k);
+    const origin = edgeOriginOf(platform, opts?.origin);
+    if (origin) for (const k of edgeKeysFor(origin, address, opts)) edgeKeys.add(k);
   }
   return deleteEdgeKeys(platform, edgeKeys);
 }
@@ -323,6 +305,14 @@ const refused = (session: Session, doc: { id: string; owner: string }, asked: bo
 
 /** A page's address under its document's, as the address bar has it. */
 const suffix = (canonical: string) => (canonical ? `/${canonical.split("/").map(encodeURIComponent).join("/")}` : "");
+
+/** The way to the page's canonical address, for a request at another; null at that address. */
+const toCanonical = (url: URL, d: Seen) => {
+  const canonical = `${addressOf(d)}${suffix(d.canonical)}`;
+  return samePath(url.pathname, canonical) || samePath(url.pathname, `${canonical}/`)
+    ? null
+    : redirect(canonical + url.search, 302, { "Cache-Control": "no-store" });
+};
 
 /** A document's row at /<owner>/<slug>, as Directory.locate finds it. */
 type Located = Awaited<ReturnType<Platform["directory"]["locate"]>>;
@@ -402,8 +392,7 @@ async function address(
   let d = await keptDecision<Decision>(platform, key, reqAddr);
   let answer: ViewAnswer | null = null;
   if (!d) {
-    const stampAll = allEpoch;
-    const stampReqAddr = reqAddr ? (addressEpoch.get(reqAddr) ?? 0) : 0;
+    const asked = stampAsked(reqAddr);
     // The document at the address: by id straight from its host; by slug, the directory finds it.
     let row: DocRow | null = null;
     if (first == "d") {
@@ -414,15 +403,7 @@ async function address(
       if (!row) return nothing();
     }
     const id = row?.id ?? second;
-    const rowAddr = row ? normAddress(addressOf(row)) : null;
-    const stamp: DecisionStamp = {
-      all: stampAll,
-      doc: docEpoch.get(id) ?? 0,
-      reqAddr,
-      reqAddrEpoch: stampReqAddr,
-      rowAddr,
-      rowAddrEpoch: rowAddr ? (addressEpoch.get(rowAddr) ?? 0) : 0,
-    };
+    const stamp = stampFound(asked, id, row);
     answer = await platform.docs.view(id, whoOf(session), { page: wanted });
     if (!answer) return nothing();
     if (!answer.role) {
@@ -456,10 +437,7 @@ async function address(
     if (d.owner != session.login.toLowerCase() && !session.agent && !session.view)
       platform.edge.background(platform.directory.links.seen(id, session.login));
   }
-  const canonical = `${addressOf(d)}${suffix(d.canonical)}`;
-  if (!samePath(url.pathname, canonical) && !samePath(url.pathname, `${canonical}/`))
-    return redirect(canonical + url.search, 302, { "Cache-Control": "no-store" });
-  return render(platform, request, { session, role: d.role }, d, null);
+  return toCanonical(url, d) ?? render(platform, request, { session, role: d.role }, d, null);
 }
 
 /**
@@ -487,8 +465,7 @@ async function publicView(
   // By its share link: asked each time, and never kept (the key is nobody's: a kept one would open for anyone).
   let byLink: Role | null = null;
   if (!d) {
-    const stampAll = allEpoch;
-    const stampReqAddr = addressEpoch.get(reqAddr) ?? 0;
+    const asked = stampAsked(reqAddr);
     const row = (await (located ?? platform.directory.locate(first, second)))?.doc ?? null;
     if (!row) return null;
     // The default homepage is public.
@@ -496,15 +473,7 @@ async function publicView(
       byLink = await reads(platform, request, row.id);
       if (!byLink) return null;
     }
-    const rowAddr = normAddress(addressOf(row));
-    const stamp: DecisionStamp = {
-      all: stampAll,
-      doc: docEpoch.get(row.id) ?? 0,
-      reqAddr,
-      reqAddrEpoch: stampReqAddr,
-      rowAddr,
-      rowAddrEpoch: addressEpoch.get(rowAddr) ?? 0,
-    };
+    const stamp = stampFound(asked, row.id, row);
     const answer = await platform.docs.view(row.id, null, { page: wanted, anyone: true });
     if (!answer) return null;
     if (answer.file == null && FILE.test(wanted))
@@ -523,10 +492,7 @@ async function publicView(
     };
     if (answer.quiet && !byLink) keepDecision(platform, key, d, stamp);
   }
-  const canonical = `${addressOf(d)}${suffix(d.canonical)}`;
-  if (!samePath(url.pathname, canonical) && !samePath(url.pathname, `${canonical}/`))
-    return redirect(canonical + url.search, 302, { "Cache-Control": "no-store" });
-  return render(platform, request, NOBODY, d, byLink);
+  return toCanonical(url, d) ?? render(platform, request, NOBODY, d, byLink);
 }
 
 /**

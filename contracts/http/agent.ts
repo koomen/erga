@@ -139,9 +139,7 @@ export const PersonKeySchema = Schema.Struct({
   unreadable: Schema.Boolean,
   canStore: Schema.Boolean,
 });
-export type PersonKey = typeof PersonKeySchema.Type;
 
-export const ActionOk = Schema.Struct({ ok: Schema.Literal(true) });
 /** POST /api/agent answer: sent; for a steer, the agent has it, or (`unconfirmed`) it didn't say so in time. */
 export const PromptOk = Schema.Struct({ ok: Schema.Literal(true), unconfirmed: Schema.optional(Schema.Literal(true)) });
 export const ControlOk = Schema.Struct({

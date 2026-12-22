@@ -33,6 +33,7 @@ export const UI_SOURCE_FILES: readonly string[] = [
   "client/styles/glass.css",
   "client/pages/pages-tree-style.ts",
   "client/common/connect-dialog.ts",
+  "client/common/dialog.ts",
   "client/agent/agent-picker.ts",
   "templates/shared/text/ui/controls.ts",
   "shared/browser/look.ts",
@@ -120,6 +121,12 @@ export function adaptErgaCssForViewport(css: string): string {
   s = s.replace(/@media\s*\(min-width:\s*641px\)\s*and\s*\(min-height:\s*481px\)/g, "@container erga-vp (min-width: 641px)");
   s = s.replace(/@media\s*\(\s*((?:max|min)-width:\s*[^)]+)\)/g, "@container erga-vp ($1)");
 
+  // A viewport is dark when its data-theme says so (applyTheme), whatever the reader's system asks for.
+  s = s.replace(
+    /@media \(prefers-color-scheme: dark\) \{(\s*):root:not\(\[data-theme="light"\]\)/g,
+    '@media all {$1.erga-vp[data-theme="dark"]'
+  );
+
   // Map document/host root selectors onto `.erga-vp`.
   s = s.replace(/:root,\s*:host\b/g, ".erga-vp");
   s = s.replace(/html\.page-white,\s*:host\(\.page-white\)/g, ".erga-vp.page-white");
@@ -194,17 +201,18 @@ export function buildAdaptedViewportCss(root = ROOT): string {
 }
 
 /**
- * Extracts verbatim shadow-DOM CSS for controls.ts (style bar) and connect-dialog.ts. The style bar's CSS names the
- * parts of the look that the editor's other parts share (shared/browser/look.ts: LOOK, CARD, NOTE, APPEAR).
+ * Extracts verbatim shadow-DOM CSS for controls.ts (style bar) and connect-dialog.ts (with dialog.ts's). The style bar's
+ * CSS names the parts of the look that the editor's other parts share (shared/browser/look.ts: LOOK, CARD, NOTE, APPEAR).
  */
 export function extractComponentStyles(root = ROOT): { styleBarCss: string; connectDialogCss: string } {
   const styleBarCss = extractTemplateConst("templates/shared/text/ui/controls.ts", "STYLE", root)
     .replace(/\$\{(LOOK|CARD|NOTE|APPEAR)\}/g, (_, name: string) => extractTemplateConst("shared/browser/look.ts", name, root))
     .replace(/\b(\d+(?:\.\d+)?)vw\b/g, "$1cqw")
     .trim();
-  const connectDialogCss = extractTemplateConst("client/common/connect-dialog.ts", "CSS", root)
-    .replace(/\b(\d+(?:\.\d+)?)vw\b/g, "$1cqw")
-    .trim();
+  const connectDialogCss =
+    `${extractTemplateConst("client/common/dialog.ts", "SHADOW_CSS", root)}${extractTemplateConst("client/common/connect-dialog.ts", "CSS", root)}`
+      .replace(/\b(\d+(?:\.\d+)?)vw\b/g, "$1cqw")
+      .trim();
   return { styleBarCss, connectDialogCss };
 }
 
@@ -241,7 +249,7 @@ export function extractErgaIcons(root = ROOT): Record<string, string> {
     tick: extractSvg("client/agent/agent-picker.ts", "const TICK", root),
     plusSmall: extractSvg("client/agent/agent-picker.ts", "const PLUS", root),
     unplug: extractSvg("client/agent/agent-picker.ts", "const UNPLUG", root),
-    closeSmall: extractSvg("client/common/connect-dialog.ts", "const CLOSE", root),
+    closeSmall: extractSvg("client/common/dialog.ts", "const CLOSE", root),
     chevronSmall: extractSvg("client/common/connect-dialog.ts", "const CHEVRON", root),
     code: iconVal("code"),
     link: iconVal("link"),

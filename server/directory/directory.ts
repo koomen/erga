@@ -24,6 +24,7 @@ import { Identities, type SignInProvider, type Vouched, vouchedKeys } from "./id
 import { emailKey, emailKeySql } from "./email-key.ts";
 import { CHOOSE_AGENT, connectedAgent, endConnected } from "./connected-agent.ts";
 import { sharee, unshared } from "./sharee.ts";
+import { keep } from "../../shared/keep.ts";
 import { SSO } from "../../shared/sign-in.ts";
 import { PROVIDERS } from "../../shared/models.ts";
 import { SLUG_MAX, slugify } from "../../document/model/pages.ts";
@@ -58,6 +59,12 @@ import {
 export const TITLE_MAX = 200;
 
 const unique = (e: unknown) => /UNIQUE constraint failed|SQLITE_CONSTRAINT/i.test(String((e as Error)?.message ?? e));
+
+/** The document at an address (?1 the owner, ?2 the segment), and by what: its slug now, its id, or a slug it had. */
+const AT_ADDRESS = `SELECT d.*, 0 AS via FROM documents d WHERE d.owner = ?1 AND d.slug = ?2
+   UNION ALL SELECT d.*, 1 AS via FROM documents d WHERE d.owner = ?1 AND d.id = ?2
+   UNION ALL SELECT d.*, 2 AS via FROM slug_history h JOIN documents d ON d.id = h.doc_id WHERE h.owner = ?1 AND h.slug = ?2
+   ORDER BY via LIMIT 1`;
 
 export class Directory {
   /** Routes by id (they never change), so a document's subrequests don't each ask the database. */
@@ -256,8 +263,7 @@ export class Directory {
     const doc = await this.get(id);
     if (!doc) return null;
     const route = { id: doc.id, owner: doc.owner };
-    if (this.routes.size > 10_000) this.routes.clear();
-    this.routes.set(id, route);
+    keep(this.routes, id, route);
     return route;
   }
 
@@ -266,14 +272,7 @@ export class Directory {
    * the owner's with that id, else the one that last had that slug.
    */
   async locate(owner: string, segment: string): Promise<{ doc: DocRow; via: "slug" | "id" | "history" } | null> {
-    const [row] = await this.sql.all<Row & { via: number }>(
-      `SELECT d.*, 0 AS via FROM documents d WHERE d.owner = ?1 AND d.slug = ?2
-       UNION ALL SELECT d.*, 1 AS via FROM documents d WHERE d.owner = ?1 AND d.id = ?2
-       UNION ALL SELECT d.*, 2 AS via FROM slug_history h JOIN documents d ON d.id = h.doc_id WHERE h.owner = ?1 AND h.slug = ?2
-       ORDER BY via LIMIT 1`,
-      owner.toLowerCase(),
-      segment.toLowerCase()
-    );
+    const [row] = await this.sql.all<Row & { via: number }>(AT_ADDRESS, owner.toLowerCase(), segment.toLowerCase());
     return row ? { doc: fromRow(row), via: row.via == 0 ? "slug" : row.via == 1 ? "id" : "history" } : null;
   }
 
@@ -284,13 +283,7 @@ export class Directory {
    */
   async openAs(who: Who, owner: string, segment: string): Promise<{ doc: DocRow; role: Role | null; shares: boolean } | null> {
     const ownerLow = owner.toLowerCase();
-    const found =
-      ownerLow == "d"
-        ? "SELECT d.*, 0 AS via FROM documents d WHERE d.id = ?2"
-        : `SELECT d.*, 0 AS via FROM documents d WHERE d.owner = ?1 AND d.slug = ?2
-         UNION ALL SELECT d.*, 1 AS via FROM documents d WHERE d.owner = ?1 AND d.id = ?2
-         UNION ALL SELECT d.*, 2 AS via FROM slug_history h JOIN documents d ON d.id = h.doc_id WHERE h.owner = ?1 AND h.slug = ?2
-         ORDER BY via LIMIT 1`;
+    const found = ownerLow == "d" ? "SELECT d.*, 0 AS via FROM documents d WHERE d.id = ?2" : AT_ADDRESS;
     const login = who.login.toLowerCase();
     const [row] = await this.sql.all<Row & Record<"own" | "anyone" | "link", Role | null>>(
       `SELECT x.*, (SELECT p.role FROM permissions p WHERE p.doc_id = x.id AND p.login = ?3) AS own,
@@ -726,8 +719,7 @@ export class Directory {
     if (!opts?.fresh && had && had.rule == rule && had.version == this.rules.version && Date.now() - had.at < 10_000) return had.may;
     const version = this.rules.version;
     const may = rule == "anyone" || (rule == "people" ? user.access : await this.inGroup(user.login, opts));
-    if (this.known.size > 10_000) this.known.clear();
-    this.known.set(user.login, { may, rule, at: Date.now(), version });
+    keep(this.known, user.login, { may, rule, at: Date.now(), version });
     return may;
   }
 

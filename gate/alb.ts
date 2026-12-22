@@ -320,7 +320,7 @@ export function isAlbCookie(name: string): boolean {
  * Trap: use `Max-Age=-1` (never `Max-Age=0`): Firefox evaluates `Max-Age=0` against `PR_Now()` per header, so a 1 ms
  * clock tick across the four `Set-Cookie` headers causes Firefox to insert later shards (e.g. `-3`) with `expires = now + 1 ms`.
  */
-export function albClearCookies(): string[] {
+function albClearCookies(): string[] {
   const tail = "Max-Age=-1; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/; HttpOnly; Secure; SameSite=None";
   return [0, 1, 2, 3].map((i) => `${ALB_COOKIE_PREFIX}-${i}=; ${tail}`);
 }

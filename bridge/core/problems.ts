@@ -171,11 +171,7 @@ export class DocProblemTracker {
     const beforeSent = this.hold.sent[path]?.includes(key) ?? false;
     const matchingHeld = this.hold.held.find((h) => h.key == key);
     if (matchingHeld) {
-      const t = this.timers.get(matchingHeld.id);
-      if (t != null) {
-        clearTimeout(t);
-        this.timers.delete(matchingHeld.id);
-      }
+      this.stopTimer(matchingHeld.id);
       this.applyEffects(holdStep(this.hold, { on: "fire", id: matchingHeld.id, now: Date.now() }));
       return true;
     }
@@ -229,25 +225,12 @@ export class DocProblemTracker {
 
   /** Snapshot of all active syntax + runtime problems (deduped by canonical key). */
   current(): BridgeProblemEntry[] {
-    const out: BridgeProblemEntry[] = [];
-    const seen = new Set<string>();
-    for (const list of this.syntaxByPath.values()) {
-      for (const e of list) {
-        const k = problemKey(e.path, e.line, e.message);
-        if (seen.has(k)) continue;
-        seen.add(k);
-        out.push(e);
-      }
+    const out = new Map<string, BridgeProblemEntry>();
+    for (const e of [...this.syntaxByPath.values(), ...this.runtimeByPath.values()].flat()) {
+      const key = problemKey(e.path, e.line, e.message);
+      if (!out.has(key)) out.set(key, e);
     }
-    for (const list of this.runtimeByPath.values()) {
-      for (const e of list) {
-        const k = problemKey(e.path, e.line, e.message);
-        if (seen.has(k)) continue;
-        seen.add(k);
-        out.push(e);
-      }
-    }
-    return out;
+    return [...out.values()];
   }
 
   dispose(): void {
@@ -278,15 +261,16 @@ export class DocProblemTracker {
     return this.writeQueue;
   }
 
+  private stopTimer(id: number): void {
+    clearTimeout(this.timers.get(id));
+    this.timers.delete(id);
+  }
+
   private applyEffects(res: { state: HoldState<BridgeProblemEntry>; effects: HoldEffect<BridgeProblemEntry>[] }): void {
     this.hold = res.state;
     for (const f of res.effects) {
       if (f.do == "cancel") {
-        const t = this.timers.get(f.id);
-        if (t != null) {
-          clearTimeout(t);
-          this.timers.delete(f.id);
-        }
+        this.stopTimer(f.id);
       } else if (f.do == "schedule") {
         const t = setTimeout(() => {
           this.timers.delete(f.id);

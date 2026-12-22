@@ -20,7 +20,8 @@ import { templateById } from "../pages/index.ts";
 import { pageAddress, type TreeOp } from "../../document/model/pages.ts";
 import { editorsOnly, forReaders, readersFiles } from "../../document/model/editors-only.ts";
 import { globToRegExp } from "../../shared/glob.ts";
-import { accessOf, cleanFilePath, viewersOf } from "./documents.ts";
+import { accessOf, viewersOf } from "./documents.ts";
+import { cleanFilePath, destinationOf, folderOf, sourceOf } from "./paths.ts";
 import { publishingOf } from "./publishing.ts";
 import { HEAD_FIELDS, headOf, withHead, type PageHead } from "../../shared/page-head.ts";
 import { EDITOR_TOOL_SPECS, type ToolResult } from "../../contracts/tools/index.ts";
@@ -95,7 +96,7 @@ const copyFiles = Effect.fnUntraced(function* (
 ) {
   const platform = yield* platformOf(caller);
   const raw = String(args.from ?? "").trim();
-  const from = raw == "." || raw == "./" ? "" : yield* cleanFilePath(raw);
+  const from = yield* sourceOf(raw);
   const all = yield* ofDocument(() => platform.docs.snapshot(src));
   if (!all) return yield* new OperationError({ message: "There's no such document.", status: 404 });
   // (A copy by someone who may only read the source has no file for editors only: document/model/editors-only.ts.)
@@ -109,17 +110,10 @@ const copyFiles = Effect.fnUntraced(function* (
       status: 400,
     });
   const there = dst.id == src.id ? Object.keys(snap.files) : yield* ofDocument(() => platform.docs.paths(dst));
-  const rawTo = String(args.to ?? "").trim();
-  const toDir = rawTo == "." || rawTo == "./" ? "" : rawTo.endsWith("/") ? yield* cleanFilePath(rawTo) : null;
-  const named = toDir == null ? yield* cleanFilePath(rawTo) : null;
-  const into = toDir ?? (named != null && there.some((p) => p.startsWith(`${named}/`)) ? named : null);
-  const name = from.split("/").pop() ?? "";
-  const target = into == null ? named! : [into, name].filter(Boolean).join("/");
+  const { target, of } = yield* destinationOf(from, String(args.to ?? "").trim(), there);
   if (dst.id == src.id && (target == from || (from && target.startsWith(`${from}/`)) || !from))
     return yield* new OperationError({ message: `${raw} can't be copied onto itself, or into itself.`, status: 400 });
-  const files = Object.fromEntries(
-    under.map((p) => [[target, p.slice(from.length).replace(/^\//, "")].filter(Boolean).join("/"), snap.files[p]])
-  );
+  const files = Object.fromEntries(under.map((p) => [of(p), snap.files[p]]));
   const by = actOf(caller);
   const r = yield* ofDocument(() => platform.docs.write(dst, files, [], by));
   const removed =
@@ -208,9 +202,7 @@ export const EDITOR_OPERATIONS = byContract([
       if (!tree || !list) return yield* new OperationError({ message: "There's no such document.", status: 404 });
       // (Who may only read lists no file for editors only: document/model/editors-only.ts.)
       const shown = edits ? tree.entries : forReaders(tree.entries, (e) => e.path);
-      const trimmed = typeof args.path == "string" ? args.path.trim() : "";
-      const raw = !trimmed || trimmed == "." || trimmed == "./" || /^\/+$/.test(trimmed) ? "" : trimmed.replace(/^\.\/+|^\/+|\/+$/g, "");
-      const dir = raw ? `${yield* cleanFilePath(raw)}/` : "";
+      const dir = yield* folderOf(args.path);
       if (dir && !shown.some((e) => e.path.startsWith(dir) || (e.type == "folder" && e.path == dir.slice(0, -1))))
         return yield* new OperationError({ message: `There's no folder ${dir.slice(0, -1)}.`, status: 404 });
       const only = typeof args.glob == "string" && args.glob ? globToRegExp(args.glob) : null;

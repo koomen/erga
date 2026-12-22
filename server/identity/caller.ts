@@ -20,6 +20,7 @@ import { ASK, CALLBACK, type Config, HEALTH, REGISTER, SIGN_IN, SIGNED_OUT_AT, s
 import { webPort } from "../../gate/port.ts";
 import { HttpServerResponse } from "effect/http";
 import { isLocal, overHttps } from "../../shared/http.ts";
+import { keep } from "../../shared/keep.ts";
 import { OIDC, SIGN_IN_PROVIDERS, SSO } from "../../shared/sign-in.ts";
 import type { Vouched } from "../directory/index.ts";
 import type { Platform } from "../platform.ts";
@@ -71,14 +72,11 @@ const keys = new Map<string, Promise<string>>();
 export const edgeKey = (secret: string) => {
   let key = keys.get(secret);
   if (!key) {
-    if (keys.size > 4) keys.clear();
-    keys.set(
-      secret,
-      (key = crypto.subtle
-        .importKey("raw", edgeText.encode(`erga-edge-key:${secret}`), { name: "HMAC", hash: "SHA-256" }, false, ["sign"])
-        .then((k) => crypto.subtle.sign("HMAC", k, edgeText.encode("the gate inside the Worker")))
-        .then((sig) => b64url(new Uint8Array(sig))))
-    );
+    key = crypto.subtle
+      .importKey("raw", edgeText.encode(`erga-edge-key:${secret}`), { name: "HMAC", hash: "SHA-256" }, false, ["sign"])
+      .then((k) => crypto.subtle.sign("HMAC", k, edgeText.encode("the gate inside the Worker")))
+      .then((sig) => b64url(new Uint8Array(sig)));
+    keep(keys, secret, key, 4);
   }
   return key;
 };

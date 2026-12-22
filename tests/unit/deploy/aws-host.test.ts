@@ -10,10 +10,7 @@ import { instanceReader } from "../../../deploy/cli/running";
 import type { Aws } from "../../../deploy/hosts/aws/cli";
 import { liveOnAws } from "../../../deploy/hosts/aws/deploy";
 import { liveParam } from "../../../deploy/hosts/aws/deployer/aws";
-import { deployScript, factsScript, healthScript, paramPath, provisionScript, sqlScript } from "../../../deploy/hosts/aws/machine";
-
-const ADMIN_SQL = "SELECT 'admin:' || login AS who FROM users WHERE role = 'admin' LIMIT 1";
-const adminIn = (out: string) => /admin:([^\s"'|,]+)/.exec(out)?.[1] ?? null;
+import { deployScript, factsScript, healthScript, paramPath, provisionScript, recordScript } from "../../../deploy/hosts/aws/machine";
 
 test("the machine reads its secrets by the path its role allows; the first release loads the Worker before the migrations", () => {
   const script = deployScript({ bucket: "bucket", region: "us-west-2", stack: "erga", version: "v1" });
@@ -184,14 +181,14 @@ test("what an instance on AWS runs, and its health: the parameter that each depl
   expect(calls).toContain("ssm send-command");
 });
 
-test("on the machine: a release's deploy facts for bun erga register, and setup's look for an admin in the database", () => {
+test("on the machine: a release's deploy facts for bun erga register, and a statement on its database", () => {
   const dir = mkdtempSync(join(tmpdir(), "erga-machine-"));
   const bin = join(dir, "bin");
   mkdirSync(bin);
   const tool = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
-  // The bucket gives the release that the machine's list names last; celld prints its command's rows as a table.
+  // The bucket gives the release that the machine's list names last; celld prints a row.
   tool("aws", `[ "$1 $2" = "s3 cp" ] && { echo "$3" > "$FAKE/asked"; cat "$FAKE/release.tgz"; }`);
-  tool("celld", `echo "$@" > "$FAKE/celld"; printf '| who |\\n| admin:ada@example.com |\\n'`);
+  tool("celld", `echo "$@" > "$FAKE/celld"; echo '{"n":1}'`);
   const facts = { aws: { stack: "erga" }, vars: { A_SETTING: "p" } };
   const release = join(dir, "release");
   mkdirSync(release);
@@ -210,31 +207,29 @@ test("on the machine: a release's deploy facts for bun erga register, and setup'
     // The facts: one line of JSON, the release's ERGA_DEPLOY and nothing else of its settings.
     expect(JSON.parse(run(factsScript({ bucket: "bucket", region: "us-west-2", version: "v1" })))).toEqual(facts);
     expect(readFileSync(join(dir, "asked"), "utf8").trim()).toBe("s3://bucket/releases/v1.tgz");
-    // The admin: the statement reaches celld whole, in the release that runs (the list's last), and its mark is read.
-    const out = run(sqlScript({ bucket: "bucket", region: "us-west-2", sql: ADMIN_SQL }));
+    // The statement reaches celld whole, in the release that runs (the list's last), and its rows come back.
+    const record = recordScript({ bucket: "bucket", region: "us-west-2", sql: "SELECT n FROM records" });
+    const asked = `d1 execute erga . --bucket s3://bucket/fleet --json --command SELECT n FROM records`;
+    expect(run(record)).toBe('{"n":1}\n');
     expect(readFileSync(join(dir, "asked"), "utf8").trim()).toBe("s3://bucket/releases/v1.tgz");
-    expect(readFileSync(join(dir, "celld"), "utf8").trim()).toBe(`d1 execute erga . --bucket s3://bucket/fleet --command ${ADMIN_SQL}`);
-    expect(adminIn(out)).toBe("ada@example.com");
-    // Once healthy.tgz is on disk, sqlScript and matching-version factsScript extract wrangler.json locally with zero S3 downloads.
+    expect(readFileSync(join(dir, "celld"), "utf8").trim()).toBe(asked);
+    // Once healthy.tgz is on disk, recordScript and matching-version factsScript extract wrangler.json locally with zero S3 downloads.
     rmSync(join(dir, "asked"), { force: true });
     writeFileSync(join(dir, "state", "healthy.tgz"), readFileSync(join(dir, "release.tgz")));
-    expect(adminIn(run(sqlScript({ bucket: "bucket", region: "us-west-2", sql: ADMIN_SQL })))).toBe("ada@example.com");
-    expect(readFileSync(join(dir, "celld"), "utf8").trim()).toBe(`d1 execute erga . --bucket s3://bucket/fleet --command ${ADMIN_SQL}`);
+    expect(run(record)).toBe('{"n":1}\n');
+    expect(readFileSync(join(dir, "celld"), "utf8").trim()).toBe(asked);
     expect(JSON.parse(run(factsScript({ bucket: "bucket", region: "us-west-2", version: "v1" })))).toEqual(facts);
     expect(() => readFileSync(join(dir, "asked"))).toThrow();
     // Asking factsScript for a different version falls back to S3.
     expect(JSON.parse(run(factsScript({ bucket: "bucket", region: "us-west-2", version: "v0" })))).toEqual(facts);
     expect(readFileSync(join(dir, "asked"), "utf8").trim()).toBe("s3://bucket/releases/v0.tgz");
-    // Once plain wrangler.json is cached beside healthy.tgz, sqlScript and matching-version factsScript read it directly (no tar or S3).
+    // Once plain wrangler.json is cached beside healthy.tgz, recordScript and matching-version factsScript read it directly (no tar or S3).
     rmSync(join(dir, "asked"), { force: true });
     rmSync(join(dir, "state", "healthy.tgz"), { force: true });
     writeFileSync(join(dir, "state", "wrangler.json"), readFileSync(join(release, "wrangler.json")));
-    expect(adminIn(run(sqlScript({ bucket: "bucket", region: "us-west-2", sql: ADMIN_SQL })))).toBe("ada@example.com");
+    expect(run(record)).toBe('{"n":1}\n');
     expect(JSON.parse(run(factsScript({ bucket: "bucket", region: "us-west-2", version: "v1" })))).toEqual(facts);
     expect(() => readFileSync(join(dir, "asked"))).toThrow();
-    // No admin: no row. celld's echo of the statement is not a row.
-    expect(adminIn("| who |\n")).toBeNull();
-    expect(adminIn(`Executing: ${ADMIN_SQL}`)).toBeNull();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

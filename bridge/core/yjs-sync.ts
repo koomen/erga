@@ -42,7 +42,7 @@ import {
   textsTouched,
   DocSet,
 } from "../../document/model/content.ts";
-import { rebaseOnce, rebaseWithDrops, withShared } from "../../document/model/merge.ts";
+import { partialMerge, rebaseOnce, rebaseWithDrops, withShared } from "../../document/model/merge.ts";
 import { cleanPath } from "../../document/model/pages.ts";
 import { applyStart, OtherVersion, PING, PONG, wholeStart } from "../../contracts/room/socket.ts";
 import { COALESCE_DEBOUNCE_MS, COALESCE_MAX_WAIT_MS, createCoalescer, type Coalescer } from "../../shared/coalesce.ts";
@@ -605,11 +605,16 @@ export class YjsDiskSync {
 
   // ---------------------------------------------------------------- remote -> disk
 
-  private async syncRemoteToDisk(): Promise<void> {
+  /** The document's folders, empty ones too, in the folder. */
+  private async makeFolders(): Promise<void> {
     for (const dir of folders(this.doc).keys()) {
       const clean = cleanPath(dir);
       if (clean && !localIgnored(clean)) await mkdir(join(this.opts.dir, clean), { recursive: true });
     }
+  }
+
+  private async syncRemoteToDisk(): Promise<void> {
+    await this.makeFolders();
     // A file the document dropped goes, unless the folder changed it (writeRemoteTexts); one never synced is the
     // folder's new one: its pass adds it.
     const there = await this.walkDisk();
@@ -867,26 +872,10 @@ export class YjsDiskSync {
         }
         await this.record.unsend(rel, prev ?? null);
         await this.record.setText(rel, text);
-        let merged = text;
-        this.doc.transact(() => {
-          // (Over a file of the document's that isn't text, the text takes its place: content.ts, putText.)
-          const existing = textAt(this.doc, rel);
-          if (!existing) {
-            const nt = new Y.Text();
-            nt.insert(0, text);
-            putText(this.doc, rel, nt);
-          } else {
-            // (A change that the document has too goes in one time: withShared, as for a file that arrives whole in the room.)
-            const theirs = existing.toString();
-            const { changes, dropped } = rebaseWithDrops(withShared(prev ?? theirs, theirs, text), theirs, text);
-            if (!changes.empty) applyChanges(existing, changes);
-            if (dropped.length)
-              this.log(
-                `partial merge on ${rel}: ${dropped.length} change(s) not applied (${dropped.map((d) => `line ${d.line}${d.tag ? ` ${d.tag}` : ""}`).join(", ")})`
-              );
-            merged = existing.toString();
-          }
-        }, this.LOCAL);
+        // (Over a file of the document's that isn't text, the text takes its place: content.ts, putText.)
+        const existing = textAt(this.doc, rel);
+        if (!existing) this.addText(rel, text);
+        const merged = existing ? this.mergeText(existing, prev ?? existing.toString(), text, rel) : text;
         this.record.assets.delete(rel);
         this.record.docAssets.delete(rel);
         // (A refused write: the document's pass for `merged`, to come, finds the agent's text and asks for this again.)
@@ -912,6 +901,23 @@ export class YjsDiskSync {
     }
     if (await this.deleteRemote(gone)) await this.record.save();
     this.confirm();
+  }
+
+  /** A text of the folder's that the document has no text for. */
+  private addText(rel: string, text: string): void {
+    const made = new Y.Text();
+    made.insert(0, text);
+    this.doc.transact(() => void putText(this.doc, rel, made), this.LOCAL);
+  }
+
+  /** What the folder changed in `base` goes into the document's text (`as`: its name in the log). The answer: the text after it. */
+  private mergeText(into: Y.Text, base: string, text: string, as: string): string {
+    const theirs = into.toString();
+    // (A change that the document has too goes in one time: withShared, as for a file that arrives whole in the room.)
+    const { changes, dropped } = rebaseWithDrops(withShared(base, theirs, text), theirs, text);
+    if (!changes.empty) this.doc.transact(() => applyChanges(into, changes), this.LOCAL);
+    if (dropped.length) this.log(partialMerge(as, dropped));
+    return into.toString();
   }
 
   /**
@@ -996,18 +1002,9 @@ export class YjsDiskSync {
         const base = unsent ? (this.record.unsent.get(rel) ?? undefined) : this.record.text.get(rel);
         if ((!unsent && text === base) || text === theirs?.toString()) continue;
         if (theirs && base != null) {
-          const now = theirs.toString();
-          const { changes, dropped } = rebaseWithDrops(withShared(base, now, text), now, text);
-          if (!changes.empty) this.doc.transact(() => applyChanges(theirs, changes), this.LOCAL);
-          if (dropped.length)
-            this.log(
-              `partial merge on mount ${rel}: ${dropped.length} change(s) not applied (${dropped.map((d) => `line ${d.line}${d.tag ? ` ${d.tag}` : ""}`).join(", ")})`
-            );
-          await writeAtomic(abs, theirs.toString());
+          await writeAtomic(abs, this.mergeText(theirs, base, text, `mount ${rel}`));
         } else if (!theirs && base == null && known && assetAt(this.doc, rel) == null) {
-          const made = new Y.Text();
-          made.insert(0, text);
-          this.doc.transact(() => void putText(this.doc, rel, made), this.LOCAL);
+          this.addText(rel, text);
         } else {
           await this.keepAside(rel);
           continue;
@@ -1036,10 +1033,7 @@ export class YjsDiskSync {
       mine.add(rel);
       this.merged.push(rel);
     }
-    for (const dir of folders(this.doc).keys()) {
-      const clean = cleanPath(dir);
-      if (clean && !localIgnored(clean)) await mkdir(join(this.opts.dir, clean), { recursive: true });
-    }
+    await this.makeFolders();
     const held = (rel: string) => hasFile(this.doc, rel) || mine.has(rel);
     await this.writeRemoteTexts(new Set(texts(this.doc).flatMap(([rel]) => (mine.has(rel) ? [] : rel))));
     await this.syncRemoteAssets(new Set(this.assetPaths().filter((rel) => !mine.has(rel))));
@@ -1058,9 +1052,7 @@ export class YjsDiskSync {
    */
   private async keepBoth(rel: string, text: string, theirs: string): Promise<void> {
     const copy = this.copyName(rel);
-    const made = new Y.Text();
-    made.insert(0, text);
-    this.doc.transact(() => void putText(this.doc, copy, made), this.LOCAL);
+    this.addText(copy, text);
     for (const [path, its] of [
       [copy, text],
       [rel, theirs],

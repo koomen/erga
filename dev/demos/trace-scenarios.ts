@@ -34,8 +34,6 @@ type Emit = (ev: Omit<TraceEvent, "seq">) => void;
 class TracedAcpHandle extends DriverEvents implements AgentHandle {
   readonly models = [{ id: "m1", label: "Model 1" }];
   model: string | null = "m1";
-  closed = false;
-  private closeFns = new Set<() => void>();
   private holdFinish: (() => void) | null = null;
   private pendingPerm: ((choice: string) => void) | null = null;
 
@@ -97,16 +95,8 @@ class TracedAcpHandle extends DriverEvents implements AgentHandle {
     return true;
   }
 
-  onClose(fn: () => void): () => void {
-    this.closeFns.add(fn);
-    return () => this.closeFns.delete(fn);
-  }
-
   async close(): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-    this.releaseTurn();
-    for (const fn of [...this.closeFns]) fn();
+    this.markClosed(() => this.releaseTurn());
   }
 }
 

@@ -20,7 +20,7 @@
 //
 // New HTML is indented to match the code around it. All of it is pure.
 
-import { escapeAttr } from "../../shared/html";
+import { escapeAttr, openAttrs } from "../../shared/html";
 import * as M from "../../shared/manuscript";
 import { selectInSource } from "../../shared/source-select";
 
@@ -96,44 +96,6 @@ function unclosed(src: string, root: M.ElementNode): number {
   return n;
 }
 
-/** Scans real attributes in an opening tag, skipping over quoted attribute values and `/` separators. */
-function scanOpenAttrs(open: string): { from: number; to: number; name: string }[] {
-  const start = /^<[a-zA-Z][^\s/>]*/.exec(open);
-  if (!start) return [];
-  const out: { from: number; to: number; name: string }[] = [];
-  let i = start[0].length;
-  const n = open.length;
-  while (i < n) {
-    const from = i;
-    while (i < n && (/\s/.test(open[i]) || (open[i] == "/" && open[i + 1] != ">"))) i++;
-    if (i >= n || open[i] == ">" || (open[i] == "/" && open[i + 1] == ">")) break;
-    const nameFrom = i;
-    while (i < n && !/[\s=/>]/.test(open[i])) i++;
-    if (i == nameFrom) {
-      i++;
-      continue;
-    }
-    const name = open.slice(nameFrom, i).toLowerCase();
-    const afterName = i;
-    while (i < n && /\s/.test(open[i])) i++;
-    if (open[i] == "=") {
-      i++;
-      while (i < n && /\s/.test(open[i])) i++;
-      const q = open[i];
-      if (q == '"' || q == "'") {
-        const end = open.indexOf(q, i + 1);
-        i = end < 0 ? n : end + 1;
-      } else {
-        while (i < n && !/[\s>]/.test(open[i]) && !(open[i] == "/" && open[i + 1] == ">")) i++;
-      }
-    } else {
-      i = afterName;
-    }
-    out.push({ from, to: i, name });
-  }
-  return out;
-}
-
 /** Checks new HTML from the page; returns it trimmed, its lines after the first without common indentation. */
 export function checkHtml(html: string): string {
   if (typeof html != "string") refuse("the html of an insert or replace must be a string");
@@ -147,7 +109,7 @@ export function checkHtml(html: string): string {
         const open = src.slice(c.from, c.openTo);
         if (c.tag == "script") refuse("new HTML can't hold a <script>: the page's own script handles its controls");
         if (c.tag.startsWith("erga-")) refuse(`new HTML can't hold <${c.tag}>: the editor's own elements stay out of documents`);
-        for (const { name } of scanOpenAttrs(open)) {
+        for (const { name } of openAttrs(open, true)) {
           if (name.startsWith("on")) refuse(`new HTML can't have an ${name} attribute: handle clicks in the page's script`);
           if (M.editorsAttr(name)) refuse(`new HTML can't have ${name}: the editor owns data-erga attributes`);
         }
@@ -243,7 +205,7 @@ const within = (inner: M.ElementNode, outer: M.ElementNode) => inner.from >= out
 /** A source element's open tag with an attribute set (value) or removed (null). */
 function setAttr(src: string, el: M.ElementNode, name: string, value: string | null): Change {
   const open = src.slice(el.from, el.openTo);
-  const hit = scanOpenAttrs(open).find((a) => a.name == name.toLowerCase());
+  const hit = [...openAttrs(open, true)].find((a) => a.name == name.toLowerCase());
   const written = value == null ? "" : ` ${name}="${escapeAttr(value)}"`;
   if (hit) return { from: el.from + hit.from, to: el.from + hit.to, insert: written };
   if (value == null) return { from: el.from, to: el.from, insert: "" };

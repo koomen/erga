@@ -37,7 +37,7 @@ import {
 } from "../documents/index.ts";
 import { GUIDE_BUNDLE, TEMPLATES, templateById } from "../pages/index.ts";
 import type { FileData } from "../../document/life/document.ts";
-import { cleanRel, pageCount } from "../../document/model/pages.ts";
+import { pageCount } from "../../document/model/pages.ts";
 import { describeUnapplied } from "../../document/model/merge.ts";
 import { editorsOnly, readersFiles } from "../../document/model/editors-only.ts";
 import { DOCUMENT_TOOL_SPECS, type ToolResult } from "../../contracts/tools/index.ts";
@@ -61,6 +61,7 @@ import {
   said,
 } from "./operation.ts";
 import { sitePages } from "./pages.ts";
+import { cleanFilePath } from "./paths.ts";
 import { addressOf } from "../../document/model/names.ts";
 import { WAIT_MINUTES } from "../../document/api/waits.ts";
 import { bridgeInstallUrl } from "../../shared/bridge-install.ts";
@@ -886,19 +887,6 @@ export async function accessOf(caller: Caller, doc: DocRow) {
 const MAX_FILE = 2_000_000,
   MAX_TOTAL = 50_000_000,
   MAX_FILES = 2000;
-
-/** A file's path as a caller gives it, inside the document. */
-export function cleanFilePath(p: string): Effect.Effect<string, OperationError> {
-  const rel = cleanRel(p);
-  return rel
-    ? Effect.succeed(rel)
-    : Effect.fail(
-        new OperationError({
-          message: `"${p}" isn't a path inside the document (no "..", no hidden files or node_modules).`,
-          status: 400,
-        })
-      );
-}
 
 /** Files as operations take them: text, or {base64} for anything else; with `blobs` (write), {blob} for a kept file. */
 const decodeFiles = Effect.fnUntraced(function* (raw: unknown, blobs = false): Effect.fn.Return<Record<string, FileData>, OperationError> {

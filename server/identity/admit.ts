@@ -32,6 +32,7 @@ import { type Platform, type Session, whoOf } from "../platform.ts";
 import { redirect } from "../http.ts";
 import { safeNext } from "../pages/index.ts";
 import { asking, callerOf, DEV, providerFor } from "./caller.ts";
+import type { Grant } from "./grants.ts";
 import { agentModeOf, isAccessMode, isAlbMode } from "./mode.ts";
 
 /** Asked more than once for one request (the route, then the account corner): worked out once. */
@@ -176,19 +177,17 @@ async function agent(platform: Platform, request: Request, who: Extract<Proven, 
     const grant = await platform.grants
       .forAccessClient({ p: who.p, sub: who.sub, c: who.c }, login, accessAgentLabel(request, who.c))
       .catch(() => null);
-    if (!grant) return null;
-    return {
-      login: grant.login,
-      name: (await users.get(grant.login))?.name || grant.login,
-      agent: grant,
-      ends: grant.expires,
-      ...(grant.scope == "admin" ? { admin: true } : {}),
-    };
+    return grant && byGrant(users, grant);
   }
   // The dev issuer's grants count on this machine only, as its sign-ins do. (A read that fails is the server's error, never
   // "not good": the agent's app would drop its access for an outage.)
   const grant = ofDev(platform, who) && !platform.dev(url) ? null : await platform.grants.good(who);
   if (!grant || !(platform.dev(url) || (await users.allowed(grant.login)))) return null;
+  return byGrant(users, grant);
+}
+
+/** The session of an agent with this grant, which works. */
+async function byGrant(users: Users, grant: Grant): Promise<Session> {
   return {
     login: grant.login,
     name: (await users.get(grant.login))?.name || grant.login,

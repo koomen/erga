@@ -6,24 +6,21 @@
 
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, type watch } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as Effect from "effect/Effect";
 import * as Y from "yjs";
 import { PersonAgents } from "../../../agents/person/sessions.ts";
 import { createAttachedHandle, type AttachIO } from "../../../bridge/attach/driver.ts";
-import { saveToken } from "../../../bridge/core/auth.ts";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { PROBLEMS_FILE, type BridgeProblemsFile } from "../../../bridge/core/problems.ts";
 import type { ToBridge } from "../../../contracts/bridge/protocol.ts";
-import { encodeStart, PING, PONG } from "../../../contracts/room/socket.ts";
-import { Decoder, Encoder, MSG_SYNC, readSyncMessage, writeSyncStep1 } from "../../../contracts/room/yjs.ts";
 import { DocumentHost } from "../../../document/api/host.ts";
 import { decodeIncomingProblem, parseRenderError, ProblemTracker } from "../../../document/api/problems.ts";
-import { DocSet, roomInfo, putText, textAt } from "../../../document/model/content.ts";
+import { DocSet, putText, textAt } from "../../../document/model/content.ts";
 import type { Participant, Room } from "../../../document/room/room.ts";
 import { Workspace } from "../../../document/room/workspace.ts";
+import { bridgeHome, docOf, fakeErga, noopWatch } from "../../helpers/erga-doc.ts";
 import { MemoryStorage } from "../../helpers/memory-store.ts";
 import type { Platform } from "../../../server/platform.ts";
 import { serverApi } from "../../../server/api.ts";
@@ -34,97 +31,15 @@ import { VIA } from "../../../shared/attribution.ts";
 import type { DeliveredProblem } from "../../../shared/problem-hold.ts";
 import { calling } from "../../helpers/app.ts";
 import { memory } from "../../helpers/memory-sql.ts";
-
-async function waitFor(check: () => boolean, timeoutMs = 5_000, label = "condition"): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline && !check()) await new Promise((r) => setTimeout(r, 15));
-  if (!check()) throw new Error(`Timed out waiting for ${label}`);
-}
-
-function makeFakeServer(docId: string) {
-  const doc = new DocSet();
-  roomInfo(doc).set("epoch", "ep-prob");
-  const idx = new Y.Text();
-  idx.insert(0, '<!doctype html><html><body><p>Hello</p><script src="app.js"></script></body></html>');
-  putText(doc, "index.html", idx);
-
-  const bridgeClients = new Set<{ send(data: string): void }>();
-  const roomClients = new Set<{ send(data: string | Uint8Array): void }>();
-
-  const server = Bun.serve<{ kind: "room" | "bridge" }>({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch(req, srv) {
-      const url = new URL(req.url);
-      if (url.pathname == `/d/${docId}/api/doc`) {
-        return Response.json({ docName: { id: docId, owner: "ada", slug: "demo", title: "Demo" } });
-      }
-      if (url.pathname == `/d/${docId}/api/start`) {
-        const bytes = encodeStart({ type: "hello", epoch: "ep-prob" }, ["", Y.encodeStateAsUpdate(doc.tree)]);
-        return new Response(new Uint8Array(bytes), { headers: { "Content-Type": "application/octet-stream" } });
-      }
-      if (url.pathname == `/d/${docId}/api/room`) {
-        if (srv.upgrade(req, { data: { kind: "room" } })) return undefined as unknown as Response;
-      }
-      if (url.pathname == "/api/agent/bridge") {
-        if (srv.upgrade(req, { data: { kind: "bridge" } })) return undefined as unknown as Response;
-      }
-      return new Response("not found", { status: 404 });
-    },
-    websocket: {
-      open(ws) {
-        if (ws.data.kind == "bridge") {
-          bridgeClients.add(ws);
-          return;
-        }
-        roomClients.add(ws);
-        const enc = new Encoder();
-        enc.writeUint(MSG_SYNC);
-        writeSyncStep1(enc, doc.tree);
-        ws.send(enc.toBytes());
-      },
-      message(ws, msg) {
-        if (typeof msg == "string") {
-          if (msg == PING) ws.send(PONG);
-          return;
-        }
-        if (ws.data.kind != "room") return;
-        const bytes = msg instanceof Uint8Array ? msg : new Uint8Array(msg);
-        const dec = new Decoder(bytes);
-        if (dec.readUint() != MSG_SYNC) return;
-        const reply = new Encoder();
-        reply.writeUint(MSG_SYNC);
-        readSyncMessage(dec, reply, doc.tree, ws);
-        if (reply.length > 1) ws.send(reply.toBytes());
-      },
-      close(ws) {
-        bridgeClients.delete(ws);
-        roomClients.delete(ws);
-      },
-    },
-  });
-
-  return {
-    origin: `http://127.0.0.1:${server.port}`,
-    doc,
-    pushBridge(msg: ToBridge) {
-      const raw = JSON.stringify(msg);
-      for (const ws of bridgeClients) ws.send(raw);
-    },
-    pushRoomText(msg: object) {
-      const raw = JSON.stringify(msg);
-      for (const ws of roomClients) ws.send(raw);
-    },
-    stop() {
-      server.stop(true);
-      doc.destroy();
-    },
-  };
-}
+import { until } from "../../helpers/until.ts";
 
 test("bridge: broken script writes .erga-problems.json, pushes to attached session after hold, fixing clears it, and flicker produces no message", async () => {
-  const srv = makeFakeServer("doc-prob");
-  const home = mkdtempSync(join(tmpdir(), "erga-bridge-prob-"));
+  const erga = fakeErga({
+    "doc-prob": docOf({ "index.html": '<!doctype html><html><body><p>Hello</p><script src="app.js"></script></body></html>' }),
+  });
+  const { origin, docs } = erga;
+  const { home, close } = bridgeHome(origin);
+  const pushBridge = (msg: ToBridge) => erga.bridges.at(-1)!.send(JSON.stringify(msg));
   const sentToSession: string[] = [];
 
   const attachIO: AttachIO = {
@@ -138,20 +53,10 @@ test("bridge: broken script writes .erga-problems.json, pushes to attached sessi
     isPidAlive: () => true,
   };
 
-  const prevHome = process.env.ERGA_HOME;
-  process.env.ERGA_HOME = home;
-  saveToken({
-    origin: srv.origin,
-    clientName: "Erga Bridge",
-    clientId: "cid-prob",
-    accessToken: "tok-prob",
-    expiresAt: Date.now() + 600_000,
-  });
-
   const daemon = new ErgaDaemon({
     home,
-    defaultOrigin: srv.origin,
-    watch: (() => ({ close() {} })) as unknown as typeof watch,
+    defaultOrigin: origin,
+    watch: noopWatch,
     problemHoldMs: 250,
     pollEveryMs: 40,
     attachIO,
@@ -159,7 +64,7 @@ test("bridge: broken script writes .erga-problems.json, pushes to attached sessi
   try {
     await daemon.start();
     const opened = await daemon.openDocument({
-      origin: srv.origin,
+      origin,
       document: "/d/doc-prob",
       connect: true,
       attach: {
@@ -180,27 +85,27 @@ test("bridge: broken script writes .erga-problems.json, pushes to attached sessi
 
     // 1. Half-written flicker: save broken flicker.js, then fix it well within the 250 ms hold.
     writeFileSync(join(opened.dir, "flicker.js"), "function half() { const const x = 1;\n");
-    await waitFor(() => existsSync(probPath) && readProblems().problems.some((p) => p.path == "flicker.js"), 8_000, "flicker problem file");
+    await until(() => existsSync(probPath) && readProblems().problems.some((p) => p.path == "flicker.js"), 8_000);
     expect(sentToSession).toEqual([]);
 
     writeFileSync(join(opened.dir, "flicker.js"), "export function half() { return 42; }\n// fixed cleanly\n");
-    await waitFor(() => readProblems().problems.length == 0, 8_000, "flicker cleared");
+    await until(() => readProblems().problems.length == 0, 8_000);
 
     // 2. Persistent breakage: save broken auth.js and leave it broken past the hold.
     const lines = Array.from({ length: 406 }, (_, i) => `const a${i} = ${i};`).join("\n");
     writeFileSync(join(opened.dir, "auth.js"), `${lines}\nfoo(const x = 1);\n`);
-    await waitFor(() => readProblems().problems.some((p) => p.path == "auth.js" && p.line == 407), 8_000, "auth.js syntax problem");
+    await until(() => readProblems().problems.some((p) => p.path == "auth.js" && p.line == 407), 8_000);
     // `.erga-problems.json` is strictly local and never synced to the Yjs document.
-    expect(!!textAt(srv.doc, PROBLEMS_FILE)).toBe(false);
+    expect(!!textAt(docs["doc-prob"], PROBLEMS_FILE)).toBe(false);
 
     // Wait for the attached session to receive the pushed notice (past both flicker.js and auth.js holds).
-    await waitFor(() => sentToSession.some((m) => m.includes("auth.js:407")), 8_000, "session notice for auth.js");
+    await until(() => sentToSession.some((m) => m.includes("auth.js:407")), 8_000);
     // Flicker produced ZERO messages; auth.js delivered exact `[erga]` notice (no `[erga-pane]` wrapper).
     expect(sentToSession.length).toBe(1);
     expect(sentToSession[0]).toMatch(/^\[erga\] auth\.js:407 SyntaxError: Unexpected token 'const' \(after your save at .+\)$/);
 
     // 3. Server-pushed duplicate SyntaxError at auth.js:407 is deduplicated (no second ping).
-    srv.pushBridge({
+    pushBridge({
       type: "problem",
       doc: "doc-prob",
       path: "auth.js",
@@ -210,7 +115,7 @@ test("bridge: broken script writes .erga-problems.json, pushes to attached sessi
       savedAt: Date.now(),
     });
     // Distinct runtime error on a different line IS delivered and recorded in `.erga-problems.json`.
-    srv.pushBridge({
+    pushBridge({
       type: "problem",
       doc: "doc-prob",
       path: "auth.js",
@@ -219,19 +124,17 @@ test("bridge: broken script writes .erga-problems.json, pushes to attached sessi
       source: "runtime",
       savedAt: Date.now(),
     });
-    await waitFor(() => sentToSession.some((m) => m.includes("auth.js:12")), 8_000, "runtime notice for auth.js:12");
+    await until(() => sentToSession.some((m) => m.includes("auth.js:12")), 8_000);
     expect(sentToSession.length).toBe(2);
     expect(readProblems().problems.some((p) => p.source == "runtime" && p.line == 12)).toBe(true);
 
     // 4. Fixing save clears both syntax and runtime problems from `.erga-problems.json`.
     writeFileSync(join(opened.dir, "auth.js"), "export const ok = true;\n");
-    await waitFor(() => readProblems().problems.length == 0, 8_000, "fixing save clears problems");
+    await until(() => readProblems().problems.length == 0, 8_000);
   } finally {
     await daemon.stop();
-    srv.stop();
-    if (prevHome === undefined) delete process.env.ERGA_HOME;
-    else process.env.ERGA_HOME = prevHome;
-    rmSync(home, { recursive: true, force: true });
+    close();
+    erga.stop();
   }
 }, 20_000);
 
@@ -292,7 +195,7 @@ test("server ProblemTracker + PersonAgents: attributes to last agent writer, hol
     "s1",
     now2 + 10
   );
-  await waitFor(() => delivered.length == 1, 2_000, "held runtime problem delivered");
+  await until(() => delivered.length == 1, 2_000);
   expect(delivered[0]).toMatchObject({
     docId: "doc1",
     login: "ada",
@@ -479,7 +382,7 @@ test("the render's problem about a file that is not the document's own is filed 
   // (A file of the document, at the address that the render's page has, keeps its own path.)
   expect(failed("https://doc1-ada.pages.example/ada/doc1/js/app.js").path).toBe("js/app.js");
   await tracker.report("doc1", "/ada/doc1", failed("https://erga.example/_erga/shared/abc/Font.otf"), undefined, now + 10);
-  await waitFor(() => delivered.length == 1, 2_000, "the problem is delivered");
+  await until(() => delivered.length == 1, 2_000);
   expect(delivered[0]).toMatchObject({ path: "paper/index.html", grant: "grant-1", source: "runtime" });
   expect(delivered[0].message).toContain("Font.otf");
   tracker.onEdit("doc1", agent, ["paper/index.html"], () => "<main></main>", Date.now());

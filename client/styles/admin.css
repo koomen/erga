@@ -49,7 +49,6 @@
 /* Working, waiting and failed: one colour each, on every page. */
 :root { --ok: #1f7a4d; --warn: #b45309; --bad: #c2410c; --admin-fill: color-mix(in srgb, var(--chrome) 7%, transparent); --admin-stripe: color-mix(in srgb, var(--chrome) 5%, transparent); }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --ok: #4cc38a; --warn: #f0a742; --bad: #ff8a65; } }
-:root[data-theme="dark"] { --ok: #4cc38a; --warn: #f0a742; --bad: #ff8a65; }
 
 /* The page's heading and its one line; a section's heading and its line. */
 main.admin-main > header.page-head { display: block; margin: 0 0 24px; }
@@ -385,7 +384,6 @@ ol.users .avatar.waiting { background: transparent; border: 1.5px dashed var(--r
    colours are the first two of one validated categorical palette, each stepped for its surface. */
 :root { --series-1: #2a78d6; --series-2: #eb6834; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --series-1: #3987e5; --series-2: #d95926; } }
-:root[data-theme="dark"] { --series-1: #3987e5; --series-2: #d95926; }
 .range { display: inline-flex; gap: 2px; margin: 0 0 20px; padding: 2px; border: 1px solid var(--rule); border-radius: 10px; }
 .range a { padding: 6px 12px; border-radius: 8px; font-size: 13px; font-weight: 500; color: var(--soft); text-decoration: none; white-space: nowrap; }
 .range a:hover { color: var(--fg-strong); }

@@ -6,96 +6,34 @@
 // three at a time, and the log says how long each took.
 
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, type watch } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import * as Y from "yjs";
 import type { AttachIO } from "../../../bridge/attach/driver.ts";
-import { saveToken } from "../../../bridge/core/auth.ts";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { BRIDGE_UPDATING } from "../../../contracts/bridge/protocol.ts";
-import { encodeStart } from "../../../contracts/room/socket.ts";
-import { Decoder, Encoder, readSyncMessage, writeSyncStep1 } from "../../../contracts/room/yjs.ts";
-import { DocSet, roomInfo, putText } from "../../../document/model/content.ts";
+import { bridgeHome, docOf, fakeErga, noopWatch } from "../../helpers/erga-doc.ts";
 import { until } from "../../helpers/until.ts";
 
-const noopWatch = (() => ({ close() {} })) as unknown as typeof watch;
 const DOCS = ["big", "d2", "d3", "d4", "d5", "d6"];
 
 test("a restarted daemon re-attaches its agent before its slow document loads, loads documents three at a time, and closes as updating", async () => {
-  const docs = new Map(
-    DOCS.map((id) => {
-      const d = new DocSet();
-      d.transact(() => {
-        roomInfo(d).set("epoch", "ep-1");
-        const t = new Y.Text();
-        t.insert(0, `<h1>${id}</h1>`);
-        putText(d, "index.html", t);
-      });
-      return [id, d] as const;
-    })
-  );
+  const docs = Object.fromEntries(DOCS.map((id) => [id, docOf({ "index.html": `<h1>${id}</h1>` })]));
   // Each document's start waits until the test lets it go: "big" until the end, the others a moment.
   let release = () => {};
   const bigGate = new Promise<void>((r) => (release = r));
   let loading = 0,
     most = 0;
-  const fromBridge: Record<string, unknown>[] = [];
-  const closed: number[] = [];
-  const server = Bun.serve<{ path: string; doc?: DocSet }>({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(req, srv) {
-      const url = new URL(req.url);
-      const [, , id, , what] = url.pathname.split("/");
-      // ("bad" fails to load: the server answers 504, as when the room's state took too long.)
-      if (id == "bad" && what == "doc") return Response.json({ docName: { id, owner: "ada", slug: "bad", title: id } });
-      if (id == "bad" && what == "start") return new Response("timed out", { status: 504 });
-      const doc = id ? docs.get(id) : undefined;
-      if (doc && what == "doc") return Response.json({ docName: { id, owner: "ada", slug: `s-${id}`, title: id } });
-      if (doc && what == "start") {
-        most = Math.max(most, ++loading);
-        await (id == "big" ? bigGate : Bun.sleep(150));
-        loading--;
-        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, ["", Y.encodeStateAsUpdate(doc.tree)])));
-      }
-      if ((doc && what == "room") || url.pathname == "/api/agent/bridge")
-        if (srv.upgrade(req, { data: { path: url.pathname, doc } })) return undefined;
-      return new Response("not found", { status: 404 });
-    },
-    websocket: {
-      close(ws, code) {
-        if (!ws.data.doc) closed.push(code);
-      },
-      open(ws) {
-        if (!ws.data.doc) return;
-        const e = new Encoder();
-        e.writeUint(0);
-        writeSyncStep1(e, ws.data.doc.tree);
-        ws.send(e.toBytes());
-      },
-      message(ws, data) {
-        if (typeof data == "string") {
-          if (!ws.data.doc && data.startsWith("{")) fromBridge.push(JSON.parse(data) as Record<string, unknown>);
-          return;
-        }
-        const d = new Decoder(new Uint8Array(data));
-        if (!ws.data.doc || d.readUint() != 0) return;
-        const reply = new Encoder();
-        reply.writeUint(0);
-        readSyncMessage(d, reply, ws.data.doc.tree, ws);
-        if (reply.length > 1) ws.send(reply.toBytes());
-      },
-    },
+  const erga = fakeErga(docs, async (path) => {
+    // ("bad" fails to load: the server answers 504, as when the room's state took too long.)
+    if (path == "/d/bad/api/doc") return Response.json({ docName: { id: "bad", owner: "ada", slug: "bad", title: "bad" } });
+    if (path == "/d/bad/api/start") return new Response("timed out", { status: 504 });
+    if (!path.endsWith("/api/start")) return undefined;
+    most = Math.max(most, ++loading);
+    await (path == "/d/big/api/start" ? bigGate : Bun.sleep(150));
+    loading--;
   });
-
-  const root = mkdtempSync("/tmp/erga-restart-daemon-");
-  const home = join(root, "home");
-  const prevHome = process.env.ERGA_HOME;
-  const prevToken = process.env.ERGA_TOKEN;
-  process.env.ERGA_HOME = home;
-  delete process.env.ERGA_TOKEN;
-  const origin = `http://127.0.0.1:${server.port}`;
-  saveToken({ origin, clientName: "Erga Bridge", clientId: "c1", accessToken: "tok", expiresAt: Date.now() + 60_000 });
+  const { origin, fromBridge, closed } = erga;
+  const { root, home, close } = bridgeHome(origin);
 
   // What the daemon before saved: six mounts, and a Claude Code session attached on the slow one.
   const attach = { agent: "claude-code", delivery: "hc", sessionId: "cc-1", cwd: root, label: "Claude Code", hcTerminalId: "t1" } as const;
@@ -182,11 +120,7 @@ test("a restarted daemon re-attaches its agent before its slow document loads, l
   } finally {
     release();
     await daemon.stop().catch(() => {});
-    server.stop(true);
-    for (const d of docs.values()) d.destroy();
-    if (prevHome === undefined) delete process.env.ERGA_HOME;
-    else process.env.ERGA_HOME = prevHome;
-    if (prevToken !== undefined) process.env.ERGA_TOKEN = prevToken;
-    rmSync(root, { recursive: true, force: true });
+    close();
+    erga.stop();
   }
 }, 20_000);

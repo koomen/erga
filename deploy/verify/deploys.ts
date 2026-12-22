@@ -165,18 +165,13 @@ async function reach() {
 /** Lines of a step, as the suite's log has them. */
 export const print = (line: string) => console.log(`  ${line.slice(0, 300)}`);
 
-/**
- * Puts this checkout's branch on `verify` (`bun erga try`), and waits for GitHub's release of it: the commit. GitHub's
- * run is tried one more time when it fails: the first failure stays, as a row that failed.
- */
 /** Frees the try's lock that the deployer's rows keep (onVerify, `keep`). */
 let freeVerify: () => void = () => {};
-/** Ends the lock that the last try kept. */
-export const endVerify = () => freeVerify();
 
 /**
- * This checkout's branch as a commit on verify, with GitHub's release of it: the commit. `keep`: the try keeps its
- * lock, so no other try moves verify while the deployer's rows wait for that commit (freeVerify ends it).
+ * This checkout's branch as a commit on verify, with GitHub's release of it: the commit. GitHub's run is tried one more
+ * time when it fails: the first failure stays, as a row that failed. `keep`: the try keeps its lock, so no other try
+ * moves verify while the deployer's rows wait for that commit (freeVerify ends it).
  */
 export async function onVerify(report: Report | null, keep = false): Promise<string> {
   const branch = Bun.spawnSync(["git", "branch", "--show-current"], {

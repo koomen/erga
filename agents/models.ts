@@ -233,51 +233,39 @@ const fetchLayer = FetchHttpClient.layer.pipe(
 // in a module of its own, so the Worker's start does not run it (tests/rules/worker-start.test.ts). On Cloudflare a
 // new copy still reads it: the size of the whole upload has its own limit (tests/unit/deploy/deploy.test.ts).
 
-/** Claude on Effect AI's Anthropic provider; `beta`: one more value of each request's anthropic-beta header. */
-const anthropic = (
-  model: string,
-  config: AnthropicConfig,
-  apiKey: Redacted.Redacted<string>,
-  beta?: string
+/** A model of a provider: its code, `load`ed, makes the layer (`layer`). */
+const provided = <Code>(
+  load: () => Promise<Code>,
+  layer: (code: Code) => Layer.Layer<LanguageModel.LanguageModel, never, HttpClient.HttpClient>
 ): Layer.Layer<LanguageModel.LanguageModel> =>
-  Layer.unwrap(
-    Effect.promise(() => import("@effect/ai-anthropic")).pipe(
-      Effect.map(({ AnthropicClient, AnthropicLanguageModel }) =>
-        AnthropicLanguageModel.layer({ model, config }).pipe(
-          Layer.provide(
-            AnthropicClient.layer({
-              apiKey,
-              transformClient: HttpClient.mapRequest((req) =>
-                beta
-                  ? HttpClientRequest.setHeader(req, "anthropic-beta", [req.headers["anthropic-beta"], beta].filter(Boolean).join(","))
-                  : req
-              ),
-            })
-          ),
-          Layer.provide(fetchLayer)
-        )
-      )
-    )
+  Layer.unwrap(Effect.map(Effect.promise(load), (code) => layer(code).pipe(Layer.provide(fetchLayer))));
+
+/** Claude on Effect AI's Anthropic provider; `beta`: one more value of each request's anthropic-beta header. */
+const anthropic = (model: string, config: AnthropicConfig, apiKey: Redacted.Redacted<string>, beta?: string) =>
+  provided(
+    () => import("@effect/ai-anthropic"),
+    ({ AnthropicClient, AnthropicLanguageModel }) => {
+      const transformClient = HttpClient.mapRequest((req) =>
+        beta ? HttpClientRequest.setHeader(req, "anthropic-beta", [req.headers["anthropic-beta"], beta].filter(Boolean).join(",")) : req
+      );
+      return AnthropicLanguageModel.layer({ model, config }).pipe(Layer.provide(AnthropicClient.layer({ apiKey, transformClient })));
+    }
   );
 
 /** OpenAI on Effect AI's Responses API provider. */
-const openai = (model: string, config: OpenAiConfig, apiKey: Redacted.Redacted<string>): Layer.Layer<LanguageModel.LanguageModel> =>
-  Layer.unwrap(
-    Effect.promise(() => import("@effect/ai-openai")).pipe(
-      Effect.map(({ OpenAiClient, OpenAiLanguageModel }) =>
-        OpenAiLanguageModel.layer({ model, config }).pipe(Layer.provide(OpenAiClient.layer({ apiKey })), Layer.provide(fetchLayer))
-      )
-    )
+const openai = (model: string, config: OpenAiConfig, apiKey: Redacted.Redacted<string>) =>
+  provided(
+    () => import("@effect/ai-openai"),
+    ({ OpenAiClient, OpenAiLanguageModel }) =>
+      OpenAiLanguageModel.layer({ model, config }).pipe(Layer.provide(OpenAiClient.layer({ apiKey })))
   );
 
 /** OpenRouter on Effect AI's OpenRouter provider. */
-const openrouter = (model: string, config: OpenRouterConfig, apiKey: Redacted.Redacted<string>): Layer.Layer<LanguageModel.LanguageModel> =>
-  Layer.unwrap(
-    Effect.promise(() => import("@effect/ai-openrouter")).pipe(
-      Effect.map(({ OpenRouterClient, OpenRouterLanguageModel }) =>
-        OpenRouterLanguageModel.layer({ model, config }).pipe(Layer.provide(OpenRouterClient.layer({ apiKey })), Layer.provide(fetchLayer))
-      )
-    )
+const openrouter = (model: string, config: OpenRouterConfig, apiKey: Redacted.Redacted<string>) =>
+  provided(
+    () => import("@effect/ai-openrouter"),
+    ({ OpenRouterClient, OpenRouterLanguageModel }) =>
+      OpenRouterLanguageModel.layer({ model, config }).pipe(Layer.provide(OpenRouterClient.layer({ apiKey })))
   );
 
 // Trap: Gemini can stream a separate, unindexed tool_calls[0] for each call. The
@@ -316,17 +304,14 @@ function geminiCalls(client: CompatClient.Service): CompatClient.Service {
 }
 
 /** Google Gemini on Effect AI's OpenAI-compatible Chat Completions provider. */
-const google = (model: string, config: CompatConfig, apiKey: Redacted.Redacted<string>): Layer.Layer<LanguageModel.LanguageModel> =>
-  Layer.unwrap(
-    Effect.promise(() => import("@effect/ai-openai-compat")).pipe(
-      Effect.map(({ OpenAiClient, OpenAiLanguageModel }) =>
-        OpenAiLanguageModel.layer({ model, config }).pipe(
-          Layer.updateService(OpenAiClient.OpenAiClient, geminiCalls),
-          Layer.provide(OpenAiClient.layer({ apiKey, apiUrl: GEMINI_API })),
-          Layer.provide(fetchLayer)
-        )
+const google = (model: string, config: CompatConfig, apiKey: Redacted.Redacted<string>) =>
+  provided(
+    () => import("@effect/ai-openai-compat"),
+    ({ OpenAiClient, OpenAiLanguageModel }) =>
+      OpenAiLanguageModel.layer({ model, config }).pipe(
+        Layer.updateService(OpenAiClient.OpenAiClient, geminiCalls),
+        Layer.provide(OpenAiClient.layer({ apiKey, apiUrl: GEMINI_API }))
       )
-    )
   );
 
 /**

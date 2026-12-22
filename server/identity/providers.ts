@@ -105,12 +105,52 @@ const checked =
   (at: number) =>
   (state: CheckState, summary: string, reasons: string[] = []): AppCheck => ({ state, summary, reasons, at });
 
+/** A check that says neither yes nor no: the provider is busy, or gave an error that Erga doesn't know. */
+const unclear = (out: ReturnType<typeof checked>, r: Response, body: Token, provider: string, app: string) =>
+  r.status == 429 || r.status >= 500
+    ? out("unknown", `${provider} couldn't check the ${app} now (${r.status}).`)
+    : out(
+        "unknown",
+        `${provider} answered the check with ${body.error ? `"${body.error}"` : `status ${r.status}`}.`,
+        body.error_description ? [body.error_description] : []
+      );
+
+/** An app's values as a token exchange names them. */
+const clientOf = (v: AppValues) => ({ client_id: v.clientId, client_secret: v.secret });
+/** A code that no provider gave, for a check. */
+const noCode = () => `erga-check-${crypto.randomUUID()}`;
+
+/** What a token exchange answered, or why there is no answer. */
+const tokenOf = (answer: Promise<Response>): Promise<Token> =>
+  answer
+    .then((r) => r.json().catch(() => ({ error: "bad_response", error_description: `status ${r.status}` })) as Promise<unknown>)
+    .then(
+      (v) => (v && typeof v == "object" ? (v as Token) : { error: "bad_response" }),
+      (e: Error) => ({ error: "unreachable", error_description: e.message })
+    );
+
+/** What a provider says of its token's person; an empty object when it says nothing. */
+async function profile<T extends object>(url: string, token: string, headers: Record<string, string>): Promise<Partial<T>> {
+  const r = await fetch(url, { headers: { Authorization: `Bearer ${token}`, ...headers } }).catch(() => null);
+  const said: unknown = r?.ok ? await r.json().catch(() => null) : null;
+  return said && typeof said == "object" ? said : {};
+}
+
 // ------------------------------------------------------------ GitHub
 
 const githubWww = (origin: string | null) => origin ?? "https://github.com";
 /** GitHub's API (a stand-in serves its API under /api). */
 const githubApi = (origin: string | null) => (origin ? `${origin}/api` : "https://api.github.com");
 const GITHUB_HEADERS = { Accept: "application/vnd.github+json", "User-Agent": "Erga" };
+
+/** GitHub's token exchange: JSON. */
+const githubExchange = (origin: string | null, body: Record<string, string>, signal?: AbortSignal, f: typeof fetch = fetch) =>
+  f(`${githubWww(origin)}/login/oauth/access_token`, {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json", "User-Agent": "Erga" },
+    body: JSON.stringify(body),
+    signal,
+  });
 
 /**
  * The organizations someone is an active member of, private memberships too, as GitHub answers their token
@@ -178,18 +218,12 @@ const github: OAuthProvider = {
   async check(v, o = {}) {
     const out = checked(Date.now());
     if (!v.clientId) return out("not_set_up", "No GitHub OAuth app: nobody can sign in with GitHub here.", ["No client ID."]);
-    const f = o.fetch ?? fetch;
     const r = await answerIn(o.timeoutMs, (signal) =>
-      f(`${githubWww(o.origin ?? null)}/login/oauth/access_token`, {
-        method: "POST",
-        headers: { Accept: "application/json", "Content-Type": "application/json", "User-Agent": "Erga" },
-        body: JSON.stringify({ client_id: v.clientId, client_secret: v.secret, code: `erga-check-${crypto.randomUUID()}` }),
-        signal,
-      })
+      githubExchange(o.origin ?? null, { ...clientOf(v), code: noCode() }, signal, o.fetch)
     );
     if (r instanceof Error) return out("unknown", `Couldn't reach GitHub to check the app (${r.message}).`);
     if (!r) return out("unknown", "GitHub didn't answer the check in time.");
-    const body = (await r.json().catch(() => ({}))) as { error?: string; error_description?: string };
+    const body = (await r.json().catch(() => ({}))) as Token;
     if (r.status == 404 || body.error == "Not Found")
       return out("misconfigured", "GitHub has no OAuth app with this client ID.", [
         `GitHub doesn't know the client ID ${v.clientId}: it is wrong, or its app was deleted.`,
@@ -202,34 +236,17 @@ const github: OAuthProvider = {
         : out("misconfigured", "The app has no client secret here.", ["The client ID is right, but there is no client secret."]);
     }
     if (body.error == "bad_verification_code") return out("working", "GitHub accepts the client ID and secret.");
-    if (r.status == 429 || r.status >= 500) return out("unknown", `GitHub couldn't check the app now (${r.status}).`);
-    return out(
-      "unknown",
-      `GitHub answered the check with ${body.error ? `"${body.error}"` : `status ${r.status}`}.`,
-      body.error_description ? [body.error_description] : []
-    );
+    return unclear(out, r, body, "GitHub", "app");
   },
   authorizeUrl: (origin) => `${githubWww(origin)}/login/oauth/authorize`,
   // read:org, only while a rule names a GitHub organization: their memberships, private ones too (an OAuth app's scope;
   // Erga's GitHub App ignores scopes: it needs the Members permission, and to be installed on the organization).
   authorize: ({ groups }) => ({ scope: groups ? "read:user read:org" : "read:user", allow_signup: "false" }),
   token: (origin, app, code, redirect, verifier) =>
-    fetch(`${githubWww(origin)}/login/oauth/access_token`, {
-      method: "POST",
-      headers: { Accept: "application/json", "Content-Type": "application/json", "User-Agent": "Erga" },
-      body: JSON.stringify({ client_id: app.clientId, client_secret: app.secret, code, redirect_uri: redirect, code_verifier: verifier }),
-    })
-      .then((r) => r.json().catch(() => ({ error: "bad_response", error_description: `status ${r.status}` })) as Promise<unknown>)
-      .then(
-        (v) => (v && typeof v == "object" ? (v as Token) : { error: "bad_response" }),
-        (e: Error) => ({ error: "unreachable", error_description: e.message })
-      ),
+    tokenOf(githubExchange(origin, { ...clientOf(app), code, redirect_uri: redirect, code_verifier: verifier })),
   async who(origin, token, { groups }) {
     const api = githubApi(origin);
-    const raw = await fetch(`${api}/user`, { headers: { Authorization: `Bearer ${token}`, ...GITHUB_HEADERS } })
-      .then((r) => (r.ok ? r.json().catch(() => null) : null))
-      .catch(() => null);
-    const user = (raw && typeof raw == "object" ? raw : {}) as { login?: string; name?: string | null; id?: number };
+    const user = await profile<{ login: string; name: string | null; id: number }>(`${api}/user`, token, GITHUB_HEADERS);
     if (!user.login || typeof user.id != "number") return null;
     const login = user.login.toLowerCase();
     // No email: GitHub's profile email isn't one it vouches for. Its organizations, when a rule names any: asked now,
@@ -327,19 +344,14 @@ const google: OAuthProvider = {
     const r = await answerIn(o.timeoutMs, (signal) =>
       googleExchange(
         o.origin ?? null,
-        {
-          client_id: v.clientId,
-          client_secret: v.secret,
-          code: `erga-check-${crypto.randomUUID()}`,
-          redirect_uri: `https://example.com${CALLBACK_PATH}`,
-        },
+        { ...clientOf(v), code: noCode(), redirect_uri: `https://example.com${CALLBACK_PATH}` },
         signal,
         o.fetch
       )
     );
     if (r instanceof Error) return out("unknown", `Couldn't reach Google to check the client (${r.message}).`);
     if (!r) return out("unknown", "Google didn't answer the check in time.");
-    const body = (await r.json().catch(() => ({}))) as { error?: string; error_description?: string };
+    const body = (await r.json().catch(() => ({}))) as Token;
     if (body.error == "invalid_client") {
       if (/not found/i.test(body.error_description ?? ""))
         return out("misconfigured", "Google has no OAuth client with this client ID.", [
@@ -352,38 +364,17 @@ const google: OAuthProvider = {
         : out("misconfigured", "The client has no secret here.", ["The client ID is right, but there is no client secret."]);
     }
     if (body.error == "invalid_grant") return out("working", "Google accepts the client ID and secret.");
-    if (r.status == 429 || r.status >= 500) return out("unknown", `Google couldn't check the client now (${r.status}).`);
-    return out(
-      "unknown",
-      `Google answered the check with ${body.error ? `"${body.error}"` : `status ${r.status}`}.`,
-      body.error_description ? [body.error_description] : []
-    );
+    return unclear(out, r, body, "Google", "client");
   },
   authorizeUrl: (origin) => googleEndpoints(origin).authorize,
   authorize: () => ({ scope: "openid email profile", prompt: "select_account" }),
   token: (origin, app, code, redirect, verifier) =>
-    googleExchange(origin, {
-      client_id: app.clientId,
-      client_secret: app.secret,
-      code,
-      redirect_uri: redirect,
-      code_verifier: verifier,
-    })
-      .then((r) => r.json().catch(() => ({ error: "bad_response", error_description: `status ${r.status}` })) as Promise<unknown>)
-      .then(
-        (v) => (v && typeof v == "object" ? (v as Token) : { error: "bad_response" }),
-        (e: Error) => ({ error: "unreachable", error_description: e.message })
-      ),
+    tokenOf(googleExchange(origin, { ...clientOf(app), code, redirect_uri: redirect, code_verifier: verifier })),
   // OpenID Connect's claims: their sub, their email and whether Google verified it, their picture, and for a Google
   // Workspace account its organization (hd: its domain; a personal account has none).
   async who(origin, token) {
-    type User = { sub?: string; email?: string; email_verified?: boolean | string; name?: string; hd?: string; picture?: string };
-    const raw = await fetch(googleEndpoints(origin).userinfo, {
-      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-    })
-      .then((r) => (r.ok ? r.json().catch(() => null) : null))
-      .catch(() => null);
-    const user = (raw && typeof raw == "object" ? raw : {}) as User;
+    type User = { sub: string; email: string; email_verified: boolean | string; name: string; hd: string; picture: string };
+    const user = await profile<User>(googleEndpoints(origin).userinfo, token, { Accept: "application/json" });
     if (!user.sub) return null;
     const email = user.email?.trim().toLowerCase() ?? "";
     const hd = user.hd?.trim().toLowerCase();

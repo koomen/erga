@@ -225,7 +225,7 @@ export const authorize: Route = Effect.gen(function* () {
 });
 
 /** The approval page. No agent here: the person alone approves or denies. */
-const page = (session: Parameters<typeof pageBars>[0], body: string) =>
+export const page = (session: Parameters<typeof pageBars>[0], body: string) =>
   appPage(
     "Approve an agent",
     inlineStyle("tokens"),

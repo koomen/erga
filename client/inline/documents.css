@@ -45,7 +45,6 @@
   .sh { position: relative; z-index: 1; display: grid; grid-template-columns: 80px 22px 22px; align-items: center; column-gap: 4px; height: 30px; margin: 0 0 0 -6px; padding: 0 6px;
     border: 0; border-radius: 8px; background: transparent; color: inherit; font: inherit; text-align: left; outline: none;
     --org-fg: #2563c9; --org-bg: rgba(59, 124, 240, 0.12); --link-fg: #1f7a4d; --link-bg: rgba(31, 122, 77, 0.13); --pub-fg: #c2410c; --pub-bg: rgba(194, 65, 12, 0.12); }
-  :root[data-theme="dark"] .sh { --org-fg: #8bb6ff; --org-bg: rgba(106, 161, 255, 0.17); --link-fg: #4cc38a; --link-bg: rgba(76, 195, 138, 0.16); --pub-fg: #ff8a65; --pub-bg: rgba(255, 138, 101, 0.16); }
   @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .sh { --org-fg: #8bb6ff; --org-bg: rgba(106, 161, 255, 0.17); --link-fg: #4cc38a; --link-bg: rgba(76, 195, 138, 0.16); --pub-fg: #ff8a65; --pub-bg: rgba(255, 138, 101, 0.16); } }
   button.sh { cursor: pointer; }
   button.sh:hover { background: color-mix(in srgb, var(--chrome) 11%, transparent); }
@@ -193,5 +192,4 @@ ul.asks button.share { background: var(--fg-strong); border-color: var(--fg-stro
 ul.asks button:disabled { opacity: 0.5; cursor: default; }
 ul.asks a { color: var(--fg-strong); }
 #share, #who-has { --link-ok: #1f7a4d; }
-:root[data-theme="dark"] :is(#share, #who-has) { --link-ok: #4cc38a; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) :is(#share, #who-has) { --link-ok: #4cc38a; } }

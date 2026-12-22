@@ -737,10 +737,7 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
       const under = s.under;
       if (under && parsed !== s.default && (yield* Effect.promise(() => this.get(under as keyof S & string, { fresh: true }))) !== true)
         return yield* new ConfigError({ message: `${key} is set only while ${under} is true.` });
-      yield* this.write(key, JSON.stringify(parsed), by.login.toLowerCase(), by.via ?? null, by.grant ?? null);
-      this.forget();
-      yield* Effect.promise(() => this.tell(key, by));
-      return yield* this.entry(key);
+      return yield* this.apply(by, key, JSON.stringify(parsed));
     });
   }
 
@@ -756,7 +753,14 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
       yield* this.users.mustAdmin(by);
       yield* this.setting(key);
       yield* this.unlocked(key);
-      yield* this.write(key, null, by.login.toLowerCase(), by.via ?? null, by.grant ?? null);
+      return yield* this.apply(by, key, null);
+    });
+  }
+
+  /** Writes a checked change (its JSON; null: back to the default), tells the open pages, and answers the setting as it is now. */
+  private apply(by: Actor, key: string, json: string | null): Effect.Effect<ConfigEntry, ConfigError> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.write(key, json, by.login.toLowerCase(), by.via ?? null, by.grant ?? null);
       this.forget();
       yield* Effect.promise(() => this.tell(key, by));
       return yield* this.entry(key);

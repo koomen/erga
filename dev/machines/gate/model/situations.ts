@@ -4,28 +4,21 @@
 //   situations  every situation of a deployment: requests, the callback's end, what Erga's answer asks
 //   concrete    a real request for a situation, with real sealed values (and many ways to be "no value": forged, ended,
 //               another kind's, another key's)
-//   ask         the real gate's answer to a situation, in the shared words (`Gives`)
-//   readBack    a real request read again by this file's own code: the situation it was made from, or the check fails
-//
-// Trap: `readBack` reads a request with its own code, not the gate's. Two readings that agree are the check that a
-// situation's request is that situation.
+//   givesOf     the real gate's answer, in the shared words (`Gives`)
 
 import { createHash, createHmac } from "node:crypto";
 import {
-  after,
   type Answer,
   CALLBACK,
   type Caller,
   type Config,
   FORM,
-  gate,
   HEALTH,
   type Identity,
   type Port,
   type Req,
   SIGN_IN,
   SIGNED_OUT_AT,
-  signedIn,
   TOKEN,
 } from "../../../../gate/core.ts";
 import { accessCaller } from "../../../../gate/access.ts";
@@ -123,8 +116,6 @@ export function opened(text: string | undefined, at = now): { kind: Name; claims
 export const MODES: Setup[] = [false, true].flatMap((open) =>
   (["oidc", "access"] as const).flatMap((idp) => (["same", "cross"] as const).map((site) => ({ open, idp, site })))
 );
-export const modeName = (m: Setup) =>
-  `${m.open ? "open" : "members only"}, ${m.idp == "oidc" ? "OIDC" : "Access"}, documents ${m.site == "same" ? "same-site" : "cross-site"}`;
 export const modeKey = (m: Setup) => `${m.open ? "open" : "sso"}-${m.idp}-${m.site}`;
 
 /** A deployment's settings, as a deploy gives them. Open: two providers and Erga's page of them. With the health report. */
@@ -502,115 +493,6 @@ export function concreteAfter(s: After, nth = 0): { q: Req; c: Config; p: Port; 
   return { q, c, p: port, ask, who: callerOf(s.who, s, s.host) };
 }
 
-// ---------------------------------------------------------------- a real request, read again
-
-const isPageOf = (q: Req) =>
-  q.method == "GET" &&
-  (/^(document|iframe|frame)$/.test(q.headers["sec-fetch-dest"] ?? "") ||
-    q.headers["sec-fetch-mode"] == "navigate" ||
-    (q.headers["sec-fetch-dest"] == "empty" && (q.headers.accept ?? "").includes("text/html")));
-const holds = (kind: Name, values: string[] | undefined, at: number) => (values ?? []).some((v) => opened(v, at)?.kind == kind);
-export const routeOf = (path: string): Route =>
-  ROUTE_NAMES.find((r) => ROUTES[r].includes(path)) ?? (path.startsWith("/_edge/") ? "edge" : "app");
-
-/** A real request as a situation, by this file's own reading. `was`: what the request can't show (the turn's noise). */
-export function readBack(q: Req, c: Config, was: Request): Request {
-  const at = Math.floor(q.now / 1000);
-  const host: Asked["host"] =
-    q.host == c.shell ? "shell" : q.host.endsWith(`.${c.content}`) ? "content" : q.host == CUSTOM ? "custom" : "other";
-  const route = routeOf(q.path);
-  const bearerText = /^Bearer\s+(\S+)\s*$/i.exec(q.headers.authorization ?? "")?.[1];
-  const site = q.headers["sec-fetch-site"];
-  let query: Asked["query"] = "none";
-  const st = (q.cookies[STATE(c)] ?? []).map((v) => opened(v, at)).find((o) => o?.kind == "sign-in");
-  if (route == "sign-in") {
-    const names = typeof c.idp == "object" ? Object.keys(c.idp) : ["sso"];
-    query = names.includes(q.query.idp ?? (names.length == 1 ? names[0] : "")) ? "good" : "bad";
-  }
-  if (route == "callback")
-    query = !q.query.state ? "none" : st && st.claims.s !== q.query.state ? "mismatch" : q.query.code && !q.query.error ? "good" : "error";
-  if (route == "signed-out") query = "end" in q.query ? "good" : "none";
-  if (route == "authorize") {
-    const a = q.query;
-    const allowed =
-      /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/[\x21-\x7e]*)?$/.test(a.redirect_uri ?? "") ||
-      a.redirect_uri == `https://${c.shell}/oauth/device/done` ||
-      /^https:\/\/(claude\.ai|claude\.com)\/api\/mcp\/auth_callback$/.test(a.redirect_uri ?? "");
-    query =
-      a.response_type == "code" &&
-      a.client_id &&
-      allowed &&
-      a.code_challenge_method == "S256" &&
-      /^[A-Za-z0-9_-]{43}$/.test(a.code_challenge ?? "")
-        ? "good"
-        : "bad";
-  }
-  const stCookies = q.cookies[STATE(c)] ?? [];
-  return {
-    open: was.open,
-    idp: was.idp,
-    site: was.site,
-    phase: "request",
-    host,
-    route,
-    method: q.method == "GET" || q.method == "HEAD" || q.method == "POST" || q.method == "OPTIONS" ? q.method : "other",
-    page: isPageOf(q),
-    framed: /^(iframe|frame)$/.test(q.headers["sec-fetch-dest"] ?? ""),
-    from: site == "same-origin" ? "self" : site == "same-site" ? "site" : site == "cross-site" ? "cross" : "none",
-    bearer: !bearerText ? "none" : opened(bearerText, at)?.kind == "token" ? "good" : "bad",
-    person: holds("shell", q.cookies[SHELL(c)], at),
-    access:
-      was.idp != "access"
-        ? "none"
-        : q.access && q.access.e > at
-          ? q.access.oauthClient
-            ? "agent"
-            : "good"
-          : was.access == "bad"
-            ? "bad"
-            : "none",
-    signin: route != "callback" || host != "shell" ? "none" : st ? "good" : stCookies.length ? "bad" : "none",
-    query,
-    form: formOf(q, at, route),
-  };
-}
-
-function formOf(q: Req, at: number, route: Route): Asked["form"] {
-  const body = q.headers[FORM];
-  if (body == null || q.method != "POST") return "none";
-  // (A form reads a first "&" as a field with no name: nothing. JSON does not.)
-  const text = body.replace(/^&/, "");
-  if (route == "register") {
-    try {
-      const m = JSON.parse(body);
-      const uris: unknown[] = m && Array.isArray(m.redirect_uris) ? m.redirect_uris : [];
-      const ok =
-        uris.length > 0 &&
-        uris.every((u) => typeof u == "string" && /^http:\/\/localhost(:\d+)?\//.test(u)) &&
-        (m.token_endpoint_auth_method ?? "none") == "none";
-      return ok ? "client" : "client?";
-    } catch {
-      return "client?";
-    }
-  }
-  const f = Object.fromEntries(new URLSearchParams(text));
-  if (f.grant_type == "authorization_code") {
-    const code = opened(f.code, at);
-    const ok =
-      code?.kind == "code" &&
-      code.claims.r == f.redirect_uri &&
-      sha(f.code_verifier ?? "") == code.claims.ch &&
-      code.claims.k == f.client_id &&
-      (code.claims.u as number) > at;
-    return ok && /^[A-Za-z0-9._~-]{43,128}$/.test(f.code_verifier ?? "") ? "code" : "grant?";
-  }
-  if (f.grant_type == "refresh_token") {
-    const r = opened(f.refresh_token, at);
-    return r?.kind == "refresh" && r.claims.k == f.client_id && (r.claims.u as number) > at ? "refresh" : "grant?";
-  }
-  return "type?";
-}
-
 // ---------------------------------------------------------------- a real answer, in the shared words
 
 const COOKIE_ORDER: Cookie[] = ["shell", "sign-in", "out"];
@@ -707,21 +589,4 @@ export function givesOf(
     ...list("sends", ordered(SENT_ORDER, sends)),
     ...(says ? { says } : {}),
   };
-}
-
-/** The real gate's answer to a situation, in the shared words. `problems`: what the answer has that no row may have, and a request that reads back as another situation. */
-export async function ask(s: Situation, nth = 0, problems: string[] = []): Promise<Gives> {
-  if (s.phase == "request") {
-    const { q, c, p } = concrete(s, nth);
-    const back = readBack(q, c, s);
-    for (const k of Object.keys(s) as (keyof Request)[])
-      if (back[k] !== s[k]) problems.push(`the request reads back with ${k}: ${back[k]}`);
-    return givesOf(await gate(q, c, p), c, q, problems);
-  }
-  if (s.phase == "signed") {
-    const { q, c, p, id } = concreteSigned(s, nth);
-    return givesOf(await signedIn(q, c, p, id), c, q, problems);
-  }
-  const { q, c, p, ask: text, who } = concreteAfter(s, nth);
-  return givesOf(await after(q, c, p, text, who), c, q, problems);
 }

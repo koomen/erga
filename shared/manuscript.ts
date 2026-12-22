@@ -19,6 +19,8 @@
 // text), so an element the page's JS created or changed is simply not
 // editable. This module is pure and runs in the browser and under bun.
 
+import { openAttrs } from "./html.ts";
+
 // ------------------------------------------------------------------ types
 
 export interface TextRun {
@@ -805,14 +807,9 @@ export function duplicateIds(src: string, added: [number, number][]): { from: nu
   };
   walk(parseHtml(src));
   const unique = (e: ElementNode) =>
-    [...src.slice(e.from, e.openTo).matchAll(/\s([^\s"'=<>/]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'=<>`]+))?/g)]
-      .map((m) => ({
-        name: m[1].toLowerCase(),
-        value: (m[2] ?? "").replace(/^["']|["']$/g, ""),
-        from: e.from + m.index!,
-        to: e.from + m.index! + m[0].length,
-      }))
-      .filter((a) => a.value && (a.name == "id" || (a.name == "name" && e.tag == "a")));
+    [...openAttrs(src.slice(e.from, e.openTo), e.selfClosing)].filter(
+      (a) => a.value && (a.name == "id" || (a.name == "name" && e.tag == "a"))
+    );
   const seen = new Set<string>();
   for (const e of all) if (!isAdded(e.from)) for (const a of unique(e)) seen.add(a.name + " " + a.value);
   const drops: { from: number; to: number }[] = [];
@@ -820,7 +817,7 @@ export function duplicateIds(src: string, added: [number, number][]): { from: nu
     if (!isAdded(e.from)) continue;
     for (const a of unique(e)) {
       const key = a.name + " " + a.value;
-      if (seen.has(key)) drops.push({ from: a.from, to: a.to });
+      if (seen.has(key)) drops.push({ from: e.from + a.from, to: e.from + a.to });
       else seen.add(key);
     }
   }
@@ -1012,7 +1009,7 @@ export function runAt(unit: Unit, pos: number, preferBefore = false): number {
  * Whitespace at the ends of a unit's text: the source's formatting when it
  * holds a line break or a tab. The page collapses it, so it holds no caret.
  * A run of spaces only is text someone typed: the editor shows it
- * (templates/shared/text/ui/editor.ts, balanceWhitespace), and the caret stops in it.
+ * (contracts/page/source.ts, balanceWhitespace), and the caret stops in it.
  */
 const FORMATTING = /[\t\n\r\f]/;
 /** Characters the page can collapse; U+00A0 is not one. */

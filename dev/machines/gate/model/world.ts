@@ -189,7 +189,7 @@ export class World {
       request.method == "GET" &&
       caller.kind == "person" &&
       !/^(i?frame|object|embed|fencedframe)$/.test(request.headers.get("sec-fetch-dest") ?? "") &&
-      !!this.c.service &&
+      this.c.service &&
       url.searchParams.get("redirect_uri") == this.c.service
     )
       return answer(200, `code ${this.grant}`);

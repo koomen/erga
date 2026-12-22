@@ -3,24 +3,18 @@
 
 import { expect, test } from "bun:test";
 import { mountTree } from "../../../client/viewer/tree.ts";
+import { fakeEvents, setGlobals } from "../../helpers/fake-browser.ts";
 
 function setupDom(opts: { editing: boolean; readyState: string }) {
-  const keys = ["window", "document", "location", "addEventListener", "fetch", "sessionStorage"] as const;
-  const saved = Object.fromEntries(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
-
-  const winListeners = new Map<string, ((e?: unknown) => void)[]>();
-  const btnListeners = new Map<string, ((e?: unknown) => void)[]>();
+  const page = fakeEvents();
+  const btn = fakeEvents();
   const idleQueue: (() => void)[] = [];
   const fetches: string[] = [];
   const storage = new Map<string, string>();
   const classes = new Set<string>(opts.editing ? ["erga-editing"] : []);
 
   const button = {
-    addEventListener: (type: string, fn: (e?: unknown) => void) => {
-      const list = btnListeners.get(type) ?? [];
-      list.push(fn);
-      btnListeners.set(type, list);
-    },
+    addEventListener: btn.addEventListener,
     setAttribute() {},
     contains: () => false,
     focus() {},
@@ -32,19 +26,10 @@ function setupDom(opts: { editing: boolean; readyState: string }) {
     replaceChildren() {},
   };
 
-  Object.defineProperty(globalThis, "location", { value: new URL("https://erga.example/ada/notes"), configurable: true, writable: true });
-  Object.defineProperty(globalThis, "window", {
-    value: {
-      requestIdleCallback: (cb: () => void) => {
-        idleQueue.push(cb);
-        return idleQueue.length;
-      },
-    },
-    configurable: true,
-    writable: true,
-  });
-  Object.defineProperty(globalThis, "document", {
-    value: {
+  const restore = setGlobals({
+    location: new URL("https://erga.example/ada/notes"),
+    window: { requestIdleCallback: (cb: () => void) => idleQueue.push(cb) },
+    document: {
       readyState: opts.readyState,
       activeElement: null,
       body: { classList: { contains: (c: string) => classes.has(c) } },
@@ -53,55 +38,19 @@ function setupDom(opts: { editing: boolean; readyState: string }) {
       getElementById: (id: string) => (id == "erga-tree" ? card : null),
       addEventListener() {},
     },
-    configurable: true,
-    writable: true,
-  });
-  Object.defineProperty(globalThis, "addEventListener", {
-    value: (type: string, fn: (e?: unknown) => void) => {
-      const list = winListeners.get(type) ?? [];
-      list.push(fn);
-      winListeners.set(type, list);
+    addEventListener: page.addEventListener,
+    sessionStorage: { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => storage.set(k, v) },
+    fetch: async (input: string | Request) => {
+      fetches.push(typeof input == "string" ? input : input.url);
+      return Response.json({ ok: true, result: { entries: [{ path: "index.html", type: "page" }], canEdit: true } });
     },
-    configurable: true,
-    writable: true,
-  });
-  Object.defineProperty(globalThis, "sessionStorage", {
-    value: {
-      getItem: (k: string) => storage.get(k) ?? null,
-      setItem: (k: string, v: string) => storage.set(k, v),
-    },
-    configurable: true,
-    writable: true,
-  });
-  Object.defineProperty(globalThis, "fetch", {
-    value: async (input: string | Request) => {
-      const url = typeof input == "string" ? input : input.url;
-      fetches.push(url);
-      return new Response(JSON.stringify({ ok: true, result: { entries: [{ path: "index.html", type: "page" }], canEdit: true } }), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      });
-    },
-    configurable: true,
-    writable: true,
   });
 
-  const fireLoad = () => {
-    for (const fn of winListeners.get("load") ?? []) fn();
-  };
+  const fireLoad = () => page.fire("load");
   const fireIdle = () => {
     for (const fn of idleQueue.splice(0)) fn();
   };
-  const fireButton = (type: string) => {
-    for (const fn of btnListeners.get(type) ?? []) fn();
-  };
-  const restore = () => {
-    for (const k of keys) {
-      const desc = saved[k];
-      if (desc) Object.defineProperty(globalThis, k, desc);
-      else delete (globalThis as Record<string, unknown>)[k];
-    }
-  };
+  const fireButton = (type: string) => btn.fire(type);
   return { classes, fetches, fireLoad, fireIdle, fireButton, restore };
 }
 

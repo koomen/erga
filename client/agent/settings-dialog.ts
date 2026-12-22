@@ -17,6 +17,7 @@
 import type { ToolResult } from "../../contracts/tools/index";
 import { asUser, runTool, WHOLE_LIST } from "../common/tools";
 import { showCopied } from "../common/copied";
+import { pageDialog, say } from "../common/dialog";
 import { esc } from "../../shared/html";
 
 type Token = NonNullable<ToolResult<"whoami">["tokens"]>[number];
@@ -43,12 +44,10 @@ export function openSettings(): void {
 }
 
 function make(): HTMLDialogElement {
-  document.head.insertAdjacentHTML("beforeend", `<style>${STYLE}</style>`);
-  const d = document.createElement("dialog");
-  d.id = "erga-settings";
-  d.setAttribute("aria-labelledby", "erga-settings-title");
-  d.innerHTML = `<header><h2 id="erga-settings-title">Settings</h2><button type="button" class="close" aria-label="Close">✕</button></header>
-<section class="keys" aria-labelledby="erga-settings-keys"><h3 id="erga-settings-keys">Agent</h3>
+  const d = pageDialog(
+    "erga-settings",
+    "Settings",
+    `<section class="keys" aria-labelledby="erga-settings-keys"><h3 id="erga-settings-keys">Agent</h3>
 <p class="sub">Your own API keys, for your agent only. A saved key is never shown again.</p>
 <ul class="rows"></ul></section>
 <section class="tokens" aria-labelledby="erga-settings-tokens"><h3 id="erga-settings-tokens">Tokens</h3>
@@ -59,13 +58,9 @@ function make(): HTMLDialogElement {
 <label>Scope <select name="scope"><option value="documents">All my documents</option><option value="document">One document</option></select></label>
 <label class="doc" hidden>Document <select name="doc"></select></label>
 <label>Expires <input type="date" name="expires" aria-label="Expiry date (optional)"></label>
-<button class="pill">Make token</button><p class="hint" role="status"></p></form></section>`;
-  document.body.append(d);
-  d.querySelector(".close")!.addEventListener("click", () => d.close());
-  // A click on the backdrop (the dialog itself, outside its content) closes it.
-  d.addEventListener("click", (e) => {
-    if (e.target == d) d.close();
-  });
+<button class="pill">Make token</button><p class="hint" role="status"></p></form></section>`,
+    STYLE
+  );
   const form = d.querySelector<HTMLFormElement>("form.make")!;
   const scope = form.elements.namedItem("scope") as HTMLSelectElement;
   scope.addEventListener("change", () => (d.querySelector<HTMLElement>("label.doc")!.hidden = scope.value != "document"));
@@ -102,12 +97,8 @@ async function keys() {
     .join("");
   for (const li of list.querySelectorAll<HTMLElement>("li[data-name]")) {
     const name = li.dataset.name!,
-      hint = li.querySelector(".hint")!,
       form = li.querySelector("form")!;
-    const said = (text: string, error = false) => {
-      hint.textContent = text;
-      hint.classList.toggle("error", error);
-    };
+    const said = (text: string, error = false) => say(li, text, error);
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const field = form.elements.namedItem("value") as HTMLInputElement;
@@ -308,19 +299,10 @@ async function makeToken(form: HTMLFormElement) {
 }
 
 const STYLE = `
-#erga-settings { width: min(720px, calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: 0; border: 1px solid var(--panel-border);
-  border-radius: 14px; background: var(--bg); color: var(--fg); box-shadow: var(--shadow); font: 14px/1.45 var(--font-text); overflow: auto; }
-#erga-settings [hidden] { display: none !important; }
-#erga-settings::backdrop { background: rgba(0, 0, 0, 0.25); }
-#erga-settings header { position: sticky; top: 0; margin: 0; gap: 12px; display: flex; align-items: center; justify-content: space-between; padding: 14px 20px;
-  background: var(--bg); border-bottom: 1px solid var(--rule); }
-#erga-settings h2 { margin: 0; font-size: 18px; color: var(--fg-strong); }
+#erga-settings { width: min(720px, calc(100vw - 32px)); }
 #erga-settings h3 { margin: 0 0 4px; font-size: 15px; color: var(--fg-strong); }
 #erga-settings section { padding: 16px 20px; border-bottom: 1px solid var(--rule); }
 #erga-settings section:last-child { border-bottom: 0; }
-#erga-settings .sub { margin: 0 0 10px; color: var(--soft); }
-#erga-settings .close { border: 0; background: none; color: var(--chrome); font-size: 16px; cursor: pointer; padding: 4px 8px; border-radius: 6px; }
-#erga-settings .close:hover { color: var(--chrome-hover); background: var(--code-bg); }
 #erga-settings ul.rows { list-style: none; margin: 0; padding: 0; }
 #erga-settings ul.rows > li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 0; border-top: 1px solid var(--rule); }
 #erga-settings ul.rows > li:first-child { border-top: 0; }
@@ -328,11 +310,10 @@ const STYLE = `
 #erga-settings .state { display: block; color: var(--soft); font-size: 13px; }
 #erga-settings form { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 #erga-settings input, #erga-settings select { font: inherit; padding: 5px 8px; border: 1px solid var(--panel-border); border-radius: 7px; background: var(--bg); color: var(--fg); }
-#erga-settings .pill { font: inherit; height: auto; padding: 5px 12px; border: 1px solid var(--panel-border); border-radius: 999px; background: var(--code-bg); color: var(--fg); cursor: pointer; }
-#erga-settings .pill:hover { border-color: var(--chrome); }
-#erga-settings .hint { flex-basis: 100%; margin: 0; color: var(--soft); font-size: 13px; }
+#erga-settings .pill { height: auto; padding: 5px 12px; }
+#erga-settings .hint { flex-basis: 100%; }
 #erga-settings .hint:empty { display: none; }
-#erga-settings .hint.error, #erga-settings li.error { color: #c0392b; }
+#erga-settings li.error { color: #c0392b; }
 #erga-settings p.more { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0; padding: 8px 0 0; border-top: 1px solid var(--rule);
   color: var(--soft); font-size: 13px; }
 #erga-settings p.more span { flex: 1 1 auto; }

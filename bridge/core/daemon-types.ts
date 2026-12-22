@@ -133,6 +133,17 @@ export type ConnectAgentResult =
     }
   | NeedsAuthResult;
 
+/** What a check for a newer bridge did (`erga-bridge update`). */
+export interface UpdateResult {
+  ok: boolean;
+  updated?: boolean;
+  /** The newer bridge is here, and starts when no agent's turn is on. */
+  pendingRestart?: boolean;
+  version?: string;
+  latest?: string;
+  error?: string;
+}
+
 /** What an unmount did with the mount's folder. */
 export type UnmountResult =
   | { ok: false }

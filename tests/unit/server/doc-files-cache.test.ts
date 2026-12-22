@@ -12,166 +12,55 @@ import { documentRoutes, forgetDecisions } from "../../../server/documents/index
 import { respond } from "../../../server/http.ts";
 import type { Platform, Session } from "../../../server/platform.ts";
 import { DOC_FILES_CACHE, docFileCacheKey, SIGNED_OUT, VER_HEADER } from "../../../shared/offline.ts";
+import { fakeCaches, runWorker, setGlobals, viewerPage } from "../../helpers/fake-browser.ts";
 import { linkReader } from "../../helpers/link-reader";
 import { memory } from "../../helpers/memory-sql";
-
-async function waitFor(ok: () => boolean | Promise<boolean>) {
-  for (let i = 0; i < 50 && !(await ok()); i++) await new Promise((r) => setTimeout(r, 5));
-}
+import { until } from "../../helpers/until.ts";
 
 test("viewerFrames reuses versioned subresources per person only after live page unlocks ver, prunes on version change, clears on 403/sign-out, and isolates users on a shared browser", async () => {
   const PAGES = "https://abcd1234-ada.pages.example";
   const APP = "https://erga.example";
-  const keys = ["window", "document", "location", "addEventListener", "fetch", "caches", "indexedDB"] as const;
-  const saved = Object.fromEntries(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
-  const store = new Map<string, Map<string, Response>>();
+  const { store, caches } = fakeCaches();
   let signedOutMark = false;
-  const openBucket = (name: string) => {
-    let b = store.get(name);
-    if (!b) store.set(name, (b = new Map()));
-    return {
-      match: async (k: string | Request) => b!.get(typeof k == "string" ? k : k.url)?.clone(),
-      put: async (k: string | Request, res: Response) => {
-        b!.set(typeof k == "string" ? k : k.url, res);
-      },
-      keys: async () => [...b!.keys()].map((u) => new Request(u)),
-      delete: async (k: string | Request) => b!.delete(typeof k == "string" ? k : k.url),
-    };
-  };
-  Object.defineProperty(globalThis, "caches", {
-    value: {
-      keys: async () => [...store.keys()],
-      match: async (k: string | Request, opts?: { cacheName?: string }) => {
-        const u = typeof k == "string" ? k : k.url;
-        if (opts?.cacheName) return store.get(opts.cacheName)?.get(u)?.clone();
-        for (const b of store.values()) {
-          const hit = b.get(u);
-          if (hit) return hit.clone();
-        }
-        return undefined;
-      },
-      open: async (name: string) => openBucket(name),
-      delete: async (name: string) => store.delete(name),
-    },
-    configurable: true,
-    writable: true,
-  });
-  Object.defineProperty(globalThis, "indexedDB", {
-    value: { databases: async () => (signedOutMark ? [{ name: SIGNED_OUT }] : []) },
-    configurable: true,
-    writable: true,
-  });
+  const indexedDB = { databases: async () => (signedOutMark ? [{ name: SIGNED_OUT }] : []) };
 
   const fetches: { url: string; headers: Record<string, string> }[] = [];
   let pageVer: string | null = "v1";
   let pageStatus = 200;
   let cssBody = "body{color:teal}";
   let cssVer = "v1";
-  Object.defineProperty(globalThis, "fetch", {
-    value: async (url: string, init?: RequestInit) => {
-      fetches.push({ url, headers: Object.fromEntries(new Headers(init?.headers).entries()) });
-      if (url.endsWith("/files/index.html")) {
-        if (pageStatus != 200) return new Response("Not allowed", { status: pageStatus });
-        return new Response("<h1>Doc</h1>", {
-          status: 200,
-          headers: {
-            "content-type": "text/html; charset=utf-8",
-            "x-erga-frame-csp": `frame-ancestors ${APP}`,
-            ...(pageVer ? { [VER_HEADER]: pageVer } : {}),
-          },
-        });
-      }
-      if (url.endsWith("/files/style.css")) {
-        return new Response(cssBody, {
-          status: 200,
-          headers: {
-            "content-type": "text/css; charset=utf-8",
-            "x-erga-frame-csp": `frame-ancestors ${APP}`,
-            [VER_HEADER]: cssVer,
-          },
-        });
-      }
-      return new Response("not found", { status: 404 });
-    },
-    configurable: true,
-    writable: true,
-  });
+  const fetch = async (url: string, init?: RequestInit) => {
+    fetches.push({ url, headers: Object.fromEntries(new Headers(init?.headers).entries()) });
+    if (url.endsWith("/files/index.html")) {
+      if (pageStatus != 200) return new Response("Not allowed", { status: pageStatus });
+      return new Response("<h1>Doc</h1>", {
+        status: 200,
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "x-erga-frame-csp": `frame-ancestors ${APP}`,
+          ...(pageVer ? { [VER_HEADER]: pageVer } : {}),
+        },
+      });
+    }
+    if (url.endsWith("/files/style.css")) {
+      return new Response(cssBody, {
+        status: 200,
+        headers: {
+          "content-type": "text/css; charset=utf-8",
+          "x-erga-frame-csp": `frame-ancestors ${APP}`,
+          [VER_HEADER]: cssVer,
+        },
+      });
+    }
+    return new Response("not found", { status: 404 });
+  };
+  const restore = setGlobals({ ...viewerPage(APP, PAGES).globals, fetch, caches, indexedDB });
 
   const mountTab = (person: string) => {
-    const listeners = new Map<string, ((e: any) => void)[]>();
-    const posted: { msg: any; transfer?: Transferable[] }[] = [];
-    const fakeFrame = {
-      id: "frame",
-      src: "",
-      style: { cssText: "", opacity: "" },
-      contentWindow: {
-        get location(): never {
-          throw new DOMException("cross-origin");
-        },
-        postMessage(msg: any, _origin: string, transfer?: Transferable[]) {
-          posted.push({ msg, transfer });
-        },
-      },
-      addEventListener() {},
-    };
-    const metas: Record<string, string> = {
-      "erga-doc": "abcd1234",
-      "erga-person": person,
-      "erga-pages": `${PAGES}/ada/notes/`,
-      "erga-page": "index.html",
-    };
-    const win: Record<string, unknown> = {};
-    Object.defineProperty(globalThis, "window", { value: win, configurable: true, writable: true });
-    Object.defineProperty(globalThis, "location", { value: new URL(`${APP}/ada/notes`), configurable: true, writable: true });
-    Object.defineProperty(globalThis, "document", {
-      value: {
-        activeElement: null,
-        body: { append() {} },
-        getElementById: (id: string) => (id == "frame" ? fakeFrame : null),
-        querySelector: (sel: string) => {
-          const m = /meta\[name="([^"]+)"\]/.exec(sel);
-          return m ? { content: metas[m[1]] ?? "" } : null;
-        },
-      },
-      configurable: true,
-      writable: true,
-    });
-    Object.defineProperty(globalThis, "addEventListener", {
-      value: (type: string, fn: (e: any) => void) => {
-        const list = listeners.get(type) ?? [];
-        list.push(fn);
-        listeners.set(type, list);
-      },
-      configurable: true,
-      writable: true,
-    });
+    const page = viewerPage(APP, PAGES, person);
+    setGlobals(page.globals);
     viewerFrames(PAGES);
-    for (const fn of listeners.get("message") ?? []) {
-      fn({ origin: PAGES, source: fakeFrame.contentWindow, data: { type: "erga-pf-ready" } });
-    }
-    const port = posted.find((p) => p.msg?.type == "erga-pf-port")!.transfer![0] as MessagePort;
-    let nextId = 1;
-    const ask = (path: string, extra: Record<string, unknown> = {}) =>
-      new Promise<{ status: number; headers: [string, string][]; text: string }>((resolve) => {
-        const id = nextId++;
-        const onMsg = (ev: MessageEvent) => {
-          if (ev.data?.id != id || ev.data?.type == "erga-pf-ack") return;
-          port.removeEventListener("message", onMsg);
-          resolve({
-            status: ev.data.status,
-            headers: ev.data.headers,
-            text: ev.data.body ? new TextDecoder().decode(ev.data.body) : "",
-          });
-        };
-        port.addEventListener("message", onMsg);
-        port.start();
-        port.postMessage({ type: "erga-pf-fetch", id, method: "GET", path, ...extra });
-      });
-    return {
-      ask,
-      close: () => port.close(),
-      api: win.ergaFrames as { clearDocCache: () => Promise<void>; invalidateVer: () => void },
-    };
+    return page.openPort();
   };
 
   try {
@@ -183,7 +72,7 @@ test("viewerFrames reuses versioned subresources per person only after live page
     expect([c1.status, c1.text]).toEqual([200, "body{color:teal}"]);
     expect(fetches.map((f) => new URL(f.url).pathname)).toEqual(["/d/abcd1234/files/index.html", "/d/abcd1234/files/style.css"]);
     const aliceV1Key = docFileCacheKey(APP, "alice", "abcd1234", "v1", "style.css");
-    await waitFor(() => !!store.get(DOC_FILES_CACHE)?.has(aliceV1Key));
+    await until(() => !!store.get(DOC_FILES_CACHE)?.has(aliceV1Key));
     expect(store.get(DOC_FILES_CACHE)?.has(aliceV1Key)).toBe(true);
     tab1.close();
 
@@ -219,7 +108,7 @@ test("viewerFrames reuses versioned subresources per person only after live page
     expect([c3.status, c3.text]).toEqual([200, "body{color:navy}"]);
     expect(fetches.map((f) => new URL(f.url).pathname)).toEqual(["/d/abcd1234/files/index.html", "/d/abcd1234/files/style.css"]);
     const aliceV2Key = docFileCacheKey(APP, "alice", "abcd1234", "v2", "style.css");
-    await waitFor(() => !!store.get(DOC_FILES_CACHE)?.has(aliceV2Key) && !store.get(DOC_FILES_CACHE)?.has(aliceV1Key));
+    await until(() => !!store.get(DOC_FILES_CACHE)?.has(aliceV2Key) && !store.get(DOC_FILES_CACHE)?.has(aliceV1Key));
     expect(store.get(DOC_FILES_CACHE)?.has(aliceV1Key)).toBe(false);
     expect(store.get(DOC_FILES_CACHE)?.has(aliceV2Key)).toBe(true);
     tab3.close();
@@ -230,7 +119,7 @@ test("viewerFrames reuses versioned subresources per person only after live page
     const tab4 = mountTab("alice");
     const denied = await tab4.ask("/ada/notes/index.html", { navigate: true, pageHeader: true });
     expect(denied.status).toBe(403);
-    await waitFor(() => (store.get(DOC_FILES_CACHE)?.size ?? 0) == 0);
+    await until(() => (store.get(DOC_FILES_CACHE)?.size ?? 0) == 0);
     expect(store.get(DOC_FILES_CACHE)?.size ?? 0).toBe(0);
     tab4.close();
 
@@ -244,35 +133,23 @@ test("viewerFrames reuses versioned subresources per person only after live page
     expect(store.get(DOC_FILES_CACHE)?.size ?? 0).toBe(0);
     tab5.close();
   } finally {
-    for (const k of keys) {
-      const desc = saved[k];
-      if (desc) Object.defineProperty(globalThis, k, desc);
-      else delete (globalThis as Record<string, unknown>)[k];
-    }
+    restore();
   }
 });
 
 test("ShellRoom clears versioned document cache before reloading on 4403 unshare/removal", async () => {
-  const prevWin = Object.getOwnPropertyDescriptor(globalThis, "window");
   const events: string[] = [];
   let finishClear!: () => void;
   const clearDone = new Promise<void>((r) => {
     finishClear = r;
   });
-  Object.defineProperty(globalThis, "window", {
-    value: {
-      ergaFrames: {
-        clearDocCache: () => {
-          events.push("clear-start");
-          return clearDone.then(() => {
-            events.push("clear-done");
-          });
-        },
-      },
-    },
-    configurable: true,
-    writable: true,
-  });
+  const clearDocCache = () => {
+    events.push("clear-start");
+    return clearDone.then(() => {
+      events.push("clear-done");
+    });
+  };
+  const restore = setGlobals({ window: { ergaFrames: { clearDocCache } } });
 
   let sock: any = null;
   const fakeSocket = () => {
@@ -306,48 +183,20 @@ test("ShellRoom clears versioned document cache before reloading on 4403 unshare
     await new Promise((r) => setImmediate(r));
     expect(events).toEqual(["clear-start"]);
     finishClear();
-    await waitFor(() => events.includes("reload"));
+    await until(() => events.includes("reload"));
     expect(events).toEqual(["clear-start", "clear-done", "reload"]);
     room.close();
   } finally {
-    if (prevWin) Object.defineProperty(globalThis, "window", prevWin);
-    else delete (globalThis as Record<string, unknown>).window;
+    restore();
   }
 });
 
 test("parentFetchWorker forwards bypass=true on cache: no-store/reload/no-cache fetches and false on default", async () => {
   const PAGES = "https://abcd1234-ada.pages.example";
-  const keys = ["self", "location", "caches", "navigator"] as const;
-  const saved = Object.fromEntries(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
-  const listeners = new Map<string, ((e: any) => void)[]>();
-  const fakeClients = {
-    claim: async () => {},
-    get: async () => ({ id: "c1", url: `${PAGES}/ada/notes/index.html`, postMessage() {} }),
-    matchAll: async () => [],
-  };
-  Object.defineProperty(globalThis, "location", { value: new URL(`${PAGES}/erga-sw.js`), configurable: true, writable: true });
-  Object.defineProperty(globalThis, "navigator", { value: { onLine: true }, configurable: true, writable: true });
-  Object.defineProperty(globalThis, "caches", {
-    value: {
-      match: async () => undefined,
-      open: async () => ({ put: async () => {} }),
-      delete: async () => true,
-    },
-    configurable: true,
-    writable: true,
-  });
-  Object.defineProperty(globalThis, "self", {
-    value: {
-      addEventListener: (t: string, fn: (e: any) => void) => {
-        const list = listeners.get(t) ?? [];
-        list.push(fn);
-        listeners.set(t, list);
-      },
-      skipWaiting: async () => {},
-      clients: fakeClients,
-    },
-    configurable: true,
-    writable: true,
+  const client = { id: "c1", url: `${PAGES}/ada/notes/index.html` };
+  const w = runWorker(PAGES, parentFetchWorker, {
+    fetcher: async () => new Response("unexpected", { status: 500 }),
+    clients: [{ ...client, posted: [] }],
   });
 
   const ch = new MessageChannel();
@@ -367,19 +216,9 @@ test("parentFetchWorker forwards bypass=true on cache: no-store/reload/no-cache 
   ch.port1.start();
 
   try {
-    parentFetchWorker();
-    for (const fn of listeners.get("message") ?? []) {
-      fn({ data: { type: "erga-pf-port" }, ports: [ch.port2], source: { id: "c1", url: `${PAGES}/ada/notes/index.html` } });
-    }
-    const dispatch = async (cache: RequestCache) => {
-      let replied: Promise<Response> | Response | undefined;
-      const req = new Request(`${PAGES}/ada/notes/style.css`);
-      Object.defineProperty(req, "cache", { value: cache, configurable: true });
-      for (const fn of listeners.get("fetch") ?? []) {
-        fn({ request: req, clientId: "c1", respondWith: (p: Promise<Response> | Response) => (replied = p), waitUntil() {} });
-      }
-      await replied;
-    };
+    void w.fire("message", { data: { type: "erga-pf-port" }, ports: [ch.port2], source: client });
+    const dispatch = async (cache: RequestCache) =>
+      void (await w.dispatchFetch({ url: `${PAGES}/ada/notes/style.css`, cache, clientId: "c1" }).responded);
     await dispatch("default");
     await dispatch("no-store");
     await dispatch("reload");
@@ -393,11 +232,7 @@ test("parentFetchWorker forwards bypass=true on cache: no-store/reload/no-cache 
   } finally {
     ch.port1.close();
     ch.port2.close();
-    for (const k of keys) {
-      const d = saved[k];
-      if (d) Object.defineProperty(globalThis, k, d);
-      else delete (globalThis as Record<string, unknown>)[k];
-    }
+    w.restore();
   }
 });
 

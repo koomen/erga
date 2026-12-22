@@ -35,7 +35,8 @@ export {
   runOperation,
   worded,
 } from "./operation.ts";
-export { addFile, cleanFilePath, guideFor, guideForToolCall, resolveDocumentGuide } from "./documents.ts";
+export { addFile, guideFor, guideForToolCall, resolveDocumentGuide } from "./documents.ts";
+export { cleanFilePath } from "./paths.ts";
 export { sharedTool } from "./shared.ts";
 export { commentImage } from "./comments.ts";
 

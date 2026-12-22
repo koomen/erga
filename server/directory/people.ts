@@ -253,33 +253,25 @@ export class People {
   }
 
   setRole(by: Actor, id: number, role: UserRole): Effect.Effect<Person, NotAllowed> {
-    return Effect.gen({ self: this }, function* () {
-      yield* this.users.mustAdmin(by);
-      const p = yield* Effect.promise(() => this.get(id));
-      if (!p) return yield* new NotAllowed({ message: `Nobody waits as ${id}: people lists them.` });
-      yield* Effect.promise(() =>
-        this.sql.batch([
-          ["UPDATE people SET role = ?2 WHERE id = ?1 AND login IS NULL", id, role],
-          logged(by, Date.now(), `${providerName(p.provider)} ${p.handle}`, "role", role),
-        ])
-      );
-      yield* Effect.promise(() => this.users.pagesChanged([`person:${id}`]));
-      return { ...p, role };
-    });
+    return Effect.map(
+      this.change(by, id, ["UPDATE people SET role = ?2 WHERE id = ?1 AND login IS NULL", id, role], "role", role),
+      (p) => ({ ...p, role })
+    );
   }
 
   remove(by: Actor, id: number): Effect.Effect<void, NotAllowed> {
+    return Effect.asVoid(this.change(by, id, ["DELETE FROM people WHERE id = ?1 AND login IS NULL", id], "removed"));
+  }
+
+  /** An admin's change to someone who waits, with its line in the changelog. The answer is the person as they were. */
+  private change(by: Actor, id: number, change: Statement, event: "role" | "removed", role?: UserRole): Effect.Effect<Person, NotAllowed> {
     return Effect.gen({ self: this }, function* () {
       yield* this.users.mustAdmin(by);
       const p = yield* Effect.promise(() => this.get(id));
       if (!p) return yield* new NotAllowed({ message: `Nobody waits as ${id}: people lists them.` });
-      yield* Effect.promise(() =>
-        this.sql.batch([
-          ["DELETE FROM people WHERE id = ?1 AND login IS NULL", id],
-          logged(by, Date.now(), `${providerName(p.provider)} ${p.handle}`, "removed"),
-        ])
-      );
+      yield* Effect.promise(() => this.sql.batch([change, logged(by, Date.now(), `${providerName(p.provider)} ${p.handle}`, event, role)]));
       yield* Effect.promise(() => this.users.pagesChanged([`person:${id}`]));
+      return p;
     });
   }
 

@@ -2,7 +2,7 @@
 
 import type { ChangeSet } from "@codemirror/state";
 import * as M from "../../shared/manuscript";
-import { escapeHtmlText } from "../../shared/html";
+import { escapeHtmlText, openAttrs, type OpenAttr } from "../../shared/html";
 
 /** Inline styles the editor can apply to a selection. */
 export type InlineStyle = "strong" | "em" | "code" | "u" | "s";
@@ -530,45 +530,10 @@ export const decodeAttr = (v: string) =>
     .replace(/&gt;/g, ">")
     .replace(/&amp;/g, "&");
 
-/** Finds an attribute (case-insensitive) in an opening tag, skipping over quoted attribute values; null if absent. */
-function findAttr(open: string, name: string): { from: number; to: number; value: string } | null {
-  const start = /^<[a-zA-Z][^\s/>]*/.exec(open);
-  if (!start) return null;
+/** An attribute (case-insensitive) of an opening tag; null if absent. */
+function findAttr(open: string, name: string): OpenAttr | null {
   const want = name.toLowerCase();
-  let i = start[0].length;
-  const n = open.length;
-  while (i < n) {
-    const from = i;
-    while (i < n && (/\s/.test(open[i]) || (open[i] == "/" && open[i + 1] != ">"))) i++;
-    if (i >= n || open[i] == ">" || (open[i] == "/" && open[i + 1] == ">")) break;
-    const nameFrom = i;
-    while (i < n && !/[\s=/>]/.test(open[i])) i++;
-    if (i == nameFrom) {
-      i++;
-      continue;
-    }
-    const attr = open.slice(nameFrom, i).toLowerCase();
-    const afterName = i;
-    while (i < n && /\s/.test(open[i])) i++;
-    let value = "";
-    if (open[i] == "=") {
-      i++;
-      while (i < n && /\s/.test(open[i])) i++;
-      const q = open[i];
-      if (q == '"' || q == "'") {
-        const end = open.indexOf(q, i + 1);
-        value = end < 0 ? open.slice(i + 1) : open.slice(i + 1, end);
-        i = end < 0 ? n : end + 1;
-      } else {
-        const valFrom = i;
-        while (i < n && !/[\s>]/.test(open[i]) && !(open[i] == "/" && open[i + 1] == ">")) i++;
-        value = open.slice(valFrom, i);
-      }
-    } else {
-      i = afterName;
-    }
-    if (attr == want) return { from, to: i, value };
-  }
+  for (const attr of openAttrs(open, true)) if (attr.name == want) return attr;
   return null;
 }
 

@@ -511,19 +511,6 @@ print(json.load(sys.stdin)["vars"]["ERGA_DEPLOY"])'
 `;
 
 /**
- * One SQL statement on the instance's database (celld d1 execute, in the release that runs, as deployScript's `first`
- * does): its output, as celld prints it.
- */
-export const sqlScript = (o: { bucket: string; region: string; sql: string }) =>
-  `set -euo pipefail
-export AWS_REGION=${o.region}
-version=$(tail -1 /var/lib/erga/deployed)
-dir=$(mktemp -d) && trap 'rm -rf "$dir"' EXIT && cd "$dir"
-if [ -f ${KEPT_WRANGLER} ]; then cp ${KEPT_WRANGLER} ./wrangler.json; elif [ -f ${KEPT_RELEASE} ]; then tar -xzf ${KEPT_RELEASE} ./wrangler.json; else aws s3 cp s3://${o.bucket}/releases/$version.tgz - --quiet | tar -xz ./wrangler.json; fi
-celld d1 execute erga . --bucket ${fleet(o.bucket)} --command "${bashDoubleQuote(o.sql)}" 2>&1
-`;
-
-/**
  * One statement of the instance's record of its deploys (deploy/deployer/instance.ts) on its database: celld's rows,
  * one JSON object for each (its table has lines around each row, as wide as the row: Systems Manager gives back
  * 24,000 characters of the output at most). A machine that runs no release yet has no database: it says so in SQLite's words for a table

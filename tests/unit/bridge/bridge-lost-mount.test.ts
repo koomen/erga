@@ -5,7 +5,7 @@
 // - a daemon whose home moved away writes nothing at the old place, so a new daemon there keeps its bindings.
 
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, type watch } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { eventLogPath } from "../../../bridge/core/daemon-io.ts";
@@ -14,14 +14,12 @@ import type { SyncProblem } from "../../../bridge/core/problems.ts";
 import { YjsDiskSync } from "../../../bridge/core/yjs-sync.ts";
 import { managedBaseDir } from "../../../bridge/core/doc-paths.ts";
 import { type AgentDriver, type AgentHandle, DriverEvents } from "../../../bridge/drivers/stdio.ts";
-import { ergaWith } from "../../helpers/erga-doc.ts";
+import { ergaWith, noopWatch } from "../../helpers/erga-doc.ts";
 import { until } from "../../helpers/until.ts";
 
 const PAGES = ["about.html", "index.html", "notes/a.md", "notes/b.md"];
 const ALL = [...PAGES, "logo.png"].sort();
 const erga = () => ergaWith(Object.fromEntries(PAGES.map((p) => [p, `<p>${p}</p>`])), { "logo.png": new Uint8Array([137, 80, 78, 71]) });
-
-const noopWatch = (() => ({ close() {} })) as unknown as typeof watch;
 
 /** A sync of the document with a folder under the home, as the daemon mounts it. `problems`: what it said. */
 function mount(e: ReturnType<typeof erga>) {
@@ -125,16 +123,12 @@ class QuietHandle extends DriverEvents implements AgentHandle {
   readonly sessionId = crypto.randomUUID();
   readonly models = [];
   readonly model = null;
-  closed = false;
   async prompt(): Promise<void> {}
   async answer(): Promise<boolean> {
     return true;
   }
-  onClose(): () => void {
-    return () => {};
-  }
   async close(): Promise<void> {
-    this.closed = true;
+    this.markClosed();
   }
 }
 const handles: QuietHandle[] = [];
@@ -171,7 +165,7 @@ test("a document's folder is removed while the daemon runs: the mount is lost, t
     expect(readFileSync(eventLogPath(home), "utf8")).toContain('"ev":"mount_lost","doc":"doc1"');
     expect(JSON.parse(bindings(home))).toEqual({ mounts: [], connections: [] });
     // A lost mount is no unmount: no folder comes back or goes to the trash, and the record of the last sync stays.
-    const record = join(managedBaseDir(home, origin, "ada", "trip"), "text", "index.html");
+    const record = join(managedBaseDir(home, origin, "ada", "doc1"), "text", "index.html");
     expect([existsSync(agent.dir), existsSync(join(home, "trash")), readFileSync(record, "utf8")]).toEqual([
       false,
       false,

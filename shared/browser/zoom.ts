@@ -245,15 +245,6 @@ const deckAt = (band: Band | null, level: number, x: number, y: number, w: numbe
     ? { x: 0, y: 0 }
     : { x: deckAxis(x, level, band?.l ?? null, band?.r ?? null, w), y: deckAxis(y, level, band?.t ?? null, band?.b ?? null, h) };
 
-/** A still state: its picture moved `x` (a page that keeps its width, within its place `w` by `h`; a deck: deckAt); else at 0. */
-function still(keep: Keep, band: Band | null, level: number, x: number, y: number, w: number, h: number): Shown {
-  if (keep == "all") return { phase: "still", keep, band, level, ...deckAt(band, level, x, y, w, h) };
-  const sz = Number.isFinite(w) && w > 0 ? w : 0,
-    v = Number.isFinite(x) ? x : 0,
-    across = level >= 1 ? Math.min(0, Math.max(sz * (1 - level), v)) : (sz * (1 - level)) / 2;
-  return { phase: "still", keep, band: null, level, x: keep == "none" ? 0 : across, y: 0 };
-}
-
 const num = (n: number) => (Number.isFinite(n) ? n : 0);
 
 /** Where a column page's picture sits across (`x`) at `level`, in a place `w` px wide: zoom.ts, above. */
@@ -271,60 +262,15 @@ function upDown(y: number, level: number, h: number): number {
   return level < 1 ? Math.min(TOP_ROOM * (1 - level), Math.max(0, y)) : Math.min(0, Math.max(h * (1 - level), y));
 }
 
-/** A column page's zoom (zoomStep, for keep "column"). */
-function columnStep(s: Shown, e: Exclude<ZoomEvent, { type: "keep" | "fit" | "size" }>): { state: Shown; effects: ZoomEffect[] } {
-  const none = { state: s, effects: [] },
-    band = s.band!;
-  const at = (level: number, x: number, y: number, w: number, h: number) => ({
-    keep: s.keep,
-    band,
-    level,
-    x: across(x, level, band, w),
-    // (Smaller than 100%: its top under the bars.)
-    y: level < 1 ? TOP_ROOM * (1 - level) : upDown(y, level, h),
-  });
-  switch (e.type) {
-    case "zoom": {
-      const step = "step" in e.by,
-        raw = "by" in e.by ? pinchRaw(s, e.by.by) : 0,
-        level = "by" in e.by ? detentLevel(raw) : applyZoom(s.level, e.by);
-      if (step ? level == s.level && s.phase == "still" : s.phase == "pinching" && raw == s.raw) return none;
-      const w = num(e.w),
-        h = num(e.h),
-        // (A key keeps the line at the window's top where it is, as a page at its top keeps its top.)
-        p = !step && e.at ? { x: num(e.at.x), y: num(e.at.y) } : { x: w / 2, y: step ? 0 : h / 2 },
-        k = level / s.level,
-        next = at(level, p.x - (p.x - s.x) * k, p.y - (p.y - s.y) * k, w, h);
-      if (step) return { state: { phase: "still", ...next }, effects: ["draw", "save", "say"] };
-      return { state: { phase: "pinching", ...next, lay: 1, raw, at: p }, effects: ["draw", "wait"] };
-    }
-    case "to": {
-      const level = clampZoom(e.level),
-        k = level / s.level,
-        w = num(e.w),
-        h = num(e.h);
-      if (level == s.level && s.phase == "still") return none;
-      return {
-        state: { phase: "still", ...at(level, w / 2 - (w / 2 - s.x) * k, s.y * k, w, h) },
-        effects: ["draw", "save"],
-      };
-    }
-    case "pan": {
-      if (s.phase != "still") return none;
-      const x = s.level > 1 ? across(s.x - num(e.dx), s.level, band, num(e.w)) : s.x,
-        y = upDown(s.y - num(e.dy), s.level, num(e.h));
-      return x == s.x && y == s.y ? none : { state: { ...s, x, y }, effects: ["draw"] };
-    }
-    case "reset":
-      return s.phase == "still" && s.level == 1
-        ? none
-        : { state: { phase: "still", keep: s.keep, band, level: 1, x: 0, y: 0 }, effects: ["draw", "save", "say"] };
-    case "rest": {
-      if (s.phase != "pinching") return none;
-      // (Where it is: nothing moves at rest. Near 100% it is 100% already: the detent.)
-      return { state: { phase: "still", keep: s.keep, band, level: s.level, x: s.x, y: s.y }, effects: ["draw", "save"] };
-    }
-  }
+/** A still state: its picture moved `x`, `y`, within its place `w` by `h`, as what the page keeps lets it be. */
+function still(keep: Keep, band: Band | null, level: number, x: number, y: number, w: number, h: number): Shown {
+  if (keep == "all") return { phase: "still", keep, band, level, ...deckAt(band, level, x, y, w, h) };
+  // (A column page smaller than 100%: its top under the bars.)
+  if (keep == "column" && band)
+    return { phase: "still", keep, band, level, x: across(x, level, band, w), y: level < 1 ? TOP_ROOM * (1 - level) : upDown(y, level, h) };
+  const sz = Number.isFinite(w) && w > 0 ? w : 0,
+    moved = level >= 1 ? Math.min(0, Math.max(sz * (1 - level), num(x))) : (sz * (1 - level)) / 2;
+  return { phase: "still", keep, band: null, level, x: keep == "none" ? 0 : moved, y: 0 };
 }
 
 export function zoomStep(s: Zoom, e: ZoomEvent): { state: Zoom; effects: ZoomEffect[] } {
@@ -352,43 +298,43 @@ export function zoomStep(s: Zoom, e: ZoomEvent): { state: Zoom; effects: ZoomEff
 }
 
 function shownStep(s: Shown, e: Exclude<ZoomEvent, { type: "fit" | "size" }>): { state: Shown; effects: ZoomEffect[] } {
-  const none = { state: s, effects: [] };
-  if (s.keep == "column" && s.band && e.type != "keep") return columnStep(s, e);
+  const none = { state: s, effects: [] },
+    column = s.keep == "column" ? s.band : null;
+  /** The picture at `level`, with the page's point under `p` where it was: its distance from the picture's corner grows with the level. */
+  const around = (p: Point, level: number) => ({ x: p.x - (p.x - s.x) * (level / s.level), y: p.y - (p.y - s.y) * (level / s.level) });
   switch (e.type) {
     case "zoom": {
       const step = "step" in e.by,
         raw = "by" in e.by ? pinchRaw(s, e.by.by) : 0,
         level = "by" in e.by ? detentLevel(raw) : applyZoom(s.level, e.by);
       if (step ? level == s.level && s.phase == "still" : s.phase == "pinching" && raw == s.raw) return none;
-      // The page's point under `at` stays there: its distance from the picture's corner grows with the level.
-      const w = Number.isFinite(e.w) ? e.w : 0,
-        h = Number.isFinite(e.h) ? e.h : 0,
-        rawAt = !step && e.at ? e.at : { x: w / 2, y: h / 2 },
-        at = { x: Number.isFinite(rawAt.x) ? rawAt.x : w / 2, y: Number.isFinite(rawAt.y) ? rawAt.y : h / 2 },
-        k = level / s.level,
-        x = at.x - (at.x - s.x) * k,
-        y = at.y - (at.y - s.y) * k;
-      if (step) return { state: still(s.keep, s.band, level, x, y, w, h), effects: ["draw", "save", "say"] };
-      // (A deck: its slide where it fits, in the middle.)
-      const p = s.keep == "all" ? deckAt(s.band, level, x, y, w, h) : { x, y };
-      return { state: { phase: "pinching", keep: s.keep, band: s.band, level, lay: layOf(s).h, raw, ...p, at }, effects: ["draw", "wait"] };
+      const w = num(e.w),
+        h = num(e.h),
+        // (On a column page a key keeps the line at the window's top where it is: at its top, it keeps its top.)
+        at = !step && e.at ? { x: num(e.at.x), y: num(e.at.y) } : { x: w / 2, y: step && column ? 0 : h / 2 },
+        moved = around(at, level),
+        next = still(s.keep, s.band, level, moved.x, moved.y, w, h);
+      if (step) return { state: next, effects: ["draw", "save", "say"] };
+      // (A column and a deck's slide stay in their place as the pinch goes; another page's picture follows the fingers.)
+      const { x, y } = column || s.keep == "all" ? next : moved;
+      return { state: { ...next, phase: "pinching", lay: layOf(s).h, raw, x, y, at }, effects: ["draw", "wait"] };
     }
     case "to": {
       const level = clampZoom(e.level),
-        k = level / s.level,
-        w = Number.isFinite(e.w) ? e.w : 0,
-        h = Number.isFinite(e.h) ? e.h : 0;
+        w = num(e.w),
+        h = num(e.h),
+        { x, y } = around({ x: w / 2, y: column ? 0 : h / 2 }, level);
       if (level == s.level && s.phase == "still") return none;
-      return {
-        state: still(s.keep, s.band, level, w / 2 - (w / 2 - s.x) * k, h / 2 - (h / 2 - s.y) * k, w, h),
-        effects: ["draw", "save"],
-      };
+      return { state: still(s.keep, s.band, level, x, y, w, h), effects: ["draw", "save"] };
     }
     case "pan": {
       if (s.keep == "none" || s.phase != "still") return none;
-      const dx = Number.isFinite(e.dx) ? e.dx : 0,
-        dy = Number.isFinite(e.dy) ? e.dy : 0;
-      const next = still(s.keep, s.band, s.level, s.x - dx, s.y - dy, e.w, e.h);
+      const x = s.x - num(e.dx),
+        y = s.y - num(e.dy);
+      // (A column smaller than 100% moves up and down only, under the bars.)
+      const next = column
+        ? { ...s, x: s.level > 1 ? across(x, s.level, column, num(e.w)) : s.x, y: upDown(y, s.level, num(e.h)) }
+        : still(s.keep, s.band, s.level, x, y, e.w, e.h);
       return next.x == s.x && next.y == s.y ? none : { state: next, effects: ["draw"] };
     }
     case "keep": {
@@ -409,7 +355,14 @@ function shownStep(s: Shown, e: Exclude<ZoomEvent, { type: "fit" | "size" }>): {
     case "reset":
       return s.phase == "still" && s.level == 1 ? none : { state: still(s.keep, s.band, 1, 0, 0, 0, 0), effects: ["draw", "save", "say"] };
     case "rest":
-      return s.phase == "pinching" ? { state: still(s.keep, s.band, s.level, s.x, s.y, e.w, e.h), effects: ["draw", "save"] } : none;
+      if (s.phase != "pinching") return none;
+      // (A column: where it is. Nothing moves at rest, and near 100% it is 100% already: the detent.)
+      return {
+        state: column
+          ? { phase: "still", keep: s.keep, band: column, level: s.level, x: s.x, y: s.y }
+          : still(s.keep, s.band, s.level, s.x, s.y, e.w, e.h),
+        effects: ["draw", "save"],
+      };
   }
 }
 

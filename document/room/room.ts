@@ -48,7 +48,7 @@ import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Y from "yjs";
 import { type Encoder, type Decoder, Awareness, type AwarenessChange, docMessage, readSyncMessage } from "../../contracts/room/yjs.ts";
-import { rebaseWithDrops, withShared, type DroppedChange } from "../model/merge";
+import { partialMerge, rebaseWithDrops, withShared, type DroppedChange } from "../model/merge";
 import {
   applyChanges,
   assetAt,
@@ -762,10 +762,7 @@ export class Room {
       by,
       Effect.map(Effect.andThen(this.texts.needPaths([path]), this.store.read(path)), (bytes) => {
         const dropped = this.take(path, bytes);
-        if (dropped.length)
-          this.log(
-            `  partial merge on ${path}: ${dropped.length} change(s) not applied (${dropped.map((d) => `line ${d.line}${d.tag ? ` ${d.tag}` : ""}`).join(", ")})`
-          );
+        if (dropped.length) this.log(`  ${partialMerge(path, dropped)}`);
       })
     );
   }

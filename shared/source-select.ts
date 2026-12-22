@@ -3,6 +3,7 @@
 // (shared/manuscript.ts parseHtml), not in the page as its scripts left it, so the range is the element's own text,
 // open tag to close tag. Pure: the edit tool runs it on the server, view_page's preview in the browser.
 
+import { openAttrs } from "./html";
 import { parseHtml, type ElementNode } from "./manuscript";
 
 /** Where a part is: its source range, and its first and last line (from 1). */
@@ -116,13 +117,8 @@ const nthMatches = (a: number, b: number, k: number) => (a == 0 ? k == b : (k - 
 /** An element's attributes, from its open tag (names in lower case, values as written, &amp; and &quot; decoded). */
 function attrsOf(src: string, el: ElementNode): Map<string, string> {
   const out = new Map<string, string>();
-  const end = el.selfClosing && src.endsWith("/>", el.openTo) ? el.openTo - 2 : src[el.openTo - 1] == ">" ? el.openTo - 1 : el.openTo;
-  const open = src.slice(el.from + 1 + el.tag.length, end);
-  const re = /([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
-  for (let m = re.exec(open); m; m = re.exec(open)) {
-    const name = m[1].toLowerCase();
-    if (!out.has(name)) out.set(name, (m[2] ?? m[3] ?? m[4] ?? "").replace(/&quot;/g, '"').replace(/&amp;/g, "&"));
-  }
+  for (const { name, value } of openAttrs(src.slice(el.from, el.openTo), el.selfClosing))
+    if (!out.has(name)) out.set(name, value.replace(/&quot;/g, '"').replace(/&amp;/g, "&"));
   return out;
 }
 

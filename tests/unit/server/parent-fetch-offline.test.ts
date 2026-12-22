@@ -6,11 +6,9 @@ import { expect, test } from "bun:test";
 import offlineWorker from "../../../client/inline/offline-sw.ts";
 import viewerFrames from "../../../client/inline/viewer-frames.ts";
 import { keepOffline } from "../../../shared/browser/offline.ts";
+import { fakeCaches, fakeEvents, setGlobals, viewerPage } from "../../helpers/fake-browser.ts";
+import { until } from "../../helpers/until.ts";
 import { keptAddress, OFFLINE_CACHE, PAGE_HEADER, PF_HEADER } from "../../../shared/offline.ts";
-
-async function waitFor(ok: () => boolean | Promise<boolean>) {
-  for (let i = 0; i < 60 && !(await ok()); i++) await new Promise((r) => setTimeout(r, 5));
-}
 
 /**
  * Wires real `viewerFrames`, real `keepOffline`, and real `offlineWorker` in one deterministic browser simulation:
@@ -20,69 +18,6 @@ async function waitFor(ok: () => boolean | Promise<boolean>) {
 function setupBrowser(opts: { initiallyControlled: boolean }) {
   const APP = "https://erga.example";
   const PAGES = "https://abcd1234-ada.erga-pages.example";
-  const keys = [
-    "self",
-    "window",
-    "document",
-    "location",
-    "addEventListener",
-    "fetch",
-    "caches",
-    "navigator",
-    "indexedDB",
-    "performance",
-  ] as const;
-  const saved = Object.fromEntries(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
-
-  const cacheStore = new Map<string, Map<string, Response>>();
-  const openBucket = (name: string) => {
-    let b = cacheStore.get(name);
-    if (!b) cacheStore.set(name, (b = new Map()));
-    return {
-      match: async (k: string | Request) => b!.get(typeof k == "string" ? k : k.url)?.clone(),
-      put: async (k: string | Request, res: Response) => {
-        b!.set(typeof k == "string" ? k : k.url, res);
-      },
-      keys: async () => [...b!.keys()].map((u) => new Request(u)),
-      delete: async (k: string | Request) => b!.delete(typeof k == "string" ? k : k.url),
-    };
-  };
-  Object.defineProperty(globalThis, "caches", {
-    value: {
-      keys: async () => [...cacheStore.keys()],
-      match: async (k: string | Request, o?: { cacheName?: string }) => {
-        const u = typeof k == "string" ? k : k.url;
-        if (o?.cacheName) return cacheStore.get(o.cacheName)?.get(u)?.clone();
-        for (const b of cacheStore.values()) {
-          const hit = b.get(u);
-          if (hit) return hit.clone();
-        }
-        return undefined;
-      },
-      open: async (name: string) => openBucket(name),
-      delete: async (name: string) => cacheStore.delete(name),
-    },
-    configurable: true,
-    writable: true,
-  });
-  Object.defineProperty(globalThis, "indexedDB", {
-    value: {
-      databases: async () => [],
-      deleteDatabase: () => {
-        const req: { onsuccess?: () => void } = {};
-        queueMicrotask(() => req.onsuccess?.());
-        return req;
-      },
-    },
-    configurable: true,
-    writable: true,
-  });
-  Object.defineProperty(globalThis, "performance", {
-    value: { getEntriesByType: () => [] },
-    configurable: true,
-    writable: true,
-  });
-
   // Network layer: records every actual HTTP request that leaves the browser.
   const networkFetches: { url: string; page: boolean; keep: boolean }[] = [];
   const networkFetch = async (input: string | Request, init?: RequestInit): Promise<Response> => {
@@ -110,19 +45,8 @@ function setupBrowser(opts: { initiallyControlled: boolean }) {
   };
 
   // Real offlineWorker() instance.
-  const swListeners = new Map<string, ((e: any) => void)[]>();
+  const worker = fakeEvents();
   const swWaits: Promise<unknown>[] = [];
-  const swSelf = {
-    addEventListener(type: string, fn: (e: any) => void) {
-      const list = swListeners.get(type) ?? [];
-      list.push(fn);
-      swListeners.set(type, list);
-    },
-    skipWaiting: async () => {},
-    clients: { claim: async () => {} },
-  };
-  Object.defineProperty(globalThis, "self", { value: swSelf, configurable: true, writable: true });
-  Object.defineProperty(globalThis, "location", { value: new URL(`${APP}/ada/notes`), configurable: true, writable: true });
 
   // Inside SW handlers, `fetch` goes straight to the network; outside (window), `fetch` goes through `sw` iff controlled.
   let inSw = false;
@@ -131,151 +55,70 @@ function setupBrowser(opts: { initiallyControlled: boolean }) {
     let responded: Promise<Response> | null = null;
     inSw = true;
     try {
-      for (const fn of swListeners.get("fetch") ?? []) {
-        fn({
-          request: req,
-          respondWith(p: Promise<Response>) {
-            responded = p;
-          },
-          waitUntil(p: Promise<unknown>) {
-            swWaits.push(p);
-          },
-        });
-      }
+      swWaits.push(...worker.fire("fetch", { request: req, respondWith: (p: Promise<Response>) => void (responded = p) }));
     } finally {
       inSw = false;
     }
     return responded;
   };
-  const activeWorker = {
-    postMessage(data: unknown) {
-      for (const fn of swListeners.get("message") ?? []) {
-        fn({
-          data,
-          waitUntil(p: Promise<unknown>) {
-            swWaits.push(p);
-          },
-        });
-      }
-    },
-  };
+  const activeWorker = { postMessage: (data: unknown) => void swWaits.push(...worker.fire("message", { data })) };
   if (opts.initiallyControlled) controller = activeWorker;
 
-  Object.defineProperty(globalThis, "fetch", {
-    value: async (input: string | Request, init?: RequestInit) => {
-      if (inSw || !controller) return networkFetch(input, init);
-      const req = input instanceof Request ? input : new Request(input, init);
-      const swRes = dispatchSwFetch(req);
-      return swRes ?? networkFetch(req);
-    },
-    configurable: true,
-    writable: true,
-  });
+  const fetch = async (input: string | Request, init?: RequestInit) => {
+    if (inSw || !controller) return networkFetch(input, init);
+    const req = input instanceof Request ? input : new Request(input, init);
+    return dispatchSwFetch(req) ?? networkFetch(req);
+  };
 
-  const ctrlListeners = new Set<() => void>();
+  const container = fakeEvents();
   let resolveReady!: (reg: { active: typeof activeWorker }) => void;
   const ready = new Promise<{ active: typeof activeWorker }>((r) => {
     resolveReady = r;
   });
-  Object.defineProperty(globalThis, "navigator", {
-    value: {
-      onLine: true,
-      serviceWorker: {
-        get controller() {
-          return controller;
-        },
-        register: async () => ({ active: controller }),
-        getRegistration: async () => ({ active: controller }),
-        ready,
-        addEventListener: (type: string, fn: () => void) => {
-          if (type == "controllerchange") ctrlListeners.add(fn);
-        },
+  const navigator = {
+    onLine: true,
+    serviceWorker: {
+      get controller() {
+        return controller;
+      },
+      register: async () => ({ active: controller }),
+      getRegistration: async () => ({ active: controller }),
+      ready,
+      addEventListener: container.addEventListener,
+    },
+  };
+
+  // The page with its frame, and the worker's own globals: one browser.
+  const page = viewerPage(APP, PAGES);
+  const { store, caches } = fakeCaches();
+  const restore = setGlobals({
+    ...page.globals,
+    self: { addEventListener: worker.addEventListener, skipWaiting: async () => {}, clients: { claim: async () => {} } },
+    fetch,
+    caches,
+    navigator,
+    indexedDB: {
+      databases: async () => [],
+      deleteDatabase: () => {
+        const req: { onsuccess?: () => void } = {};
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
       },
     },
-    configurable: true,
-    writable: true,
+    performance: { getEntriesByType: () => [] },
   });
 
   // Boot real offlineWorker() first (registers its fetch + message listeners).
   offlineWorker();
   if (opts.initiallyControlled) resolveReady({ active: activeWorker });
 
-  // Window + frame harness for real viewerFrames().
-  const winListeners = new Map<string, ((e: any) => void)[]>();
-  const postedToFrame: { msg: any; transfer?: Transferable[] }[] = [];
-  const fakeFrame = {
-    id: "frame",
-    src: "",
-    style: { cssText: "", opacity: "" },
-    contentWindow: {
-      get location(): never {
-        throw new DOMException("cross-origin");
-      },
-      postMessage(msg: any, _origin: string, transfer?: Transferable[]) {
-        postedToFrame.push({ msg, transfer });
-      },
-    },
-    addEventListener() {},
-  };
-  const metas: Record<string, string> = {
-    "erga-doc": "abcd1234",
-    "erga-pages": `${PAGES}/ada/notes/`,
-    "erga-page": "index.html",
-  };
-  const win: Record<string, unknown> = {};
-  Object.defineProperty(globalThis, "window", { value: win, configurable: true, writable: true });
-  Object.defineProperty(globalThis, "document", {
-    value: {
-      readyState: "complete",
-      activeElement: null,
-      body: { append() {} },
-      getElementById: (id: string) => (id == "frame" ? fakeFrame : null),
-      querySelector: (sel: string) => {
-        const m = /meta\[name="([^"]+)"\]/.exec(sel);
-        return m ? { content: metas[m[1]] ?? "" } : null;
-      },
-    },
-    configurable: true,
-    writable: true,
-  });
-  Object.defineProperty(globalThis, "addEventListener", {
-    value: (type: string, fn: (e: any) => void) => {
-      const list = winListeners.get(type) ?? [];
-      list.push(fn);
-      winListeners.set(type, list);
-    },
-    configurable: true,
-    writable: true,
-  });
-
   viewerFrames(PAGES);
-  const framesApi = win.ergaFrames as { boot: (url: string) => void; pfFetched: { url: string; page: boolean }[] };
+  const framesApi = page.frames() as { boot: (url: string) => void; pfFetched: { url: string; page: boolean }[] };
 
   const activateSw = () => {
     controller = activeWorker;
     resolveReady({ active: activeWorker });
-    for (const fn of ctrlListeners) fn();
-  };
-
-  const openPort = () => {
-    for (const fn of winListeners.get("message") ?? []) {
-      fn({ origin: PAGES, source: fakeFrame.contentWindow, data: { type: "erga-pf-ready" } });
-    }
-    const port = postedToFrame.find((p) => p.msg?.type == "erga-pf-port")!.transfer![0] as MessagePort;
-    let nextId = 1;
-    const ask = (path: string, extra: Record<string, unknown> = {}) =>
-      new Promise<{ status: number; text: string }>((resolve) => {
-        const id = nextId++;
-        const onMsg = (ev: MessageEvent) => {
-          if (ev.data?.id != id || ev.data?.type == "erga-pf-ack") return;
-          port.removeEventListener("message", onMsg);
-          resolve({ status: ev.data.status, text: ev.data.body ? new TextDecoder().decode(ev.data.body) : "" });
-        };
-        port.addEventListener("message", onMsg);
-        port.start();
-        port.postMessage({ type: "erga-pf-fetch", id, method: "GET", path, ...extra });
-      });
-    return { ask, close: () => port.close() };
+    container.fire("controllerchange");
   };
 
   const flushSw = async () => {
@@ -290,17 +133,9 @@ function setupBrowser(opts: { initiallyControlled: boolean }) {
     }
   };
 
-  const cacheKeys = () => [...(cacheStore.get(OFFLINE_CACHE)?.keys() ?? [])];
+  const cacheKeys = () => [...(store.get(OFFLINE_CACHE)?.keys() ?? [])];
 
-  const restore = () => {
-    for (const k of keys) {
-      const desc = saved[k];
-      if (desc) Object.defineProperty(globalThis, k, desc);
-      else delete (globalThis as Record<string, unknown>)[k];
-    }
-  };
-
-  return { APP, PAGES, framesApi, activateSw, openPort, flushSw, cacheKeys, networkFetches, restore };
+  return { APP, PAGES, framesApi, activateSw, openPort: page.openPort, flushSw, cacheKeys, networkFetches, restore };
 }
 
 test("cold browser: first page prefetched before app SW claims client still lands in OFFLINE_CACHE by construction", async () => {
@@ -328,7 +163,7 @@ test("cold browser: first page prefetched before app SW claims client still land
     } finally {
       port.close();
     }
-    await waitFor(async () => {
+    await until(async () => {
       await b.flushSw();
       return b.cacheKeys().includes(`${b.APP}/d/abcd1234/files/dot.svg`);
     });
@@ -406,7 +241,7 @@ test("cold browser: non-prefetched subresource started before SW claims client s
     } finally {
       port.close();
     }
-    await waitFor(async () => {
+    await until(async () => {
       await b.flushSw();
       return b.cacheKeys().includes(`${b.APP}/d/abcd1234/files/style.css`);
     });

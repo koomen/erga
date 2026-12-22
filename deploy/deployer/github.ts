@@ -20,15 +20,21 @@ export class TryLater extends DeployError {}
 
 // ------------------------------------------------------------------ the branch's head and commits
 
+/** One GET of GitHub's. No answer, a limit or a fault of its own is the error `later`. */
+export const askGitHub = (fetch: Fetch, url: string, headers: Record<string, string>, later: (why: string) => TryLater) =>
+  Effect.gen(function* () {
+    const r = yield* Effect.tryPromise({
+      try: () => fetch(url, { headers: { "User-Agent": DEPLOYER_AGENT, ...headers } }),
+      catch: (e) => later(e instanceof Error ? e.message : String(e)),
+    });
+    return r.status == 429 || r.status >= 500 ? yield* later(`it answered ${r.status}`) : r;
+  });
+
 /** One page of github.com, as text. No answer, a limit or a fault of GitHub's own is TryLater; another answer but 200 is an error. */
 const page = (fetch: Fetch, branch: RepoBranch, url: string, what: string): Effect.Effect<string, DeployError> =>
   Effect.gen(function* () {
     const later = (why: string) => new TryLater({ message: `GitHub did not give ${what} of ${branch.branch} on ${branch.repo}: ${why}.` });
-    const r = yield* Effect.tryPromise({
-      try: () => fetch(url, { headers: { "User-Agent": DEPLOYER_AGENT } }),
-      catch: (e) => later(e instanceof Error ? e.message : String(e)),
-    });
-    if (r.status == 429 || r.status >= 500) return yield* later(`it answered ${r.status}`);
+    const r = yield* askGitHub(fetch, url, {}, later);
     if (r.status != 200)
       return yield* new DeployError({
         message: `GitHub answered ${r.status} for ${what} of ${branch.branch} on ${branch.repo}: the repository and the branch must be there, and public.`,

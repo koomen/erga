@@ -3,10 +3,10 @@
 // evidence folder. It changes nothing.
 
 import * as Effect from "effect/Effect";
-import { type Fact, factsText, fileList, githubBuild, sha256, shown, UNREAD, writeEvidenceFiles } from "../../audit.ts";
+import { type Fact, factsText, fileList, githubBuild, orNull, sha256, shown, UNREAD, writeEvidenceFiles } from "../../audit.ts";
 import type { CloudflareEntry } from "../../cli/config.ts";
 import type { Release } from "../../deployer/release-format.ts";
-import { cloudflareProbes, type FrontAnswer, type FrontProbe } from "../../live/front.ts";
+import { askFront, cloudflareProbes, type FrontAnswer, type FrontProbe } from "../../live/front.ts";
 import { hasDeployer } from "./deployer/cloudflare.ts";
 import type { Fetch } from "../../deployer/http.ts";
 import { Cloudflare } from "./deployer/cloudflare-api.ts";
@@ -29,14 +29,8 @@ export const realCloudflareOutside = (entry: CloudflareEntry): CloudflareOutside
     const r = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(30_000) });
     return { status: r.status, bytes: new Uint8Array(await r.arrayBuffer()), location: r.headers.get("location") };
   },
-  request: async (p) => {
-    const r = await fetch(p.url, { method: p.method, headers: p.headers, redirect: "manual", signal: AbortSignal.timeout(15_000) });
-    await r.body?.cancel();
-    return { status: r.status, location: r.headers.get("location") };
-  },
+  request: askFront,
 });
-
-const orNull = <T>(p: Promise<T>): Promise<T | null> => p.catch(() => null);
 
 /** The version's modules, as Cloudflare gives them back (multipart): the sha-256 of each, by name. */
 async function readModules(net: Fetch, token: string, script: string, versionId: string): Promise<Record<string, string>> {

@@ -12,6 +12,7 @@ import { SETTINGS } from "../../../server/directory/index.ts";
 import type { Platform, Session } from "../../../server/platform.ts";
 import { decodeFromPage } from "../../../contracts/page/messages.ts";
 import { makeCommentBridge } from "../../../page-runtime/room/port-socket.ts";
+import { setGlobals } from "../../helpers/fake-browser.ts";
 
 const MANIFEST = {
   files: {
@@ -358,18 +359,8 @@ test("narrow comment bridge and offline snapshot decoders reject unauthorized op
 
   // makeCommentBridge forwards list/seen/resolve/reopen to parent and rejects write ops locally without posting.
   const posted: { msg: any; origin: string }[] = [];
-  const prevWin = Object.getOwnPropertyDescriptor(globalThis, "window");
-  Object.defineProperty(globalThis, "window", {
-    value: {
-      parent: {
-        postMessage(msg: any, origin: string) {
-          posted.push({ msg, origin });
-        },
-      },
-    },
-    configurable: true,
-    writable: true,
-  });
+  const postMessage = (msg: any, origin: string) => void posted.push({ msg, origin });
+  const restore = setGlobals({ window: { parent: { postMessage } } });
   try {
     const bridge = makeCommentBridge("https://erga.example");
     const listP = bridge.call("comments", {});
@@ -389,8 +380,7 @@ test("narrow comment bridge and offline snapshot decoders reject unauthorized op
     expect(posted.length).toBe(2);
     bridge.stop();
   } finally {
-    if (prevWin) Object.defineProperty(globalThis, "window", prevWin);
-    else delete (globalThis as Record<string, unknown>).window;
+    restore();
   }
 });
 

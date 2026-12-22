@@ -172,23 +172,67 @@ export async function bearerWhoami(
   };
 }
 
-/** Runs a loopback OAuth 2.1 PKCE approval in `page` and returns the minted tokens + metadata, or null if public OAuth is off. */
+/** The server's OAuth metadata, or null with public OAuth off. */
+async function oauthMeta(origin: string): Promise<Record<string, string> | null> {
+  const r = await fetch(`${origin}/.well-known/oauth-authorization-server`, { redirect: "manual" });
+  return r.ok ? ((await r.json()) as Record<string, string>) : null;
+}
+
+/** An app that registers itself: its client ID. */
+async function registerApp(meta: Record<string, string>, name: string, redirect: string): Promise<string> {
+  const r = await fetch(meta.registration_endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ client_name: name, redirect_uris: [redirect], token_endpoint_auth_method: "none" }),
+  });
+  const id = ((await r.json().catch(() => ({}))) as { client_id?: string }).client_id;
+  if (!r.ok || !id) throw new Error(`the app's registration for ${redirect} failed (${r.status})`);
+  return id;
+}
+
+/** One app's sign-in (OAuth 2.1 with PKCE): the page that asks for it, and the exchange of its code. */
+async function appSignIn(client: string, redirect: string, more: Record<string, string>) {
+  const verifier = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
+  const challenge = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))).toString("base64url");
+  return {
+    verifier,
+    query: new URLSearchParams({
+      response_type: "code",
+      client_id: client,
+      redirect_uri: redirect,
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      ...more,
+    }),
+    async exchange(tokenEndpoint: string, code: string): Promise<{ access: string; refresh: string | null }> {
+      const r = await fetch(tokenEndpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code,
+          client_id: client,
+          redirect_uri: redirect,
+          code_verifier: verifier,
+        }),
+      });
+      const tok = (await r.json().catch(() => ({}))) as { access_token?: string; refresh_token?: string };
+      if (!tok.access_token) throw new Error(`the code exchange failed (${r.status})`);
+      return { access: tok.access_token, refresh: tok.refresh_token ?? null };
+    },
+  };
+}
+
+/** An app on this machine that a person approves in `page` (which must say `want`): its token, or null with public OAuth off. */
 export async function approveLoopbackOAuth(o: {
   origin: string;
   page: Page;
   clientName: string;
+  want?: string;
   until: <T>(ready: () => T | Promise<T>, ms?: number) => Promise<T | null>;
-}): Promise<{
-  accessToken: string;
-  refreshToken: string | null;
-  tokenId: string;
-  clientId: string;
-  tokenEndpoint: string;
-  issuer: string;
-} | null> {
-  const metaRes = await fetch(`${o.origin}/.well-known/oauth-authorization-server`, { redirect: "manual" });
-  if (!metaRes.ok) return null;
-  const meta = (await metaRes.json()) as Record<string, string>;
+}): Promise<{ accessToken: string; refreshToken: string | null; tokenId: string } | null> {
+  const meta = await oauthMeta(o.origin);
+  if (!meta) return null;
   const heard: URLSearchParams[] = [];
   const srv = createServer((req, res) => {
     if (req.url?.startsWith("/callback")) heard.push(new URL(req.url, "http://127.0.0.1").searchParams);
@@ -197,51 +241,18 @@ export async function approveLoopbackOAuth(o: {
   await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
   try {
     const redirect = `http://127.0.0.1:${(srv.address() as AddressInfo).port}/callback`;
-    const reg = await fetch(meta.registration_endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ client_name: o.clientName, redirect_uris: [redirect], token_endpoint_auth_method: "none" }),
-    });
-    const clientId = ((await reg.json()) as { client_id?: string }).client_id;
-    if (!clientId) throw new Error(`OAuth DCR failed (${reg.status})`);
-    const verifier = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
-    const challenge = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))).toString("base64url");
-    const q = new URLSearchParams({
-      response_type: "code",
-      client_id: clientId,
-      redirect_uri: redirect,
-      code_challenge: challenge,
-      code_challenge_method: "S256",
-      state: "live",
-      resource: `${o.origin}/mcp`,
-    });
-    await o.page.goto(`${meta.authorization_endpoint}?${q}`);
+    const client = await registerApp(meta, o.clientName, redirect);
+    const signIn = await appSignIn(client, redirect, { state: "live", resource: `${o.origin}/mcp` });
+    await o.page.goto(`${meta.authorization_endpoint}?${signIn.query}`);
+    const card = o.want ? await o.page.innerText(".approve") : "";
+    if (o.want && !card.includes(o.want)) throw new Error(`the approval page says: ${card.slice(0, 200)}`);
     await o.page.click("button[value=approve]");
-    const back = await o.until(() => heard[0]);
-    if (!back?.get("code")) throw new Error("OAuth approval returned no code");
-    const tokRes = await fetch(meta.token_endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "authorization_code",
-        code: back.get("code")!,
-        client_id: clientId,
-        redirect_uri: redirect,
-        code_verifier: verifier,
-      }),
-    });
-    const tok = (await tokRes.json().catch(() => ({}))) as { access_token?: string; refresh_token?: string };
-    if (!tok.access_token) throw new Error(`OAuth token exchange failed (${tokRes.status})`);
-    const who = await bearerWhoami(o.origin, tok.access_token);
-    if (!who.id) throw new Error(`whoami with OAuth token returned ${who.status}`);
-    return {
-      accessToken: tok.access_token,
-      refreshToken: tok.refresh_token ?? null,
-      tokenId: who.id,
-      clientId,
-      tokenEndpoint: meta.token_endpoint,
-      issuer: meta.issuer,
-    };
+    const code = (await o.until(() => heard[0]))?.get("code");
+    if (!code) throw new Error("the approval gave the app no code");
+    const { access, refresh } = await signIn.exchange(meta.token_endpoint, code);
+    const who = await bearerWhoami(o.origin, access);
+    if (!who.id) throw new Error(`whoami with the app's token answered ${who.status}`);
+    return { accessToken: access, refreshToken: refresh, tokenId: who.id };
   } finally {
     srv.close();
   }
@@ -533,9 +544,9 @@ export async function checkConnectedAgent(o: {
 }): Promise<LiveOk> {
   const redirectUri = await connectedAgentOf(o.tool);
   if (!redirectUri) return { ok: null, note: "no connected agent on this instance (the setting embedded_agent)" };
-  const metaRes = await fetch(`${o.origin}/.well-known/oauth-authorization-server`, { redirect: "manual" });
+  const meta = await oauthMeta(o.origin);
   const privateHost = o.aws?.aws.privateAgent?.host ?? null;
-  if (!metaRes.ok && !privateHost) return { ok: null, note: `public OAuth metadata unavailable (${metaRes.status})` };
+  if (!meta && !privateHost) return { ok: null, note: "public OAuth metadata unavailable" };
 
   const agentsOff = o.vars?.EXTERNAL_AGENTS == "off";
   if (agentsOff && privateHost) {
@@ -543,30 +554,14 @@ export async function checkConnectedAgent(o: {
     if (lockProblems.length) return fail(lockProblems.join("; "));
   }
 
-  let authEndpoint = `${o.origin}/oauth/authorize`;
-  let tokenEndpoint: string | null = null;
-  let expectedIss = privateHost ? `https://${privateHost}` : o.origin;
-  let clientId = "Erga-live-agent.a1b2c3";
-  if (metaRes.ok) {
-    const meta = (await metaRes.json()) as Record<string, string>;
-    authEndpoint = meta.authorization_endpoint;
-    tokenEndpoint = meta.token_endpoint;
-    expectedIss = privateHost ? `https://${privateHost}` : meta.issuer;
-    const reg = await fetch(meta.registration_endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ client_name: "Erga live agent", redirect_uris: [redirectUri], token_endpoint_auth_method: "none" }),
-    });
-    const registered = ((await reg.json().catch(() => ({}))) as { client_id?: string }).client_id;
-    if (!reg.ok || !registered) return fail(`DCR for the connected agent's redirect ${redirectUri} failed (${reg.status})`);
-    clientId = registered;
-  }
+  const authEndpoint = meta?.authorization_endpoint ?? `${o.origin}/oauth/authorize`;
+  const expectedIss = privateHost ? `https://${privateHost}` : meta!.issuer;
+  const clientId = meta ? await registerApp(meta, "Erga live agent", redirectUri) : "Erga-live-agent.a1b2c3";
 
   const beforeWho = await o.tool<{ tokens?: { id: string; scope: string }[] }>("whoami", {});
   const beforeIds = new Set((beforeWho.tokens ?? []).map((t) => t.id));
 
-  const verifier = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
-  const challenge = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))).toString("base64url");
+  const signIn = await appSignIn(clientId, redirectUri, { scope: "admin", state: "live-agent", resource: `${expectedIss}/mcp` });
   const page = await o.adaPage.context().newPage();
   let captured: URL | null = null;
   let tokenId: string | null = null;
@@ -588,19 +583,9 @@ export async function checkConnectedAgent(o: {
         return route.fulfill({ status: 200, contentType: "text/html", body: "<h1>Callback</h1>" });
       }
     );
-    const q = new URLSearchParams({
-      response_type: "code",
-      client_id: clientId,
-      redirect_uri: redirectUri,
-      code_challenge: challenge,
-      code_challenge_method: "S256",
-      scope: "admin",
-      state: "live-agent",
-      resource: `${expectedIss}/mcp`,
-    });
     // Chromium may fail DNS lookup on the redirected test callback host before `page.route` intercepts it;
     // the silent 302 `Location` header is already captured above from the `authEndpoint` response.
-    await page.goto(`${authEndpoint}?${q}`).catch(() => null);
+    await page.goto(`${authEndpoint}?${signIn.query}`).catch(() => null);
     const back = await o.until(() => captured, 10_000);
     if (!back) {
       const body = (await page.innerText("body").catch(() => "")).replace(/\s+/g, " ").slice(0, 140);
@@ -612,27 +597,15 @@ export async function checkConnectedAgent(o: {
     if (back.searchParams.get("iss") != expectedIss) return fail(`iss mismatch (${back.searchParams.get("iss")} != ${expectedIss})`);
 
     let exchangeNote = "";
-    if (tokenEndpoint && !privateHost) {
-      const tokRes = await fetch(tokenEndpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          grant_type: "authorization_code",
-          code,
-          client_id: clientId,
-          redirect_uri: redirectUri,
-          code_verifier: verifier,
-        }),
-      });
-      const tok = (await tokRes.json().catch(() => ({}))) as { access_token?: string };
-      if (!tok.access_token) return fail(`the code exchange failed (${tokRes.status})`);
-      const who = await bearerWhoami(o.origin, tok.access_token);
+    if (meta && !privateHost) {
+      const { access } = await signIn.exchange(meta.token_endpoint, code);
+      const who = await bearerWhoami(o.origin, access);
       if (who.status != 200 || !who.id) return fail(`whoami with its token answered ${who.status}`);
       tokenId = who.id;
       o.tokens.push(tokenId);
       if (who.adminPower !== false) return fail(`its grant received adminPower=${String(who.adminPower)}, expected false`);
       await o.tool("revoke", { token: tokenId });
-      const stopped = await o.until(async () => ((await bearerWhoami(o.origin, tok.access_token!)).status == 401 ? true : null), 10_000);
+      const stopped = await o.until(async () => ((await bearerWhoami(o.origin, access)).status == 401 ? true : null), 10_000);
       if (stopped) {
         const idx = o.tokens.indexOf(tokenId);
         if (idx >= 0) o.tokens.splice(idx, 1);
@@ -647,7 +620,7 @@ export async function checkConnectedAgent(o: {
       o.tokens.push(tokenId);
       if (made.scope != "documents") return fail(`its grant's scope was "${made.scope}", expected "documents"`);
       if (o.aws && privateHost) {
-        const ex = await exchangePrivateCodeOnAws(o.aws, { privateHost, code, redirectUri, clientId, verifier });
+        const ex = await exchangePrivateCodeOnAws(o.aws, { privateHost, code, redirectUri, clientId, verifier: signIn.verifier });
         if (ex.tokenStatus != 200 || ex.mcpStatus != 200 || ex.adminPower !== false)
           return fail(
             `private listener exchange failed (token ${ex.tokenStatus}, mcp ${ex.mcpStatus}, adminPower ${String(ex.adminPower)}${ex.error ? `: ${ex.error}` : ""})`
@@ -756,70 +729,20 @@ export async function checkSettings(o: {
   tool: <T = Record<string, unknown>>(name: string, args: Record<string, unknown>) => Promise<T>;
   until: <T>(ready: () => T | Promise<T>, ms?: number) => Promise<T | null>;
 }): Promise<LiveOk> {
-  const metaRes = await fetch(`${o.origin}/.well-known/oauth-authorization-server`, { redirect: "manual" });
-  if (!metaRes.ok)
-    return checkBridgeRevokeFallback({
-      origin: o.origin,
-      page: o.page,
-      stamp: o.stamp,
-      tokens: o.tokens,
-      tool: o.tool,
-      until: o.until,
-    });
-  const meta = (await metaRes.json()) as Record<string, string>;
-  const heard: URLSearchParams[] = [];
-  const app = createServer((req, res) => {
-    if (req.url!.startsWith("/callback")) heard.push(new URL(req.url!, "http://127.0.0.1").searchParams);
-    res.writeHead(200, { "Content-Type": "text/html" }).end("<h1>Signed in</h1>");
+  const app = await approveLoopbackOAuth({
+    origin: o.origin,
+    page: o.page,
+    clientName: "Erga live check",
+    want: APPROVAL_WANT,
+    until: o.until,
   });
-  await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
+  if (!app) return checkBridgeRevokeFallback(o);
+  const { accessToken: token, tokenId: id } = app;
+  o.tokens.push(id);
   let bridgeSock: LiveBridgeSocket | null = null;
   try {
-    const redirect = `http://127.0.0.1:${(app.address() as AddressInfo).port}/callback`;
-    const registered = await fetch(meta.registration_endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ client_name: "Erga live check", redirect_uris: [redirect], token_endpoint_auth_method: "none" }),
-    });
-    const client = ((await registered.json()) as { client_id: string }).client_id;
-    const verifier = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
-    const challenge = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))).toString("base64url");
-    const q = {
-      response_type: "code",
-      client_id: client,
-      redirect_uri: redirect,
-      code_challenge: challenge,
-      code_challenge_method: "S256",
-      state: "live",
-      resource: `${o.origin}/mcp`,
-    };
-    await o.page.goto(`${meta.authorization_endpoint}?${new URLSearchParams(q)}`);
-    const card = await o.page.innerText(".approve");
-    const want = "An app that calls itself Erga live check wants to act for you: reading and editing your documents.";
-    if (!card.includes(want)) return fail(`the approval page says: ${card.slice(0, 200)}`);
-    await o.page.click("button[value=approve]");
-    const back = await o.until(() => heard[0]);
-    if (!back?.get("code")) return fail("the app got no code");
-    const got = (await (
-      await fetch(meta.token_endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          grant_type: "authorization_code",
-          code: back.get("code")!,
-          client_id: client,
-          redirect_uri: redirect,
-          code_verifier: verifier,
-        }),
-      })
-    ).json()) as { access_token?: string };
-    const token = got.access_token;
-    if (!token) return fail("the app got no token");
     const whoami = () => bearerWhoami(o.origin, token);
     const first = await whoami();
-    const id = first.id;
-    if (!id) return fail(`whoami with the token: ${first.status}`);
-    o.tokens.push(id);
     o.page.on("dialog", (d) => void d.accept());
     await o.page.goto(`${o.origin}/documents#settings`);
     const row = o.page.locator(`#erga-settings li[data-id="${id}"]`);
@@ -843,6 +766,5 @@ export async function checkSettings(o: {
     return up && down && stopped && sockClosed.closed && first.adminPower === false ? pass(steps.join("; ")) : fail(steps.join("; "));
   } finally {
     bridgeSock?.close();
-    app.close();
   }
 }

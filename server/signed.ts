@@ -14,6 +14,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { sameText } from "../shared/bytes.ts";
+import { keep } from "../shared/keep.ts";
 
 /** The signing keys, imported once each (per isolate): every file of a document's page checks a token. */
 const keys = new Map<string, Promise<CryptoKey>>();
@@ -23,8 +24,7 @@ export async function mac(key: string, value: string): Promise<string> {
   let imported = keys.get(key);
   if (!imported) {
     imported = crypto.subtle.importKey("raw", new TextEncoder().encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-    if (keys.size > 8) keys.clear();
-    keys.set(key, imported);
+    keep(keys, key, imported, 8);
   }
   return Base64Url.encode(new Uint8Array(await crypto.subtle.sign("HMAC", await imported, new TextEncoder().encode(value))));
 }

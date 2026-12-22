@@ -213,7 +213,6 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
   readonly steer?: AgentHandle["steer"];
   readonly models = [] as const;
   readonly model = null;
-  closed = false;
 
   private readonly io: AttachIO;
   private readonly tailer: TranscriptTailer;
@@ -222,7 +221,6 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
   private waiterResolve: ((res: WaitResult) => void) | null = null;
   private waiterWarnTimer: ReturnType<typeof setTimeout> | null = null;
   private livenessTimer: ReturnType<typeof setInterval> | null = null;
-  private closeListeners = new Set<() => void>();
   private sawBlocked = false;
   private idleChecks = 0;
 
@@ -455,27 +453,17 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
     return false;
   }
 
-  onClose(fn: () => void): () => void {
-    this.closeListeners.add(fn);
-    return () => this.closeListeners.delete(fn);
-  }
-
   /** Detaches the bridge cleanly WITHOUT killing the running terminal session. */
   async close(): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-    this.clearWaiterWarn();
-    this.tailer.stop();
-    if (this.livenessTimer) {
-      clearInterval(this.livenessTimer);
+    this.markClosed(() => {
+      this.clearWaiterWarn();
+      this.tailer.stop();
+      if (this.livenessTimer) clearInterval(this.livenessTimer);
       this.livenessTimer = null;
-    }
-    const step = waiterStep(this.waiter, { on: "detach" });
-    this.waiter = step.state;
-    if (step.effect?.do == "resolve_detached") {
-      this.resolveWaiter({ ok: true, kind: "detached" });
-    }
-    for (const fn of [...this.closeListeners]) fn();
+      const step = waiterStep(this.waiter, { on: "detach" });
+      this.waiter = step.state;
+      if (step.effect?.do == "resolve_detached") this.resolveWaiter({ ok: true, kind: "detached" });
+    });
   }
 
   private resolveWaiter(res: WaitResult): void {

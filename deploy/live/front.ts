@@ -25,6 +25,13 @@ export interface FrontProbe {
   expect: string;
 }
 
+/** Makes one of them, with no sign-in, never following a redirect. */
+export async function askFront(p: FrontProbe): Promise<FrontAnswer> {
+  const r = await fetch(p.url, { method: p.method, headers: p.headers, redirect: "manual", signal: AbortSignal.timeout(15_000) });
+  await r.body?.cancel();
+  return { status: r.status, location: r.headers.get("location") };
+}
+
 /**
  * The requests a stranger makes at the front door, and what each must get. `signInAt`: the authorization endpoint of
  * the load balancer's sign-in (its rules, as the setup bundle holds them), on company sign-in.

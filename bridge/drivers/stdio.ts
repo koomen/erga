@@ -128,17 +128,42 @@ export function attachmentNote(att: LocalAttachment): string {
   return att.path ? `Attached file ${att.name} (saved at ${att.path}):\n${att.data}` : `Attached file ${att.name}:\n${att.data}`;
 }
 
-/** Base event emitter for one agent session handle. */
+/** One agent session's events, and its end: each listener hears it once, at once when it has ended already. */
 export class DriverEvents {
   private listeners = new Set<(ev: DriverEvent) => void>();
+  private closeListeners = new Set<() => void>();
+  private ended = false;
+
+  get closed(): boolean {
+    return this.ended;
+  }
 
   onEvent(listener: (ev: DriverEvent) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
 
+  onClose(listener: () => void): () => void {
+    if (this.ended) {
+      listener();
+      return () => {};
+    }
+    this.closeListeners.add(listener);
+    return () => this.closeListeners.delete(listener);
+  }
+
   protected emit(ev: DriverEvent): void {
     for (const fn of [...this.listeners]) fn(ev);
+  }
+
+  /** The session is closed from now on: `last` runs, then each listener. False: it was closed before. */
+  protected markClosed(last?: () => void): boolean {
+    if (this.ended) return false;
+    this.ended = true;
+    last?.();
+    for (const fn of [...this.closeListeners]) fn();
+    this.closeListeners.clear();
+    return true;
   }
 }
 
@@ -195,6 +220,21 @@ export function writeLine(proc: AgentProcess, msg: object): void {
   proc.stdin.write(JSON.stringify(msg) + "\n");
 }
 
+/** Reads `stream` to its end: each line that has words, the last one too when no newline ends it. */
+export async function eachLine(stream: ReadableStream<Uint8Array>, onLine: (line: string) => void): Promise<void> {
+  const reader = stream.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  while (true) {
+    const { value, done } = await reader.read();
+    buf += done ? dec.decode() : dec.decode(value, { stream: true });
+    const lines = buf.split("\n");
+    buf = done ? "" : lines.pop()!;
+    for (const line of lines) if (line.trim()) onLine(line);
+    if (done) return;
+  }
+}
+
 /** Reads a process's stdout as JSON lines until it ends, and sends its stderr to the log under `name`. */
 export function readLines(
   proc: AgentProcess,
@@ -216,36 +256,17 @@ export function readLines(
     if (tail) log?.(`[${name} stderr] ${tail.slice(0, 400)}`);
   })().catch(() => {});
 
-  void (async () => {
-    const reader = proc.stdout.getReader();
-    const dec = new TextDecoder();
-    let buf = "";
-    const dispatch = (line: string) => {
-      if (!line.trim()) return;
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
-        return;
-      }
-      if (!parsed || typeof parsed != "object" || Array.isArray(parsed)) return;
-      onMessage(parsed as Record<string, unknown>);
-    };
+  void eachLine(proc.stdout, (line) => {
+    let parsed: unknown;
     try {
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buf += dec.decode(value, { stream: true });
-        const lines = buf.split("\n");
-        buf = lines.pop() ?? "";
-        for (const line of lines) dispatch(line);
-      }
-      buf += dec.decode();
-      if (buf.trim()) dispatch(buf);
-    } finally {
-      onEnd();
+      parsed = JSON.parse(line);
+    } catch {
+      return;
     }
-  })().catch(() => {});
+    if (parsed && typeof parsed == "object" && !Array.isArray(parsed)) onMessage(parsed as Record<string, unknown>);
+  })
+    .finally(onEnd)
+    .catch(() => {});
 }
 
 /** Ends a process: closes its stdin and kills it. */

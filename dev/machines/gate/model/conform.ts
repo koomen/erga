@@ -3,7 +3,7 @@
 //   bun dev/machines/gate/model/conform.ts     the differences, by row
 //
 // The table says what the gate should do, so a difference is not a mistake of the table's by itself: it is a place
-// where the code does something else than the nine designs settled on. Each such row is in DIFFERENCES with the bug
+// where the code does something else than the table settled on. Each such row is in DIFFERENCES with the bug
 // (bugs.ts) or the question (settled.ts) that it belongs to. The check fails when the code differs at a row that is
 // not listed (the code changed, or the table is wrong), and when a listed row no longer differs (a bug was fixed:
 // take it off the list).
@@ -11,10 +11,10 @@
 // The same pass reads each page that the gate itself answers (R9): a page of the gate's must say who may frame it.
 
 import { after, gate, signedIn } from "../../../../gate/core.ts";
+import { rowsFor } from "../../check.ts";
 import { concrete, concreteAfter, concreteSigned, givesOf, MODES, modeKey, situations } from "./situations.ts";
-import { AFTER, GATE, SIGNED } from "./table.ts";
-import { answer } from "./view.ts";
-import { decision, whole } from "./vocabulary.ts";
+import { AFTER, type Change, type Does, GATE, givesOf as rowGives, SIGNED } from "./table.ts";
+import { decision, type Gives, type Situation, whole } from "./vocabulary.ts";
 
 /** The rows where main does something else, and the bug or the question that says why. */
 export const DIFFERENCES: Record<string, string> = {};
@@ -42,6 +42,14 @@ export interface Conformance {
   /** The gate's own pages (text/html), and those with no word on who may frame them, by kind. */
   pages: number;
   unframed: Record<string, number>;
+}
+
+/** The table, asked: the first row that fits answers (no row has a `when`: the vocabulary says each fact that a row needs). */
+function answer(s: Situation): { row: string; gives: Gives } {
+  const rows: readonly { id: string; to?: Change; do?: Does }[] = s.phase == "request" ? GATE : s.phase == "signed" ? SIGNED : AFTER;
+  const [row] = rowsFor(rows, s, s, s);
+  if (!row) throw new Error(`no row answers ${JSON.stringify(s)}`);
+  return { row: row.id, gives: rowGives(row) };
 }
 
 export async function conformance(): Promise<Conformance> {

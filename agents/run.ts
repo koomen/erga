@@ -341,6 +341,11 @@ export function startLoop(opts: LoopOptions): AgentLoop {
       image: isError ? undefined : resultImage(out),
     });
   };
+  /** A call that will not run (again): the model hears `heard`, and the panel shows `shown` (null: it has a line for it already). */
+  const closeCall = (call: { id: string; name: string }, heard: string, shown: string | null) => {
+    messages = [...messages, toolMessage(call.id, call.name, failure(heard), true)];
+    if (shown) toolEnded(call.id, call.name, failure(shown), true);
+  };
 
   /**
    * Runs one tool call: marked as begun first, its arguments checked against its schema, its result kept. A new
@@ -480,8 +485,7 @@ export function startLoop(opts: LoopOptions): AgentLoop {
           // transcript, but require a new request before trying again.
           const cancelled = steering.splice(0);
           for (const call of openCalls(messages)) {
-            messages = [...messages, toolMessage(call.id, call.name, failure(NOT_RUN), true)];
-            toolEnded(call.id, call.name, failure("Not run."), true);
+            closeCall(call, NOT_RUN, "Not run.");
           }
           emit({ t: "error", text: "Could not check your current access. Please try again." });
           if (cancelled.length) yield* Effect.promise(() => checkpoints.unqueue(cancelled));
@@ -623,8 +627,7 @@ export function startLoop(opts: LoopOptions): AgentLoop {
       case "deny":
         for (const call of openCalls(messages)) {
           const first = call.id == asked;
-          messages = [...messages, toolMessage(call.id, call.name, failure(first ? DENIED : AFTER_DENIED), true)];
-          toolEnded(call.id, call.name, failure(first ? "Not approved." : "Not run."), true);
+          closeCall(call, first ? DENIED : AFTER_DENIED, first ? "Not approved." : "Not run.");
         }
         void checkpoints.ended();
         return;
@@ -732,14 +735,11 @@ export function startLoop(opts: LoopOptions): AgentLoop {
         for (const call of openCalls(messages)) {
           const known = Object.hasOwn(state.calls, call.id) ? state.calls[call.id] : undefined;
           if (known?.result) messages = [...messages, known.result];
-          else if (known) {
-            messages = [...messages, toolMessage(call.id, call.name, failure(STOPPED), true)];
-            toolEnded(call.id, call.name, failure(STOPPED_SHOWN), true);
-          } else if (!cut) {
+          else if (known) closeCall(call, STOPPED, STOPPED_SHOWN);
+          else if (!cut) {
             // A call that waited for the person's Approve: the restored transcript closed it (ASK_LOST).
             const lost = log.items.some((i) => i.kind == "tool" && i.id == call.id && i.detail == ASK_LOST);
-            messages = [...messages, toolMessage(call.id, call.name, failure(lost ? UNANSWERED : NOT_RUN), true)];
-            if (!lost) toolEnded(call.id, call.name, failure("Stopped."), true);
+            closeCall(call, lost ? UNANSWERED : NOT_RUN, lost ? null : "Stopped.");
           }
         }
         // What the person sent that the model hadn't had: it has it now, in order.

@@ -70,16 +70,3 @@ export const configured = (key: string, profile: string): string => {
   const r = awsNow("configure", "get", key, "--profile", profile);
   return r.exitCode == 0 ? r.stdout.trim() : "";
 };
-
-/** The account the profile reaches, or why not (not logged in, no such profile, no AWS CLI). */
-export async function whoAmI(where: Where): Promise<{ account: string; arn: string } | { why: string }> {
-  try {
-    const me = await awsCli(where)<{ Account: string; Arn: string }>("sts", "get-caller-identity");
-    return { account: me.Account, arn: me.Arn };
-  } catch (e) {
-    const m = (e as Error).message;
-    if (/command not found|ENOENT/.test(m))
-      return { why: "The AWS CLI isn't installed: https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html" };
-    return { why: `Not logged in to AWS${where.profile ? ` with the profile ${where.profile}` : ""}: ${m}` };
-  }
-}

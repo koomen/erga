@@ -26,6 +26,9 @@ export interface Fact {
 
 export const UNREAD = "(could not be read)";
 
+/** A read whose failure is a fact too: null, not an error. */
+export const orNull = <T>(p: Promise<T>): Promise<T | null> => p.catch(() => null);
+
 /** The secrets a server may hold (as Worker secrets on Cloudflare, in Parameter Store on AWS): any other name is not one. */
 export const SECRET_NAMES = [
   "SESSION_SECRET",

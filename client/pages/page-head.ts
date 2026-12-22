@@ -4,6 +4,7 @@
 // as they will look. Save runs the tool set_head, which rewrites those tags in the page's source (the agent has the
 // same tool). An empty field removes its tag.
 
+import { closable, dialogCss } from "../common/dialog";
 import { runTool } from "../common/tools";
 import { esc } from "../../shared/html";
 import { HEAD_FIELDS, headUrl, tabTitle, type PageHead } from "../../shared/page-head";
@@ -33,16 +34,11 @@ const LABELS: Record<(typeof HEAD_FIELDS)[number], { label: string; hint: string
   image: { label: "Link picture", hint: "The picture a link to the page shows: a file or a URL, 1200 × 630 is best." },
 };
 
-const STYLE = `
-#erga-page-head { width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: 0; border: 1px solid var(--panel-border);
-  border-radius: 14px; background: var(--bg); color: var(--fg); box-shadow: var(--shadow); font: 14px/1.45 var(--font-text); overflow: auto; }
-#erga-page-head::backdrop { background: rgba(0, 0, 0, 0.25); }
-#erga-page-head [hidden] { display: none !important; }
-#erga-page-head header { position: sticky; top: 0; z-index: 1; background: var(--bg); display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--rule); }
-#erga-page-head h2 { margin: 0; font-size: 17px; color: var(--fg-strong, var(--fg)); }
+const STYLE = `${dialogCss("erga-page-head")}
+#erga-page-head { width: min(760px, calc(100vw - 32px)); }
+#erga-page-head h2 { font-size: 17px; }
 #erga-page-head .ph-file { font: 12.5px var(--font-mono); color: var(--soft); background: var(--code-bg); padding: 2px 7px; border-radius: 6px; }
-#erga-page-head .ph-close { margin-left: auto; border: 0; background: none; color: var(--chrome); font-size: 16px; cursor: pointer; padding: 4px 8px; border-radius: 6px; }
-#erga-page-head .ph-close:hover { background: var(--code-bg); }
+#erga-page-head .close { margin-left: auto; }
 #erga-page-head .ph-body { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 22px; padding: 18px 20px; }
 @media (max-width: 680px) { #erga-page-head .ph-body { grid-template-columns: 1fr; } }
 #erga-page-head .ph-field { display: block; margin: 0 0 14px; }
@@ -97,7 +93,7 @@ export function openPageHead(host: PageHeadHost): void {
     return `<label class="ph-field" for="ph-${f}"><span>${label}<small id="ph-${f}-count"></small></span>${control}<p class="ph-hint" id="ph-${f}-hint">${hint}</p></label>`;
   };
   d.innerHTML = `<form method="dialog">
-    <header><h2 id="ph-heading">Page details</h2><span class="ph-file">${esc(host.page)}</span><button type="button" class="ph-close" aria-label="Close">✕</button></header>
+    <header><h2 id="ph-heading">Page details</h2><span class="ph-file">${esc(host.page)}</span><button type="button" class="close" aria-label="Close">✕</button></header>
     <div class="ph-body">
       <div>${HEAD_FIELDS.map(field).join("")}<datalist id="ph-images">${host.images.map((p) => `<option value="${esc(p)}">`).join("")}</datalist></div>
       <div class="ph-preview" aria-label="Preview">
@@ -151,11 +147,8 @@ export function openPageHead(host: PageHeadHost): void {
   preview();
 
   const close = () => d.close();
-  $(".ph-close").addEventListener("click", close);
   $(".ph-cancel").addEventListener("click", close);
-  d.addEventListener("click", (e) => {
-    if (e.target == d) close();
-  });
+  closable(d, $(".close"));
   d.addEventListener("close", () => d.remove());
   $<HTMLFormElement>("form").addEventListener("submit", async (e) => {
     e.preventDefault();

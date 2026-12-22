@@ -198,6 +198,7 @@ describe("duplicateIds", () => {
     expect(drop(`<p id="a">x</p>[<p data-id="a" title=' id="a"'>id="a"</p>]`)).toBe(
       `<p id="a">x</p><p data-id="a" title=' id="a"'>id="a"</p>`
     );
+    expect(drop(`<p id="a">x</p>[<p title="the id=a one">y</p>]`)).toBe(`<p id="a">x</p><p title="the id=a one">y</p>`);
   });
   test("an id in a template isn't in the page", () => {
     expect(drop(`<template><li id="t">x</li></template>[<li id="t">y</li>]`)).toBe(

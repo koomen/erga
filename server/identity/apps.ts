@@ -61,6 +61,9 @@ export class AuthError extends Schema.TaggedError<AuthError>()("AuthError", { me
   readonly status = 400;
 }
 
+const NO_SECRETS_KEY =
+  "This server has no SECRETS_KEY to encrypt the secret with, so it can't keep values from this page: set them in the deploy.";
+
 const SECRET = /^[\x21-\x7e]{16,200}$/;
 
 /** Checks and tidies the values as pasted. */
@@ -172,11 +175,7 @@ export class AuthApps {
   keep(p: Provider, which: "active" | "pending", v: AppValues, by: Act): Effect.Effect<void, AuthError> {
     return Effect.gen({ self: this }, function* () {
       const box = this.box;
-      if (!box)
-        return yield* new AuthError({
-          message:
-            "This server has no SECRETS_KEY to encrypt the secret with, so it can't keep values from this page: set them in the deploy.",
-        });
+      if (!box) return yield* new AuthError({ message: NO_SECRETS_KEY });
       const sealed = yield* Effect.promise(() => box.seal(this.label(p, v.clientId), v.secret));
       const r = yield* Effect.promise(() => this.record(p));
       r[which] = {
@@ -248,10 +247,7 @@ export const saveApp = Effect.fnUntraced(function* (
 ): Effect.fn.Return<SaveResult, AuthError> {
   const v = yield* checkValues(input, c.provider);
   const name = PROVIDERS[c.provider].label;
-  if (!c.apps.canStore)
-    return yield* new AuthError({
-      message: "This server has no SECRETS_KEY to encrypt the secret with, so it can't keep values from this page: set them in the deploy.",
-    });
+  if (!c.apps.canStore) return yield* new AuthError({ message: NO_SECRETS_KEY });
   const fresh = yield* Effect.promise(() => c.check(v));
   if (fresh.state != "working")
     return yield* new AuthError({

@@ -7,6 +7,7 @@ import * as Base64Url from "effect/encoding/Base64Url";
 import { HttpServerResponse } from "effect/http";
 import { fromWeb } from "../http.ts";
 import { sha256 } from "../../shared/bytes.ts";
+import { keep } from "../../shared/keep.ts";
 import { PAGES_VARY, parentFetchLoaderCsp, parentFetchLoaderHtml } from "../../shared/offline.ts";
 import { inlineCall, inlineFunction } from "./inline.ts";
 
@@ -74,8 +75,7 @@ export async function serveParentFetchLoader(appOrigin: string | null, localPort
       const csp = parentFetchLoaderCsp(hash, ancestors);
       return { html, csp, etag: await etagOf(`${html}\0${csp}`) };
     })();
-    if (loaderCache.size > 16) loaderCache.clear();
-    loaderCache.set(key, entry);
+    keep(loaderCache, key, entry, 16);
   }
   const { html, csp, etag } = await entry;
   if (matchesEtag(request, etag)) {

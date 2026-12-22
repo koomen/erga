@@ -17,10 +17,10 @@ import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import * as Schema from "effect/Schema";
 import { ALB_COOKIE_PREFIX, ALB_SIGN_IN_DAYS_MAX, SIGNED_OUT_AT, SIGNED_OUT_HTML } from "../../../gate/alb.ts";
-import { type Fact, factsText, fileList, githubBuild, shown, UNREAD, writeEvidenceFiles } from "../../audit";
+import { type Fact, factsText, fileList, githubBuild, orNull, shown, UNREAD, writeEvidenceFiles } from "../../audit";
 import type { AwsEntry } from "../../cli/config";
 import type { Release } from "../../deployer/release-format";
-import { type FrontAnswer, type FrontProbe, frontProbes } from "../../live/front";
+import { askFront, type FrontAnswer, type FrontProbe, frontProbes } from "../../live/front";
 import type { Aws } from "./cli";
 import { gateParam, liveParam } from "./deployer/aws";
 import {
@@ -774,15 +774,9 @@ export function realOutside(entry: AwsEntry): AuditOutside {
         throw e;
       });
     },
-    request: async (p) => {
-      const r = await fetch(p.url, { method: p.method, headers: p.headers, redirect: "manual", signal: AbortSignal.timeout(15_000) });
-      await r.body?.cancel();
-      return { status: r.status, location: r.headers.get("location") };
-    },
+    request: askFront,
   };
 }
-
-const orNull = <T>(p: Promise<T>): Promise<T | null> => p.catch(() => null);
 
 /** Parses `idle_timeout.timeout_seconds` from `elbv2 describe-load-balancer-attributes` (null when absent or invalid). */
 export function parseAlbIdleTimeout(attrs?: readonly { Key: string; Value: string }[]): number | null {

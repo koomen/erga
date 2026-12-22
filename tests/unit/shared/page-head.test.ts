@@ -22,6 +22,11 @@ test("reads only the head's tags, decoded, and leaves out what it hasn't", () =>
   expect(headOf(PAGE)).toEqual({ title: "Old & tired" });
   const full = `<head><meta content='A "fine" page' NAME=description><link href="i.png" rel="shortcut icon"><meta property="og:image" content="card.png"></head>`;
   expect(headOf(full)).toEqual({ description: 'A "fine" page', icon: "i.png", image: "card.png" });
+  // (With no quotes, a value ends at a space or the tag's end: its "=" and its last "/" are its own.)
+  expect(headOf(`<head><link rel=icon href=/i.png?v=2><meta property=og:image content=https://example.com/a/>`)).toEqual({
+    icon: "/i.png?v=2",
+    image: "https://example.com/a/",
+  });
   expect(headOf("<body><title>x</title></body>")).toEqual({});
 });
 

@@ -1,4 +1,4 @@
-// The gate's tools (core.ts, Port) on Web Crypto: a Worker's, Lambda@Edge's (Node), and the tests'.
+// The gate's tools (core.ts, Port) on Web Crypto: a Worker's and the tests'.
 
 import { accessCaller } from "./access.ts";
 import type { Port } from "./core.ts";

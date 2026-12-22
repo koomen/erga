@@ -11,20 +11,15 @@
 // 2026-12-14T03:10Z), and a 40 ms one longer than the 300 ms that forget a gone document.
 
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, type watch } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import * as Y from "yjs";
 import type { AttachIO } from "../../../bridge/attach/driver.ts";
-import { saveToken } from "../../../bridge/core/auth.ts";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { managedDocDir } from "../../../bridge/core/doc-paths.ts";
 import { GONE_TEXT, Refused, retryStep } from "../../../bridge/core/mount-retry.ts";
-import { encodeStart } from "../../../contracts/room/socket.ts";
-import { Decoder, Encoder, readSyncMessage, writeSyncStep1 } from "../../../contracts/room/yjs.ts";
-import { DocSet, roomInfo, putText } from "../../../document/model/content.ts";
+import { bridgeHome, docOf, fakeErga, noopWatch } from "../../helpers/erga-doc.ts";
 import { until } from "../../helpers/until.ts";
 
-const noopWatch = (() => ({ close() {} })) as unknown as typeof watch;
 const io: AttachIO = {
   async sendHc() {},
   async sendAntigravity() {},
@@ -54,13 +49,6 @@ async function restarted(
 }
 
 function harness(answer: () => number | Promise<number>, waits: number[], agents: boolean) {
-  const doc = new DocSet();
-  doc.transact(() => {
-    roomInfo(doc).set("epoch", "ep-1");
-    const t = new Y.Text();
-    t.insert(0, "<h1>Big</h1>");
-    putText(doc, "index.html", t);
-  });
   const asked: number[] = [];
   // The daemon's waits before a try again: held, not run. (Each test's are lengths that no other timer has: a ms odd.)
   const timeout = globalThis.setTimeout,
@@ -70,53 +58,14 @@ function harness(answer: () => number | Promise<number>, waits: number[], agents
   globalThis.setTimeout = ((work: () => void, ms?: number, ...more: unknown[]) =>
     waits.includes(ms!) ? (held.push({ ms: ms!, end: work }), timeout(() => {}, 0)) : timeout(work, ms, ...more)) as typeof setTimeout;
   Date.now = () => now() + ahead;
-  const fromBridge: Record<string, unknown>[] = [];
-  const server = Bun.serve<{ room: boolean }>({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(req, srv) {
-      const p = new URL(req.url).pathname;
-      if (p == "/d/big/api/doc") return Response.json({ docName: { id: "big", owner: "ada", slug: "big", title: "Big" } });
-      if (p == "/d/big/api/start") {
-        asked.push(Date.now());
-        const status = await answer();
-        if (status != 200) return new Response("no", { status });
-        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, ["", Y.encodeStateAsUpdate(doc.tree)])));
-      }
-      if (p == "/d/big/api/room" || p == "/api/agent/bridge")
-        if (srv.upgrade(req, { data: { room: p != "/api/agent/bridge" } })) return undefined;
-      return new Response("not found", { status: 404 });
-    },
-    websocket: {
-      open(ws) {
-        if (!ws.data.room) return;
-        const e = new Encoder();
-        e.writeUint(0);
-        writeSyncStep1(e, doc.tree);
-        ws.send(e.toBytes());
-      },
-      message(ws, data) {
-        if (typeof data == "string") {
-          if (!ws.data.room && data.startsWith("{")) fromBridge.push(JSON.parse(data) as Record<string, unknown>);
-          return;
-        }
-        const d = new Decoder(new Uint8Array(data));
-        if (!ws.data.room || d.readUint() != 0) return;
-        const reply = new Encoder();
-        reply.writeUint(0);
-        readSyncMessage(d, reply, doc.tree, ws);
-        if (reply.length > 1) ws.send(reply.toBytes());
-      },
-    },
+  const erga = fakeErga({ big: docOf({ "index.html": "<h1>Big</h1>" }) }, async (path) => {
+    if (path != "/d/big/api/start") return undefined;
+    asked.push(Date.now());
+    const status = await answer();
+    return status == 200 ? undefined : new Response("no", { status });
   });
-  const root = mkdtempSync("/tmp/erga-mount-retry-");
-  const home = join(root, "home");
-  const prevHome = process.env.ERGA_HOME;
-  const prevToken = process.env.ERGA_TOKEN;
-  process.env.ERGA_HOME = home;
-  delete process.env.ERGA_TOKEN;
-  const origin = `http://127.0.0.1:${server.port}`;
-  saveToken({ origin, clientName: "Erga Bridge", clientId: "c1", accessToken: "tok", expiresAt: Date.now() + 86_400_000 });
+  const { origin, fromBridge } = erga;
+  const { root, home, close } = bridgeHome(origin);
   const agent = (id: string, docId: string) => ({
     id,
     origin,
@@ -173,12 +122,8 @@ function harness(answer: () => number | Promise<number>, waits: number[], agents
     dispose() {
       globalThis.setTimeout = timeout;
       Date.now = now;
-      server.stop(true);
-      doc.destroy();
-      if (prevHome === undefined) delete process.env.ERGA_HOME;
-      else process.env.ERGA_HOME = prevHome;
-      if (prevToken !== undefined) process.env.ERGA_TOKEN = prevToken;
-      rmSync(root, { recursive: true, force: true });
+      close();
+      erga.stop();
     },
   };
 }

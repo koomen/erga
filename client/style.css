@@ -29,24 +29,6 @@
   --show-ms: 200ms;         /* ...and come back promptly when you reach for them */
 }
 
-:root[data-theme="dark"] {
-  --bg: #18181b;
-  --fg: #cacad2;
-  --fg-strong: #ececf1;
-  --list-mark: #6c6c75;
-  --soft: #8f8f99;
-  --chrome: #5f5f68;
-  --chrome-hover: #d4d4da;
-  --rule: #2c2c31;
-  --code-bg: #232327;
-  --caret: #6aa1ff;
-  --link: #7aa9ff;
-  --selection: rgba(106, 161, 255, 0.24);
-  --panel-bg: rgba(32, 32, 36, 0.94);
-  --panel-border: #2f2f35;
-  --shadow: 0 10px 34px rgba(0, 0, 0, 0.45);
-}
-
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg: #18181b;
@@ -59,7 +41,7 @@
     --rule: #2c2c31;
     --code-bg: #232327;
     --caret: #6aa1ff;
-  --link: #7aa9ff;
+    --link: #7aa9ff;
     --selection: rgba(106, 161, 255, 0.24);
     --panel-bg: rgba(32, 32, 36, 0.94);
     --panel-border: #2f2f35;
@@ -194,7 +176,7 @@ body.chrome-hidden .chrome-bottom:is(:focus-within, :has(.status.error)) { opaci
 .share-actions .share-primary { background: var(--caret); border-color: var(--caret); color: #fff; }
 .share-actions button[aria-disabled="true"] { opacity: 0.5; cursor: default; }
 .share-status { font-size: 12px; color: var(--soft); }
-/* A copy that worked: the button says so (share-agent.ts, showCopied), green, with a short pop. An icon button says it in
+/* A copy that worked: the button says so (client/common/copied.ts), green, with a short pop. An icon button says it in
    its tooltip, shown for the moment. */
 .share-actions .share-primary.copied { background: #16a34a; border-color: #16a34a; }
 .text-btn.copied { color: #16a34a; }
@@ -241,7 +223,6 @@ button.copied { animation: copied-pop 260ms ease-out; }
 .sharing .sharing-link .who { white-space: normal; line-height: 1.3; }
 .sharing .sharing-org .who small, .sharing .sharing-link .who small { display: block; margin: 0; }
 .sharing { --link-ok: #1f7a4d; }
-:root[data-theme="dark"] .sharing { --link-ok: #4cc38a; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .sharing { --link-ok: #4cc38a; } }
 .sharing .face.link { color: var(--link-ok); background: color-mix(in srgb, var(--link-ok) 14%, transparent); }
 .sharing .face.link svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; }
@@ -326,7 +307,6 @@ body.has-steps .notes { bottom: 58px; }
 
 .alerts { --bad: #c2410c; --ok: #1f7a4d; pointer-events: auto; font: 13.5px/1.5 var(--font-text); color: var(--fg); text-align: left; }
 .alerts:empty { display: none; }
-:root[data-theme="dark"] .alerts { --bad: #ff8a65; --ok: #4cc38a; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .alerts { --bad: #ff8a65; --ok: #4cc38a; } }
 .alerts-pill, .alerts-card {
   background: var(--panel-bg); border: 1px solid var(--panel-border); box-shadow: var(--shadow);

@@ -1,13 +1,12 @@
 // The model's whole suite against the gate's code: the table over every situation, then every property, attacker's
 // move, parity check and journey.
 //
-//   bun dev/machines/gate/model/suite.ts            what it sees, and the bug list against it
-//   bun dev/machines/gate/model/suite.ts --json     the same, and .build/suite.json for the page
+//   bun dev/machines/gate/model/suite.ts     what it sees, and the bug list against it
 //
 // One process, one check at a time: it takes about a minute and one core.
 
 import { ATTACKERS } from "./attackers.ts";
-import { BUGS, partsOf, VERDICTS } from "./bugs.ts";
+import { BUGS, partsOf } from "./bugs.ts";
 import type { Check, Outcome } from "./checks.ts";
 import { type Conformance, conformance, DIFFERENCES } from "./conform.ts";
 import { JOURNEYS } from "./journeys.ts";
@@ -91,12 +90,8 @@ if (import.meta.main) {
     const r = s.checks[`${check.kind}:${check.id}`];
     console.log(`${r.ok ? "held  " : "BROKEN"} ${check.kind}:${check.id}  ${r.failed} of ${r.tried}  ${r.ms} ms`);
   }
-  console.log(`\n${BUGS.length} bugs and questions; ${VERDICTS.length} findings argued away`);
-  for (const b of BUGS)
-    console.log(
-      `${b.by.every((by) => detected(by, s)) ? "seen  " : "UNSEEN"} ${b.severity.padEnd(8)} ${b.id.padEnd(24)} ${Object.keys(b.found).length} of 8`
-    );
+  console.log(`\n${BUGS.length} bugs and questions`);
+  for (const b of BUGS) console.log(`${b.by.every((by) => detected(by, s)) ? "seen  " : "UNSEEN"} ${b.severity.padEnd(8)} ${b.id}`);
   const left = unaccounted(s);
   console.log(left.length ? `\nNOT ACCOUNTED FOR:\n${left.join("\n")}` : "\nevery failure is a listed bug, and every listed bug is seen");
-  if (process.argv.includes("--json")) await Bun.write(".build/suite.json", JSON.stringify(s, null, 1));
 }

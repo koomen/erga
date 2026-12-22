@@ -1,6 +1,4 @@
-// The one vocabulary that the nine tables are compared in (the eight agents' and the earlier design's), and that the
-// model's table is written in. It is dev/machines/VOCABULARY.md with the agents' additions, each under one name.
-// inputs/views.ts says how each agent's own words read these.
+// The words that the model's table and situations are written in.
 //
 // A situation is all that a decision may depend on: the deployment (`Setup`), what the request carries that is valid
 // (`Carry`), and the request (`Asked`). The gate is asked three ways, so there are three kinds of situation:
@@ -185,7 +183,7 @@ const COOKIES: Cookie[] = ["shell", "sign-in", "out"];
 const SENT: Sent[] = ["code", "token", "refresh"];
 const inOrder = <T>(order: T[], list: T[] | undefined) => order.filter((x) => (list ?? []).includes(x));
 
-/** The decision alone: who goes on, or how the gate answers. Two tables that differ here disagree on what should happen. */
+/** The decision alone: who goes on, or how the gate answers. */
 export const decision = (g: Gives): string =>
   g.forward
     ? `forward ${g.forward}`
@@ -200,7 +198,7 @@ export const decision = (g: Gives): string =>
             : g.status >= 400
               ? "refuse"
               : "go ?";
-/** The decision, its status, and the values it sets, ends and sends: all that two tables can differ in. */
+/** The decision, its status, and the values it sets, ends and sends: all that the table and the gate can differ in. */
 export const whole = (g: Gives): string =>
   [
     decision(g),

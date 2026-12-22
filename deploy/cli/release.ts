@@ -25,8 +25,6 @@ export interface ReleaseOptions {
   clone?: string;
   /** Repository owner/name (default: origin's GitHub repo). */
   repo?: string;
-  /** Skip git fetch origin (used by tests with local bare remotes already fetched). */
-  noFetch?: boolean;
   /** Test suite override for tests. */
   suite?: Suite;
   /** Output logger. */
@@ -52,7 +50,7 @@ export async function runRelease(o: ReleaseOptions): Promise<ReleaseResult> {
   const log = o.log ?? console.log;
   const repo = o.repo ?? repoOf(clone);
   if (!repo) throw new Error("This checkout's origin is not a GitHub repository.");
-  if (!o.noFetch) fetchOrigin(clone);
+  fetchOrigin(clone);
   const M = headOf("origin/main", clone);
   if (!M) throw new Error("There is no origin/main.");
   const tags = tagsOf(clone);
@@ -107,6 +105,6 @@ export async function runRelease(o: ReleaseOptions): Promise<ReleaseResult> {
         if (!r.ok) throw new Error(`gh release create failed: ${r.err}`);
         return r.out;
       })();
-  if (!o.noFetch) fetchOrigin(clone);
+  fetchOrigin(clone);
   return { version: v.version, sha: M, notes, url };
 }

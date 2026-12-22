@@ -30,6 +30,7 @@ import { changeLogEntry } from "../../shared/attribution.ts";
 import { endConnected } from "./connected-agent.ts";
 import type { Sql, Statement } from "./model.ts";
 import { safeAvatar } from "../../shared/avatars.ts";
+import { keep } from "../../shared/keep.ts";
 import { RESERVED_NAMES, reservedAs, reservedProblem } from "../../shared/reserved-names.ts";
 
 export { ROLE_LABEL, USER_ROLES, type UserRole };
@@ -169,8 +170,7 @@ export class Users {
     if (row) this.settingsRead(row.settings);
     const user = row ? this.fromRow(row) : this.isBootstrapAdmin(login) ? this.bootstrapUser(login) : null;
     this.accessChanged(login);
-    if (this.known.size > 10_000) this.known.clear();
-    this.known.set(login, { user, at: Date.now() });
+    keep(this.known, login, { user, at: Date.now() });
     return user;
   }
 
@@ -204,8 +204,7 @@ export class Users {
     if (!prev?.user || prev.user.ended < user.ended || prev.user.role != user.role || prev.user.access != user.access) {
       this.accessChanged(user.login);
     }
-    if (this.known.size > 10_000) this.known.clear();
-    this.known.set(user.login, { user, at: Date.now() });
+    keep(this.known, user.login, { user, at: Date.now() });
     return user;
   }
 
@@ -304,23 +303,18 @@ export class Users {
     if (user && user.created != 0 && (given == null || user.name == given)) {
       const seen = Math.max(this.seenAt.get(login) ?? 0, user.lastSeen ?? 0);
       if (now - seen < SEEN_EVERY_MS) {
-        if (this.seenAt.size > 10_000) this.seenAt.clear();
-        this.seenAt.set(login, seen);
+        keep(this.seenAt, login, seen);
         return user;
       }
-      if (this.seenAt.size > 10_000) this.seenAt.clear();
-      this.seenAt.set(login, now);
+      keep(this.seenAt, login, now);
       const updated: User = { ...user, lastSeen: now };
-      const keptAt = this.known.get(login)?.at ?? now;
-      if (this.known.size > 10_000) this.known.clear();
-      this.known.set(login, { user: updated, at: keptAt });
+      keep(this.known, login, { user: updated, at: this.known.get(login)?.at ?? now });
       const write = this.sql.run("UPDATE users SET last_seen = ?2 WHERE login = ?1", login, now);
       if (opts.background) opts.background(write.catch(() => {}));
       else await write;
       return updated;
     }
-    this.seenAt.set(login, now);
-    if (this.seenAt.size > 10_000) this.seenAt.clear();
+    keep(this.seenAt, login, now);
     await this.sql.batch([
       // Local development, where everyone may sign in: a new row gets explicit user access.
       [
@@ -418,10 +412,7 @@ export class Users {
           this.logged(by, at, had && had.created != 0 ? { login, event: "role", role } : { login, event: "added", role }),
         ])
       );
-      this.known.delete(login);
-      this.accessChanged();
-      yield* Effect.promise(() => this.pagesChanged([`user:${login}`]));
-      return (yield* Effect.promise(() => this.get(login)))!;
+      return yield* this.changed(login);
     });
   }
 
@@ -449,10 +440,7 @@ export class Users {
           this.logged(by, Date.now(), { login, event: "role", role }),
         ])
       );
-      this.known.delete(login);
-      this.accessChanged();
-      yield* Effect.promise(() => this.pagesChanged([`user:${login}`]));
-      return (yield* Effect.promise(() => this.get(login)))!;
+      return yield* this.changed(login);
     });
   }
 
@@ -472,10 +460,17 @@ export class Users {
           this.logged(by, Date.now(), { login, event: "removed" }),
         ])
       );
+      return yield* this.changed(login);
+    });
+  }
+
+  /** The end of an admin's change to `login`: it counts at once here, the open pages show it, and the answer is the user as they are now. */
+  private changed(login: string): Effect.Effect<User> {
+    return Effect.promise(async () => {
       this.known.delete(login);
       this.accessChanged();
-      yield* Effect.promise(() => this.pagesChanged([`user:${login}`]));
-      return (yield* Effect.promise(() => this.get(login)))!;
+      await this.pagesChanged([`user:${login}`]);
+      return (await this.get(login))!;
     });
   }
 

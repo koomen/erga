@@ -52,7 +52,7 @@
 // ones (an open page may still import one of its chunks); older ones go.
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 import { ASSET_PREFIX, beforeTyping, LIBRARIES, namedBy, SHARED_PREFIX, type AssetManifest } from "../shared/assets";
 import { indexJson, LIBRARY_PATHS, sharedParts } from "./build-shared";
@@ -90,6 +90,32 @@ const sha = (bytes: Uint8Array, alg = "sha256") => new Bun.CryptoHasher(alg as "
 const hashOf = (bytes: Uint8Array) => sha(bytes).digest("hex").slice(0, 10);
 const integrityOf = (bytes: Uint8Array) => `sha384-${new Bun.CryptoHasher("sha384").update(bytes).digest("base64")}`;
 
+/** One inline script (its default export, a function), built alone and minified: its code, the function's name there, and whether that function is all of it. */
+export async function compileInline(rel: string, define?: Record<string, string>) {
+  const result = await Bun.build({
+    entrypoints: [join(ROOT, rel)],
+    target: "browser",
+    format: "esm",
+    minify: true,
+    splitting: false,
+    define,
+  });
+  if (!result.success) throw new Error(`${rel} didn't build: ${result.logs.join("\n")}`);
+  const js = (await result.outputs[0].text()).trim();
+  const m = /export\s*\{\s*([\w$]+)\s+as\s+default\s*\};?$/.exec(js);
+  if (!m) throw new Error(`${rel} has no default export (a function)`);
+  const code = js.slice(0, m.index).trim();
+  let alone = false;
+  try {
+    alone = code.startsWith(`function ${m[1]}(`) && typeof new Function(`return (${code})`)() == "function";
+  } catch {}
+  return { code, name: m[1], alone };
+}
+
+/** The text of an expression whose value is the function: the function itself, or a closure that answers it. */
+export const inlineFunction = ({ code, name, alone }: Awaited<ReturnType<typeof compileInline>>) =>
+  alone ? `(${code})` : `(()=>{${code};return ${name}})()`;
+
 /**
  * The inline code's file: each inline script of client/inline/, page-runtime/inline/, and page-runtime/reader/reader.ts
  * (each a default-exported function) built alone and minified, as the text of an expression whose value is the function,
@@ -98,38 +124,16 @@ const integrityOf = (bytes: Uint8Array) => `sha384-${new Bun.CryptoHasher("sha38
  */
 export async function inlineCode(): Promise<string> {
   const dir = join(ROOT, "client/inline");
-  const pageDir = join(ROOT, "page-runtime/inline");
-  const files = readdirSync(dir).sort();
-  const scriptSources = [
-    ...files
-      .filter((f) => f.endsWith(".ts") && !f.endsWith(".d.ts"))
-      .map((f) => ({ name: f.replace(/\.ts$/, ""), rel: `client/inline/${f}`, full: join(dir, f) })),
-    ...readdirSync(pageDir)
-      .filter((f) => f.endsWith(".ts") && !f.endsWith(".d.ts"))
-      .map((f) => ({ name: f.replace(/\.ts$/, ""), rel: `page-runtime/inline/${f}`, full: join(pageDir, f) })),
-    { name: "reader", rel: "page-runtime/reader/reader.ts", full: join(ROOT, "page-runtime/reader/reader.ts") },
-  ].sort((a, b) => a.name.localeCompare(b.name));
+  const names = ["client/inline", "page-runtime/inline"].flatMap((d) => readdirSync(join(ROOT, d)).map((f) => `${d}/${f}`));
+  const sources = [...names.filter((f) => f.endsWith(".ts") && !f.endsWith(".d.ts")), "page-runtime/reader/reader.ts"]
+    .map((rel) => ({ name: basename(rel, ".ts"), rel }))
+    .sort((a, b) => a.name.localeCompare(b.name));
   const scripts: string[] = [];
-  for (const s of scriptSources) {
-    const result = await Bun.build({ entrypoints: [s.full], target: "browser", format: "esm", minify: true, splitting: false });
-    if (!result.success) {
-      for (const l of result.logs) console.error(l);
-      throw new Error(`${s.rel} didn't build`);
-    }
-    const js = (await result.outputs[0].text()).trim();
-    const m = /export\s*\{\s*([\w$]+)\s+as\s+default\s*\};?$/.exec(js);
-    if (!m) throw new Error(`${s.rel} has no default export (a function)`);
-    const code = js.slice(0, m.index).trim();
-    // One function and nothing else is the function itself; anything more goes in a closure that answers it.
-    let alone = false;
-    try {
-      alone = code.startsWith(`function ${m[1]}(`) && typeof new Function(`return (${code})`)() == "function";
-    } catch {}
-    const text = alone ? `(${code})` : `(()=>{${code};return ${m[1]}})()`;
-    scripts.push(`  ${JSON.stringify(s.name)}: ${JSON.stringify(text)},`);
-  }
+  for (const { name, rel } of sources)
+    scripts.push(`  ${JSON.stringify(name)}: ${JSON.stringify(inlineFunction(await compileInline(rel)))},`);
   const styles: string[] = [];
-  for (const f of files.filter((f) => f.endsWith(".css"))) {
+  for (const f of readdirSync(dir).sort()) {
+    if (!f.endsWith(".css")) continue;
     const css = readFileSync(join(dir, f), "utf8")
       .replace(/\/\*[\s\S]*?\*\//g, "")
       .replace(/\n\s*/g, "\n")

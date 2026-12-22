@@ -2,7 +2,7 @@
 //
 // Short transcripts (<= WINDOW_THRESHOLD visible rows) mount directly with zero spacers so existing DOM structure
 // stays untouched. Long transcripts (hundreds or thousands of turns) build only visible rows (never mounting hidden
-// folded steps) and mount only the viewport window + overscan, keeping DOM size O(1) for typing, scrolling, streaming,
+// folded steps) and mount only the viewport window + OVERSCAN_PX, keeping DOM size O(1) for typing, scrolling, streaming,
 // and sessionStorage snapshots.
 
 import { dayName, dayStarts, planRoles, stretches, stretchLine, type Log, type LogItem } from "../../contracts/http/agent-log";
@@ -149,23 +149,19 @@ export function computeWindow(opts: {
   scrollTop: number;
   clientHeight: number;
   following: boolean;
-  overscanPx?: number;
-  threshold?: number;
 }): WindowRange {
   const { metrics, count, scrollTop, clientHeight, following } = opts;
-  const overscan = opts.overscanPx ?? OVERSCAN_PX;
-  const threshold = opts.threshold ?? WINDOW_THRESHOLD;
-  if (count <= threshold) return { start: 0, end: count, topPad: 0, bottomPad: 0, virtualized: false };
+  if (count <= WINDOW_THRESHOLD) return { start: 0, end: count, topPad: 0, bottomPad: 0, virtualized: false };
 
   const viewH = Math.max(clientHeight, 600);
   let start: number;
   let end: number;
   if (following) {
     end = count;
-    start = findRowAt(metrics.offsets, count, Math.max(0, metrics.total - viewH - overscan * 2));
+    start = findRowAt(metrics.offsets, count, Math.max(0, metrics.total - viewH - OVERSCAN_PX * 2));
   } else {
-    const topTarget = Math.max(0, scrollTop - overscan);
-    const botTarget = scrollTop + viewH + overscan;
+    const topTarget = Math.max(0, scrollTop - OVERSCAN_PX);
+    const botTarget = scrollTop + viewH + OVERSCAN_PX;
     start = findRowAt(metrics.offsets, count, topTarget);
     end = Math.min(count, findRowAt(metrics.offsets, count, botTarget) + 1);
     if (end <= start) end = Math.min(count, start + 1);

@@ -136,8 +136,6 @@ async function register(q: Req, c: Config, p: Port, now: number): Promise<Answer
   const name = typeof m!.client_name == "string" ? m!.client_name : "";
   // (The app's name, before any part in brackets: Claude Code names itself "Claude Code (<the server's name>)".
   //  A middle dot separates `<client> · <host>`, encoded as `~` so the host survives in the client ID.)
-  // Trap: no String.normalize here. CloudFront Functions' runtime has none: the function stopped, and a registration
-  // got a 503 (seen on a real distribution, 2026-11-21). gate/build.ts refuses it in a build.
   const seg = (s: string) => s.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
   const parts = name.replace(/\s*\(.*$/, "").split("·");
   const head = seg(parts[0]);

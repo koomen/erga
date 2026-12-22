@@ -4,7 +4,7 @@
 // details (client/pages/page-head.ts) and the set_head tool rewrite those tags. The viewer puts them on its own
 // page too (server/pages/viewer.ts), since the page itself is in a frame, and a published site serves the page's own.
 
-import { decodeEntities, esc } from "./html.ts";
+import { decodeEntities, esc, openAttrs } from "./html.ts";
 
 export interface PageHead {
   title?: string;
@@ -45,13 +45,8 @@ const TAGS: Record<
 };
 
 /** A tag's attributes, by lower-case name, decoded. */
-function attrsOf(tag: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  // (The first match is the tag's name.)
-  for (const m of [...tag.matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)].slice(1))
-    out[m[1].toLowerCase()] = decodeEntities(m[2] ?? m[3] ?? m[4] ?? "");
-  return out;
-}
+const attrsOf = (tag: string): Record<string, string> =>
+  Object.fromEntries([...openAttrs(tag)].map(({ name, value }) => [name, decodeEntities(value)]));
 
 /** Where the head's tags are: from after <head> (or the start) to </head>, or <body>, or the end. */
 function headRange(html: string): { from: number; to: number } {

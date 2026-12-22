@@ -3,37 +3,22 @@
 // and device-code browser-open and login flows.
 
 import { expect, test } from "bun:test";
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-  type watch,
-} from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import * as Y from "yjs";
 import { activeBridge, bridgeStep, EMPTY_BRIDGES, panelOptions } from "../../../agents/person/bridge.ts";
 import { PersonAgents } from "../../../agents/person/sessions.ts";
-import { cachedToken, defaultOrigin, isRemoteSession, login, saveToken, shouldOpenBrowser, stateDir } from "../../../bridge/core/auth.ts";
+import { cachedToken, defaultOrigin, isRemoteSession, login, shouldOpenBrowser, stateDir } from "../../../bridge/core/auth.ts";
 import { ErgaBridgeClient } from "../../../bridge/core/bridge-client.ts";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { daemonLockPath, daemonRpc, daemonSocketPath, isPidAlive } from "../../../bridge/core/daemon-io.ts";
 import { YjsDiskSync } from "../../../bridge/core/yjs-sync.ts";
-import { DocSet, roomInfo, assetAt, putAsset, putText, textAt } from "../../../document/model/content.ts";
+import { assetAt, putAsset, textAt } from "../../../document/model/content.ts";
 import { digest } from "../../../document/room/room.ts";
-import { encodeStart } from "../../../contracts/room/socket.ts";
-import { Decoder, Encoder, readSyncMessage, writeSyncStep1, writeUpdate } from "../../../contracts/room/yjs.ts";
+import { bridgeHome, docOf, fakeErga, filesRoute, noopWatch } from "../../helpers/erga-doc.ts";
 import { fakePlatform } from "../../helpers/platform.ts";
 import { objectSql as sqliteChat } from "../../helpers/memory-sql.ts";
 import { until } from "../../helpers/until.ts";
-
-const noopWatch = (() => ({ close() {} })) as unknown as typeof watch;
 
 test("YjsDiskSync matches Erga's 16-char SHA-1 asset digest without upload/download loops", async () => {
   const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
@@ -42,75 +27,14 @@ test("YjsDiskSync matches Erga's 16-char SHA-1 asset digest without upload/downl
   const gets: string[] = [];
   const puts: string[] = [];
 
-  const serverDoc = new DocSet();
-  serverDoc.transact(() => {
-    roomInfo(serverDoc).set("epoch", "ep-1");
-    const t = new Y.Text();
-    t.insert(0, "<p>ok</p>");
-    putText(serverDoc, "index.html", t);
-    putAsset(serverDoc, "logo.png", digest(pngBytes));
-  });
-
-  const sockets = new Set<Bun.ServerWebSocket<undefined>>();
-  serverDoc.tree.on("update", (u, origin) => {
-    const e = new Encoder();
-    e.writeUint(0);
-    writeUpdate(e, u);
-    const frame = e.toBytes();
-    for (const s of sockets) if (s !== origin) s.send(frame);
-  });
-
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(req, srv) {
-      const url = new URL(req.url);
-      if (url.pathname == "/d/doc1/api/start")
-        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, ["", Y.encodeStateAsUpdate(serverDoc.tree)])));
-      if (url.pathname == "/d/doc1/api/room" && srv.upgrade(req, { data: undefined })) return undefined;
-      if (url.pathname.startsWith("/d/doc1/doc/") && req.method == "GET") {
-        const p = decodeURIComponent(url.pathname.slice("/d/doc1/doc/".length));
-        gets.push(p);
-        const b = stored.get(p);
-        return b ? new Response(new Uint8Array(b)) : new Response("missing", { status: 404 });
-      }
-      if (url.pathname.startsWith("/d/doc1/api/files/") && req.method == "PUT") {
-        const p = decodeURIComponent(url.pathname.slice("/d/doc1/api/files/".length));
-        const b = new Uint8Array(await req.arrayBuffer());
-        puts.push(p);
-        stored.set(p, b);
-        serverDoc.transact(() => putAsset(serverDoc, p, digest(b)));
-        return Response.json({ ok: true });
-      }
-      return new Response("not found", { status: 404 });
-    },
-    websocket: {
-      open(ws) {
-        sockets.add(ws);
-        const e = new Encoder();
-        e.writeUint(0);
-        writeSyncStep1(e, serverDoc.tree);
-        ws.send(e.toBytes());
-      },
-      close(ws) {
-        sockets.delete(ws);
-      },
-      message(ws, data) {
-        if (typeof data == "string") return;
-        const d = new Decoder(new Uint8Array(data));
-        if (d.readUint() != 0) return;
-        const reply = new Encoder();
-        reply.writeUint(0);
-        readSyncMessage(d, reply, serverDoc.tree, ws);
-        if (reply.length > 1) ws.send(reply.toBytes());
-      },
-    },
-  });
+  const serverDoc = docOf({ "index.html": "<p>ok</p>" });
+  putAsset(serverDoc, "logo.png", digest(pngBytes));
+  const erga = fakeErga({ doc1: serverDoc }, filesRoute(serverDoc, stored, { gets, puts }));
 
   const syncRoot = mkdtempSync(join(tmpdir(), "erga-asset-sync-"));
   const dir = join(syncRoot, "doc");
   const sync = new YjsDiskSync({
-    origin: `http://127.0.0.1:${server.port}`,
+    origin: erga.origin,
     docId: "doc1",
     dir,
     base: join(syncRoot, "synced"),
@@ -133,60 +57,18 @@ test("YjsDiskSync matches Erga's 16-char SHA-1 asset digest without upload/downl
     expect(gets).toEqual(["logo.png"]);
   } finally {
     await sync.stop();
-    server.stop(true);
-    serverDoc.destroy();
+    erga.stop();
     rmSync(syncRoot, { recursive: true, force: true });
   }
 });
 
 test("YjsDiskSync writes merged text back to disk after concurrent edits and preserves new local files across epoch reset", async () => {
-  let epoch = "ep-1";
-  let serverDoc = new DocSet();
-  serverDoc.transact(() => {
-    roomInfo(serverDoc).set("epoch", epoch);
-    const t = new Y.Text();
-    t.insert(0, "alpha\nbeta\ngamma\n");
-    putText(serverDoc, "index.html", t);
-  });
-
-  const sockets = new Set<Bun.ServerWebSocket<undefined>>();
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch(req, srv) {
-      const url = new URL(req.url);
-      if (url.pathname == "/d/doc1/api/start")
-        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch }, ["", Y.encodeStateAsUpdate(serverDoc.tree)])));
-      if (url.pathname == "/d/doc1/api/room" && srv.upgrade(req, { data: undefined })) return undefined;
-      return new Response("not found", { status: 404 });
-    },
-    websocket: {
-      open(ws) {
-        sockets.add(ws);
-        const e = new Encoder();
-        e.writeUint(0);
-        writeSyncStep1(e, serverDoc.tree);
-        ws.send(e.toBytes());
-      },
-      close(ws) {
-        sockets.delete(ws);
-      },
-      message(ws, data) {
-        if (typeof data == "string") return;
-        const d = new Decoder(new Uint8Array(data));
-        if (d.readUint() != 0) return;
-        const reply = new Encoder();
-        reply.writeUint(0);
-        readSyncMessage(d, reply, serverDoc.tree, ws);
-        if (reply.length > 1) ws.send(reply.toBytes());
-      },
-    },
-  });
+  const erga = fakeErga({ doc1: docOf({ "index.html": "alpha\nbeta\ngamma\n" }) });
 
   const syncRoot = mkdtempSync(join(tmpdir(), "erga-merge-epoch-"));
   const dir = join(syncRoot, "doc");
   const sync = new YjsDiskSync({
-    origin: `http://127.0.0.1:${server.port}`,
+    origin: erga.origin,
     docId: "doc1",
     dir,
     base: join(syncRoot, "synced"),
@@ -209,22 +91,14 @@ test("YjsDiskSync writes merged text back to disk after concurrent edits and pre
 
     writeFileSync(join(dir, "draft.md"), "# Keep me\n");
     await sync.flush();
-    const oldServerDoc = serverDoc;
-    epoch = "ep-2";
-    serverDoc = new DocSet();
-    serverDoc.transact(() => {
-      roomInfo(serverDoc).set("epoch", epoch);
-      const t = new Y.Text();
-      t.insert(0, "ALPHA\nbeta\nGAMMA\n");
-      putText(serverDoc, "index.html", t);
-    });
-    for (const s of [...sockets]) s.close(4409, "stale epoch");
+    const oldServerDoc = erga.docs.doc1;
+    const serverDoc = (erga.docs.doc1 = docOf({ "index.html": "ALPHA\nbeta\nGAMMA\n" }, "ep-2"));
+    for (const s of [...erga.rooms]) s.close(4409, "stale epoch");
     oldServerDoc.destroy();
     await until(() => textAt(serverDoc, "draft.md")?.toString() == "# Keep me\n");
   } finally {
     await sync.stop();
-    server.stop(true);
-    serverDoc.destroy();
+    erga.stop();
     rmSync(syncRoot, { recursive: true, force: true });
   }
 });
@@ -382,55 +256,10 @@ test("bridge reconnect preserves explicit switch to an embedded model and sets r
 });
 
 test("ErgaDaemon deduplicates concurrent mounts and restricts bridge.sock permissions to 0600", async () => {
-  const serverDoc = new DocSet();
-  serverDoc.transact(() => {
-    roomInfo(serverDoc).set("epoch", "ep-1");
-    const t = new Y.Text();
-    t.insert(0, "<p>hi</p>");
-    putText(serverDoc, "index.html", t);
-  });
-
-  const server = Bun.serve<{ path: string }>({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch(req, srv) {
-      const url = new URL(req.url);
-      if (url.pathname == "/d/doc1/api/doc") return Response.json({ docName: { id: "doc1", owner: "pete", slug: "demo", title: "Demo" } });
-      if (url.pathname == "/d/doc1/api/start")
-        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, ["", Y.encodeStateAsUpdate(serverDoc.tree)])));
-      if ((url.pathname == "/d/doc1/api/room" || url.pathname == "/api/agent/bridge") && srv.upgrade(req, { data: { path: url.pathname } }))
-        return undefined;
-      return new Response("not found", { status: 404 });
-    },
-    websocket: {
-      open(ws) {
-        if (ws.data.path != "/d/doc1/api/room") return;
-        const e = new Encoder();
-        e.writeUint(0);
-        writeSyncStep1(e, serverDoc.tree);
-        ws.send(e.toBytes());
-      },
-      message(ws, data) {
-        if (typeof data == "string") return;
-        const d = new Decoder(new Uint8Array(data));
-        if (d.readUint() != 0) return;
-        const reply = new Encoder();
-        reply.writeUint(0);
-        readSyncMessage(d, reply, serverDoc.tree, ws);
-        if (reply.length > 1) ws.send(reply.toBytes());
-      },
-    },
-  });
-
-  const root = mkdtempSync("/tmp/erga-daemon-perm-");
-  const home = join(root, "home");
-  mkdirSync(home, { recursive: true });
-  const prevHome = process.env.ERGA_HOME;
-  const prevTok = process.env.ERGA_TOKEN;
-  process.env.ERGA_HOME = home;
-  delete process.env.ERGA_TOKEN;
-  const origin = `http://127.0.0.1:${server.port}`;
-  saveToken({ origin, clientName: "Erga Bridge", clientId: "c1", accessToken: "tok", expiresAt: Date.now() + 60_000 });
+  const erga = fakeErga({ doc1: docOf({ "index.html": "<p>hi</p>" }) });
+  const { origin } = erga;
+  const { root, home, close } = bridgeHome(origin);
+  chmodSync(home, 0o755);
   const daemon = new ErgaDaemon({ home, defaultOrigin: origin, watch: noopWatch, pollEveryMs: 40 });
 
   try {
@@ -448,12 +277,8 @@ test("ErgaDaemon deduplicates concurrent mounts and restricts bridge.sock permis
     expect(daemon.status().mounts.length).toBe(1);
   } finally {
     await daemon.stop();
-    if (prevHome === undefined) delete process.env.ERGA_HOME;
-    else process.env.ERGA_HOME = prevHome;
-    if (prevTok !== undefined) process.env.ERGA_TOKEN = prevTok;
-    server.stop(true);
-    serverDoc.destroy();
-    rmSync(root, { recursive: true, force: true });
+    close();
+    erga.stop();
   }
   expect(existsSync(root)).toBe(false);
 });

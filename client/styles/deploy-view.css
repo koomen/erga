@@ -6,7 +6,6 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .ops-view { --off: #f0a742; --live: #4cc38a; }
 }
-:root[data-theme="dark"] .ops-view { --off: #f0a742; --live: #4cc38a; }
 
 /* A light (a job's state, a check's), and words where a list has nothing. */
 .ops-view .light { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--chrome); }

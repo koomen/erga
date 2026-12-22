@@ -2,7 +2,7 @@
 // edit tool's op comment, as a person does them in the editor and every agent as a tool. The server sets who wrote
 // each comment: the person, and `via` when one of their agents acted.
 //
-// Who may: the action "comment" (server/directory/directory.ts, ALLOWS) sees, adds and replies; resolve and reopen
+// Who may: the action "comment" (server/directory/model.ts, ALLOWS) sees, adds and replies; resolve and reopen
 // take any thread for one who may edit, else only their own. Edit and delete take only one's own comment. Viewers see
 // no comments.
 //

@@ -3,11 +3,7 @@
 One suite: `bun run test`. It has 60 seconds on the Mac Studio (16 cores): the format check, the lint, the typecheck,
 the unit tests and the browser tests run at the same time, and one run at a time has the machine (dev/turn.ts).
 The unit tests have the gate model's check among them (dev/machines/gate/model/: the model's table against the gate's
-code over every situation, one known failure for each listed bug, and the nine inputs against the table): three files
-in every run, about 8 s each by themselves (dev/unit.ts, MODEL). The inputs' agreement is 30 s of one core, so it uses
-a thread for each of the 8 deployments. Measured beside the rest, on a busy machine (each of the three took 42 s
-there): the unit tests take 43 to 45 s with them and 34 to 35 s without, and the run 50 to 52 s against 50 s (the
-browser tests are its longest step).
+code over every situation, and one known failure for each listed bug): two files in every run, in one process (dev/unit.ts, MODEL).
 
 A browser test is a **journey**: one user path on one page, with its checks as steps (`journey`,
 tests/e2e/helpers/fixtures.ts). A page load costs 300 to 500 ms; a step with keys only costs 10 to 60 ms. So a check is a

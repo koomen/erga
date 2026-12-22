@@ -65,3 +65,47 @@ export function rewriteSrcset(srcset: string, to: (v: string) => string | null):
     })
     .join(",");
 }
+
+/** An attribute in an opening tag: its lower-case name, its value as written, and where it is, with the space before it. */
+export type OpenAttr = { from: number; to: number; name: string; value: string };
+
+/**
+ * The attributes of an opening tag, in order. Text in a quoted value is no attribute, and a "/" between two parts them.
+ * `closes`: a tag that closes itself (`<rect x=1/>`), whose "/>" ends a value with no quotes; else that "/" is the value's.
+ */
+export function* openAttrs(open: string, closes = false): Generator<OpenAttr> {
+  const n = open.length;
+  let i = /^<[a-zA-Z][^\s/>]*/.exec(open)?.[0].length ?? n;
+  const spaces = () => {
+    while (i < n && /\s/.test(open[i])) i++;
+  };
+  while (i < n) {
+    const from = i;
+    while (i < n && (/\s/.test(open[i]) || (open[i] == "/" && open[i + 1] != ">"))) i++;
+    if (i >= n || open[i] == ">" || (open[i] == "/" && open[i + 1] == ">")) return;
+    const nameFrom = i;
+    while (i < n && !/[\s=/>]/.test(open[i])) i++;
+    if (i == nameFrom) {
+      i++;
+      continue;
+    }
+    const name = open.slice(nameFrom, i).toLowerCase();
+    const afterName = i;
+    let value = "";
+    spaces();
+    if (open[i] == "=") {
+      i++;
+      spaces();
+      const valueFrom = i;
+      if (open[i] == '"' || open[i] == "'") {
+        const end = open.indexOf(open[i], i + 1);
+        i = end < 0 ? n : end + 1;
+        value = open.slice(valueFrom + 1, end < 0 ? n : end);
+      } else {
+        while (i < n && !/[\s>]/.test(open[i]) && !(closes && open[i] == "/" && open[i + 1] == ">")) i++;
+        value = open.slice(valueFrom, i);
+      }
+    } else i = afterName;
+    yield { from, to: i, name, value };
+  }
+}

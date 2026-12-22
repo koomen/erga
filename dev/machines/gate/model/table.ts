@@ -1,4 +1,4 @@
-// The gate's model: one table, made from nine designs (inputs/: the eight agents' tables and the earlier design's).
+// The gate's model: one table, made from nine designs (they are in git's history: bugs.ts).
 // It says what the gate should do, in the shared vocabulary (vocabulary.ts). It is not a copy of the code: where the
 // rows and gate/core.ts differ, conform.ts lists it, and bugs.ts says which differences are bugs.
 //
@@ -7,11 +7,8 @@
 //
 //   intent   why the gate answers so, in a sentence
 //   req      the requirements it serves (REQUIREMENTS)
-//   sure     how sure the model is: "sure" (a requirement or an RFC settles it), "likely" (the argument is good and
-//            some inputs differ), "judgment" (a question for Pete: QUESTIONS in settled.ts)
-//
-// How many of the nine inputs agree with each row is counted, not written: agreement.ts runs the nine tables over
-// every situation that a row answers.
+//   sure     how sure the model is: "sure" (a requirement or an RFC settles it), "likely" (the argument is good, and
+//            others were weighed), "judgment" (a question for Pete: QUESTIONS in settled.ts)
 //
 // The gate is asked three ways, so there are three lists: GATE (a request), SIGNED (the sign-in's end), AFTER (what
 // Erga's answer asks).
@@ -86,7 +83,6 @@ const APPROVAL = ["authorize", "device-page"] as const;
 const UNSAFE = ["POST", "other"] as const;
 const NOT_GET = ["HEAD", "POST", "OPTIONS", "other"] as const;
 const ELSEWHERE_FROM = ["site", "cross"] as const;
-export const NAMED = { OWN, REST, GUARDED, APPROVAL, UNSAFE, NOT_GET };
 
 // ---------------------------------------------------------------- gate(): a request
 
@@ -536,17 +532,6 @@ const LAST = [
   },
 ] as const satisfies readonly Rule[];
 
-export const GROUPS = { FIRST, APP, ACCESS, SIGN_IN, DOCUMENT, AGENT, ELSEWHERE, LAST };
-export const GROUP_TITLES: Record<keyof typeof GROUPS, string> = {
-  FIRST: "Before anything else",
-  APP: "Erga's app, where the gate signs people in",
-  ACCESS: "Erga's app behind Cloudflare Access",
-  SIGN_IN: "Signing in",
-  DOCUMENT: "Opening a document",
-  AGENT: "An agent's app gets a token",
-  ELSEWHERE: "Other hosts",
-  LAST: "What is left",
-};
 export const GATE: readonly Rule[] = [...FIRST, ...APP, ...ACCESS, ...SIGN_IN, ...DOCUMENT, ...AGENT, ...ELSEWHERE, ...LAST];
 
 // ---------------------------------------------------------------- signedIn(): the sign-in's end

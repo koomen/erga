@@ -3,15 +3,13 @@
 // beside its file, and only an unmount removes the folder: to the trash, after a last sync, and never a folder in use.
 
 import { expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync, type watch } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { dropFile, filePaths, putAsset, textAt } from "../../../document/model/content.ts";
 import { digest } from "../../../document/room/room.ts";
-import { ergaWith } from "../../helpers/erga-doc.ts";
+import { ergaWith, noopWatch } from "../../helpers/erga-doc.ts";
 import { until } from "../../helpers/until.ts";
-
-const noopWatch = (() => ({ close() {} })) as unknown as typeof watch;
 
 test("what changed in the folder while the bridge was down is merged at the next mount, and what can't be merged is kept beside its file", async () => {
   const erga = ergaWith(

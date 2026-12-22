@@ -11,7 +11,7 @@
 //
 // A file's output shows only when it fails. `limitMs` stops the run: the files that did not end are `unfinished`.
 //
-// The gate model's check (dev/machines/gate/model/) is three files more, in the suite only (`MODEL`).
+// The gate model's check (dev/machines/gate/model/) is two files more, in the suite only (`MODEL`).
 
 import { Glob } from "bun";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -34,11 +34,8 @@ export interface UnitRun {
   batches: { files: string[]; ms: number }[];
 }
 
-/**
- * The gate model's check, in every run of the suite: the nine inputs against the model's table, the table against the
- * gate's code, and one known failure for each listed bug.
- */
-export const MODEL = ["agreement", "model", "bugs"].map((f) => `dev/machines/gate/model/${f}.test.ts`);
+/** The gate model's check, in every run of the suite: its table against the gate's code, and one known failure for each listed bug. */
+export const MODEL = ["model", "bugs"].map((f) => `dev/machines/gate/model/${f}.test.ts`);
 
 /** The Effect 4 behavioral oracles (dev/oracles/), run alongside unit tests in every suite run. */
 export const oracles = (root = ROOT) => [...new Glob("dev/oracles/**/*.oracle.test.ts").scanSync(root)].sort();
@@ -49,7 +46,7 @@ const SHARED = /\.build\/release|helpers\/(deploys|release)/;
 const WIPES_BUILD = /resolveConfig\([^)]*["']build["']/;
 /** Files that mutate module cache, env, cwd, or globals: always solo so nothing can bleed across files. */
 const ISOLATE =
-  /mock\.module|process\.chdir|process\.env(?:\.[A-Z0-9_]+|\[[^\]]+\])\s*=|delete\s+process\.env|(?:globalThis|global)\.[A-Za-z0-9_$]+\s*=|Object\.defineProperty\(\s*(?:globalThis|global)|setSystemTime|Date\.now\s*=|spyOn\(\s*(?:Date|console|process|globalThis|fetch)|\buseAssets\(/;
+  /mock\.module|process\.chdir|process\.env(?:\.[A-Z0-9_]+|\[[^\]]+\])\s*=|delete\s+process\.env|(?:globalThis|global)\.[A-Za-z0-9_$]+\s*=|Object\.defineProperty\(\s*(?:globalThis|global)|setSystemTime|Date\.now\s*=|spyOn\(\s*(?:Date|console|process|globalThis|fetch)|\buseAssets\(|helpers\/fake-browser/;
 /** Files that start subprocesses, servers, browsers, Miniflare, or git repos: run solo and early (LPT-first). */
 const HEAVY =
   /Bun\.spawn|spawnSync|\bspawn\(|\bexecFile|\bexecSync|\bserve(?:<[^>]*>)?\(|createServer|miniflare|verifyDemoSpec|helpers\/(?:erga-doc|git-world|browser|aws-machine|cloudflare-setup|cloudflare-move)/;

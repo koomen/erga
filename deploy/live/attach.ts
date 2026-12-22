@@ -441,11 +441,6 @@ export function startAttachWarmup(): AttachWarmup {
   };
 }
 
-/** `bun erga live`'s check of a real terminal agent attached to the pane: steps 1 to 7, a line each. */
-export async function attachSelf(r: AttachRun): Promise<void> {
-  await startAttachWarmup().finish(r);
-}
-
 /**
  * The run's own session among the attached sessions in ada's agent menu (rows with a Detach button), by its connection
  * id, and a note on any other: a leftover of an earlier round, or one attached by hand.

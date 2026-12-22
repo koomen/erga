@@ -8,9 +8,8 @@
 //   daemon restart never respawning ACP duplicates, and CLI --help / refusal exit code 1.
 
 import { expect, test } from "bun:test";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, type watch } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import * as Y from "yjs";
 import {
   attachConnectionId,
   canRestoreAttachedTarget,
@@ -33,13 +32,10 @@ import {
 } from "../../../bridge/attach/driver.ts";
 import { INITIAL_MIRROR_STATE, mirrorStep, type MirrorState } from "../../../bridge/attach/transcript.ts";
 import { PersonAgents } from "../../../agents/person/sessions.ts";
-import { saveToken } from "../../../bridge/core/auth.ts";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { HC_TERMINAL_IDENTITY_VARS, saveAttachmentsToDisk, withoutHcTerminalIdentity } from "../../../bridge/core/daemon-io.ts";
 import type { AgentDriver } from "../../../bridge/drivers/stdio.ts";
-import { encodeStart } from "../../../contracts/room/socket.ts";
-import { Decoder, Encoder, readSyncMessage, writeSyncStep1 } from "../../../contracts/room/yjs.ts";
-import { DocSet, roomInfo, putText } from "../../../document/model/content.ts";
+import { bridgeHome, docOf, fakeErga, noopWatch } from "../../helpers/erga-doc.ts";
 import { objectSql } from "../../helpers/memory-sql.ts";
 import { fakePlatform } from "../../helpers/platform.ts";
 import { until } from "../../helpers/until.ts";
@@ -405,67 +401,12 @@ test("waiterStep queues prompts FIFO, wakes active waiter immediately, and resol
   expect(waiterStep(det.state, { on: "wait_start" }).effect).toEqual({ do: "resolve_detached" });
 });
 
-const noopWatch = (() => ({ close() {} })) as unknown as typeof watch;
-
 // ---------------------------------------------------------------- 4. ErgaDaemon end-to-end attach-self
 
 test("ErgaDaemon attaches live sessions, mirrors pane & terminal-typed turns, supports wait/reply/detach, and never respawns ACP on restart", async () => {
-  const serverDoc = new DocSet();
-  serverDoc.transact(() => {
-    roomInfo(serverDoc).set("epoch", "ep-1");
-    const t = new Y.Text();
-    t.insert(0, "<h1>Initial</h1>");
-    putText(serverDoc, "index.html", t);
-  });
-
-  const fromBridge: Array<Record<string, unknown>> = [];
-  const bridgeSockets: Bun.ServerWebSocket<{ path: string }>[] = [];
-  const server = Bun.serve<{ path: string }>({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch(req, srv) {
-      const url = new URL(req.url);
-      if (url.pathname == "/d/doc1/api/doc") return Response.json({ docName: { id: "doc1", owner: "ada", slug: "demo", title: "Demo" } });
-      if (url.pathname == "/d/doc1/api/start") {
-        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, ["", Y.encodeStateAsUpdate(serverDoc.tree)])));
-      }
-      if (url.pathname == "/d/doc1/api/room" || url.pathname == "/api/agent/bridge") {
-        if (srv.upgrade(req, { data: { path: url.pathname } })) return undefined;
-      }
-      return new Response("not found", { status: 404 });
-    },
-    websocket: {
-      open(ws) {
-        if (ws.data.path == "/api/agent/bridge") return void bridgeSockets.push(ws);
-        const e = new Encoder();
-        e.writeUint(0);
-        writeSyncStep1(e, serverDoc.tree);
-        ws.send(e.toBytes());
-      },
-      message(ws, data) {
-        if (typeof data == "string") {
-          if (ws.data.path == "/api/agent/bridge" && data.startsWith("{")) fromBridge.push(JSON.parse(data) as Record<string, unknown>);
-          return;
-        }
-        const d = new Decoder(new Uint8Array(data));
-        if (d.readUint() != 0) return;
-        const reply = new Encoder();
-        reply.writeUint(0);
-        readSyncMessage(d, reply, serverDoc.tree, ws);
-        if (reply.length > 1) ws.send(reply.toBytes());
-      },
-    },
-  });
-
-  const root = mkdtempSync("/tmp/erga-attach-daemon-");
-  const home = join(root, "home");
-  const prevHome = process.env.ERGA_HOME;
-  const prevToken = process.env.ERGA_TOKEN;
-  process.env.ERGA_HOME = home;
-  delete process.env.ERGA_TOKEN;
-
-  const origin = `http://127.0.0.1:${server.port}`;
-  saveToken({ origin, clientName: "Erga Bridge", clientId: "c1", accessToken: "tok", expiresAt: Date.now() + 60_000 });
+  const erga = fakeErga({ doc1: docOf({ "index.html": "<h1>Initial</h1>" }) });
+  const { origin, fromBridge, bridges } = erga;
+  const { root, home, close } = bridgeHome(origin);
 
   const ccTranscript = join(root, "cc-session.jsonl");
   // Pre-existing history must NOT be replayed on attach.
@@ -545,7 +486,7 @@ test("ErgaDaemon attaches live sessions, mirrors pane & terminal-typed turns, su
     expect(fromBridge.some((m) => m.type == "hello" && m.attached === true && m.label == "Claude Code (manager)")).toBe(true);
 
     // 2. Pane prompt -> delivered via hc send, transcript reply mirrored WITHOUT duplicating user bubble, turn_done emitted.
-    const ws = bridgeSockets.at(-1)!;
+    const ws = bridges.at(-1)!;
     ws.send(JSON.stringify({ type: "prompt", doc: "doc1", text: "What's our codename?", context: null }));
     await until(() => hcSent.length == 1);
     expect(hcSent[0]).toEqual({ terminalId: "t1", text: "[erga-pane] What's our codename?" });
@@ -626,8 +567,8 @@ test("ErgaDaemon attaches live sessions, mirrors pane & terminal-typed turns, su
     const wRes = await daemon.connectAgent({ origin, document: "/d/doc1", attach: waiterTarget });
     expect(wRes.ok && [wRes.delivery, Boolean(wRes.waitCommand?.startsWith("erga-bridge wait "))]).toEqual(["waiter", true]);
     const wId = wRes.ok ? wRes.id : "";
-    await until(() => bridgeSockets.length >= 2);
-    const wWs = bridgeSockets.at(-1)!;
+    await until(() => bridges.length >= 2);
+    const wWs = bridges.at(-1)!;
 
     const waiting = daemon.waitAttachedPrompt(wId, { timeoutMs: 5_000 });
     wWs.send(JSON.stringify({ type: "prompt", doc: "doc1", text: "Ping waiter", context: null }));
@@ -717,12 +658,8 @@ test("ErgaDaemon attaches live sessions, mirrors pane & terminal-typed turns, su
     await daemon2.stop();
   } finally {
     await daemon.stop().catch(() => {});
-    server.stop(true);
-    serverDoc.destroy();
-    if (prevHome === undefined) delete process.env.ERGA_HOME;
-    else process.env.ERGA_HOME = prevHome;
-    if (prevToken !== undefined) process.env.ERGA_TOKEN = prevToken;
-    rmSync(root, { recursive: true, force: true });
+    close();
+    erga.stop();
   }
 });
 
@@ -909,19 +846,6 @@ test("attached images reach a bridge-connected terminal agent as readable local 
   const jpegBytes = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9]);
   const jpegB64 = Buffer.from(jpegBytes).toString("base64");
 
-  const root = mkdtempSync("/tmp/erga-attach-img-");
-  const home = join(root, "home");
-  const repo = join(root, "repo");
-  mkdirSync(repo, { recursive: true });
-  const prevHome = process.env.ERGA_HOME;
-  const prevToken = process.env.ERGA_TOKEN;
-  process.env.ERGA_HOME = home;
-  delete process.env.ERGA_TOKEN;
-
-  // Initialize a git repo in `repo` so we verify staged attachments never dirty `git status`.
-  const gitInit = Bun.spawnSync(["git", "-C", repo, "init", "-q"]);
-  expect(gitInit.exitCode).toBe(0);
-
   const platform = fakePlatform({
     agentSettings: async () => ({ missing: "no API keys configured" }),
     directory: { route: async (id: string) => ({ id, owner: "ada", test: false }), users: { isAdmin: async () => false } },
@@ -960,7 +884,13 @@ test("attached images reach a bridge-connected terminal agent as readable local 
   });
 
   const origin = `http://127.0.0.1:${server.port}`;
-  saveToken({ origin, clientName: "Erga Bridge", clientId: "c1", accessToken: "tok", expiresAt: Date.now() + 60_000 });
+  const { root, home, close } = bridgeHome(origin);
+  const repo = join(root, "repo");
+  mkdirSync(repo, { recursive: true });
+
+  // Initialize a git repo in `repo` so we verify staged attachments never dirty `git status`.
+  const gitInit = Bun.spawnSync(["git", "-C", repo, "init", "-q"]);
+  expect(gitInit.exitCode).toBe(0);
 
   const ccTranscript = join(root, "cc.jsonl");
   writeFileSync(ccTranscript, "");
@@ -1080,9 +1010,6 @@ test("attached images reach a bridge-connected terminal agent as readable local 
   } finally {
     await daemon.stop().catch(() => {});
     server.stop(true);
-    if (prevHome === undefined) delete process.env.ERGA_HOME;
-    else process.env.ERGA_HOME = prevHome;
-    if (prevToken !== undefined) process.env.ERGA_TOKEN = prevToken;
-    rmSync(root, { recursive: true, force: true });
+    close();
   }
 });

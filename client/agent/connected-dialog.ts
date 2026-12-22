@@ -9,6 +9,7 @@
 
 import type { ConnectedAgents } from "../../contracts/http/agent";
 import { esc } from "../../shared/html";
+import { pageDialog, say } from "../common/dialog";
 import { asUser } from "../common/tools";
 
 type Agent = ConnectedAgents["agents"][number];
@@ -43,11 +44,7 @@ async function load() {
   render();
 }
 
-function said(text: string, error = false) {
-  const hint = dialog!.querySelector<HTMLElement>(".hint")!;
-  hint.textContent = text;
-  hint.classList.toggle("error", error);
-}
+const said = (text: string, error = false) => say(dialog!, text, error);
 
 /** "just now", "5 min ago", "3 h ago", else the day. */
 export function ago(at: number, now = Date.now()): string {
@@ -114,19 +111,15 @@ async function disconnect(choice: string) {
 }
 
 function make(): HTMLDialogElement {
-  document.head.insertAdjacentHTML("beforeend", `<style>${STYLE}</style>`);
-  const d = document.createElement("dialog");
-  d.id = "erga-agents";
-  d.setAttribute("aria-labelledby", "erga-agents-title");
-  d.innerHTML = `<header><h2 id="erga-agents-title">Connected agents</h2><button type="button" class="close" aria-label="Close">✕</button></header>
-<div class="ca-body"><ul class="ca-list" aria-label="Your connected agents"></ul>
+  const d = pageDialog(
+    "erga-agents",
+    "Connected agents",
+    `<div class="ca-body"><ul class="ca-list" aria-label="Your connected agents"></ul>
 <div class="ca-empty" hidden><p><b>No agents connected</b></p><p class="sub">To connect one, open a document, then the agent panel's menu: Connect your agent…</p></div>
-<p class="hint" role="status"></p></div>`;
-  document.body.append(d);
-  d.querySelector(".close")!.addEventListener("click", () => d.close());
-  // A click on the backdrop (the dialog itself, outside its content) closes it.
+<p class="hint" role="status"></p></div>`,
+    STYLE
+  );
   d.addEventListener("click", (e) => {
-    if (e.target == d) return d.close();
     const t = e.target as Element,
       row = t.closest<HTMLElement>("li.ca-row"),
       choice = row?.dataset.choice;
@@ -146,16 +139,8 @@ function make(): HTMLDialogElement {
 }
 
 const STYLE = `
-#erga-agents { width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 48px); padding: 0; border: 1px solid var(--panel-border);
-  border-radius: 14px; background: var(--bg); color: var(--fg); box-shadow: var(--shadow); font: 14px/1.45 var(--font-text); }
+#erga-agents { width: min(560px, calc(100vw - 24px)); }
 #erga-agents[open] { display: flex; flex-direction: column; }
-#erga-agents [hidden] { display: none !important; }
-#erga-agents::backdrop { background: rgba(0, 0, 0, 0.25); }
-#erga-agents header { position: static; margin: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px;
-  border-bottom: 1px solid var(--rule); }
-#erga-agents h2 { margin: 0; font-size: 18px; color: var(--fg-strong); }
-#erga-agents .close { border: 0; background: none; color: var(--chrome); font-size: 16px; cursor: pointer; padding: 4px 8px; border-radius: 6px; }
-#erga-agents .close:hover { color: var(--chrome-hover); background: var(--code-bg); }
 #erga-agents .ca-body { overflow-y: auto; padding: 6px 20px 14px; }
 #erga-agents .ca-list { list-style: none; margin: 0; padding: 0; }
 #erga-agents .ca-row { display: grid; grid-template-columns: 1fr auto; column-gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--rule); }
@@ -174,18 +159,14 @@ const STYLE = `
 #erga-agents .ca-docs span { color: var(--soft); }
 #erga-agents .ca-acts { grid-column: 2; grid-row: 1 / span 3; align-self: center; display: flex; gap: 8px; }
 #erga-agents .ca-row:has(.ca-note) .ca-acts { grid-row: 1 / span 4; }
-#erga-agents .pill { font: inherit; padding: 5px 14px; border: 1px solid var(--panel-border); border-radius: 999px; background: var(--code-bg);
-  color: var(--fg); cursor: pointer; white-space: nowrap; }
-#erga-agents .pill:hover { border-color: var(--chrome); }
+#erga-agents .pill { white-space: nowrap; }
 #erga-agents .pill.sure { color: #fff; background: #d0453a; border-color: #d0453a; }
 #erga-agents .pill:disabled { opacity: 0.6; cursor: default; }
 #erga-agents .ca-empty { padding: 18px 0 8px; text-align: center; }
 #erga-agents .ca-empty p { margin: 0; }
 #erga-agents .ca-empty b { color: var(--fg-strong); font-size: 15px; }
-#erga-agents .sub { margin-top: 4px; color: var(--soft); }
-#erga-agents .hint { margin: 8px 0 0; color: var(--soft); font-size: 13px; }
+#erga-agents .hint { margin-top: 8px; }
 #erga-agents .hint:empty { display: none; }
-#erga-agents .hint.error { color: #c0392b; }
 @media (max-width: 520px) {
   #erga-agents .ca-row { grid-template-columns: 1fr; }
   #erga-agents .ca-row .ca-acts, #erga-agents .ca-row:has(.ca-note) .ca-acts { grid-column: 1; grid-row: auto; margin: 10px 0 0 15px; }

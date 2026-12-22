@@ -15,7 +15,6 @@ export const OIDC = "oidc";
 
 /** The OAuth providers Erga can sign people in with (server/identity/providers.ts). */
 export const OAUTH_PROVIDERS = ["github", "google"] as const;
-export type OAuthProviderId = (typeof OAUTH_PROVIDERS)[number];
 
 /**
  * Each way to sign in, as the app names it. The app reads this table by a provider's id and never asks which provider it

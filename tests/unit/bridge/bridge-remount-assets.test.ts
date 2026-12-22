@@ -11,12 +11,10 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as Y from "yjs";
 import { YjsDiskSync } from "../../../bridge/core/yjs-sync.ts";
-import { encodeStart } from "../../../contracts/room/socket.ts";
-import { Decoder, Encoder, readSyncMessage, writeSyncStep1, writeUpdate } from "../../../contracts/room/yjs.ts";
+import { docOf, fakeErga, noopWatch } from "../../helpers/erga-doc.ts";
 import { until } from "../../helpers/until.ts";
-import { DocSet, roomInfo, assetAt, dropFile, putAsset, putText, textAt } from "../../../document/model/content.ts";
+import { DocSet, assetAt, dropFile, putAsset, textAt } from "../../../document/model/content.ts";
 
 /** What one file's answer takes from erga.dev, about: the server's answer time at the remount (not a pause of the test's). */
 const ANSWER_MS = 20;
@@ -43,84 +41,42 @@ interface Erga {
 }
 
 async function withErga(images: number, run: (t: Erga) => Promise<void>) {
-  const doc = new DocSet();
+  const doc = docOf(Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`p${i}.html`, `<h1>Page ${i}</h1>`])));
   const blobs = new Map<string, Uint8Array>();
   doc.transact(() => {
-    roomInfo(doc).set("epoch", "ep-1");
-    for (let i = 0; i < 50; i++) {
-      const t = new Y.Text();
-      t.insert(0, `<h1>Page ${i}</h1>`);
-      putText(doc, `p${i}.html`, t);
-    }
     for (let i = 0; i < images; i++) {
       blobs.set(`img/${i}.png`, image(i));
       putAsset(doc, `img/${i}.png`, sha256(image(i)));
     }
   });
   const asked: Erga["asked"] = { fetched: 0, put: 0, far: false };
-  const sockets = new Set<Bun.ServerWebSocket<unknown>>();
-  doc.tree.on("update", (u: Uint8Array, origin: unknown) => {
-    const e = new Encoder();
-    e.writeUint(0);
-    writeUpdate(e, u);
-    for (const ws of sockets) if (ws !== origin) ws.send(e.toBytes());
-  });
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(req, srv) {
-      const p = decodeURIComponent(new URL(req.url).pathname);
-      if (p == "/d/big/api/start")
-        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, ["", Y.encodeStateAsUpdate(doc.tree)])));
-      if (p == "/d/big/api/room" && srv.upgrade(req)) return undefined;
-      if (req.method == "PUT" && p.startsWith("/d/big/api/files/")) {
-        const rel = p.slice("/d/big/api/files/".length);
-        const bytes = new Uint8Array(await req.arrayBuffer());
-        asked.put++;
-        blobs.set(rel, bytes);
-        putAsset(doc, rel, sha256(bytes));
-        return Response.json({ ok: true, path: rel, kind: "file", hash: sha256(bytes) });
-      }
-      const blob = p.startsWith("/d/big/doc/") ? blobs.get(p.slice("/d/big/doc/".length)) : undefined;
-      if (!blob) return new Response("not found", { status: 404 });
-      asked.fetched++;
-      if (asked.far) await Bun.sleep(ANSWER_MS);
-      if (asked.held?.rel == p.slice("/d/big/doc/".length)) await asked.held.until;
-      return new Response(new Uint8Array(blob));
-    },
-    websocket: {
-      open(ws) {
-        sockets.add(ws);
-        const e = new Encoder();
-        e.writeUint(0);
-        writeSyncStep1(e, doc.tree);
-        ws.send(e.toBytes());
-      },
-      message(ws, data) {
-        if (typeof data == "string") return;
-        const d = new Decoder(new Uint8Array(data));
-        if (d.readUint() != 0) return;
-        const r = new Encoder();
-        r.writeUint(0);
-        readSyncMessage(d, r, doc.tree, ws);
-        if (r.length > 1) ws.send(r.toBytes());
-      },
-      close(ws) {
-        sockets.delete(ws);
-      },
-    },
+  const erga = fakeErga({ big: doc }, async (path, req) => {
+    const [, get, put] = /^\/d\/big\/(?:doc\/(.+)|api\/files\/(.+))$/.exec(path) ?? [];
+    if (put) {
+      const bytes = new Uint8Array(await req.arrayBuffer());
+      asked.put++;
+      blobs.set(put, bytes);
+      putAsset(doc, put, sha256(bytes));
+      return Response.json({ ok: true, path: put, kind: "file", hash: sha256(bytes) });
+    }
+    const blob = get && blobs.get(get);
+    if (!blob) return undefined;
+    asked.fetched++;
+    if (asked.far) await Bun.sleep(ANSWER_MS);
+    if (asked.held?.rel == get) await asked.held.until;
+    return new Response(new Uint8Array(blob));
   });
   const root = mkdtempSync(join(tmpdir(), "erga-remount-assets-"));
   const dir = join(root, "dir");
   const mount = (log?: (line: string) => void) =>
     new YjsDiskSync({
       log,
-      origin: `http://127.0.0.1:${server.port}`,
+      origin: erga.origin,
       docId: "big",
       dir,
       base: join(root, "base"),
       token: async () => "tok",
-      watch: (() => ({ close() {} })) as never,
+      watch: noopWatch,
     });
   try {
     const put = (rel: string, bytes: Uint8Array | null) => {
@@ -130,8 +86,7 @@ async function withErga(images: number, run: (t: Erga) => Promise<void>) {
     };
     await run({ mount, dir, base: join(root, "base"), doc, blobs, asked, put });
   } finally {
-    server.stop(true);
-    doc.destroy();
+    erga.stop();
     rmSync(root, { recursive: true, force: true });
   }
 }

@@ -15,6 +15,7 @@
 
 import { AGENT_CONNECTED, agentPrompt, CONNECT_AGENT } from "./agent-prompt";
 import { showCopied } from "./copied";
+import { shadowDialog } from "./dialog";
 
 export type Way = "bridge" | "mcp" | "token";
 export type Scope = "document" | "documents" | "admin";
@@ -92,27 +93,19 @@ export interface ConnectDialogOptions {
   admin?: boolean;
 }
 
-const CLOSE = `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
 const CHEVRON = `<svg class="chevron" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 3l4 4-4 4"/></svg>`;
 
 const CSS = `
 :host { --bg: #fff; --fg: #3a3a40; --fg-strong: #1c1c1f; --soft: #6b6b73; --ring: #e6e6ea; --rule: #e6e6ea; --chrome: #a1a1a9; --caret: #3b7cf0; }
 :host(.dark) { --bg: #1f1f23; --fg: #c9c9d1; --fg-strong: #ececf1; --soft: #8f8f99; --ring: #2f2f35; --rule: #34343b; --caret: #6aa1ff; }
 * { box-sizing: border-box; }
-dialog { width: min(420px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; padding: 0; border: 1px solid var(--ring); border-radius: 12px;
-  background: var(--bg); color: var(--fg); box-shadow: 0 18px 50px rgba(0, 0, 0, .18), 0 1px 2px rgba(0, 0, 0, .06); text-align: left;
-  font: 400 14px/1.4 "Erga Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
-dialog::backdrop { background: rgba(0, 0, 0, .18); }
+dialog { width: min(420px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; text-align: left; -webkit-font-smoothing: antialiased; }
 :host(.dark) dialog::backdrop { background: rgba(0, 0, 0, .4); }
-.body { position: relative; padding: 20px; outline: none; }
-h2 { margin: 0 0 2px; font-size: 15px; font-weight: 600; color: var(--fg-strong); }
+h2 { margin-bottom: 2px; }
 p { margin: 0; }
 .sub { margin-bottom: 12px; color: var(--soft); font-size: 12.5px; }
 button, select { font: inherit; margin: 0; }
-.close { position: absolute; top: 12px; right: 12px; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px;
-  background: transparent; color: var(--soft); cursor: pointer; }
-.close:hover { color: var(--fg-strong); background: color-mix(in srgb, var(--fg-strong) 8%, transparent); }
-:is(.close, .head, .copy, select):focus-visible { outline: 2px solid var(--caret); outline-offset: 2px; }
+:is(.head, .copy, select):focus-visible { outline: 2px solid var(--caret); outline-offset: 2px; }
 .ways { display: grid; gap: 8px; }
 .way { border: 1px solid var(--rule); border-radius: 10px; transition: border-color 150ms ease; }
 .way.open { border-color: color-mix(in srgb, var(--fg) 36%, transparent); }
@@ -190,34 +183,30 @@ export function mountConnectDialog(o: ConnectDialogOptions) {
 
   const showTokenWay = o.pastedTokens !== false;
   const ways: readonly Way[] = showTokenWay ? ["bridge", "mcp", "token"] : ["bridge", "mcp"];
-  const host = document.createElement("erga-connect");
-  // The page's own style can't hide it.
-  host.style.setProperty("display", "contents", "important");
-  const root = host.attachShadow({ mode: "open" });
-  root.innerHTML =
-    `<style>${CSS}</style><dialog aria-labelledby="title"><div class="body" tabindex="-1" autofocus>` +
-    `<button class="close" type="button" aria-label="Close">${CLOSE}</button>` +
-    `<h2 id="title">Connect an agent</h2><p class="sub">Copy a prompt and paste it into your agent.</p><div class="ways">` +
-    way(
-      "bridge",
-      "Use the Erga Bridge <i>(Recommended)</i>",
-      "Work with your agent directly in Erga's agent pane.",
-      `<span class="wait" role="status" hidden><i></i>Waiting for your agent…</span>`
-    ) +
-    way("mcp", "Connect via MCP", "Add Erga's stateless MCP server to any agent.") +
-    (showTokenWay
-      ? way(
-          "token",
-          "Connect via token",
-          o.tokens ? tokenText[scope()] : "Sign in to make a token.",
-          `<label>Expires <select name="hours" aria-label="How long the token lasts">${HOURS.map(([h, l]) => `<option value="${h}">${l}</option>`).join("")}</select></label>`
-        )
-      : "") +
-    `</div></div></dialog>`;
-  const dialog = root.querySelector("dialog")!;
+  const { host, root, dialog } = shadowDialog(
+    "erga-connect",
+    "Connect an agent",
+    `<p class="sub">Copy a prompt and paste it into your agent.</p><div class="ways">` +
+      way(
+        "bridge",
+        "Use the Erga Bridge <i>(Recommended)</i>",
+        "Work with your agent directly in Erga's agent pane.",
+        `<span class="wait" role="status" hidden><i></i>Waiting for your agent…</span>`
+      ) +
+      way("mcp", "Connect via MCP", "Add Erga's stateless MCP server to any agent.") +
+      (showTokenWay
+        ? way(
+            "token",
+            "Connect via token",
+            o.tokens ? tokenText[scope()] : "Sign in to make a token.",
+            `<label>Expires <select name="hours" aria-label="How long the token lasts">${HOURS.map(([h, l]) => `<option value="${h}">${l}</option>`).join("")}</select></label>`
+          )
+        : "") +
+      `</div>`,
+    CSS
+  );
   const part = <T extends HTMLElement = HTMLElement>(id: Way, sel: string) => root.querySelector<T>(`[data-way="${id}"] ${sel}`)!;
   if (showTokenWay && !o.tokens) part("token", ".head").setAttribute("aria-disabled", "true");
-  (document.body ?? document.documentElement).append(host);
 
   let state = CONNECT_CLOSED;
   /** The prompt of `id` as it shows: the token's has the place of its token, which Copy makes. */
@@ -296,17 +285,10 @@ export function mountConnectDialog(o: ConnectDialogOptions) {
     render();
     dialog.showModal();
   }
-  root.querySelector(".close")!.addEventListener("click", () => dialog.close());
-  // A click on the backdrop (the dialog itself, outside its content) closes it.
-  dialog.addEventListener("click", (e) => {
-    if (e.target == dialog) dialog.close();
-  });
   dialog.addEventListener("close", () => {
     for (const id of ways) say(id, "");
     apply({ t: "closed" });
   });
-  // Its keys are its own: not the page's.
-  dialog.addEventListener("keydown", (e) => e.stopPropagation());
   for (const id of ways) {
     part(id, ".head").addEventListener("click", () => {
       if (id == "token" && !o.tokens) return;

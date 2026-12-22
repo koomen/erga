@@ -18,10 +18,9 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { DeployError, type Fetch } from "./http";
-import { TryLater } from "./github";
+import { askGitHub, TryLater } from "./github";
 import { type Release, unpackRelease } from "./release-format";
 import {
-  DEPLOYER_AGENT,
   ghcrUrl,
   MANIFEST_ACCEPT,
   MAX_BYTES,
@@ -50,11 +49,7 @@ const manifestOf = (fetch: Fetch, spec: RepoBranch, commit: string) =>
     /** One GET of the registry: its answer when it is 200 or 404; no answer, a limit or a fault of its own is TryLater. */
     const get = (url: string, headers: Record<string, string>) =>
       Effect.gen(function* () {
-        const r = yield* Effect.tryPromise({
-          try: () => fetch(url, { headers: { "User-Agent": DEPLOYER_AGENT, ...headers } }),
-          catch: (e) => later(e instanceof Error ? e.message : String(e)),
-        });
-        if (r.status == 429 || r.status >= 500) return yield* later(`it answered ${r.status}`);
+        const r = yield* askGitHub(fetch, url, headers, later);
         if (r.status == 401 || r.status == 403)
           return yield* new DeployError({
             message: `GitHub's registry refused to give ${at} with no login (it answered ${r.status}): the package ghcr.io/${name} must be public.`,

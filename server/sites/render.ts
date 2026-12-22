@@ -1,7 +1,7 @@
 // A published document, served directly: its page rendered on the domain itself, with no frame and no pages origin,
 // as close to a static file as it gets. On the Erga domain, Erga's controls (the viewer's glass bars) may sit on top,
 // in a shadow root of their own (the document's publishing setting). Every document still renders in a frame on its
-// own origin in the viewer (server/documents/view.ts, pagesRoutes); a published one skips that because an admin put
+// own origin in the viewer (server/documents/pages-origin.ts); a published one skips that because an admin put
 // that version there: on the Erga domain its script runs on this site's own origin, where it acts as whoever views it.
 //
 // This file renders: a publish's page (`renderSite`) and the controls (`siteHeader`). publishing.ts keeps the
@@ -46,7 +46,7 @@ const VIEWPORT = `<meta name="viewport" content="width=device-width, initial-sca
 export const BAND = "calc(max(12px, env(safe-area-inset-top)) + 46px)";
 /**
  * What a page gets in its head: it stops dead at its top and bottom, as the viewer's frame makes it
- * (server/pages/viewer.ts, HOST_SCRIPT's still). In the published page, BAND_SLOT is where serve.ts puts BAND_RULE for
+ * (page-runtime/reader/reader.ts). In the published page, BAND_SLOT is where serve.ts puts BAND_RULE for
  * a site with Erga's bars (withBand).
  */
 const BAND_SLOT = "/*erga:band*/";

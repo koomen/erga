@@ -41,23 +41,28 @@ export const FILE = /(?:^|\/)[^/]+\.(?!html?$)[a-z0-9]+$/i;
 
 /** A styled 404 page shown when a frame navigates to a missing page inside an authorized document. */
 function missingPage(shell: string, prefix: string): Response {
-  const headers = new Headers({
-    "Content-Type": "text/html; charset=utf-8",
-    "Cache-Control": "private, no-store",
-    "Content-Security-Policy": `frame-ancestors ${shell}`,
-    "Referrer-Policy": "no-referrer",
-    "X-Content-Type-Options": "nosniff",
-  });
   return new Response(
     `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Page not found</title>` +
       `<style>body{margin:0;padding:96px 24px;font:15px/1.5 system-ui,sans-serif;background:#fff;color:#1c1c1f}main{max-width:440px;margin:0 auto}h1{margin:0 0 8px;font-size:18px;font-weight:600}p{margin:0 0 16px;color:#52525b}a{color:#0066cc;text-decoration:none}a:hover{text-decoration:underline}@media(prefers-color-scheme:dark){body{background:#111113;color:#f4f4f5}p{color:#a1a1aa}a{color:#60a5fa}}</style>` +
       `<main><h1>Page not found</h1><p>This document has no page here.</p><a href="${esc(prefix)}index.html">Open index.html</a></main>` +
       `<script>if(parent!=window)parent.postMessage({type:"erga-missing"},${JSON.stringify(shell).replace(/</g, "\\u003c")})</script>`,
-    { status: 404, headers }
+    { status: 404, headers: { ...framed(shell), "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store" } }
   );
 }
 
-const PF_VARY = "X-Erga-Parent-Fetch, X-Erga-Page, Range, Cookie, Authorization, Sec-Fetch-Site, Sec-Fetch-Dest, Service-Worker";
+/** What every answer with a document's file carries on the app's origin (serveParentFetchFile, below). */
+const GUARDED = {
+  "Content-Security-Policy": "sandbox",
+  "X-Content-Type-Options": "nosniff",
+  Vary: "X-Erga-Parent-Fetch, X-Erga-Page, Range, Cookie, Authorization, Sec-Fetch-Site, Sec-Fetch-Dest, Service-Worker",
+  [OWN_ACCOUNT]: "1",
+};
+/** The same for a file that a frame of `shell` shows. */
+const framed = (shell: string) => ({
+  ...GUARDED,
+  "X-Erga-Frame-CSP": `frame-ancestors ${shell}`,
+  "Referrer-Policy": "no-referrer",
+});
 
 /** A document and its permissions, asked for alongside sessionOf so parent-fetch file reads pay one DB round trip. */
 export type LoadedFileDoc = Awaited<ReturnType<Platform["directory"]["load"]>>;
@@ -93,14 +98,7 @@ export async function serveParentFetchFile(
   const plain = (body: string, status: number) =>
     new Response(body, {
       status,
-      headers: {
-        "Content-Type": "text/plain; charset=utf-8",
-        "Cache-Control": "private, no-store",
-        "Content-Security-Policy": "sandbox",
-        "X-Content-Type-Options": "nosniff",
-        Vary: PF_VARY,
-        [OWN_ACCOUNT]: "1",
-      },
+      headers: { ...GUARDED, "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "private, no-store" },
     });
   if (request.method != "GET" && request.method != "HEAD") return plain("Method not allowed", 405);
   if (request.headers.get("x-erga-parent-fetch") != "1") return plain("Parent fetch header required", 403);
@@ -185,56 +183,27 @@ export async function serveParentFetchFile(
   if (answer.status == 302) {
     const location = answer.headers.get("location") ?? "";
     await answer.body?.cancel();
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "X-Erga-Redirect": location,
-        "Cache-Control": "private, no-store",
-        "Content-Security-Policy": "sandbox",
-        "X-Content-Type-Options": "nosniff",
-        Vary: PF_VARY,
-        [OWN_ACCOUNT]: "1",
-      },
-    });
+    return new Response(null, { status: 204, headers: { ...GUARDED, "X-Erga-Redirect": location, "Cache-Control": "private, no-store" } });
   }
   if (isPage && answer.status == 404) {
     await answer.body?.cancel();
-    const res = missingPage(shell, prefix);
-    const headers = new Headers(res.headers);
-    headers.set("Content-Security-Policy", "sandbox");
-    headers.set("X-Erga-Frame-CSP", `frame-ancestors ${shell}`);
-    headers.set("Vary", PF_VARY);
-    headers.set(OWN_ACCOUNT, "1");
-    return new Response(res.body, { status: 404, headers });
+    return missingPage(shell, prefix);
   }
 
   const type = answer.headers.get("content-type") ?? "";
   const found = answer.status == 200 || answer.status == 304;
   const isHtmlPage = isPage && found && /^text\/html\b/i.test(type);
+  const headers = new Headers(answer.headers);
+  for (const [name, value] of Object.entries(framed(shell))) headers.set(name, value);
+  headers.set("Cache-Control", answer.status == 404 ? "private, no-store" : "private, no-cache");
   if (!isHtmlPage) {
-    const headers = new Headers(answer.headers);
-    headers.set("Cache-Control", answer.status == 404 ? "private, no-store" : "private, no-cache");
-    headers.set("Content-Security-Policy", "sandbox");
-    headers.set("X-Erga-Frame-CSP", `frame-ancestors ${shell}`);
-    headers.set("Referrer-Policy", "no-referrer");
-    headers.set("X-Content-Type-Options", "nosniff");
-    headers.set("Vary", PF_VARY);
-    headers.set(OWN_ACCOUNT, "1");
     if (/^application\/pdf\b/i.test(type)) headers.set("Content-Disposition", "inline");
     return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers });
   }
 
   const etag = answer.headers.get("etag");
-  const headers = new Headers(answer.headers);
   for (const h of ["content-length", "content-range", "accept-ranges"]) headers.delete(h);
   if (etag) headers.set("ETag", etag.replace(/"$/, `${ours}"`));
-  headers.set("Cache-Control", "private, no-cache");
-  headers.set("Content-Security-Policy", "sandbox");
-  headers.set("X-Erga-Frame-CSP", `frame-ancestors ${shell}`);
-  headers.set("Referrer-Policy", "no-referrer");
-  headers.set("X-Content-Type-Options", "nosniff");
-  headers.set("Vary", PF_VARY);
-  headers.set(OWN_ACCOUNT, "1");
   if (answer.status == 304) return new Response(null, { status: 304, headers });
   const text = await answer.text();
   return new Response(

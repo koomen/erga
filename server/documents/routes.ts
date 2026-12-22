@@ -168,7 +168,7 @@ const answered: HttpRoute = Effect.gen(function* () {
   }
   // A document's files (an HTML page, an SVG) are its authors' code. Here, on this site's own origin, they run in a
   // sandbox of their own (an opaque origin, no scripts): opened at this address, a page's script would otherwise act as
-  // whoever opened it, with their session. Pages run on their pages origin (pagesRoutes), never here.
+  // whoever opened it, with their session. Pages run on their pages origin (pages-origin.ts), never here.
   const headers = new Headers(answer.headers);
   headers.set("Content-Security-Policy", "sandbox");
   headers.set("X-Content-Type-Options", "nosniff");

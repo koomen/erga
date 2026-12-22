@@ -56,6 +56,9 @@ export interface PersonActivity {
   tokens: number;
 }
 
+/** A page of a list, as asked for: what they did in `days` days up to `now`'s. */
+type PeopleAsked = { days: number; offset: number; limit: number; now?: number };
+
 /** A page of a list: its people, and whether there are more after them. */
 export interface PeoplePage {
   people: PersonActivity[];
@@ -156,42 +159,38 @@ export class Activity {
    * The most active people in the `days` days up to and with `now`'s: the most edits and views together first, then
    * the most tokens. Admins only.
    */
-  active(by: Actor, o: { days: number; offset: number; limit: number; now?: number }): Effect.Effect<PeoplePage, NotAllowed> {
-    return Effect.gen({ self: this }, function* () {
-      yield* this.users.mustAdmin(by);
-      const last = dayOf(o.now ?? Date.now()),
-        first = last - o.days + 1;
-      const rows = yield* Effect.promise(() =>
-        this.sql.all<Record<string, unknown>>(
-          `SELECT u.login, u.name, u.avatar, u.created, u.last_seen, COUNT(DISTINCT a.day) AS days, ${SUMS},
-         SUM(CASE WHEN metric LIKE 'in:%' OR metric LIKE 'out:%' THEN n ELSE 0 END) AS tokens
-       FROM activity_days a JOIN users u ON u.login = a.login
+  active(by: Actor, o: PeopleAsked): Effect.Effect<PeoplePage, NotAllowed> {
+    return this.people(
+      by,
+      o,
+      `activity_days a JOIN users u ON u.login = a.login
        WHERE a.day BETWEEN ?1 AND ?2 GROUP BY u.login
-       ORDER BY edits + views DESC, tokens DESC, u.login LIMIT ?3 OFFSET ?4`,
-          first,
-          last,
-          o.limit + 1,
-          o.offset
-        )
-      );
-      return { people: rows.slice(0, o.limit).map(personOf), more: rows.length > o.limit };
-    });
+       ORDER BY edits + views DESC, tokens DESC, u.login LIMIT ?3 OFFSET ?4`
+    );
   }
 
   /** The people who joined last, newest first, with what they did in the `days` days up to `now`'s. Admins only. */
-  newest(by: Actor, o: { days: number; offset: number; limit: number; now?: number }): Effect.Effect<PeoplePage, NotAllowed> {
+  newest(by: Actor, o: PeopleAsked): Effect.Effect<PeoplePage, NotAllowed> {
+    return this.people(
+      by,
+      o,
+      `(SELECT * FROM users WHERE created > 0 ORDER BY created DESC, login LIMIT ?3 OFFSET ?4) u
+       LEFT JOIN activity_days a ON a.login = u.login AND a.day BETWEEN ?1 AND ?2
+       GROUP BY u.login ORDER BY u.created DESC, u.login`
+    );
+  }
+
+  /** The people of `from` (the users `u` and their days `a`; ?1 and ?2 the first day and the last, ?3 and ?4 the page). */
+  private people(by: Actor, o: PeopleAsked, from: string): Effect.Effect<PeoplePage, NotAllowed> {
     return Effect.gen({ self: this }, function* () {
       yield* this.users.mustAdmin(by);
-      const last = dayOf(o.now ?? Date.now()),
-        first = last - o.days + 1;
+      const last = dayOf(o.now ?? Date.now());
       const rows = yield* Effect.promise(() =>
         this.sql.all<Record<string, unknown>>(
           `SELECT u.login, u.name, u.avatar, u.created, u.last_seen, COUNT(DISTINCT a.day) AS days, ${SUMS},
          SUM(CASE WHEN metric LIKE 'in:%' OR metric LIKE 'out:%' THEN n ELSE 0 END) AS tokens
-       FROM (SELECT * FROM users WHERE created > 0 ORDER BY created DESC, login LIMIT ?3 OFFSET ?4) u
-       LEFT JOIN activity_days a ON a.login = u.login AND a.day BETWEEN ?1 AND ?2
-       GROUP BY u.login ORDER BY u.created DESC, u.login`,
-          first,
+       FROM ${from}`,
+          last - o.days + 1,
           last,
           o.limit + 1,
           o.offset

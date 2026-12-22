@@ -212,6 +212,21 @@ export const pageOf = async (run: Run, jar: Jar, document: string) => {
   );
 };
 
+/** Ada's three documents. */
+async function seedDocs(run: Run, ada: Jar): Promise<void> {
+  run.erga.docs = [];
+  for (const n of [1, 2, 3]) {
+    const html = `<!doctype html><meta charset="utf-8"><title>Verify ${n}</title><body><h1>Verify ${n}</h1><p>The seed wrote this.</p><p><img src="dot.png" alt=""></p>`;
+    const d = await tool<{ id: string; address: string }>(run, ada, "documents", {
+      op: "create_document",
+      title: `Verify ${n}`,
+      files: { "index.html": html, "dot.png": { base64: PNG } },
+    });
+    run.erga.docs.push({ id: d.id, address: d.address, host: `${d.id}-ada.${run.content}` });
+    console.log(`  document ${n}: ${d.address} (${run.erga.docs[n - 1].host})`);
+  }
+}
+
 /**
  * The seed: for SSO/Access, the rule that lets the gate's people in, ada (admin via setup link) and bob, plus three
  * documents (the third shared with bob). For OAuth on Cloudflare, ada's admin row in D1 and three documents.
@@ -224,17 +239,7 @@ export async function seed(run: Run): Promise<void> {
     const ada = await person(run, "ada");
     const me = await tool<{ login: string; adminPower: boolean }>(run, ada, "whoami");
     if (me.login != "ada" || !me.adminPower) throw new Error(`ada is not the admin: whoami: ${JSON.stringify(me).slice(0, 200)}`);
-    run.erga.docs = [];
-    for (const n of [1, 2, 3]) {
-      const html = `<!doctype html><meta charset="utf-8"><title>Verify ${n}</title><body><h1>Verify ${n}</h1><p>The seed wrote this.</p><p><img src="dot.png" alt=""></p>`;
-      const d = await tool<{ id: string; address: string }>(run, ada, "documents", {
-        op: "create_document",
-        title: `Verify ${n}`,
-        files: { "index.html": html, "dot.png": { base64: PNG } },
-      });
-      run.erga.docs.push({ id: d.id, address: d.address, host: `${d.id}-ada.${run.content}` });
-      console.log(`  document ${n}: ${d.address} (${run.erga.docs[n - 1].host})`);
-    }
+    await seedDocs(run, ada);
     saveRun(run);
     return;
   }
@@ -249,17 +254,7 @@ export async function seed(run: Run): Promise<void> {
       `ada is not the admin: the setup page ${asked.status}, its last step ${claimed.status}; whoami: ${JSON.stringify(me).slice(0, 200)}`
     );
   await person(run, "bob");
-  run.erga.docs = [];
-  for (const n of [1, 2, 3]) {
-    const html = `<!doctype html><meta charset="utf-8"><title>Verify ${n}</title><body><h1>Verify ${n}</h1><p>The seed wrote this.</p><p><img src="dot.png" alt=""></p>`;
-    const d = await tool<{ id: string; address: string }>(run, ada, "documents", {
-      op: "create_document",
-      title: `Verify ${n}`,
-      files: { "index.html": html, "dot.png": { base64: PNG } },
-    });
-    run.erga.docs.push({ id: d.id, address: d.address, host: `${d.id}-ada.${run.content}` });
-    console.log(`  document ${n}: ${d.address} (${run.erga.docs[n - 1].host})`);
-  }
+  await seedDocs(run, ada);
   await tool(run, ada, "documents", { op: "share_document", document: run.erga.docs[2].address, login: "bob", role: "editor" });
   saveRun(run);
 }

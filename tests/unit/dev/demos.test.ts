@@ -363,7 +363,7 @@ test("adaptErgaCssForViewport preserves specificity, balanced braces, and contai
   expect(adapted).toContain(":where(.erga-vp) button { font: inherit; color: inherit; }");
   expect(adapted).toContain(":where(.erga-vp) ::selection { background: blue; }");
   expect(adapted).toContain("@container erga-vp (max-width: 759.98px) { .erga-bar-l { max-width: 42cqw; } }");
-  expect(adapted).toContain('@media (prefers-color-scheme: dark) { .erga-vp:not([data-theme="light"]) { --bg: #18181b; } }');
+  expect(adapted).toContain('@media all { .erga-vp[data-theme="dark"] { --bg: #18181b; } }');
   expect(adapted).not.toContain("@media print");
 
   // Full live Erga CSS stays syntactically balanced with no leftover :root/:host/vw

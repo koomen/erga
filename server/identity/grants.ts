@@ -275,6 +275,11 @@ export class Grants {
       );
       for (const { id } of before) await this.revoke(row.login, id, CONNECTED_AGAIN, now);
     }
+    return this.used(row, now);
+  }
+
+  /** The grant of a row that works, with its last use (written at most each TOUCH_MS). */
+  private async used(row: Row, now: number): Promise<Grant> {
     if (row.last_used == null || now - Number(row.last_used) > TOUCH_MS) {
       await this.sql.run("UPDATE agent_grants SET last_used = ?2 WHERE id = ?1", row.id, now).catch(() => {});
       row.last_used = now;
@@ -304,6 +309,8 @@ export class Grants {
         agent.sub,
         clientId
       );
+    const works = (row: Row | undefined): row is Row =>
+      !!row && row.revoked == null && row.login == acct && SCOPES.includes(row.scope as Scope);
     let [row] = await find();
     if (!row) {
       const id = randomString(16, ALPHABET);
@@ -326,7 +333,7 @@ export class Grants {
       }
       [row] = await find();
     }
-    if (!row || row.revoked != null || row.login != acct || !SCOPES.includes(row.scope as Scope)) return null;
+    if (!works(row)) return null;
     if (Number(row.expires) <= now) {
       const expires = now + (await this.maxDays()) * 86_400_000;
       const renewed = await this.sql.all<Row>(
@@ -340,14 +347,10 @@ export class Grants {
         await this.changed(acct, row.id);
       } else {
         [row] = await find();
-        if (!row || row.revoked != null || Number(row.expires) <= now || row.login != acct || !SCOPES.includes(row.scope as Scope))
-          return null;
+        if (!works(row) || Number(row.expires) <= now) return null;
       }
-    } else if (row.last_used == null || now - Number(row.last_used) > TOUCH_MS) {
-      await this.sql.run("UPDATE agent_grants SET last_used = ?2 WHERE id = ?1", row.id, now).catch(() => {});
-      row.last_used = now;
     }
-    return fromRow(row);
+    return this.used(row, now);
   }
 
   /**

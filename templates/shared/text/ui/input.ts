@@ -233,7 +233,7 @@ export function textDrop(ts: TextState, e: DragEvent, images: boolean): ReturnTy
 }
 
 /**
- * Puts the files dropped or pasted at `at` (drop.ts, pasteFiles) there, in order: an image as an `<img>` (with its
+ * Puts the files dropped or pasted at `at` (clipboard.ts, pasteFiles) there, in order: an image as an `<img>` (with its
  * size, if known: the page keeps its place while the bytes come), another file as a link to it with its name as the
  * text. Images at the start or end of a paragraph or heading go in as paragraphs of their own, before or after it;
  * in the middle of the text, or into an empty line, as they are. No image is wider than the text. The caret stays

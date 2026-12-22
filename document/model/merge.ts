@@ -25,6 +25,10 @@ function lineAt(text: string, pos: number): number {
   return line;
 }
 
+/** The log's line for a merge that left out some of the changes to `path`. */
+export const partialMerge = (path: string, dropped: readonly { line: number; tag?: string }[]) =>
+  `partial merge on ${path}: ${dropped.length} change(s) not applied (${dropped.map((d) => `line ${d.line}${d.tag ? ` ${d.tag}` : ""}`).join(", ")})`;
+
 /**
  * One plain sentence naming the file, line and tag that were not applied so a writer/agent can read again and retry.
  * (A line is named one time, with the first tag named for it: a word moved is two changes on one line.)

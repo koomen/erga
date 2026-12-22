@@ -10,6 +10,7 @@ import { formatBridgeInstructions, type BridgeMountInfo } from "../../shared/ins
 import { cachedToken, defaultOrigin, ergaFetch, getAccessToken, normalizeOrigin } from "./auth.ts";
 import { daemonRpc, daemonSocketPath, withoutHcTerminalIdentity } from "./daemon-io.ts";
 import { BRIDGE_GUIDES } from "./guides.ts";
+import { eachLine } from "../drivers/stdio.ts";
 
 interface JsonRpcReq {
   jsonrpc?: string;
@@ -229,12 +230,8 @@ export async function runMcpServer(opts: McpServerOptions): Promise<void> {
     }
   }
 
-  const reader = Bun.stdin.stream().getReader();
-  const dec = new TextDecoder();
   const inFlight = new Set<Promise<void>>();
-  let buf = "";
-  const dispatchLine = (line: string) => {
-    if (!line.trim()) return;
+  await eachLine(Bun.stdin.stream(), (line) => {
     let raw: unknown;
     try {
       raw = JSON.parse(line);
@@ -258,17 +255,6 @@ export async function runMcpServer(opts: McpServerOptions): Promise<void> {
       })
       .finally(() => inFlight.delete(task));
     inFlight.add(task);
-  };
-
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buf += dec.decode(value, { stream: true });
-    const lines = buf.split("\n");
-    buf = lines.pop() ?? "";
-    for (const line of lines) dispatchLine(line);
-  }
-  buf += dec.decode();
-  if (buf.trim()) dispatchLine(buf);
+  });
   if (inFlight.size) await Promise.allSettled(inFlight);
 }

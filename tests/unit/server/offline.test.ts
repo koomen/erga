@@ -5,11 +5,12 @@
 import { afterAll, afterEach, expect, test } from "bun:test";
 import offlineWorker from "../../../client/inline/offline-sw.ts";
 import { headIn, pageAgain, pageOf, sourceDigest, textIn } from "../../../shared/page-html.ts";
-import { keptAddress, pencilAddress } from "../../../shared/offline.ts";
+import { KEPT_AT, keptAddress, OFFLINE_CACHE, pencilAddress } from "../../../shared/offline.ts";
 import type { AssetManifest } from "../../../shared/assets.ts";
 import { useAssets } from "../../../server/pages/index.ts";
 import { inlineCall } from "../../../server/pages/inline.ts";
 import { readerPage } from "../../../server/pages/reader.ts";
+import { runWorker } from "../../helpers/fake-browser.ts";
 
 const SHELL = "https://erga.test",
   PREFIX = "/ada/notes/",
@@ -106,108 +107,13 @@ test("a page's other address is the same page's with ?edit or without, as the pe
   expect(pencilAddress(keptAddress("https://erga.test/ada/notes"))).toBe(keptAddress("https://erga.test/ada/notes?edit"));
 });
 
-/** Runs offlineWorker in a stubbed service-worker global and returns helpers to dispatch fetch and message events. */
-function runWorker(
-  origin: string,
-  fetcher: (r: Request) => Promise<Response>,
-  opts: { onLine?: boolean; cached?: Record<string, Response> } = {}
-) {
-  const listeners = new Map<string, ((e: any) => void)[]>();
-  const keys = ["self", "location", "fetch", "caches", "navigator"] as const;
-  const saved = Object.fromEntries(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
-  const swSelf = {
-    addEventListener(type: string, fn: (e: any) => void) {
-      (listeners.get(type) ?? (listeners.set(type, []), listeners.get(type)!)).push(fn);
-    },
-    skipWaiting: async () => {},
-    clients: { claim: async () => {} },
-  };
-  let online = opts.onLine ?? true;
-  Object.defineProperty(globalThis, "self", { value: swSelf, configurable: true });
-  Object.defineProperty(globalThis, "location", { value: new URL(origin), configurable: true });
-  Object.defineProperty(globalThis, "fetch", { value: fetcher, configurable: true });
-  const stored = new Map<string, Response>(Object.entries(opts.cached ?? {}));
-  Object.defineProperty(globalThis, "caches", {
-    value: {
-      match: async (k: string) => stored.get(k)?.clone(),
-      open: async () => ({
-        match: async (k: string | Request) => stored.get(typeof k == "string" ? k : k.url)?.clone(),
-        put: async (k: string | Request, res: Response) => {
-          stored.set(typeof k == "string" ? k : k.url, res);
-        },
-        keys: async () => [],
-        delete: async (k: string | Request) => stored.delete(typeof k == "string" ? k : k.url),
-      }),
-      delete: async () => {
-        stored.clear();
-        return true;
-      },
-    },
-    configurable: true,
-  });
-  Object.defineProperty(globalThis, "navigator", {
-    value: {
-      get onLine() {
-        return online;
-      },
-    },
-    configurable: true,
-  });
-  offlineWorker();
-  const dispatchFetch = (req: Partial<Request> & { url: string }, resultingClientId = "") => {
-    const fakeReq = {
-      url: req.url,
-      method: req.method ?? "GET",
-      headers: new Headers(req.headers),
-      mode: req.mode ?? "same-origin",
-      destination: req.destination ?? "",
-      cache: req.cache ?? "default",
-      credentials: req.credentials ?? "same-origin",
-      referrerPolicy: req.referrerPolicy ?? "",
-    } as unknown as Request;
-    let responded: Promise<Response> | null = null as Promise<Response> | null;
-    const waited: Promise<unknown>[] = [];
-    for (const fn of listeners.get("fetch") ?? [])
-      fn({
-        request: fakeReq,
-        resultingClientId,
-        respondWith(p: Promise<Response>) {
-          responded = p;
-        },
-        waitUntil(p: Promise<unknown>) {
-          waited.push(p);
-        },
-      });
-    return { responded: responded as Promise<Response> | null, waited };
-  };
-  const dispatchMessage = async (data: unknown) => {
-    const waited: Promise<unknown>[] = [];
-    for (const fn of listeners.get("message") ?? []) fn({ data, waitUntil: (p: Promise<unknown>) => waited.push(p) });
-    await Promise.all(waited);
-  };
-  const restore = () => {
-    for (const k of keys) {
-      const desc = saved[k];
-      if (desc) Object.defineProperty(globalThis, k, desc);
-      else delete (globalThis as Record<string, unknown>)[k];
-    }
-  };
-  return {
-    dispatchFetch,
-    dispatchMessage,
-    stored,
-    setOnline: (v: boolean) => {
-      online = v;
-    },
-    restore,
-  };
-}
-
 test("app-origin service worker skips gate paths, app iframes, only-if-cached, and cross-origin erga-keep; fails soft on network error", async () => {
   const fetched: Request[] = [];
-  const w = runWorker("https://erga.example", async (r) => {
-    fetched.push(r);
-    throw new TypeError("Failed to fetch");
+  const w = runWorker("https://erga.example", offlineWorker, {
+    fetcher: async (r) => {
+      fetched.push(r);
+      throw new TypeError("Failed to fetch");
+    },
   });
   try {
     // Gate paths, app-origin iframe navigations, and DevTools only-if-cached requests go straight to the network.
@@ -223,10 +129,12 @@ test("app-origin service worker skips gate paths, app iframes, only-if-cached, a
     expect(w.dispatchFetch({ url: "https://erga.example/d/abcd1234/api/start" }).responded).toBeNull();
     expect(w.dispatchFetch({ url: "https://erga.example/d/abcd1234/api/undo" }).responded).toBeNull();
     // Cross-origin frame URLs passed in erga-keep are never fetched from the app origin (no CORS error).
-    await w.dispatchMessage({
-      type: "erga-keep",
-      urls: ["https://abcd1234--home.pages.example.net/_home/index.html?erga-edit"],
-      page: null,
+    await w.fire("message", {
+      data: {
+        type: "erga-keep",
+        urls: ["https://abcd1234--home.pages.example.net/_home/index.html?erga-edit"],
+        page: null,
+      },
     });
     expect(fetched).toEqual([]);
     // A failed fetch on a navigation with no cached copy resolves softly to a 503 HTML page instead of rejecting.
@@ -253,18 +161,21 @@ test("app-origin service worker skips gate paths, app iframes, only-if-cached, a
 
 test("AWS sign-in and its redirects stay browser navigations through the last document, in this tab only", async () => {
   const fetched: string[] = [];
-  const w = runWorker(SHELL, async (r) => {
-    fetched.push(r.url);
-    return new Response("Notes");
+  const w = runWorker(SHELL, offlineWorker, {
+    fetcher: async (r) => {
+      fetched.push(r.url);
+      return new Response("Notes");
+    },
   });
   try {
     const callback = `${SHELL}/oauth2/idpresponse?code=example`;
     const page = `${ADDRESS}?edit`;
-    const navigate = (url: string, id: string) => w.dispatchFetch({ url, mode: "navigate", destination: "document" }, id).responded;
+    const navigate = (url: string, id: string) =>
+      w.dispatchFetch({ url, mode: "navigate", destination: "document", resultingClientId: id }).responded;
     for (const url of [callback, SHELL + "/auth/sign-in", SHELL + "/auth/sso", page]) expect(navigate(url, "return"), url).toBeNull();
-    await w.dispatchMessage({ type: "erga-keep", page: callback, urls: [callback] });
+    await w.fire("message", { data: { type: "erga-keep", page: callback, urls: [callback] } });
     expect(fetched).toEqual([]);
-    expect(w.stored.size).toBe(0);
+    expect(w.store.get(OFFLINE_CACHE)?.size ?? 0).toBe(0);
     expect(await (await navigate(page, "other"))?.text()).toBe("Notes");
   } finally {
     w.restore();
@@ -274,15 +185,15 @@ test("AWS sign-in and its redirects stay browser navigations through the last do
 test("Documents asks the worker to keep the list after sign-in, then opens offline", async () => {
   const url = `${SHELL}/documents`;
   let requests = 0;
-  const w = runWorker(SHELL, async () => new Response(`List ${++requests}`));
+  const w = runWorker(SHELL, offlineWorker, { fetcher: async () => new Response(`List ${++requests}`) });
   try {
-    await w.dispatchMessage({ type: "erga-sign-in", until: Date.now() + 30_000 });
-    await w.dispatchMessage({ type: "erga-keep", page: url });
+    await w.fire("message", { data: { type: "erga-sign-in", until: Date.now() + 30_000 } });
+    await w.fire("message", { data: { type: "erga-keep", page: url } });
     expect(requests).toBe(0);
     for (const path of ["/oauth2/idpresponse", "/documents"]) {
-      w.dispatchFetch({ url: SHELL + path, mode: "navigate", destination: "document" }, "login");
+      w.dispatchFetch({ url: SHELL + path, mode: "navigate", destination: "document", resultingClientId: "login" });
     }
-    await w.dispatchMessage({ type: "erga-keep", page: url });
+    await w.fire("message", { data: { type: "erga-keep", page: url } });
     w.setOnline(false);
     const nav = w.dispatchFetch({ url, mode: "navigate", destination: "document" });
     expect(await (await nav.responded!)?.text()).toBe("List 1");
@@ -294,28 +205,28 @@ test("Documents asks the worker to keep the list after sign-in, then opens offli
 test("app-origin service worker serves static /erga/* stale-while-revalidate while keeping room.js and steps.js network-first", async () => {
   const pending = new Map<string, { resolve: (r: Response) => void }>();
   const fetched: string[] = [];
-  const w = runWorker(
-    "https://erga.example",
-    (r) => {
+  // (Kept just now: the worker drops a copy that no answer renewed for a while.)
+  const kept = (text: string) => new Response(text, { headers: { [KEPT_AT]: String(Date.now()) } });
+  const stored = new Map([
+    ["https://erga.example/erga/erga.css", kept("/* old css */")],
+    ["https://erga.example/erga/fonts/literata.woff2", kept("old-font")],
+    ["https://erga.example/erga/room.js", kept('import "/_erga/frame-old.js";\n')],
+  ]);
+  const w = runWorker("https://erga.example", offlineWorker, {
+    fetcher: (r) => {
       fetched.push(r.url);
       return new Promise<Response>((resolve) => {
         pending.set(r.url, { resolve });
       });
     },
-    {
-      cached: {
-        "https://erga.example/erga/erga.css": new Response("/* old css */", { status: 200 }),
-        "https://erga.example/erga/fonts/literata.woff2": new Response("old-font", { status: 200 }),
-        "https://erga.example/erga/room.js": new Response('import "/_erga/frame-old.js";\n', { status: 200 }),
-      },
-    }
-  );
+    store: new Map([[OFFLINE_CACHE, stored]]),
+  });
   try {
-    await w.dispatchMessage({ type: "erga-sign-in", until: Date.now() + 30_000 });
+    await w.fire("message", { data: { type: "erga-sign-in", until: Date.now() + 30_000 } });
     const paused = w.dispatchFetch({ url: "https://erga.example/erga/erga.css" });
     expect(await (await paused.responded!).text()).toBe("/* old css */");
     expect(fetched).toEqual([]);
-    await w.dispatchMessage({ type: "erga-sign-in", until: 0 });
+    await w.fire("message", { data: { type: "erga-sign-in", until: 0 } });
     // Cached static /erga/* answers immediately before the network fetch resolves, then updates cache in waitUntil.
     const css = w.dispatchFetch({ url: "https://erga.example/erga/erga.css" });
     const cssRes = await css.responded!;
@@ -323,19 +234,19 @@ test("app-origin service worker serves static /erga/* stale-while-revalidate whi
     expect(fetched).toContain("https://erga.example/erga/erga.css");
     pending.get("https://erga.example/erga/erga.css")!.resolve(new Response("/* new css */", { status: 200 }));
     await Promise.all(css.waited);
-    expect(await w.stored.get("https://erga.example/erga/erga.css")!.clone().text()).toBe("/* new css */");
+    expect(await stored.get("https://erga.example/erga/erga.css")!.clone().text()).toBe("/* new css */");
 
     // Fonts follow the same stale-while-revalidate path without blocking on the 302 redirect round trip.
     const font = w.dispatchFetch({ url: "https://erga.example/erga/fonts/literata.woff2" });
     expect(await (await font.responded!).text()).toBe("old-font");
     pending.get("https://erga.example/erga/fonts/literata.woff2")!.resolve(new Response("new-font", { status: 200 }));
     await Promise.all(font.waited);
-    expect(await w.stored.get("https://erga.example/erga/fonts/literata.woff2")!.clone().text()).toBe("new-font");
+    expect(await stored.get("https://erga.example/erga/fonts/literata.woff2")!.clone().text()).toBe("new-font");
 
     // Dynamic libraries (/erga/room.js) stay network-first so a deploy never boots a stale frame chunk.
     const room = w.dispatchFetch({ url: "https://erga.example/erga/room.js" });
     let roomSettled = false;
-    const roomDone = room.responded!.then((r) => {
+    const roomDone = Promise.resolve(room.responded!).then((r) => {
       roomSettled = true;
       return r;
     });

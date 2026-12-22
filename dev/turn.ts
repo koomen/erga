@@ -367,7 +367,6 @@ export async function takeTurn(o: {
   what: string;
   log: (line: string) => void;
   pollMs?: number;
-  maxLiveWaitMs?: number;
   parents?: number[];
   isAlive?: (pid: number, start: unknown) => boolean;
 }): Promise<Turn> {
@@ -389,7 +388,7 @@ export async function takeTurn(o: {
     slots: ["live"],
     what: o.what,
     log: o.log,
-    maxWaitMs: o.maxLiveWaitMs ?? 90_000,
+    maxWaitMs: 90_000,
     pollMs: o.pollMs,
     parents,
     isAlive,
@@ -506,7 +505,6 @@ export function heavyProcessesToPause(o: {
   entries: readonly PsEntry[];
   selfPid: number;
   dir?: string;
-  protectedPids?: readonly number[];
   isAlive?: (pid: number, start: unknown) => boolean;
 }): { roots: PsEntry[]; pids: number[] } {
   const byPid = new Map<number, PsEntry>();
@@ -538,8 +536,8 @@ export function heavyProcessesToPause(o: {
     p = byPid.get(p)?.ppid ?? 0;
   }
 
-  const protect = new Set<number>(o.protectedPids ?? []);
-  if (o.dir && !o.protectedPids) {
+  const protect = new Set<number>();
+  if (o.dir) {
     const isAlive = o.isAlive ?? alive;
     const tLock = activeLock(o.dir, "tests", isAlive);
     if (tLock) protect.add(tLock.pid);
@@ -549,7 +547,7 @@ export function heavyProcessesToPause(o: {
   }
   for (const pid of protect) addDescendants(pid, excluded);
   // A run that waits in the tests' queue uses nothing: paused, an agent's shell lost it (exit 143). It and its callers stay.
-  if (o.dir && !o.protectedPids) {
+  if (o.dir) {
     const isAlive = o.isAlive ?? alive;
     const queue = join(o.dir, "jobs", "tests.queue");
     for (const name of existsSync(queue) ? readdirSync(queue) : []) {

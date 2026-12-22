@@ -1,17 +1,15 @@
 // Tests for the MCP proxy (`erga-bridge mcp`) and CLI unmount (`erga-bridge unmount`).
 
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, type watch } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as Y from "yjs";
 import { saveToken } from "../../../bridge/core/auth.ts";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { daemonSocketPath } from "../../../bridge/core/daemon-io.ts";
 import { LOCAL_BRIDGE_RULES } from "../../../shared/instructions.ts";
-import { DocSet, roomInfo, putText, textAt } from "../../../document/model/content.ts";
-import { encodeStart } from "../../../contracts/room/socket.ts";
-import { Decoder, Encoder, readSyncMessage, writeSyncStep1 } from "../../../contracts/room/yjs.ts";
+import { textAt } from "../../../document/model/content.ts";
+import { bridgeHome, docOf, fakeErga, noopWatch } from "../../helpers/erga-doc.ts";
 import { until } from "../../helpers/until.ts";
 
 const CLI = join(import.meta.dir, "../../..", "bridge", "core", "cli.ts");
@@ -210,16 +208,8 @@ test("erga-bridge mcp dispatches stdio requests concurrently so a slow tool call
     },
   });
 
-  const home = mkdtempSync(join(tmpdir(), "erga-mcp-conc-"));
   const origin = `http://127.0.0.1:${server.port}`;
-  const prevHome = process.env.ERGA_HOME;
-  process.env.ERGA_HOME = home;
-  try {
-    saveToken({ origin, clientName: "Erga Bridge", clientId: "c1", accessToken: "tok", expiresAt: Date.now() + 60_000 });
-  } finally {
-    if (prevHome === undefined) delete process.env.ERGA_HOME;
-    else process.env.ERGA_HOME = prevHome;
-  }
+  const { home, close } = bridgeHome(origin);
 
   const client = makeMcpClient(["mcp", "--server", origin], { ERGA_HOME: home, ERGA_TOKEN: "" });
   try {
@@ -237,69 +227,22 @@ test("erga-bridge mcp dispatches stdio requests concurrently so a slow tool call
     releaseTool();
     await client.close();
     server.stop(true);
-    rmSync(home, { recursive: true, force: true });
+    close();
   }
   expect(existsSync(home)).toBe(false);
 });
 
 test("erga-bridge unmount closes a mounted document over bridge.sock without requiring --server", async () => {
-  const serverDoc = new DocSet();
-  serverDoc.transact(() => {
-    roomInfo(serverDoc).set("epoch", "ep-1");
-    const t = new Y.Text();
-    t.insert(0, "<h1>Hi</h1>");
-    putText(serverDoc, "index.html", t);
-  });
-
-  const server = Bun.serve<{ path: string }>({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch(req, srv) {
-      const url = new URL(req.url);
-      if (url.pathname == "/d/doc1/api/doc") return Response.json({ docName: { id: "doc1", owner: "pete", slug: "demo", title: "Demo" } });
-      if (url.pathname == "/d/doc1/api/start") {
-        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, ["", Y.encodeStateAsUpdate(serverDoc.tree)])));
-      }
-      if (url.pathname == "/d/doc1/api/room" || url.pathname == "/api/agent/bridge") {
-        if (srv.upgrade(req, { data: { path: url.pathname } })) return undefined;
-      }
-      return new Response("not found", { status: 404 });
-    },
-    websocket: {
-      open(ws) {
-        if (ws.data.path != "/d/doc1/api/room") return;
-        const e = new Encoder();
-        e.writeUint(0);
-        writeSyncStep1(e, serverDoc.tree);
-        ws.send(e.toBytes());
-      },
-      message(ws, data) {
-        if (typeof data == "string") return;
-        const d = new Decoder(new Uint8Array(data));
-        if (d.readUint() != 0) return;
-        const reply = new Encoder();
-        reply.writeUint(0);
-        readSyncMessage(d, reply, serverDoc.tree, ws);
-        if (reply.length > 1) ws.send(reply.toBytes());
-      },
-    },
-  });
-
-  const root = mkdtempSync("/tmp/erga-cli-unm-");
-  const home = join(root, "home");
+  const serverDoc = docOf({ "index.html": "<h1>Hi</h1>" });
+  const erga = fakeErga({ doc1: serverDoc });
+  const { origin } = erga;
+  const { root, home, close } = bridgeHome(origin);
   const work = join(root, "work");
   mkdirSync(work, { recursive: true });
-  const prevHome = process.env.ERGA_HOME;
-  const prevTok = process.env.ERGA_TOKEN;
-  process.env.ERGA_HOME = home;
-  delete process.env.ERGA_TOKEN;
-
-  const origin = `http://127.0.0.1:${server.port}`;
-  saveToken({ origin, clientName: "Erga Bridge", clientId: "c1", accessToken: "tok", expiresAt: Date.now() + 60_000 });
   const daemon = new ErgaDaemon({
     home,
     defaultOrigin: origin,
-    watch: (() => ({ close() {} })) as unknown as typeof watch,
+    watch: noopWatch,
     pollEveryMs: 40,
   });
   let unmountProc: ReturnType<typeof Bun.spawn> | null = null;
@@ -326,7 +269,7 @@ test("erga-bridge unmount closes a mounted document over bridge.sock without req
     expect(answer).toEqual({
       ok: true,
       dir,
-      trash: expect.stringMatching(/\/home\/trash\/\d{8}-\d{6}\/127\.0\.0\.1_\d+\/pete\/demo$/),
+      trash: expect.stringMatching(/\/home\/trash\/\d{8}-\d{6}\/127\.0\.0\.1_\d+\/ada\/doc1$/),
       kept: [],
     });
     expect(textAt(serverDoc, "index.html")?.toString()).toBe("<h1>Hi there</h1>");
@@ -342,12 +285,8 @@ test("erga-bridge unmount closes a mounted document over bridge.sock without req
       await unmountProc.exited.catch(() => {});
     }
     await daemon.stop().catch(() => {});
-    if (prevHome === undefined) delete process.env.ERGA_HOME;
-    else process.env.ERGA_HOME = prevHome;
-    if (prevTok !== undefined) process.env.ERGA_TOKEN = prevTok;
-    server.stop(true);
-    serverDoc.destroy();
-    rmSync(root, { recursive: true, force: true });
+    close();
+    erga.stop();
   }
   expect(existsSync(root)).toBe(false);
 });
