@@ -153,7 +153,7 @@ export default function viewerFrames(pages: string): void {
     clearDocCache: files.clearCopy,
     invalidateVer: files.lock,
   };
-  // The page loads again with its view kept (erga-keep: page-runtime/reader/reader.ts), as frame-swap.ts says.
+  // The page loads again with its view kept (erga-keep: page-runtime/reader/view-keep.ts), as frame-swap.ts says.
   let swap = initial,
     // The page's frame has entries of its own in the tab's history, as the page says when it is up.
     deep = false,

@@ -1,6 +1,6 @@
 // What the page's editor keeps of itself in this tab, for the page that loads in its place (a reload: its own, or the
 // viewer's): frame.ts writes it as the page goes, and takes it as its editor starts. The page's first script reads
-// its `focus` before that (page-runtime/reader/reader.ts: it holds the keys for the editor).
+// its `focus` before that (page-runtime/reader/held-keys.ts: it holds the keys for the editor).
 
 import type { pageAlerts } from "./alerts";
 import type { HeldInput } from "../../contracts/page/editor";

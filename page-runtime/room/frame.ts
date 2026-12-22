@@ -251,7 +251,7 @@ function setZoom(m: Zoomed) {
   const next = clampZoom(m.zoom);
   const s = m.shows;
   if (next == zoom && s.left == shows.left && s.right == shows.right && s.top == shows.top && s.bottom == shows.bottom) return;
-  // (The page keeps its place itself, as its frame gets its new height: page-runtime/reader/reader.ts.)
+  // (The page keeps its place itself, as its frame gets its new height: page-runtime/reader/page-zoom.ts.)
   zoom = next;
   shows = m.shows;
   controls?.queue();
@@ -294,7 +294,7 @@ const stateJSON = (state: EditorState) => state.toJSON({ history: historyField }
 
 // The page loaded again with the focus (its editor kept that: Carry.focus): the keys typed before its editor is up
 // (it joins the room first) are held, and the editor applies them first, in order. The page's first script holds
-// them (page-runtime/reader/reader.ts): it is up before this one, when the viewer gives the page the keys.
+// them (page-runtime/reader/held-keys.ts): it is up before this one, when the viewer gives the page the keys.
 const early: HeldInput[] = window.__ergaReader.keys.held;
 /** Lets go of the keys: the editor takes them, or it stops before it's up (then the page's own keys work again). */
 const letGo = window.__ergaReader.keys.letGo;
@@ -671,7 +671,7 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
             !document.activeElement?.closest(GUARD_NOT_TEXT)
           ) {
             editor.focus();
-            // A page that loads again is out of sight until it has its view (page-runtime/reader/reader.ts), and the browser
+            // A page that loads again is out of sight until it has its view (page-runtime/reader/view-keep.ts), and the browser
             // gives no focus to what is out of sight: the text takes it as the page shows. Without it, text that comes
             // with no key (an input method, dictation) goes into the page past the editor.
             const shown = () => document.hasFocus() && editor?.focus();

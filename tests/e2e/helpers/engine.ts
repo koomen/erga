@@ -12,7 +12,7 @@
 //
 // Trap: a person's browser has a process for each site, and the document's page is on another site than the viewer.
 // By itself this Chromium has one process for both, and a frame in its own process differs (as it goes, it says it is
-// scrolled to 0: page-runtime/reader/reader.ts; its document has the focus only when its process is told), so bugs passed
+// scrolled to 0: page-runtime/reader/view-keep.ts; its document has the focus only when its process is told), so bugs passed
 // here. So it runs with a process for each site (--site-per-process), for every test and for `bun run look`. What
 // DevTools does differently from a person's browser then, and what a test does about it:
 // - The browser finds the process under a point from the last picture it drew. Just after the page's frame came,

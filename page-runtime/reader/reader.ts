@@ -1,37 +1,31 @@
 // Runs before the document’s own scripts (server/pages/reader.ts). Tells the viewer about scroll, pointer,
 // background, steps and page changes. Handles the viewer’s requests and routes external links through it.
-// C holds the viewer origin, file addresses and, for editors, the editor scripts.
+// C holds the viewer origin, file addresses and, for editors, the editor scripts. What needs little of the rest is in the
+// files beside this one; here is what the viewer hears and asks, the page's keys, and the room for the bars at its top.
 
-// Trap: an element's load event never comes to the window, though its error event does (the browser stops a load at the
-// document). A listener for an image that loads is on the document.
-//
-// Trap: the page that loads again in this one's place (its address says erga-keep) is out of sight until it shows the
-// view this one had (`place`), and the viewer shows it only when it says so (erga-placed). A new wait there needs its
-// end, and its event for `soon`: `check` runs on no frame without one.
-//
-// Trap: the view is saved only while the page shows, never as it goes (pagehide). A browser with a process for each
-// site (every person's; the document's files are on another site than the viewer) says that a frame that goes is
-// scrolled to 0, and that view took the kept one's place: the next load opened at the page's top.
-//
 // Trap: `check` (the colour, the canvas, the scroll, the hash) runs only after an event that `soon` hears (a DOM change,
 // a size, a load, a transition's start), never on each frame. A new thing the viewer must hear of needs its event
 // there. A change made only through the CSSOM (`insertRule`) reaches the viewer at the next such event.
 
-import { GUARD_NOT_TEXT, sourceDigest, type ReaderConfig } from "../../shared/page-html";
+import { sourceDigest, type ReaderConfig } from "../../shared/page-html";
 import type { ToolAsk } from "../../contracts/page/reader";
-import type { HeldInput } from "../../contracts/page/editor";
-import { editClick, linkTarget, placeOf } from "../../shared/browser/link-target";
-import { clearColor } from "../../shared/browser/page-color";
 import { BOTTOM_ROOM, TOP_ROOM, topRoom, type Seat } from "../../shared/browser/top-room";
-import { goToPartOnParse, initView, keptView, showView, viewOf, type View } from "./page-view";
-import { followMod, heldKey, isAppShortcut, isMac, listKey } from "../../shared/browser/app-keys";
+import { isAppShortcut, isMac, listKey } from "../../shared/browser/app-keys";
+import { holdKeys, opensInEditor } from "./held-keys";
+import { keepImageBoxes } from "./image-boxes";
+import { pageBackground, ready } from "./page-background";
 import { FIND_HIGHLIGHT_CSS, mountPageFind } from "./page-find";
 import { PAGE_PRINT_CSS, pdfMessage, printDocumentPage } from "./page-pdf";
 import { watchHeader } from "./page-header";
 import { mountPageFiles } from "./page-files";
+import { followLinks } from "./page-links";
+import { offerLlm } from "./page-llm";
+import { pagePlaces } from "./page-places";
+import { pageScripts } from "./page-scripts";
+import { pageZoom } from "./page-zoom";
+import { keepView } from "./view-keep";
 import { patchDocumentHtml } from "./viewer-patch";
-import { catchZoomGestures, zoomKey, type ZoomAim, type Zoomed } from "../../shared/browser/zoom";
-import { makeErgaLLM, type LlmAnswer, type LlmOp } from "../../contracts/page/llm";
+import { zoomKey, type ZoomAim } from "../../shared/browser/zoom";
 import { makeErgaPage, prefixAt } from "../../contracts/page/address";
 import { handPortToWorker, watchParentFetchPort } from "./parent-fetch";
 import { watchPageEdges } from "./page-edges";
@@ -39,22 +33,6 @@ import { keepScrollBack } from "./scroll-back";
 import { watchPageHead } from "./page-head";
 import { tellEditing, tellReading } from "./reading";
 
-/** The page's canvas, as it goes to the viewer (client/viewer/band.ts draws it). */
-type Canvas = {
-  color: string;
-  image: string;
-  files: Blob[];
-  urls?: string[];
-  size?: string;
-  position?: string;
-  repeat?: string;
-  tile?: boolean;
-  fixed?: boolean;
-  x?: number;
-  y?: number;
-  w?: number;
-  h?: number;
-};
 export default function reader(C: ReaderConfig): void {
   // Only as the viewer's document: not opened by itself, nor in a frame inside the page.
   if (parent == window || parent != top) return;
@@ -84,35 +62,7 @@ export default function reader(C: ReaderConfig): void {
     const mode = window.__ergaReader?.mode as { mode?: string; comment?: boolean } | undefined;
     return mode?.mode == "edit" && !mode.comment;
   };
-  // Document LLM API (client/common/page-llm.ts): proxied via viewer (client/viewer/viewer.ts).
-  let llmId = 0;
-  const llmWaits = new Map<number, (a: LlmAnswer) => void>();
-  window.ergaLLM = makeErgaLLM(
-    (o) =>
-      new Promise((done) => {
-        const id = ++llmId;
-        llmWaits.set(id, done);
-        let m: LlmOp;
-        try {
-          m = JSON.parse(JSON.stringify(o));
-        } catch {
-          llmWaits.delete(id);
-          return done({ ok: false, error: "The ask isn't plain JSON.", code: "error" });
-        }
-        tell({ ...m, type: "erga-llm", id });
-        setTimeout(
-          () => {
-            if (!llmWaits.delete(id)) return;
-            done(
-              o.op == "ask"
-                ? { ok: false, error: "Erga didn't answer.", code: "error" }
-                : { ok: true, result: { on: false, model: null, signedIn: false } }
-            );
-          },
-          o.op == "ask" ? 120_000 : 10_000
-        );
-      })
-  );
+  const llmAnswered = offerLlm(tell);
   // Viewer shortcuts pressed in the frame: print, edit toggle, zoom, quick search, and editor app shortcuts.
   addEventListener(
     "keydown",
@@ -132,9 +82,9 @@ export default function reader(C: ReaderConfig): void {
         return;
       }
       const zoomed = !list && zoomKey(e, isMac);
-      if (zoomed && !e.defaultPrevented && !zoomedSaid()?.off) {
-        if (zoomed == "reset" && (zoomedSaid()?.zoom ?? 1) == 1 && !zoomsSaid) return;
-        if (!(zoomed == "reset" && pinched())) e.preventDefault();
+      if (zoomed && !e.defaultPrevented && !zoom.said()?.off) {
+        if (zoomed == "reset" && (zoom.said()?.zoom ?? 1) == 1 && !zoom.itself()) return;
+        if (!(zoomed == "reset" && zoom.pinched())) e.preventDefault();
         tell({ type: "erga-zoom-key", dir: zoomed });
         return;
       }
@@ -162,92 +112,7 @@ export default function reader(C: ReaderConfig): void {
   );
   tellEditing(window, editing, (kind) => tell({ type: "erga-activity", kind }));
   tellReading(window, () => tell({ type: "erga-activity", kind: "read" }));
-  const zoomedSaid = () => (window.__ergaReader?.zoomed ?? null) as Zoomed | null;
-  const pinched = () => zoomedSaid()?.pinched === true;
-  catchZoomGestures(
-    window,
-    (by, e) => tell({ type: "erga-zoom", zoom: by, x: e.clientX, y: e.clientY }),
-    (by) => !zoomedSaid()?.off && !(pinched() && (!by || "by" in by))
-  );
-  // Zoom anchor (shared/browser/zoom.ts): keep the zoomed point fixed across layout resize.
-  let aim: { el: Element; part: number; to: number; w: number } | null = null;
-  const view = document.createElement("erga-view");
-  view.style.cssText = "all: initial; position: fixed; inset: 0; visibility: hidden; pointer-events: none";
-  function aimAt(m: ZoomAim) {
-    if (m.top && scrollY <= 0) return void (aim = null);
-    const el = document.elementFromPoint(Math.max(0, Math.min(m.x, innerWidth - 1)), Math.max(0, Math.min(m.y, innerHeight - 1))) ?? root,
-      r = el.getBoundingClientRect();
-    aim = { el, part: r.height ? (m.y - r.top) / r.height : 0, to: m.to, w: m.w };
-  }
-  function keepAim() {
-    if (!aim || Math.abs(innerWidth - aim.w) > 1) return;
-    const r = aim.el.getBoundingClientRect();
-    scrollBy({ top: r.top + aim.part * r.height - aim.to, behavior: "instant" });
-    aim = null;
-  }
-  new ResizeObserver(keepAim).observe(view);
-  addEventListener("resize", keepAim);
-  // Panning a zoomed page that keeps all or width of its layout; a column page's picture, too, past its end.
-  addEventListener(
-    "wheel",
-    (e) => {
-      const z = zoomedSaid();
-      if (e.ctrlKey || e.defaultPrevented || !z || z.keep == "none" || z.zoom == 1) return;
-      const k = e.deltaMode == 1 ? 16 : 1,
-        dx = (e.deltaX || (e.shiftKey ? e.deltaY : 0)) * k,
-        dy = e.shiftKey ? 0 : e.deltaY * k;
-      if (z.keep == "column" && Math.abs(dy) > Math.abs(dx)) {
-        // (Up and down, the page scrolls; at its top or its end, its picture moves.)
-        if (dy > 0 ? scrollY + innerHeight < root.scrollHeight - 1 : scrollY > 0) return;
-        e.preventDefault();
-        return tell({ type: "erga-pan", dx: 0, dy: Math.max(-4999, Math.min(4999, dy)) });
-      }
-      if (z.zoom < 1) return;
-      if ((z.keep == "width" || z.keep == "column") && (!dx || Math.abs(dy) > Math.abs(dx))) return;
-      e.preventDefault();
-      tell({ type: "erga-pan", dx, dy: z.keep == "all" ? dy : 0 });
-    },
-    { passive: false, capture: true }
-  );
-  // Touch pinch-to-zoom and single-finger pan when zoomed. Uses transform-invariant screenX/screenY so scaling or
-  // translating #frame never feeds back into the finger span or pan delta, and yields whenever the browser itself is pinched.
-  let span = 0,
-    finger: { x: number; y: number } | null = null;
-  const apart = (t: TouchList) => Math.hypot(t[0].screenX - t[1].screenX, t[0].screenY - t[1].screenY);
-  const trackTouches = (t: TouchList) => {
-    span = t.length == 2 ? apart(t) : 0;
-    finger = t.length == 1 ? { x: t[0].screenX, y: t[0].screenY } : null;
-  };
-  addEventListener("touchstart", (e) => trackTouches(e.touches), { passive: true });
-  addEventListener("touchend", (e) => trackTouches(e.touches), { passive: true });
-  addEventListener(
-    "touchcancel",
-    () => {
-      span = 0;
-      finger = null;
-    },
-    { passive: true }
-  );
-  addEventListener(
-    "touchmove",
-    (e) => {
-      const z = zoomedSaid();
-      if (z?.off || zoomsSaid || e.defaultPrevented || pinched()) return;
-      const t = e.touches;
-      if (t.length == 2 && span) {
-        e.preventDefault();
-        const d = apart(t);
-        if (d)
-          tell({ type: "erga-zoom", zoom: { by: d / span }, x: (t[0].clientX + t[1].clientX) / 2, y: (t[0].clientY + t[1].clientY) / 2 });
-        span = d;
-      } else if (t.length == 1 && finger && z && z.keep != "none" && z.zoom > 1) {
-        if (z.keep == "all") e.preventDefault();
-        tell({ type: "erga-pan", dx: finger.x - t[0].screenX, dy: z.keep == "all" ? finger.y - t[0].screenY : 0 });
-        finger = { x: t[0].screenX, y: t[0].screenY };
-      }
-    },
-    { passive: false }
-  );
+  const zoom = pageZoom(tell);
   // The room for the bars at the page's top (below): the band's height on the screen, in this page's px at the level
   // it is laid out for.
   let bars = TOP_ROOM,
@@ -262,62 +127,17 @@ export default function reader(C: ReaderConfig): void {
     dirty();
     keepRoom();
   }
-  let zoomsSaid: boolean | null = null;
-  const zooms = (again = false) => {
-    const on = typeof (window as Window & { ergaZoom?: unknown }).ergaZoom == "function";
-    if (on === zoomsSaid && !again) return;
-    zoomsSaid = on;
-    tell({ type: "erga-zooms", on });
-  };
-  addEventListener("load", () => zooms());
-  // (A page that zooms itself only at times, a deck while its editor is on, says so with this event.)
-  addEventListener("erga-zooms", () => zooms());
-  // The page loaded again in the editor, with the focus in its text (the editor kept that with its state:
-  // page-runtime/room/frame.ts, Carry.focus). The viewer gives this page the keys when this script says that it is up, and
-  // the editor's script runs later: a key pressed between the two was lost. They are held here, for the editor. A press
-  // meanwhile is held too, in its place among them: the editor puts its carried caret back as it starts, and the
-  // keys after the press went there instead.
-  /** The viewer opened this page in the editor. */
-  const EDITS = /[?&]erga-edit(=|&|$)/;
-  const keys: HeldInput[] = [];
-  // (Not what the page's own boxes take: its fields, and what the editor leaves alone.)
-  const pagesOwn = (e: Event) => e.target instanceof Element && !!e.target.closest(GUARD_NOT_TEXT);
-  const holdKey = (e: KeyboardEvent) => {
-    if (e.isComposing || ((e.metaKey || e.ctrlKey) && !listKey(e)) || e.key == "Escape" || pagesOwn(e)) return;
-    e.preventDefault();
-    keys.push(heldKey(e));
-  };
-  // (A press on a box of the page's own has no place in the text: replayed, it moves no caret. presses.ts.)
-  const holdPress = (e: PointerEvent) => void keys.push({ click: { x: e.clientX, y: e.clientY } });
-  // (The editor replays it: the browser's caret there would take the keys held before it.)
-  const holdDown = (e: MouseEvent) => pagesOwn(e) || e.preventDefault();
-  try {
-    if (EDITS.test(location.search) && JSON.parse(sessionStorage.getItem("erga:carry:" + location.pathname) || "null")?.focus) {
-      addEventListener("keydown", holdKey, true);
-      addEventListener("pointerdown", holdPress, true);
-      addEventListener("mousedown", holdDown, true);
-    }
-  } catch {
-    /* no storage */
-  }
   window.__ergaReader = {
     config: C,
-    follow,
-    keys: {
-      held: keys,
-      letGo: () => {
-        removeEventListener("keydown", holdKey, true);
-        removeEventListener("pointerdown", holdPress, true);
-        removeEventListener("mousedown", holdDown, true);
-      },
-    },
+    follow: (e) => follow(e),
+    keys: holdKeys(),
     applyFiles: (...a) => pageFiles.applyFiles(...a),
     took: (path) => pageFiles.took(path),
     patchPage,
     // (The editor puts the page back where it was: with its room for the bars.)
     placed: () => {
       keepRoom();
-      placed();
+      view.placed();
     },
     tools: (answer) => {
       toolsAnswer = answer;
@@ -335,7 +155,7 @@ export default function reader(C: ReaderConfig): void {
     const tools = C.editor && C.editor.tools;
     if (toolsLoading || !tools) return;
     toolsLoading = true;
-    addScript(tools);
+    scripts.add(tools);
   }
   // Which of the document's pages this is ("" for its own page), told before erga-hello so the viewer and the editor
   // agree on the page that loaded before the editor sends erga-mode to it.
@@ -353,7 +173,7 @@ export default function reader(C: ReaderConfig): void {
   keepScrollBack();
   // The page's head, for the viewer: its title, icon and name (page-head.ts).
   const pageHead = watchPageHead(tell);
-  // The page stops dead at its top and bottom, and a pinch on it is the document's zoom, not the browser's (above).
+  // The page stops dead at its top and bottom, and a pinch on it is the document's zoom, not the browser's (page-zoom.ts).
   const still = document.createElement("style");
   still.setAttribute("data-erga", "");
   // (And the editor's own parts on the page never print.)
@@ -441,7 +261,8 @@ export default function reader(C: ReaderConfig): void {
       seat = room.update(typeof inset == "function");
     // Hold the line still through a fold or zoom. Use the position before layout: at the bottom
     // the browser already clamps scrollY to the shorter page. A zoom with an aim keeps its own point.
-    if (!back.again(!roomShift) && roomShift && seat == "under" && !aim && y > 0) scrollTo({ top: y + roomShift, behavior: "instant" });
+    if (!view.back.again(!roomShift) && roomShift && seat == "under" && !zoom.aimed() && y > 0)
+      scrollTo({ top: y + roomShift, behavior: "instant" });
     roomShift = 0;
     if (seat !== seatSaid) {
       seatSaid = seat;
@@ -457,92 +278,7 @@ export default function reader(C: ReaderConfig): void {
       console.error("window.ergaInset threw:", err);
     }
   }
-  // The page's view (page-runtime/reader/page-view.ts): where the window and each element are scrolled to, and its
-  // history.state. Kept in this tab as it changes; the page that loads in this one's place (erga-keep in its address:
-  // an edit that needs the load, a reload by the person) opens with it. That page is out of sight until its own
-  // scripts have run (a canvas's camera is where its address says), the viewer has said what its bars cover, and the
-  // view is there (its content may still be coming), or as far as it goes once it has loaded, or after a moment. Then
-  // it tells the viewer (erga-placed), which shows it in place of the old page (client/common/frame-swap.ts).
-  const VIEW = "erga:view:" + page,
-    moved = new Set<Element>(),
-    back = keptView(window, moved),
-    /** How long a page with no text or picture to paint waits before it says that it shows its view. */
-    PAINT_MS = 1000;
-  let keeping = keep !== undefined,
-    want: View | null = initView(window, VIEW, keeping),
-    placing: HTMLStyleElement | null = null;
-  if (!keeping) goToPartOnParse(window);
-  function placed() {
-    if (!keeping) return;
-    if (want) showView(window, want, moved);
-    back.kept(want);
-    keeping = false;
-    want = null;
-    placing?.remove();
-    // (For the editor, which may be up already: what is out of sight takes no focus. page-runtime/room/frame.ts.)
-    dispatchEvent(new Event("ergaplaced"));
-    painted(() => tell({ type: "erga-placed", keep }));
-    soon();
-  }
-  /**
-   * Runs `then` when the page's view is on the screen: the browser says when the page's first text or picture is
-   * there (first-contentful-paint: out of sight, the page painted none). A page that painted some before, or a
-   * browser that does not say: two frames on. A page with none to paint: PAINT_MS on.
-   *
-   * Trap: two frames on is not "on the screen". The browser runs the second frame before it has drawn the first: the
-   * viewer took the old page away up to 60 ms before this one showed, and the tab painted an empty page between.
-   */
-  function painted(then: () => void) {
-    const FIRST = "first-contentful-paint";
-    if (!window.PerformanceObserver?.supportedEntryTypes?.includes("paint") || performance.getEntriesByName(FIRST).length) {
-      requestAnimationFrame(() => requestAnimationFrame(then));
-      return;
-    }
-    const go = () => {
-      clearTimeout(late);
-      seen.disconnect();
-      then();
-    };
-    const seen = new PerformanceObserver((list) => {
-      if (list.getEntriesByName(FIRST).length) go();
-    });
-    const late = setTimeout(go, PAINT_MS);
-    seen.observe({ type: "paint", buffered: true });
-  }
-  function place() {
-    if (!keeping || !parsed || !roomGiven) return;
-    if (!want || showView(window, want, moved) || document.readyState == "complete") placed();
-  }
-  if (keeping) {
-    placing = document.createElement("style");
-    placing.setAttribute("data-erga", "");
-    placing.textContent = "html { visibility: hidden !important; }";
-    (document.head || root).append(placing);
-    setTimeout(placed, 1500);
-  }
-  let saving = false;
-  function save() {
-    saving = false;
-    if (keeping) return;
-    try {
-      sessionStorage.setItem(VIEW, JSON.stringify(viewOf(window, moved)));
-    } catch {
-      /* no storage, or it is full: the next page opens at its start */
-    }
-  }
-  function saveSoon() {
-    if (saving) return;
-    saving = true;
-    requestAnimationFrame(save);
-  }
-  document.addEventListener(
-    "scroll",
-    (e) => {
-      if (e.target instanceof Element) moved.add(e.target);
-      saveSoon();
-    },
-    { capture: true, passive: true }
-  );
+  const view = keepView(page, keep, { tell, soon, ready: () => parsed && roomGiven });
   // Non-HTML files of the document changed (page-runtime/reader/page-files.ts): skip unused and runtime-fetched data files
   // (emitting `erga-files-changed`), hot-swap used stylesheets, or ask to reload used static scripts/media.
   const pageFiles = mountPageFiles({ prefix: () => C.prefix, dirty });
@@ -577,245 +313,19 @@ export default function reader(C: ReaderConfig): void {
     dirty();
     return "patched";
   }
-  // Room sync, into this page: at once when the viewer opened the page in the editor (?erga-edit), else when it asks.
-  // (Its chunks' integrity is the import map's, before this script: readerPage puts it there.) It imports the text
-  // editor itself, where the page takes typing (page-runtime/room/frame.ts): the text editor's chunks are fetched beside it
-  // here, so that they are there by then. A page with an editor of its own takes none, and says so as its script runs
-  // (ergaEditor.register: page-editing-api.ts): once the page is parsed, its scripts have run.
-  let loading = false;
-  const takesText = () => (window as Window & { __ergaText?: () => boolean }).__ergaText?.() !== false;
-  function load() {
-    const editor = C.editor;
-    if (loading || !editor) return;
-    loading = true;
-    addScript(editor);
-    const text = () => takesText() && preload(editor.text);
-    // (`parsed`: above, at DOMContentLoaded.)
-    if (parsed) text();
-    else document.addEventListener("DOMContentLoaded", text, { once: true });
-  }
-  /** Erga's chunks, fetched ahead of the script that imports them (their integrity is the import map's, before this script). */
-  function preload(hrefs: string[]) {
-    const head = document.head || root,
-      map = C.editor ? C.editor.map : {};
-    hrefs.forEach((href) => {
-      const l = document.createElement("link");
-      l.rel = "modulepreload";
-      l.href = href;
-      l.crossOrigin = "anonymous";
-      l.setAttribute("data-erga", "");
-      if (map[href]) l.integrity = map[href];
-      head.append(l);
-    });
-  }
-  /** One of Erga's scripts into this page, with its chunks. */
-  function addScript(script: { src: string; integrity: string; preload: string[] }) {
-    const head = document.head || root;
-    preload(script.preload);
-    const s = document.createElement("script");
-    s.type = "module";
-    s.crossOrigin = "anonymous";
-    s.src = script.src;
-    s.setAttribute("data-erga", "");
-    if (script.integrity) s.integrity = script.integrity;
-    head.append(s);
-  }
-  if (EDITS.test(location.search)) load();
-  const header = watchHeader(tell, editing, () => keeping, zooms);
-  // Links, read as Erga addresses (shared/browser/link-target.ts). To another of the document's pages: in this frame,
-  // even when the link names it by its Erga address or says "_top". Out of the document: a new tab, unless the link
-  // names its own target; "_self" takes the whole tab for an address of this Erga (another site: a new tab, always). A ⌘-, Ctrl- or Shift-click, or the middle button: a new tab, at
-  // a page's public address (never the token's). The viewer opens new tabs and the whole tab, on the reader's click.
-  // Editing, a link in the text being edited isn't followed, nor a place in the page (#id), but with ⌘ (Ctrl): in this
-  // tab then, as a click in the viewer (with Shift too: a new tab). Another of the document's pages opens in the
-  // editor, as the viewer goes there (erga-open).
-  function follow(e: MouseEvent) {
-    if (e.defaultPrevented || e.altKey || e.button != (e.type == "auxclick" ? 1 : 0)) return;
-    const target = e.target as Element | null;
-    const a = target && target.closest ? target.closest<HTMLAnchorElement>("a[href]") : null;
-    const p = placeOf(window, C);
-    if (!a || !p || a.hasAttribute("download")) return;
-    let url: URL;
-    try {
-      url = new URL(a.href);
-    } catch {
-      return;
-    }
-    const to = linkTarget(url, p);
-    const mod = followMod(e);
-    const t = (a.getAttribute("target") || "").toLowerCase(),
-      here = !t || t == "_self" || t == "_top" || t == "_parent";
-    // Editing: shared/browser/link-target.ts (editClick) says what each click does. Also while the editor is still
-    // starting on this page (erga-mode arrived, before data-erga-editing attaches): route through erga-open so the
-    // switch happens in place instead of creating a native frame navigation.
-    if (editing() || editsSoon()) {
-      const does = editClick(to, {
-        mod,
-        shift: e.shiftKey,
-        aux: e.type == "auxclick",
-        text: a.isContentEditable,
-        target: t,
-        own: a.getAttribute("href")!.charAt(0) == "#",
-        mailto: /^mailto:/i.test(url.protocol),
-      });
-      if (!does) return;
-      e.preventDefault();
-      const out = to.kind == "page" ? to.public : to.kind == "erga" || to.kind == "out" ? to.url : null;
-      if (does == "file") window.open(url.href, "_blank", "noopener,noreferrer");
-      else if (does == "page" && to.kind == "page") {
-        // A place in this page: the frame goes there itself (the viewer's swap is for another page).
-        if (mod && url.hash && new URL(to.frame).pathname == location.pathname) {
-          if (location.hash == url.hash) document.getElementById(decodeURIComponent(url.hash.slice(1)))?.scrollIntoView();
-          else location.hash = url.hash;
-        } else tell({ type: "erga-open", path: to.path || "index.html" });
-      } else if (does != "stay" && out) tell({ type: "erga-go", url: out, tab: does == "tab" ? "new" : undefined });
-      return;
-    }
-    if (to.kind == "none" || to.kind == "file") return;
-    const tab = e.type == "auxclick" || e.metaKey || e.ctrlKey || e.shiftKey || t == "_blank";
-    if (to.kind == "page" && !tab) {
-      if (!here || (url.href == to.frame && t != "_top" && t != "_parent")) return;
-      e.preventDefault();
-      location.assign(to.frame);
-      return;
-    }
-    const go = to.kind == "page" ? to.public : to.url;
-    if (!go || (!tab && !here && t)) return;
-    e.preventDefault();
-    tell({ type: "erga-go", url: go, tab: tab || !t ? "new" : undefined });
-  }
+  const scripts = pageScripts(C, () => parsed);
+  if (opensInEditor()) scripts.loadEditor();
+  const header = watchHeader(tell, editing, view.keeping, zoom.tellItself);
+  const follow = followLinks(C, tell, () => editing() || editsSoon());
   document.addEventListener("click", follow);
   document.addEventListener("auxclick", follow);
-  // The band above the page takes its background (its own colour; else a gradient's colour at the top), and the canvas
-  // around the frame its background's layers: what the browser gives the canvas (the root's, or the body's when the
-  // root has none), placed against the root's box. An image goes as its file, fetched here; one that can't be is left out.
-  function solid(cs: CSSStyleDeclaration) {
-    const c = cs.backgroundColor;
-    if (!clearColor(c)) return c;
-    const img = cs.backgroundImage,
-      stops = img && img != "none" && /gradient/.test(img) ? img.match(/rgba?\([^)]*\)/g) : null;
-    if (stops) return /^linear-gradient\((to top|0deg|360deg)[,)]/.test(img) ? stops[stops.length - 1] : stops[0];
-    return "";
-  }
-  function ready() {
-    return !!document.body || document.readyState != "loading";
-  }
-  function colour() {
-    if (!ready()) return null;
-    let c = solid(getComputedStyle(root));
-    if (!c && document.body) c = solid(getComputedStyle(document.body));
-    return c;
-  }
-  function layers(v: string) {
-    const out: string[] = [];
-    let depth = 0,
-      quote = "",
-      from = 0;
-    for (let i = 0; i < v.length; i++) {
-      const ch = v[i];
-      if (quote) {
-        if (ch == "\\") i++;
-        else if (ch == quote) quote = "";
-      } else if (ch == '"' || ch == "'") quote = ch;
-      else if (ch == "(") depth++;
-      else if (ch == ")") depth--;
-      else if (ch == "," && !depth) {
-        out.push(v.slice(from, i).trim());
-        from = i + 1;
-      }
-    }
-    out.push(v.slice(from).trim());
-    return out;
-  }
-  const pictures: Record<string, Blob | null | undefined> = {};
-  function picture(u: string) {
-    if (u in pictures) return pictures[u];
-    pictures[u] = undefined;
-    fetch(u)
-      .then((r) => (r.ok ? r.blob() : null))
-      .then(
-        (b) => {
-          pictures[u] = b && /^image\//.test(b.type) && b.size < 4e6 ? b : null;
-        },
-        () => {
-          pictures[u] = null;
-        }
-      )
-      .then(soon);
-    return undefined;
-  }
-  function canvas(): Canvas | null {
-    if (!ready()) return null;
-    let cs = getComputedStyle(root);
-    if (cs.backgroundImage == "none" && clearColor(cs.backgroundColor) && document.body) cs = getComputedStyle(document.body);
-    const c: Canvas = { color: clearColor(cs.backgroundColor) ? "" : cs.backgroundColor, image: "", files: [], urls: [] };
-    if (cs.backgroundImage == "none") return c;
-    const images = layers(cs.backgroundImage),
-      sizes = layers(cs.backgroundSize),
-      repeats = layers(cs.backgroundRepeat);
-    let tile = false;
-    for (let i = 0; i < images.length; i++) {
-      const m = /^url\("((?:[^"\\]|\\.)*)"\)$/.exec(images[i]);
-      if (m) {
-        const file = picture(m[1]);
-        if (file === undefined) return null;
-        if (!file) {
-          images[i] = "none";
-          continue;
-        }
-        images[i] = 'url("erga-file:' + c.files.length + '")';
-        c.files.push(file);
-        c.urls!.push(m[1]);
-      } else if (!/^(repeating-)?(linear|radial|conic)-gradient\(/.test(images[i])) {
-        images[i] = "none";
-        continue;
-      }
-      const size = sizes[i % sizes.length],
-        whole = /^(cover|contain|100%( 100%| auto)?|auto( 100%| auto)?)$/.test(size) && !(m && /^auto( auto)?$/.test(size));
-      if ((!whole || /^repeating-/.test(images[i])) && repeats[i % repeats.length] != "no-repeat") tile = true;
-    }
-    if (images.every((v) => v == "none")) return c;
-    const r = root.getBoundingClientRect(),
-      fixed = /fixed/.test(cs.backgroundAttachment);
-    c.image = images.join(", ");
-    c.size = cs.backgroundSize;
-    c.position = cs.backgroundPosition;
-    c.repeat = cs.backgroundRepeat;
-    c.tile = tile;
-    c.fixed = fixed;
-    c.x = fixed ? 0 : r.left + scrollX;
-    c.y = fixed ? 0 : r.top + scrollY;
-    c.w = fixed ? innerWidth : r.width;
-    c.h = fixed ? innerHeight : r.height;
-    return c;
-  }
+  const background = pageBackground(soon);
   let band: string | null = null,
     canvasSaid = "",
-    hash: string | null = null,
-    push = false;
-  // The page's place (its #hash) behaves as at the top of the tab: a new place (location.hash =, a link to "#x",
-  // pushState of a hash) is a new entry in the tab's history (client/viewer/nav.ts), and never one in the frame's, so Back
-  // goes through the page's places. replaceState stays a replace.
-  const doc = (u: string | URL) => new URL(String(u), location.href).href.split("#")[0];
-  history.pushState = function (state: unknown, title: string, url?: string | URL | null) {
+    hash: string | null = null;
+  const places = pagePlaces(() => {
     soon();
-    saveSoon();
-    if (url == null || doc(url) != doc(location.href)) return History.prototype.pushState.call(this, state, title, url);
-    History.prototype.replaceState.call(this, state, title, url);
-    push = true;
-  };
-  history.replaceState = function (state: unknown, title: string, url?: string | URL | null) {
-    History.prototype.replaceState.call(this, state, title, url);
-    soon();
-    saveSoon();
-  };
-  type Navigate = Event & { navigationType: string; hashChange: boolean; destination: { url: string } };
-  (window as Window & { navigation?: EventTarget }).navigation?.addEventListener("navigate", (ev) => {
-    const e = ev as Navigate;
-    if (e.navigationType != "push" || !e.hashChange || !e.cancelable) return;
-    e.preventDefault();
-    push = true;
-    location.replace(e.destination.url);
+    view.saveSoon();
   });
   // What the viewer hears of the page: its room, its colour and canvas, where it is scrolled to and its hash. Checked
   // when something can have changed (the events below), at most once a screen frame; a page at rest checks nothing.
@@ -823,9 +333,9 @@ export default function reader(C: ReaderConfig): void {
     due = false;
     try {
       keepRoom();
-      place();
-      const c = colour(),
-        cv = c != null ? canvas() : null;
+      view.place();
+      const c = background.colour(),
+        cv = c != null ? background.canvas() : null;
       if (cv) {
         const key = JSON.stringify(cv);
         delete cv.urls;
@@ -840,14 +350,14 @@ export default function reader(C: ReaderConfig): void {
       }
       if (c != null) header.report();
       // The page's place in its own address (#3: templates/AGENTS.md), for the tab's address.
+      const push = places.pushed();
       if (location.hash != hash) {
         hash = location.hash;
         tell({ type: "erga-hash", hash, push });
       }
-      push = false;
       // On the way to where it was scrolled, or its background changing over time: again on the next frame.
       const moving = (el: Element | null) => !!el && el.getAnimations().some((a) => a.playState == "running");
-      if (keeping || moving(root) || moving(document.body)) soon();
+      if (view.keeping() || moving(root) || moving(document.body)) soon();
     } catch {}
   }
   // Only what can change the background, canvas or top room: style/link elements added or changed anywhere in the
@@ -887,65 +397,38 @@ export default function reader(C: ReaderConfig): void {
   }
   addEventListener("dragover", stopFileDrop);
   addEventListener("drop", stopFileDrop);
-  // An image that fails to load, with a size in its element: its file may be on its way (an upload's element comes
-  // before its bytes: page-runtime/room/pending.ts draws it for an editor). It keeps its place meanwhile: an empty picture
-  // of that size, by a style of the page's own (never a change of its elements), until it loads after all.
-  const boxes = new Map<string, string>();
-  let boxSheet: CSSStyleSheet | null = null;
-  const sized = (e: Event) => {
-    const i = e.target as Element | null;
-    if (i?.localName != "img") return;
-    const src = i.getAttribute("src"),
-      w = Number(i.getAttribute("width")),
-      h = Number(i.getAttribute("height"));
-    if (!src || /["\\\n]/.test(src)) return;
-    if (e.type == "load" ? !boxes.delete(src) : !(w > 0 && h > 0)) return;
-    if (e.type == "error")
-      boxes.set(
-        src,
-        `img[src="${src}"] { content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='${w}' height='${h}'/%3E"); background: rgba(128, 128, 128, 0.12); border-radius: 4px; }`
-      );
-    if (!boxSheet) document.adoptedStyleSheets = [...document.adoptedStyleSheets, (boxSheet = new CSSStyleSheet())];
-    boxSheet.replaceSync([...boxes.values()].join("\n"));
-  };
-  // (On the document: an image's load never comes to the window, though its error does.)
-  document.addEventListener("error", sized, true);
-  document.addEventListener("load", sized, true);
+  keepImageBoxes();
   addEventListener("message", (e) => {
     if (e.source != P || e.origin != C.shell || !e.data) return;
     const type = e.data.type;
-    const editor = C.editor;
-    if (type == "erga-llm-answer" && llmWaits.has(e.data.id)) {
-      const done = llmWaits.get(e.data.id)!;
-      llmWaits.delete(e.data.id);
-      done(e.data.answer);
-    } else if (type == "erga-pf-port" && e.ports?.[0]) handPortToWorker(e.ports[0]);
+    if (type == "erga-llm-answer") llmAnswered(e.data.id, e.data.answer);
+    else if (type == "erga-pf-port" && e.ports?.[0]) handPortToWorker(e.ports[0]);
     // The viewer's word on editing (contracts/page/mode.ts, EditMode): kept for the editor, which loads on the first edit
     // or standby.
     else if (type == "erga-mode") {
       window.__ergaReader!.mode = e.data;
       if (e.ports?.[0]) window.__ergaReader!.roomPort = e.ports[0];
-      if (e.data.mode != "view") load();
-      if (e.data.mode == "edit") zooms(true);
+      if (e.data.mode != "view") scripts.loadEditor();
+      if (e.data.mode == "edit") zoom.tellItself(true);
       dirty();
     }
     // The viewer's word on the zoom (client/viewer/zoom.ts): kept for the editor, which hears it after too.
     else if (type == "erga-zoomed") {
       window.__ergaReader!.zoomed = e.data;
       root.classList.toggle("erga-vv-pinched", e.data.pinched === true);
-      if (!view.isConnected) root.append(view);
+      zoom.watchWidth();
       // (A column page keeps its room at every level: nothing in it moves.)
       const h = e.data.keep == "column" ? 1 : e.data.lay?.h;
-      back.zoomed();
+      view.back.zoomed();
       if (typeof h == "number" && h != lay) {
         lay = h;
         zoomRoom();
       }
       dirty();
     } else if (type == "erga-zoom-aim" && [e.data.x, e.data.y, e.data.to, e.data.w].every(Number.isFinite)) {
-      back.moved();
-      if (!view.isConnected) root.append(view);
-      aimAt(e.data as ZoomAim);
+      view.back.moved();
+      zoom.watchWidth();
+      zoom.aimAt(e.data as ZoomAim);
     }
     // The viewer's word on comments (page-runtime/room/frame.ts hears it too, once it's loaded): kept for the editor.
     else if (type == "erga-comments") window.__ergaReader!.comments = e.data;
@@ -991,14 +474,14 @@ export default function reader(C: ReaderConfig): void {
     }
     // Viewer module booted after this page started: resend visual, hash, nav and head state.
     else if (type == "erga-sync") {
-      band = seatSaid = zoomsSaid = hash = null;
+      band = seatSaid = hash = null;
       header.again();
       // (The seat is said with the room, which is measured only when it may have changed: so it is measured again. Was
       // a bug: a fixed page, up before the viewer, was asked and did not say its seat. Its frame stayed
       // under the bars, and they covered its first line.)
       roomDirty = true;
       canvasSaid = "";
-      zooms(true);
+      zoom.tellItself(true);
       if (document.readyState != "loading") {
         pageHead.again();
         check();
@@ -1016,16 +499,7 @@ export default function reader(C: ReaderConfig): void {
     else if (type == "erga-address" && typeof e.data.address == "string" && e.data.address.indexOf(C.shell + "/") == 0)
       C.address = e.data.address;
     // The viewer starts its editor (the pointer came to the pencil, or a press): the editor's half loads now, beside it.
-    else if (type == "erga-warm") load();
-    else if (type == "erga-prefetch" && editor && !loading) {
-      [editor.src].concat(editor.preload, takesText() ? editor.text : []).forEach((href) => {
-        const l = document.createElement("link");
-        l.rel = "prefetch";
-        l.href = href;
-        l.crossOrigin = "anonymous";
-        l.setAttribute("data-erga", "");
-        (document.head || root).append(l);
-      });
-    }
+    else if (type == "erga-warm") scripts.loadEditor();
+    else if (type == "erga-prefetch") scripts.prefetchEditor();
   });
 }

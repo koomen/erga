@@ -1,6 +1,6 @@
 // A page's view, which Erga keeps when the page loads again in its place (an edit that needs it, a reload by the
 // person): where the window and each element that scrolls are scrolled to, and the page's history.state. The page's
-// first script (page-runtime/reader/reader.ts) writes it in this tab's storage as it changes, and the page that loads in its
+// first script (view-keep.ts) writes it in this tab's storage as it changes, and the page that loads in its
 // place (its address says erga-keep) has it before its first paint. The page's place in its address (#3, a canvas's
 // camera) goes with the address itself. A view that only the page's script holds (in a variable) is lost: the page
 // keeps it in its address (templates/AGENTS.md), which Erga and every browser bring back.

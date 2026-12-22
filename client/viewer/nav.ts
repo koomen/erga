@@ -156,7 +156,7 @@ export function mountNav(iconBase?: string): void {
       }
       case "erga-hash": {
         if (m.hash == location.hash) return;
-        // As the page changed it: a new place is a new entry (reader.ts, push), so Back goes to the page's last place.
+        // As the page changed it: a new place is a new entry (page-places.ts), so Back goes to the page's last place.
         const url = location.pathname + location.search + m.hash;
         if (m.push) history.pushState(history.state, "", url);
         else history.replaceState(history.state, "", url);
@@ -170,7 +170,7 @@ export function mountNav(iconBase?: string): void {
         if (activityDoes(m.kind).holds) live((l) => l.activity());
         return;
       case "erga-go": {
-        // A link that leaves the document (reader.ts): an address outside Erga always gets a new tab.
+        // A link that leaves the document (page-links.ts): an address outside Erga always gets a new tab.
         const activation = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation;
         if (activation?.isActive === false) return;
         if (m.tab == "new" || new URL(m.url).origin != location.origin) window.open(m.url, "_blank", "noopener,noreferrer");

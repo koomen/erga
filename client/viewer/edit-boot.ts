@@ -38,7 +38,7 @@ export function mountEditBoot(scripts: string[], built: Record<string, string>):
   const load = () => {
     window.ergaBuilt = built;
     ergaConnect();
-    // (The page loads its half of the editor meanwhile: page-runtime/reader/reader.ts.)
+    // (The page loads its half of the editor meanwhile: page-runtime/reader/page-scripts.ts.)
     ergaFrames.send({ type: "erga-warm" });
     for (const href of scripts.slice(1))
       document.head.append(Object.assign(document.createElement("link"), { rel: "modulepreload", href }));

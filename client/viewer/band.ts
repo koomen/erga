@@ -13,7 +13,7 @@ type Look = {
 
 export function mountBand(): void {
   const id = document.querySelector<HTMLMetaElement>('meta[name="erga-doc"]')!.content;
-  // The page's canvas (pages/reader.ts, canvas), behind the frame, reaching out from it over the band and the room beside
+  // The page's canvas (page-runtime/reader/page-background.ts, canvas), behind the frame, reaching out from it over the band and the room beside
   // the page, and scrolled with the page. Its layers are placed against the page's root box (the <i>'s content box), as
   // the browser places the canvas's. A pattern ("tile") carries on in its tiles all round; anything else (a gradient
   // across the page) carries on as the page's edges: the edge's row or column of pixels (a <b> that shows only that line),

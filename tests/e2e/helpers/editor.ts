@@ -218,7 +218,7 @@ export function editor(page: Page, doc: { address: string; dir: string; file: st
     /**
      * After a (re)load: the shell is up, the editor on the page (its text blocks editable), the agent's status in. Not
      * the old page that is about to load again (ergaFrame.reloading): it stays editable until the new one comes. And
-     * the page is in sight: one that loads again is out of sight until it has its view (page-runtime/reader/reader.ts).
+     * the page is in sight: one that loads again is out of sight until it has its view (page-runtime/reader/view-keep.ts).
      */
     loaded: () =>
       until(

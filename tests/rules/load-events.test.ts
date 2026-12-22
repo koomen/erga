@@ -1,6 +1,6 @@
 // An element's load event never comes to the window: the browser stops it at the document, though the element's error
 // event goes on to the window. A capture listener for "load" on the window waits for an image that loads, and never
-// runs. That kept an uploaded image an empty box (page-runtime/reader/reader.ts took the box away at the image's load). So
+// runs. That kept an uploaded image an empty box (page-runtime/reader/image-boxes.ts took the box away at the image's load). So
 // no code that runs in a page listens that way: it listens on the document.
 
 import { expect, test } from "bun:test";

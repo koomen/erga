@@ -332,7 +332,7 @@ function snapCaret(ts: TextState, click: boolean): void {
 function mousedown(ts: TextState, e: MouseEvent): true | void {
   const h = ts.host;
   // Inside manuscript the browser doesn't follow links; a ⌘-click (Mac) or Ctrl-click (other) opens one in a new tab
-  // (page-runtime/reader/reader.ts, on the click), leaving the caret and any selection where they were.
+  // (page-runtime/reader/page-links.ts, on the click), leaving the caret and any selection where they were.
   if (e.button == 0 && followMod(e) && ours(ts, e) && (e.target as Element).closest?.("a[href]")) {
     e.preventDefault();
     return;

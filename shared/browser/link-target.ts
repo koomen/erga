@@ -3,7 +3,7 @@
 // document when it is under that prefix, or when it is the document's Erga address or under it (/<owner>/<slug>/<page>,
 // on either origin): "page". Any other path on the pages origin is an Erga address too, written root-relative
 // ("/documents"), and so is any link to the shell's origin: "erga", on Erga. Another site: "out". The viewer
-// (page-runtime/reader/reader.ts), the editor (page-runtime/room/frame.ts), the copy (publicHref) and the link bar
+// (page-runtime/reader/page-links.ts), the editor (page-runtime/room/frame.ts), the copy (publicHref) and the link bar
 // (templates/shared/text/ui/controls.ts) read links with it.
 
 import type { Place } from "../../contracts/page/reader";
@@ -61,7 +61,7 @@ export interface EditClick {
 }
 
 /**
- * What a click on a link does while editing (page-runtime/reader/reader.ts). In the text, only a ⌘-click (Ctrl-click) or the
+ * What a click on a link does while editing (page-runtime/reader/page-links.ts). In the text, only a ⌘-click (Ctrl-click) or the
  * middle button follows a link: a click puts the caret, a Shift-click selects. A ⌘-click follows it in this tab: another
  * page of the document in the editor ("page"), an address on Erga in the whole tab ("here"). A new tab ("tab"): with
  * Shift too, the middle button, and another site always. A file or mailto: opens as it is ("file"); "stay": the click is

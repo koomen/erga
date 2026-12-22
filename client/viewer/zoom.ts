@@ -1,7 +1,7 @@
 // The document's zoom, on a document's page (server/pages/viewer.ts), viewing and editing alike: ⌘+, ⌘− (Ctrl off a
 // Mac), ⌘0, a pinch on the trackpad and ctrl with the wheel zoom the document, never Erga's bars or the agent. This
 // keeps the zoom (shared/browser/zoom.ts: one state, one function) and does what it says: it hears the keys and the
-// gestures here and from the page (page-runtime/reader/reader.ts sends them), draws the page's frame at the level
+// gestures here and from the page (page-runtime/reader/page-zoom.ts sends them), draws the page's frame at the level
 // (viewer-band.css, html.erga-zoomed: viewing, laid out for its place at the level; editing, at the width it has at
 // 100%, magnified; during a pinch, the picture scaled),
 // shows the level in the bar (#btn-zoom, right of Full screen, from 100%; on a phone #zoom-pill in the corner, while it

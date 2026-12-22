@@ -7,7 +7,7 @@
 // nothing is cut off. Editing, the page keeps the width it has at 100%, the layout its readers get, and is only
 // magnified: wider than its place, the wheel moves it across, and it scrolls down as it always does (Keep). During a pinch the page keeps its layout and only its picture scales, around the pinch's point, so the
 // text stays under the fingers; when the pinch rests, the page is laid out again, and that point stays where it is on
-// the screen (zoomAim; page-runtime/reader/reader.ts scrolls it there). A page that zooms itself (window.ergaZoom: a
+// the screen (zoomAim; page-runtime/reader/page-zoom.ts scrolls it there). A page that zooms itself (window.ergaZoom: a
 // canvas's camera) gets the gestures instead.
 //
 // Fit (the zoom's menu) is a level that follows the page's place: its text, or its slide, as large as the place lets it
@@ -419,7 +419,7 @@ export function zoomAim(s: Shown, next: Shown, w: number, h: number): Omit<ZoomA
  * Takes the zoom gestures in window `win` from the browser and hands them to `to`, with where they happened: ctrl with
  * the wheel, and on a Mac's Safari its pinch (gesture events), while `when` holds for the gesture (null: one that zooms
  * nothing). On a touch screen (a phone's Safari) the gesture events are taken too, but zoom nothing: the touches zoom
- * (client/viewer/zoom.ts, page-runtime/reader/reader.ts), and a pinch left to Safari is its own: below its least zoom,
+ * (client/viewer/zoom.ts, page-runtime/reader/page-zoom.ts), and a pinch left to Safari is its own: below its least zoom,
  * it shows the tabs. A page that takes a ctrl-wheel itself (a map: preventDefault) keeps it.
  */
 export function catchZoomGestures(

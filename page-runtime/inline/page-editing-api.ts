@@ -19,7 +19,7 @@
 // editor off the page (it is never loaded), and the page has room sync alone: this API. A page that wants both (a deck:
 // its own boxes, and Erga's text editor in them) says `register({ text: true })`. A page that registers nothing has
 // the text editor: a document, a project's page, plain HTML. window.__ergaText answers which, for the scripts that
-// load the editor (page-runtime/reader/reader.ts, page-runtime/room/frame.ts). With the text editor it may name its
+// load the editor (page-runtime/reader/page-scripts.ts, page-runtime/room/frame.ts). With the text editor it may name its
 // scopes, a CSS selector (`register({ text: true, scope: "body > section > *" })`): each element that matches is a
 // text of its own, which no key leaves or joins to another (templates/shared/text/api/scope.ts). window.__ergaScope
 // answers the selector. A page whose editor opens other files of its folder too (a paper's chapter) names their

@@ -1,5 +1,5 @@
 // The Document LLM API: a document's script calls a model as its viewer, where its author turned the API on
-// (share_document llm_api). The page's script has window.ergaLLM (page-runtime/reader/reader.ts), which asks the viewer
+// (share_document llm_api). The page's script has window.ergaLLM (page-runtime/reader/page-llm.ts), which asks the viewer
 // around it (client/viewer/viewer.ts), which calls this with the visitor's session. A published site's page, on its
 // domain itself, calls it directly (server/sites/).
 //

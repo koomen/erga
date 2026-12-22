@@ -1,4 +1,4 @@
-// Pointer actions on the text and the presses held among the keys across the page's reload (page-runtime/reader/reader.ts holds them, input.ts
+// Pointer actions on the text and the presses held among the keys across the page's reload (page-runtime/reader/held-keys.ts holds them, input.ts
 // replays them): each is where it was on the page as it was pressed, read as a place in the text when the keys are
 // handed over, and moved with the text as the keys before it change it.
 

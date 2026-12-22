@@ -3,7 +3,7 @@
 // It holds the fix of a bug: down a text page, a person typed a letter the room never got, and the tab went
 // (pagehide carries the place). The next page, made from the room's text without the letter, must load again
 // (source-mismatch) before it is made, so it never showed the place; it handed on none, and the page after it opened
-// at the top. The reader's own keep (page-runtime/reader/reader.ts) has nothing for it either: the tab's new load has
+// at the top. The reader's own keep (page-runtime/reader/view-keep.ts) has nothing for it either: the tab's new load has
 // no erga-keep, so its page starts with no kept view. Now a page not made yet hands on the place it was given (within
 // its text), whatever its window's scroll says; a page given none hands on none.
 //

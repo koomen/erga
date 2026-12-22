@@ -1,5 +1,5 @@
 // window.ergaLLM, the Document LLM API: the page-side contract shared by the reader script inside a document frame
-// (page-runtime/reader/reader.ts), published site pages (client/inline/site-llm.ts), and the shell's fetch owner
+// (page-runtime/reader/page-llm.ts), published site pages (client/inline/site-llm.ts), and the shell's fetch owner
 // (client/common/page-llm.ts). Plain TypeScript (zero Effect, zero shell imports).
 
 export type LlmOp = { op: "status" } | { op: "ask"; system?: unknown; messages?: unknown; max_tokens?: unknown } | { op: "sign-in" };

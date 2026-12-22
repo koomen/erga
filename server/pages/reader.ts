@@ -76,7 +76,7 @@ export function readerPage(
   o: { shell: string; prefix: string; address: string; src: string; editor: boolean; worker: boolean }
 ): string {
   // Room sync loads with the pencil, and the text editor with it unless the page has an editor of its own: the page's
-  // script says so as it runs (ergaEditor.register), which only the page knows (page-runtime/reader/reader.ts, load).
+  // script says so as it runs (ergaEditor.register), which only the page knows (page-runtime/reader/page-scripts.ts, loadEditor).
   const editor = o.editor ? frameScripts() : undefined;
   // Keep `prefix` immediately before `src` so shared/page-html.ts `pageAgain` updates `src` cleanly.
   const reader = readerScript({
