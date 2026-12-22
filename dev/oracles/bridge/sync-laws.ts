@@ -13,7 +13,7 @@
 //     out, the lifecycle check fails.
 //   - rooted() in pollDisk and deleteRemote, and in the queue (3): each holds for the others, since the queue asks
 //     before every piece of work. Seen: a folder replaced by another changes and deletes nothing.
-//   - `closed` asked a second time (rooted, connectSocket, the folder's pass), and rooted()'s true after a lost
+//   - `closed` asked a second time (rooted, the socket's try, the folder's pass), and rooted()'s true after a lost
 //     mount (6): stop() has cleared each timer and closed the socket by then, so nothing reaches the document.
 //   - `return false` made undefined (7): every caller asks only whether it is true.
 //   - A timer cleared only if it is set (8): clearing one that is not set does nothing.
@@ -464,7 +464,7 @@ defineOracle<RaceHistory>({
   law: {
     id: "bridge.sync.epoch_and_stop_races",
     statement:
-      "A transient HTTP 503 during 4409 reAdoptEpoch must transition to reconnecting and recover local edits once the server returns; calling stop() while token() is pending must never leak a live room WebSocket.",
+      "A transient HTTP 503 during 4409 adoptEpoch must transition to reconnecting and recover local edits once the server returns; calling stop() while token() is pending must never leak a live room WebSocket.",
     authority: "bridge/core/yjs-sync.ts",
   },
   arbitrary: Arbitrary.schema(RaceHistorySchema) as Arbitrary.Arbitrary<RaceHistory>,
@@ -980,7 +980,7 @@ defineOracle<"net" | "disk", "net" | "disk", { ok: boolean }>({
   law: {
     id: "bridge.sync.deep_contracts",
     statement:
-      "YjsDiskSync enforces socket lifecycle/backoff/4404/awareness/runtime-problems/reAdoptEpoch and disk polling/rebase/binary-upload/50%-delete-guard/adoptDisk/rooted/unsynced contracts.",
+      "YjsDiskSync enforces socket lifecycle/backoff/4404/awareness/runtime-problems/adoptEpoch and disk polling/rebase/binary-upload/50%-delete-guard/adoptDisk/rooted/unsynced contracts.",
     authority: "bridge/core/yjs-sync.ts",
   },
   histories: {

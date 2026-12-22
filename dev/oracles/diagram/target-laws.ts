@@ -156,7 +156,7 @@ defineOracle<{ mode: "oauth" | "sso"; site: "same" | "other"; who: "bridge" | "r
         const yjsSrc = readFileSync(join(REPO_ROOT, "bridge/core/yjs-sync.ts"), "utf8");
         const mountBeforeWsRoom =
           yjsSrc.indexOf("await this.fetchStart()") < yjsSrc.indexOf("await this.adoptDisk()") &&
-          yjsSrc.indexOf("await this.adoptDisk()") < yjsSrc.indexOf("await this.connectSocket()");
+          yjsSrc.indexOf("await this.adoptDisk()") < yjsSrc.indexOf("await this.room.start()");
         const partSrc = readFileSync(join(REPO_ROOT, "document/room/participants.ts"), "utf8");
         const syncJournalBeforeEdit200 = partSrc.includes("if (call.changes) await Effect.runPromise(room.save)");
 

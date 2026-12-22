@@ -103,6 +103,47 @@ test("YjsDiskSync writes merged text back to disk after concurrent edits and pre
   }
 });
 
+test("a new history whose files the folder could not take is taken in again before the bridge connects", async () => {
+  const erga = fakeErga({ doc1: docOf({ "index.html": "one\n", "notes/a.md": "a\n" }) });
+  const syncRoot = mkdtempSync(join(tmpdir(), "erga-epoch-disk-"));
+  const dir = join(syncRoot, "doc");
+  const said: string[] = [];
+  const sync = new YjsDiskSync({
+    origin: erga.origin,
+    docId: "doc1",
+    dir,
+    base: join(syncRoot, "synced"),
+    token: async () => "tok",
+    watch: noopWatch,
+    pollEveryMs: 40,
+    onStatus: (s) => said.push(s),
+  });
+  try {
+    await sync.start();
+    chmodSync(join(dir, "notes"), 0o555);
+    const oldServerDoc = erga.docs.doc1;
+    const serverDoc = (erga.docs.doc1 = docOf({ "index.html": "one\n", "notes/a.md": "a\n", "notes/b.md": "b\n" }, "ep-2"));
+    said.length = 0;
+    for (const s of [...erga.rooms]) s.close(4409, "stale epoch");
+    oldServerDoc.destroy();
+    await until(() => said.length > 0);
+    expect(said).toEqual(["reconnecting"]);
+    chmodSync(join(dir, "notes"), 0o755);
+    await until(() => said.at(-1) == "synced");
+    expect(readFileSync(join(dir, "notes/b.md"), "utf8")).toBe("b\n");
+    // Both ways, live.
+    writeFileSync(join(dir, "index.html"), "one, here\n");
+    await until(() => textAt(serverDoc, "index.html")?.toString() == "one, here\n");
+    textAt(serverDoc, "notes/b.md")!.insert(0, "b there, ");
+    await until(() => readFileSync(join(dir, "notes/b.md"), "utf8") == "b there, b\n");
+  } finally {
+    chmodSync(join(dir, "notes"), 0o755);
+    await sync.stop();
+    erga.stop();
+    rmSync(syncRoot, { recursive: true, force: true });
+  }
+});
+
 test("PersonAgents removes dead bridges on send failure and enforces edit access on turn_done", async () => {
   const docCalls: Array<{ id: string; url: string }> = [];
   const roles = new Map<string, "owner" | "editor" | "viewer" | null>([

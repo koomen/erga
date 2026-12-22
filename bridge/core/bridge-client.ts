@@ -9,10 +9,9 @@
 
 import type { LogEvent } from "../../contracts/http/agent-log.ts";
 import { BRIDGE_UPDATING, parseToBridge, type FromBridge, type ToBridge } from "../../contracts/bridge/protocol.ts";
-import { PING, PONG } from "../../contracts/room/socket.ts";
+import { ErgaSocket } from "./erga-socket.ts";
 import { BRIDGE_VERSION } from "./updater.ts";
 
-const PING_MS = 15_000;
 const MAX_QUEUED_FRAMES = 512;
 
 export type OutboundBridgeFrame = Extract<FromBridge, { type: "event" | "turn_done" | "steered" }>;
@@ -70,10 +69,7 @@ export interface BridgeClientOptions {
 }
 
 export class ErgaBridgeClient {
-  private ws: WebSocket | null = null;
-  private pinger: ReturnType<typeof setInterval> | null = null;
-  private timer: ReturnType<typeof setTimeout> | null = null;
-  private tries = 0;
+  private readonly line: ErgaSocket;
   private hasConnected = false;
   private closed = false;
   /** Active document bindings replayed automatically on every reconnect. */
@@ -85,15 +81,34 @@ export class ErgaBridgeClient {
   /** Docs that were busy when the socket dropped and need `{ t: "busy", busy: true }` replayed on reconnect. */
   private reconnectBusyDocs = new Set<string>();
 
-  constructor(private readonly opts: BridgeClientOptions) {}
-
-  get connected(): boolean {
-    return this.ws?.readyState == WebSocket.OPEN;
+  constructor(private readonly opts: BridgeClientOptions) {
+    this.line = new ErgaSocket({
+      url: () => `${opts.origin}/api/agent/bridge`,
+      token: opts.token,
+      userAgent: `erga-bridge/${opts.version ?? BRIDGE_VERSION}`,
+      waitMs: opts.reconnectMs ?? 300,
+      up: () => this.onOpen(),
+      message: (data) => {
+        const msg = parseToBridge(String(data));
+        if (msg) opts.onMessage(msg);
+      },
+      down: () => {
+        for (const k of this.busyDocs) this.reconnectBusyDocs.add(k);
+        opts.onStatus?.(false);
+        return false;
+      },
+      waiting: (why) => {
+        if (why !== undefined) opts.log?.(`bridge reconnect failed: ${why instanceof Error ? why.message : why}`);
+      },
+    });
   }
 
-  async start(): Promise<void> {
-    if (this.connected) return;
-    await this.connect();
+  get connected(): boolean {
+    return this.line.open;
+  }
+
+  start(): Promise<void> {
+    return this.line.start();
   }
 
   /** Binds a document to this local agent (auto-switches that document's panel to its own thread). */
@@ -159,7 +174,7 @@ export class ErgaBridgeClient {
   }
 
   private sendOrQueue(msg: OutboundBridgeFrame, wasBusy: boolean): boolean {
-    if (this.ws?.readyState == WebSocket.OPEN && this.queued.length == 0 && this.reconnectBusyDocs.size == 0) {
+    if (this.connected && this.queued.length == 0 && this.reconnectBusyDocs.size == 0) {
       if (this.write(msg)) return true;
       if (wasBusy) this.reconnectBusyDocs.add(msg.doc ?? "");
       for (const k of this.busyDocs) this.reconnectBusyDocs.add(k);
@@ -196,13 +211,7 @@ export class ErgaBridgeClient {
   }
 
   private write(msg: FromBridge): boolean {
-    if (this.ws?.readyState != WebSocket.OPEN) return false;
-    try {
-      this.ws.send(JSON.stringify(msg));
-      return true;
-    } catch {
-      return false;
-    }
+    return this.line.send(JSON.stringify(msg));
   }
 
   /** `updating`: the daemon restarts for an update (BRIDGE_UPDATING), which Erga's panels say. */
@@ -211,136 +220,33 @@ export class ErgaBridgeClient {
     this.queued = [];
     this.busyDocs.clear();
     this.reconnectBusyDocs.clear();
-    if (this.pinger) {
-      clearInterval(this.pinger);
-      this.pinger = null;
-    }
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.timer = null;
-    }
-    try {
-      this.ws?.close(updating ? BRIDGE_UPDATING : 1000, updating ? "updating" : "closed");
-    } catch {
-      /* ignore */
-    }
-    this.ws = null;
+    if (updating) this.line.stop(BRIDGE_UPDATING, "updating");
+    else this.line.stop();
   }
 
-  private async connect(): Promise<void> {
-    if (this.closed) return;
-    const token = await this.opts.token();
-    if (this.closed) return;
-    const wsUrl = `${this.opts.origin.replace(/^http/, "ws")}/api/agent/bridge`;
-
-    await new Promise<void>((resolve, reject) => {
-      let settled = false;
-      let opened = false;
-      const finish = (fn: () => void) => {
-        if (settled) return;
-        settled = true;
-        fn();
-      };
-
-      const ws = new (WebSocket as unknown as new (url: string, opts: { headers: Record<string, string> }) => WebSocket)(wsUrl, {
-        headers: { Authorization: `Bearer ${token}`, "User-Agent": `erga-bridge/${this.opts.version ?? BRIDGE_VERSION}` },
-      });
-      this.ws = ws;
-
-      ws.addEventListener("open", () => {
-        if (this.closed) {
-          ws.close(1000, "closed");
-          finish(resolve);
-          return;
-        }
-        opened = true;
-        this.tries = 0;
-        const reconnect = this.hasConnected || Boolean(this.opts.initialReconnect);
-        this.hasConnected = true;
-        this.send({
-          type: "hello",
-          id: this.opts.id,
-          agent: this.opts.agent,
-          label: this.opts.label,
-          version: this.opts.version ?? BRIDGE_VERSION,
-          ...(this.opts.doc !== undefined ? { doc: this.opts.doc } : {}),
-          ...(this.opts.sessionId !== undefined ? { sessionId: this.opts.sessionId } : {}),
-          ...(this.opts.threadId !== undefined ? { threadId: this.opts.threadId } : {}),
-          ...(this.opts.cwd !== undefined ? { cwd: this.opts.cwd } : {}),
-          ...(this.opts.model !== undefined ? { model: this.opts.model } : {}),
-          ...(this.opts.attached ? { attached: true } : {}),
-          ...(this.opts.steer ? { steer: true } : {}),
-          ...(reconnect ? { reconnect: true } : {}),
-        });
-        for (const [doc, info] of this.bindings) {
-          this.send({ type: "bind", doc, ...info, ...(reconnect ? { reconnect: true } : {}) });
-        }
-        this.flushQueued(reconnect);
-        if (this.pinger) clearInterval(this.pinger);
-        this.pinger = setInterval(() => {
-          try {
-            if (this.ws?.readyState == WebSocket.OPEN) this.ws.send(PING);
-          } catch {
-            /* closing */
-          }
-        }, PING_MS);
-        this.opts.onStatus?.(true);
-        finish(resolve);
-      });
-
-      ws.addEventListener("message", (ev) => {
-        const raw = String(ev.data);
-        if (raw == PING) {
-          try {
-            ws.send(PONG);
-          } catch {
-            /* ignore */
-          }
-          return;
-        }
-        if (raw == PONG) return;
-        const msg = parseToBridge(raw);
-        if (msg) this.opts.onMessage(msg);
-      });
-
-      ws.addEventListener("close", () => {
-        const isCurrent = this.ws === ws;
-        if (isCurrent) {
-          this.ws = null;
-          if (this.pinger) {
-            clearInterval(this.pinger);
-            this.pinger = null;
-          }
-          if (opened) {
-            if (!this.closed) {
-              for (const k of this.busyDocs) this.reconnectBusyDocs.add(k);
-            }
-            this.opts.onStatus?.(false);
-          }
-        }
-        if (!settled) {
-          if (this.closed) finish(resolve);
-          else finish(() => reject(new Error(`Could not connect to ${wsUrl}`)));
-          return;
-        }
-        if (opened && isCurrent && !this.closed) this.scheduleReconnect();
-      });
-
-      ws.addEventListener("error", () => {
-        if (!settled) finish(() => reject(new Error(`Could not connect to ${wsUrl}`)));
-      });
+  /** The hello, its documents, and what waited. */
+  private onOpen(): void {
+    const reconnect = this.hasConnected || Boolean(this.opts.initialReconnect);
+    this.hasConnected = true;
+    this.send({
+      type: "hello",
+      id: this.opts.id,
+      agent: this.opts.agent,
+      label: this.opts.label,
+      version: this.opts.version ?? BRIDGE_VERSION,
+      ...(this.opts.doc !== undefined ? { doc: this.opts.doc } : {}),
+      ...(this.opts.sessionId !== undefined ? { sessionId: this.opts.sessionId } : {}),
+      ...(this.opts.threadId !== undefined ? { threadId: this.opts.threadId } : {}),
+      ...(this.opts.cwd !== undefined ? { cwd: this.opts.cwd } : {}),
+      ...(this.opts.model !== undefined ? { model: this.opts.model } : {}),
+      ...(this.opts.attached ? { attached: true } : {}),
+      ...(this.opts.steer ? { steer: true } : {}),
+      ...(reconnect ? { reconnect: true } : {}),
     });
-  }
-
-  private scheduleReconnect(): void {
-    if (this.closed || this.timer) return;
-    const wait = Math.min(5_000, (this.opts.reconnectMs ?? 300) * 2 ** Math.min(this.tries++, 5));
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      void this.connect().catch((e) => {
-        this.opts.log?.(`bridge reconnect failed: ${e instanceof Error ? e.message : e}`);
-        this.scheduleReconnect();
-      });
-    }, wait);
+    for (const [doc, info] of this.bindings) {
+      this.send({ type: "bind", doc, ...info, ...(reconnect ? { reconnect: true } : {}) });
+    }
+    this.flushQueued(reconnect);
+    this.opts.onStatus?.(true);
   }
 }

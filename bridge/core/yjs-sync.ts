@@ -44,7 +44,7 @@ import {
 } from "../../document/model/content.ts";
 import { partialMerge, rebaseOnce, rebaseWithDrops, withShared } from "../../document/model/merge.ts";
 import { cleanPath } from "../../document/model/pages.ts";
-import { applyStart, OtherVersion, PING, PONG, wholeStart } from "../../contracts/room/socket.ts";
+import { applyStart, OtherVersion, wholeStart } from "../../contracts/room/socket.ts";
 import { COALESCE_DEBOUNCE_MS, COALESCE_MAX_WAIT_MS, createCoalescer, type Coalescer } from "../../shared/coalesce.ts";
 import { isBridgeGeneratedText } from "../../shared/instructions.ts";
 import {
@@ -60,6 +60,7 @@ import {
   walk,
   writeAtomic,
 } from "./folder-files.ts";
+import { ErgaSocket } from "./erga-socket.ts";
 import { Refused } from "./mount-retry.ts";
 import { SyncRecord } from "./sync-record.ts";
 import { canSwap, LEFT, recover, writeOver } from "./write-over.ts";
@@ -82,7 +83,6 @@ import {
   writeUpdate,
 } from "../../contracts/room/yjs.ts";
 
-const PING_EVERY_MS = 15_000;
 const POLL_EVERY_MS = 1_000;
 const DEBOUNCE_MS = 80;
 
@@ -121,20 +121,18 @@ export class YjsDiskSync {
   awareness = new Awareness(this.doc.tree);
   private readonly LOCAL = { localDisk: true };
   private readonly REMOTE = { remoteRoom: true };
-  private ws: WebSocket | null = null;
+  private readonly room: ErgaSocket;
   private watcher: FSWatcher | null = null;
   private poller: ReturnType<typeof setInterval> | null = null;
-  private pinger: ReturnType<typeof setInterval> | null = null;
   private debounce: ReturnType<typeof setTimeout> | null = null;
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private tries = 0;
   private status: SyncStatus = "connecting";
   private closed = false;
   private epoch: string | null = null;
-  private needsReAdopt = false;
+  /** The room has a new history (an epoch), which the bridge has not taken in whole: it does before the next try. */
+  private stale = false;
   /** What the bridge last synced of the folder, kept outside it (sync-record.ts). */
   private readonly record: SyncRecord;
-  /** Last text synced from the remote room for each text file (used by reAdoptEpoch). */
+  /** Last text synced from the remote room for each text file (used by adoptEpoch). */
   private remoteBase = new Map<string, string>();
   /** Relative paths queued by fs.watch or poll. */
   private dirty = new Set<string>();
@@ -160,6 +158,27 @@ export class YjsDiskSync {
   constructor(private readonly opts: YjsSyncOptions) {
     this.record = new SyncRecord(opts.base);
     this.awareness.setLocalState(null);
+    this.room = new ErgaSocket({
+      url: () => `${opts.origin}/d/${opts.docId}/api/room${this.epoch ? `?epoch=${encodeURIComponent(this.epoch)}` : ""}`,
+      token: opts.token,
+      userAgent: "erga-bridge",
+      waitMs: 250,
+      final: { 4404: "Document was deleted." },
+      prepare: async () => {
+        if (!this.stale) return;
+        await this.enqueue(() => this.adoptEpoch());
+        if (this.stale) throw new Error("The room's new history did not come.");
+      },
+      up: () => this.onOpen(),
+      message: (data) => (typeof data == "string" ? this.problems.onFrame(data) : this.handleBinary(new Uint8Array(data))),
+      down: (code) => {
+        if (code != 4409) return false;
+        this.log("stale epoch, adopting local edits onto fresh room state");
+        return (this.stale = true);
+      },
+      waiting: () => this.setStatus("reconnecting"),
+      ended: () => this.setStatus("gone"),
+    });
     this.remoteCoalescer = createCoalescer({
       debounceMs: COALESCE_DEBOUNCE_MS,
       maxWaitMs: COALESCE_MAX_WAIT_MS,
@@ -215,9 +234,8 @@ export class YjsDiskSync {
       this.bindDoc(this.doc);
       this.startWatching();
       this.took.diskMs = lap();
-      await this.connectSocket();
+      await this.room.start();
       this.took.socketMs = lap();
-      this.setStatus("synced");
     } catch (e) {
       await this.stop();
       throw e;
@@ -249,20 +267,13 @@ export class YjsDiskSync {
     this.remoteDirty.clear();
     if (this.debounce) clearTimeout(this.debounce);
     if (this.poller) clearInterval(this.poller);
-    if (this.pinger) clearInterval(this.pinger);
-    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     // Trap: on macOS a recursive watcher's close() can block the event loop 5-20+ s (fseventsd busy). An exiting
     // daemon skips it: the kernel tears the stream down.
     if (!opts.exiting) this.watcher?.close();
     this.watcher = null;
     removeAwarenessStates(this.awareness, [this.doc.clientID], "local");
     this.awareness.destroy();
-    try {
-      this.ws?.close(1000, "closed");
-    } catch {
-      /* ignore */
-    }
-    this.ws = null;
+    this.room.stop();
     this.doc.destroy();
   }
 
@@ -374,159 +385,62 @@ export class YjsDiskSync {
     this.epoch = hello.epoch ?? roomInfo(this.doc).get("epoch") ?? null;
   }
 
-  private async connectSocket(): Promise<void> {
-    if (this.closed) return;
-    const token = await this.opts.token();
-    if (this.closed) return;
-    const wsUrl = new URL(`${this.opts.origin.replace(/^http/, "ws")}/d/${this.opts.docId}/api/room`);
-    if (this.epoch) wsUrl.searchParams.set("epoch", this.epoch);
-
-    await new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const done = (fn: () => void) => {
-        if (settled) return;
-        settled = true;
-        fn();
-      };
-      // (Bun's WebSocket takes headers.)
-      const ws = new (WebSocket as unknown as new (url: string, opts: { headers: Record<string, string> }) => WebSocket)(wsUrl.toString(), {
-        headers: { Authorization: `Bearer ${token}`, "User-Agent": "erga-bridge" },
-      });
-      ws.binaryType = "arraybuffer";
-      this.ws = ws;
-
-      ws.addEventListener("open", () => {
-        if (this.closed) {
-          ws.close(1000, "closed");
-          done(resolve);
-          return;
-        }
-        this.tries = 0;
-        // Each doc's state vector: the room answers with what it lacks of each.
-        for (const [key, doc] of this.doc.all()) this.ask(key, doc);
-        if (this.awareness.getLocalState()) {
-          const aw = new Encoder();
-          aw.writeUint(MSG_AWARENESS);
-          aw.writeBytes(encodeAwarenessUpdate(this.awareness, [this.doc.clientID]));
-          this.sendBytes(aw.toBytes());
-        }
-        if (this.pinger) clearInterval(this.pinger);
-        this.pinger = setInterval(() => {
-          try {
-            if (this.ws?.readyState == WebSocket.OPEN) this.ws.send(PING);
-          } catch {
-            /* closing */
-          }
-        }, PING_EVERY_MS);
-        this.setStatus("synced");
-        done(resolve);
-      });
-
-      ws.addEventListener("message", (ev) => {
-        if (typeof ev.data == "string") {
-          if (ev.data == PONG) return;
-          this.problems.onFrame(ev.data);
-          return;
-        }
-        const bytes = ev.data instanceof ArrayBuffer ? new Uint8Array(ev.data) : new Uint8Array(ev.data as Uint8Array);
-        this.handleBinary(bytes);
-      });
-
-      ws.addEventListener("close", (ev) => {
-        if (this.ws === ws) this.ws = null;
-        if (this.pinger) {
-          clearInterval(this.pinger);
-          this.pinger = null;
-        }
-        if (this.closed) return done(resolve);
-        if (ev.code == 4404) {
-          this.setStatus("gone");
-          done(() => reject(new Error("Document was deleted.")));
-          return;
-        }
-        if (ev.code == 4409) {
-          this.log("stale epoch, adopting local edits onto fresh room state");
-          this.needsReAdopt = true;
-          void this.reAdoptEpoch();
-          done(resolve);
-          return;
-        }
-        this.setStatus("reconnecting");
-        this.scheduleReconnect();
-        done(resolve);
-      });
-
-      ws.addEventListener("error", () => {
-        if (!settled) done(() => reject(new Error("Could not open room WebSocket.")));
-      });
-    });
+  /** The room's socket is open: each doc's state vector, for what the room lacks and has of each. */
+  private onOpen(): void {
+    for (const [key, doc] of this.doc.all()) this.ask(key, doc);
+    this.sendAwareness();
+    this.setStatus("synced");
   }
 
-  private scheduleReconnect(): void {
-    if (this.closed || this.reconnectTimer) return;
-    const wait = Math.min(5_000, 250 * 2 ** Math.min(this.tries++, 5));
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = null;
-      if (this.needsReAdopt) {
-        void this.reAdoptEpoch();
-        return;
-      }
-      void this.connectSocket().catch(() => this.scheduleReconnect());
-    }, wait);
+  private sendAwareness(): void {
+    if (!this.awareness.getLocalState()) return;
+    const e = new Encoder();
+    e.writeUint(MSG_AWARENESS);
+    e.writeBytes(encodeAwarenessUpdate(this.awareness, [this.doc.clientID]));
+    this.sendBytes(e.toBytes());
   }
 
-  /** Re-syncs after an epoch reset, keeping local edits (merge.ts, rebaseOnce). */
-  private async reAdoptEpoch(): Promise<void> {
-    await this.enqueue(async () => {
-      try {
-        const { hello, parts } = await this.askStart();
-        if (this.closed) return;
-        this.remoteCoalescer.discard();
-        this.remoteDirty.clear();
-        const oldTexts = new Map<string, string>();
-        for (const [p, t] of texts(this.doc)) oldTexts.set(p, t.toString());
-        const oldRemoteBase = new Map(this.remoteBase);
+  /** Takes in the room's new history, keeping local edits (merge.ts, rebaseOnce). */
+  private async adoptEpoch(): Promise<void> {
+    const { hello, parts } = await this.askStart();
+    if (this.closed) return;
+    this.remoteCoalescer.discard();
+    this.remoteDirty.clear();
+    const oldTexts = new Map<string, string>();
+    for (const [p, t] of texts(this.doc)) oldTexts.set(p, t.toString());
+    const oldRemoteBase = new Map(this.remoteBase);
 
-        this.awareness.destroy();
-        this.doc.destroy();
-        this.doc = new DocSet();
-        this.awareness = new Awareness(this.doc.tree);
-        this.awareness.setLocalState(null);
+    this.awareness.destroy();
+    this.doc.destroy();
+    this.doc = new DocSet();
+    this.awareness = new Awareness(this.doc.tree);
+    this.awareness.setLocalState(null);
 
-        applyStart(this.doc, parts, this.REMOTE);
-        this.remoteBase.clear();
-        for (const [p, t] of texts(this.doc)) this.remoteBase.set(p, t.toString());
-        this.epoch = hello.epoch ?? roomInfo(this.doc).get("epoch") ?? null;
+    applyStart(this.doc, parts, this.REMOTE);
+    this.remoteBase.clear();
+    for (const [p, t] of texts(this.doc)) this.remoteBase.set(p, t.toString());
+    this.epoch = hello.epoch ?? roomInfo(this.doc).get("epoch") ?? null;
 
-        this.doc.transact(() => {
-          for (const [path, ours] of oldTexts) {
-            const base = oldRemoteBase.get(path);
-            const current = textAt(this.doc, path);
-            if (!current) {
-              if (base == null || ours != base) {
-                const nt = new Y.Text();
-                nt.insert(0, ours);
-                putText(this.doc, path, nt);
-              }
-              continue;
-            }
-            if (base == null || ours == base) continue;
-            applyChanges(current, rebaseOnce(base, current.toString(), ours));
+    this.doc.transact(() => {
+      for (const [path, ours] of oldTexts) {
+        const base = oldRemoteBase.get(path);
+        const current = textAt(this.doc, path);
+        if (!current) {
+          if (base == null || ours != base) {
+            const nt = new Y.Text();
+            nt.insert(0, ours);
+            putText(this.doc, path, nt);
           }
-        }, this.LOCAL);
-        this.needsReAdopt = false;
-        await this.followMoves();
-        await this.syncRemoteToDisk();
-        this.bindDoc(this.doc);
-        await this.connectSocket();
-      } catch (e) {
-        this.log(`epoch re-adopt failed: ${e instanceof Error ? e.message : e}`);
-        if (!this.closed) {
-          this.setStatus("reconnecting");
-          this.scheduleReconnect();
+          continue;
         }
+        if (base == null || ours == base) continue;
+        applyChanges(current, rebaseOnce(base, current.toString(), ours));
       }
-    });
+    }, this.LOCAL);
+    await this.followMoves();
+    await this.syncRemoteToDisk();
+    this.bindDoc(this.doc);
+    this.stale = false;
   }
 
   private handleBinary(bytes: Uint8Array): void {
@@ -558,12 +472,7 @@ export class YjsDiskSync {
       } else if (type == MSG_AWARENESS) {
         applyAwarenessUpdate(this.awareness, d.readBytes(), this.REMOTE);
       } else if (type == MSG_QUERY_AWARENESS) {
-        if (this.awareness.getLocalState()) {
-          const aw = new Encoder();
-          aw.writeUint(MSG_AWARENESS);
-          aw.writeBytes(encodeAwarenessUpdate(this.awareness, [this.doc.clientID]));
-          this.sendBytes(aw.toBytes());
-        }
+        this.sendAwareness();
       }
     } catch (e) {
       this.log(`ignored malformed frame: ${e instanceof Error ? e.message : e}`);
@@ -595,12 +504,9 @@ export class YjsDiskSync {
     this.sendBytes(docMessage(key, e.toBytes()));
   }
 
+  /** (With no socket open, nothing goes: the next one asks for what each side lacks.) */
   private sendBytes(bytes: Uint8Array): void {
-    try {
-      if (this.ws?.readyState == WebSocket.OPEN) this.ws.send(bytes.slice());
-    } catch {
-      /* reconnect will resync */
-    }
+    this.room.send(bytes.slice());
   }
 
   // ---------------------------------------------------------------- remote -> disk

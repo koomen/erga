@@ -135,7 +135,7 @@ function decodeAwarenessFrame(frame: Uint8Array): Map<number, Record<string, unk
 export async function runSyncNetworkAndEpochChecks(): Promise<void> {
   const origin = "http://erga.example.com";
 
-  // 1. connectSocket headers, http->ws URL, ?epoch=, binaryType, status dedup, PING/PONG, awareness, handleBinary, DocProblemTracker.onFrame, stop({exiting}), 4404 gone, error reject, backoff cap, stale close & closed cleanup
+  // 1. The socket's headers, http->ws URL, ?epoch=, binaryType, status dedup, PING/PONG, awareness, handleBinary, DocProblemTracker.onFrame, stop({exiting}), 4404 gone, error reject, backoff cap, stale close & closed cleanup
   await withTempDir("erga-sync-net-", async (home) => {
     const dir = join(home, "docs");
     const base = join(home, "base");
@@ -221,7 +221,7 @@ export async function runSyncNetworkAndEpochChecks(): Promise<void> {
                       ws0.headers.Authorization === "Bearer tok-net" &&
                       ws0.headers["User-Agent"] === "erga-bridge" &&
                       ws0.binaryType === "arraybuffer",
-                    "connectSocket converts http->ws, attaches epoch, headers & arraybuffer binaryType"
+                    "the socket converts http->ws, attaches epoch, headers & arraybuffer binaryType"
                   );
                   assert(
                     intervals.delays().includes(777) && intervals.delays().includes(15_000),
@@ -375,7 +375,7 @@ export async function runSyncNetworkAndEpochChecks(): Promise<void> {
                   room.doc.transact(() => roomInfo(room.doc).set("epoch", "ep-live"), "server");
                   room.doc.transact(() => roomInfo(room.doc).set("epoch", ""), "server");
 
-                  // Normal close -> sets "reconnecting", clears pinger, nulls this.ws, deduplicates scheduleReconnect, exponential backoff (250..5000 cap)
+                  // Normal close -> sets "reconnecting", clears pinger, nulls this.ws, schedules one retry, exponential backoff (250..5000 cap)
                   openMode = "error";
                   ws0.serverClose(1006, "net-drop");
                   assert(
@@ -395,7 +395,7 @@ export async function runSyncNetworkAndEpochChecks(): Promise<void> {
                   assert(timers.count() === 1 && timers.delays()[0] === 500, `expected 500ms after first retry, got ${timers.delays()}`);
                   ws0.readyState = ws0.OPEN;
                   ws0.serverClose(1006, "dup-close");
-                  assert(timers.count() === 1, "scheduleReconnect deduplicates when reconnectTimer already armed");
+                  assert(timers.count() === 1, "one retry only when a retry's timer is already armed");
                   for (const expectedDelay of [1000, 2000, 4000, 5000, 5000]) {
                     timers.fireNext();
                     await flushTurns(4);
@@ -577,7 +577,7 @@ export async function runSyncNetworkAndEpochChecks(): Promise<void> {
                   "4404 sets gone, rejects, and catch calls stop() closing watcher"
                 );
 
-                // 3. Initial WS error rejects "Could not open room WebSocket."
+                // 3. Initial WS error rejects "Could not connect to"
                 openMode = "error";
                 const syncErr = new YjsDiskSync({
                   origin,
@@ -588,7 +588,7 @@ export async function runSyncNetworkAndEpochChecks(): Promise<void> {
                   watch: vw.watch,
                 });
                 const rErr = await settleTurns(syncErr.start(), "ws error start");
-                assert("error" in rErr && String(rErr.error).includes("Could not open room WebSocket."), "WS error rejects start");
+                assert("error" in rErr && String(rErr.error).includes("Could not connect to"), "WS error rejects start");
 
                 // 4. stop() while WS connecting -> subsequent open closes socket (1000, "closed"), sends NO MSG_SYNC, and starts NO pinger (kills L397!)
                 openMode = "manual";
@@ -625,9 +625,9 @@ export async function runSyncNetworkAndEpochChecks(): Promise<void> {
     });
   });
 
-  // 2. reAdoptEpoch edge cases: resurrect edited deleted file, drop unchanged deleted file, preserve keep.md & keep.bin, clean stale disk file,
-  //    base==null local file in new epoch (L513), log stale epoch (L448), needsReAdopt reset (L517), 4409 retry Error vs string (L522) without stale WS (L449/L470),
-  //    hello vs roomInfo vs null epoch precedence in reAdoptEpoch (L499), and stop() while reAdoptEpoch askStart is pending (resolve L483 & reject L523) or during syncRemoteToDisk (L376)
+  // 2. adoptEpoch edge cases: resurrect edited deleted file, drop unchanged deleted file, preserve keep.md & keep.bin, clean stale disk file,
+  //    base==null local file in new epoch (L513), log stale epoch (L448), stale reset (L517), 4409 retry Error vs string (L522) without stale WS (L449/L470),
+  //    hello vs roomInfo vs null epoch precedence in adoptEpoch (L499), and stop() while adoptEpoch askStart is pending (resolve L483 & reject L523) or during syncRemoteToDisk (L376)
   await withTempDir("erga-sync-readopt-", async (home) => {
     const dir = join(home, "docs");
     const base = join(home, "base");
@@ -713,31 +713,25 @@ export async function runSyncNetworkAndEpochChecks(): Promise<void> {
                 await settleTurns(sync.flush(), "readopt pre-edit flush");
                 writeFileSync(join(dir, "unread-extra.md"), "keep-me");
 
-                // First two reAdoptEpoch askStart attempts fail (once Error, once raw string) -> verifies L448, L449, L470, L522!
+                // First two adoptEpoch askStart attempts fail (once Error, once raw string) -> verifies L448, L449, L470, L522!
                 const socketsBefore4409 = sockets.length;
                 startMode = "err-error";
                 room.resetEpoch("ep-2", { "keep.md": "line1\nremote2", "local-both.md": "remote-created" });
                 room.setAsset("keep.bin", new Uint8Array([4, 5, 6, 7]));
-                await waitUntil(
-                  () => logs.some((l) => l.includes("epoch re-adopt failed: err-boom")) && timers.count() >= 1,
-                  "4409 err-boom logged"
-                );
+                await waitUntil(() => logs.some((l) => l.includes("sync error: err-boom")) && timers.count() >= 1, "4409 err-boom logged");
                 assert(
                   logs.some((l) => l.includes("stale epoch, adopting local edits onto fresh room state")) &&
                     sockets.length === socketsBefore4409,
                   "4409 logs stale epoch, logs Error re-adopt failure, and did not open stale WS"
                 );
 
-                // Fire reconnect timer -> hits err-string (must call reAdoptEpoch, NOT connectSocket!)
+                // Fire reconnect timer -> hits err-string (must call adoptEpoch, NOT open a socket!)
                 startMode = "err-string";
                 timers.fireAll();
-                await waitUntil(
-                  () => logs.some((l) => l.includes("epoch re-adopt failed: raw-boom")) && timers.count() >= 1,
-                  "4409 raw-boom logged"
-                );
+                await waitUntil(() => logs.some((l) => l.includes("sync error: raw-boom")) && timers.count() >= 1, "4409 raw-boom logged");
                 assert(
                   sockets.length === socketsBefore4409,
-                  "reconnect after 4409 retries reAdoptEpoch (not connectSocket) and logs non-Error failure"
+                  "reconnect after 4409 retries adoptEpoch (not the socket) and logs non-Error failure"
                 );
 
                 // Next retry succeeds!
@@ -762,19 +756,19 @@ export async function runSyncNetworkAndEpochChecks(): Promise<void> {
                     existsSync(join(dir, "keep.bin")) &&
                     snap["unread-extra.md"] === "keep-me" &&
                     readFileSync(join(dir, "unread-extra.md"), "utf8") === "keep-me",
-                  "reAdoptEpoch resurrects edited deleted, drops unchanged deleted, keeps text+asset on disk, keeps an unread new file, handles base==null"
+                  "adoptEpoch resurrects edited deleted, drops unchanged deleted, keeps text+asset on disk, keeps an unread new file, handles base==null"
                 );
 
-                // Verify needsReAdopt was reset to false (L517): normal 1006 disconnect reconnects via connectSocket WITHOUT calling /api/start!
+                // Verify stale was reset to false (L517): normal 1006 disconnect reconnects WITHOUT calling /api/start!
                 const startsBefore1006 = startCalls;
                 const socksBefore1006 = sockets.length;
                 sockets.at(-1)!.serverClose(1006, "normal-drop");
                 timers.fireNext();
                 await waitUntil(() => sockets.length > socksBefore1006, "normal 1006 reconnect opened");
                 await flushTurns(4);
-                assert(startCalls === startsBefore1006, "normal reconnect after reAdoptEpoch does NOT re-call /api/start");
+                assert(startCalls === startsBefore1006, "normal reconnect after adoptEpoch does NOT re-call /api/start");
 
-                // Test reAdoptEpoch epoch precedence (L499): hello wins, doc fallback, null!
+                // Test adoptEpoch epoch precedence (L499): hello wins, doc fallback, null!
                 for (const mode of ["doc-only", "hello-override", "no-epoch"] as const) {
                   startMode = mode;
                   room.epoch = mode === "doc-only" ? "ep-from-doc" : mode === "hello-override" ? "ep-from-hello" : "ep-2";
@@ -791,7 +785,7 @@ export async function runSyncNetworkAndEpochChecks(): Promise<void> {
                 }
                 startMode = "room";
 
-                // Stop during syncRemoteToDisk right before connectSocket() (kills L376 connectSocket closed guard!)
+                // Stop during syncRemoteToDisk right before the socket's try (kills L376 closed guard!)
                 room.sockets.clear();
                 room.setAsset("late-stop.bin", new Uint8Array([8, 9, 10]));
                 let tokensAtStop = 0;
@@ -804,12 +798,12 @@ export async function runSyncNetworkAndEpochChecks(): Promise<void> {
                 sockets.at(-1)!.serverClose(4409, "stale-stop-mid-sync");
                 await waitUntil(() => hookRan && existsSync(join(dir, "late-stop.bin")), "assetFetchHook & disk write ran");
                 await waitFsHops(dir, 8);
-                assert(tokenCalls === tokensAtStop, "connectSocket returns immediately without calling token() when closed");
+                assert(tokenCalls === tokensAtStop, "a try returns immediately without calling token() when closed");
               } finally {
                 await sync.stop();
               }
 
-              // Stop while reAdoptEpoch askStart is pending -> both resolve (L483) and reject (L523) keep closed, preserve disk, and schedule 0 timers!
+              // Stop while adoptEpoch askStart is pending -> both resolve (L483) and reject (L523) keep closed, preserve disk, and schedule 0 timers!
               for (const mode of ["defer-resolve", "defer-reject"] as const) {
                 startMode = "room";
                 const stList: SyncStatus[] = [];
@@ -844,7 +838,7 @@ export async function runSyncNetworkAndEpochChecks(): Promise<void> {
                       stList.at(-1) === "closed" &&
                       timers.count() === 0 &&
                       (mode !== "defer-resolve" || existsSync(join(dStop, "keep-after-stop.md"))),
-                    `stop during pending reAdoptEpoch (${mode}) leaves status closed with no new WS, disk sync, or timer`
+                    `stop during pending adoptEpoch (${mode}) leaves status closed with no new WS, disk sync, or timer`
                   );
                 } finally {
                   await syncStop.stop();

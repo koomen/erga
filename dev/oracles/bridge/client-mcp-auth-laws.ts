@@ -194,7 +194,7 @@ defineOracle<string>({
     sendWhileClosed: false,
     pongSent: true,
     receivedCount: 1,
-    statuses: [true, false, true, false],
+    statuses: [true, false, true],
     reconnectedSessionId: "s2",
     reconnectedModel: "m2",
     reconnectedBindSessionId: "s2",

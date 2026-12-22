@@ -122,7 +122,7 @@ const wordsOf = (text: string) => [...text.replace(/<\/?p>/g, " ").matchAll(WORD
 const applied = (current: string, changes: { apply: (doc: Text) => Text }) => changes.apply(Text.of(current.split("\n"))).toString();
 
 export const paths = (merge: Merge) => ({
-  /** A page that comes back (page-runtime/room/collab.ts, adopt; bridge/core/yjs-sync.ts, reAdoptEpoch). */
+  /** A page that comes back (page-runtime/room/collab.ts, adopt; bridge/core/yjs-sync.ts, adoptEpoch). */
   once: (b: string, c: string, i: string) => applied(c, merge.rebaseOnce(b, c, i)),
   /** An agent's write and the bridge's merge (document/room/workspace.ts; yjs-sync.ts). */
   write: (b: string, c: string, i: string) => applied(c, merge.rebaseWithDrops(merge.withShared(b, c, i), c, i).changes),

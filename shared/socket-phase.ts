@@ -1,10 +1,10 @@
-// The phase of a page's live connection (a WebSocket that connects again after a failure): one value, and what each
+// The phase of a live connection to Erga (a WebSocket that connects again after a failure): one value, and what each
 // event does to it. Pure: the socket's owner does the effects it returns, and clears the backoff's timer each time the
 // phase leaves backoff, so a timer that fires in any other phase does nothing. Every live connection uses it. The
 // owners: the editor's room (client/shell/shell-room.ts), and
 // client/live/socket.ts for the viewer's (client/viewer/live.ts), the live lists' (client/common/live-rows.ts) and the
-// agent panel's (client/agent/person-agent.ts). Each gives its rules: which close codes are final. It chooses the wait
-// before the next try.
+// agent panel's (client/agent/person-agent.ts), and bridge/core/erga-socket.ts for the Erga Bridge's. Each gives its
+// rules: which close codes are final. It chooses the wait before the next try.
 //
 //   stopped --start--> connecting --opened--> open --ready--> open, ready
 //   connecting | open --closed--> backoff --timer--> connecting
