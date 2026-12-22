@@ -13,7 +13,8 @@ import { fitModel, isModelChoice, MODELS_OFF_AT_FIRST, usableModels, type KeySet
 import { Directory } from "../../../server/directory/index.ts";
 import { memory } from "../../helpers/memory-sql";
 import { keyFor, pageModel, type AgentConfig } from "../../../agents/models";
-import { startLoop, type AgentTool } from "../../../agents/run";
+import type { AgentTool } from "../../../agents/agent-tool";
+import { startLoop } from "../../../agents/run";
 import type { LogEvent } from "../../../contracts/http/agent-log";
 import { until } from "../../helpers/until";
 

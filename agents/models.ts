@@ -554,7 +554,7 @@ const streamed = (e: unknown): { type: string; message: string } | null => {
 
 /**
  * Whether the same request may pass a moment later: the model's service is overloaded or failed, a rate limit, a lost
- * connection. The loop asks again then (agents/run.ts); every other error ends the turn at once.
+ * connection. The loop asks again then (agents/model-turn.ts); every other error ends the turn at once.
  */
 export const passing = (e: unknown): boolean =>
   AiError.isAiError(e)

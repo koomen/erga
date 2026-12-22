@@ -7,7 +7,7 @@ import { startAgent } from "../../../agents/person/agent";
 import { ChatTables, tableStore } from "../../../agents/chat-store";
 import { restoredLog, STOPPED, STOPPED_SHOWN, type ChatStore, type StoredChat } from "../../../agents/checkpoint";
 import * as Schema from "effect/Schema";
-import type { AgentTool } from "../../../agents/run";
+import type { AgentTool } from "../../../agents/agent-tool";
 import { objectSql } from "../../helpers/memory-sql";
 import { until } from "../../helpers/until";
 

@@ -1,6 +1,6 @@
 // Dual-target behavioral oracles for System 6 (The Agents): tool permission gating, dispatch & envelopes.
 import { Arbitrary, Effect, Schema } from "effect";
-import { argumentsSchema } from "../../../agents/run.ts";
+import { argumentsSchema } from "../../../agents/agent-tool.ts";
 import {
   agentTools,
   allTools,

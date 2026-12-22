@@ -228,7 +228,7 @@ const askHandler = ({ payload: ask }: { readonly payload: LlmAskBody }) =>
       ...(ask.system ? [{ role: "system" as const, content: ask.system }] : []),
       ...ask.messages.map((m) => ({ role: m.role, content: [{ type: "text" as const, text: m.content }] })),
     ]);
-    // The answer's text and the tokens it used, from the model's stream (as the agents read it: agents/run.ts).
+    // The answer's text and the tokens it used, from the model's stream (as the agents read it: agents/model-turn.ts).
     const answer = yield* LanguageModel.streamText({ prompt }).pipe(
       Stream.runFold(
         () => ({ text: "", input: 0, output: 0, finished: false, reason: null as string | null, error: undefined as unknown }),

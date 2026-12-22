@@ -27,11 +27,11 @@ function spanNames() {
 
 defineOracle({
   id: "security.span-privacy",
-  owns: ["agents/run.ts", "document/history/history.ts", "document/room/room.ts", "deploy/deployer/deploy.ts"],
+  owns: ["agents/run.ts", "agents/model-turn.ts", "document/history/history.ts", "document/room/room.ts", "deploy/deployer/deploy.ts"],
   law: {
     id: "names-only",
     statement: "No document or conversation content in spans. Each has only a fixed operation name.",
-    authority: "agents/run.ts, document/history/history.ts, document/room/room.ts, deploy/deployer/deploy.ts",
+    authority: "agents/run.ts, agents/model-turn.ts, document/history/history.ts, document/room/room.ts, deploy/deployer/deploy.ts",
   },
   histories: { fixed: [{ name: "all spans carry names only", history: null }] },
   model: () => expected,

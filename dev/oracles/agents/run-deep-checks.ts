@@ -1,4 +1,4 @@
-// Deep contract checks for agents/run.ts:
+// Deep contract checks for agents/run.ts, and its parts agents/agent-tool.ts and agents/model-turn.ts:
 //   - resultText / argumentsSchema tidy() (additionalProperties, nested anyOf flattening, no-outer-desc preservation)
 //   - sideDigest & bound thinking-cache preservation (tool-order invariance) and invalidation (prompt/tool change)
 //   - kept stored model, loop.models, start() return, configure() transitions, setModel/prompt/emit guards
@@ -10,7 +10,8 @@ import { Redacted, Schema } from "effect";
 import { ChatTables, tableStore } from "../../../agents/chat-store.ts";
 import { type ChatStore, CUT, openCalls, type StoredChat, STOPPED } from "../../../agents/checkpoint.ts";
 import { type AgentConfig, MODELS, type ModelChoice, TRIES } from "../../../agents/models.ts";
-import { type AgentTool, argumentsSchema, MAX_STEPS, resultText, startLoop } from "../../../agents/run.ts";
+import { type AgentTool, argumentsSchema, resultText } from "../../../agents/agent-tool.ts";
+import { MAX_STEPS, startLoop } from "../../../agents/run.ts";
 import type { LogEvent } from "../../../contracts/http/agent-log.ts";
 import { withTestTime } from "../../../tests/helpers/test-time";
 import { objectSql } from "../../../tests/helpers/memory-sql.ts";

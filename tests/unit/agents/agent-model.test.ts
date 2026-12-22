@@ -1,4 +1,4 @@
-// The agent loop on the real model's path (agents/run.ts, agents/models.ts: Effect AI's Anthropic provider), with
+// The agent loop on the real model's path (agents/run.ts, agents/model-turn.ts, agents/models.ts: Effect AI's Anthropic provider), with
 // fetch answering in the API's place: what the request carries (fast mode's speed, adaptive thinking, the
 // effort, the tools' JSON Schema, a picture in a tool's result, the prompt cache's marks), and the
 // streamed answer in the transcript and the messages.
@@ -7,7 +7,8 @@ import { afterAll, expect, test } from "bun:test";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import type { ChatMessage, ChatStore, StoredChat } from "../../../agents/checkpoint";
-import { startLoop, toolMessage, type AgentTool } from "../../../agents/run";
+import { toolMessage, type AgentTool } from "../../../agents/agent-tool";
+import { startLoop } from "../../../agents/run";
 import type { LogEvent } from "../../../contracts/http/agent-log";
 import { fromBase64 } from "../../../shared/bytes";
 import { pictureSize } from "../../../shared/picture";

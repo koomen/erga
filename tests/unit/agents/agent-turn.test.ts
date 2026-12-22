@@ -7,7 +7,7 @@ import * as Schema from "effect/Schema";
 import { startAgent } from "../../../agents/person/agent";
 import { ChatTables, tableStore } from "../../../agents/chat-store";
 import type { StoredChat } from "../../../agents/checkpoint";
-import type { AgentTool } from "../../../agents/run";
+import type { AgentTool } from "../../../agents/agent-tool";
 import { IDLE, next, type Turn, type TurnEvent } from "../../../agents/turn";
 import { agentTools, toolsFor } from "../../../agents/tools";
 import { Directory } from "../../../server/directory/index.ts";

@@ -13,7 +13,7 @@ import { serverApi } from "../../../server/api";
 import { respond } from "../../../server/http";
 import { agentTools, allTools, jsonSchemaOf } from "../../../agents/tools";
 import { KINDS } from "../../../contracts/tools/index";
-import { argumentsSchema } from "../../../agents/run";
+import { argumentsSchema } from "../../../agents/agent-tool";
 import { calling, mcp, person, server as app } from "../../helpers/app";
 import { memory } from "../../helpers/memory-sql";
 

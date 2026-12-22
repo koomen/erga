@@ -3,7 +3,8 @@
 import { Schema } from "effect";
 import { ChatTables, tableStore } from "../../../agents/chat-store.ts";
 import { type AgentConfig } from "../../../agents/models.ts";
-import { type AgentTool, argumentsSchema, resultImage, resultText, startLoop, toolMessage } from "../../../agents/run.ts";
+import { type AgentTool, argumentsSchema, resultImage, resultText, toolMessage } from "../../../agents/agent-tool.ts";
+import { startLoop } from "../../../agents/run.ts";
 import { objectSql } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass, type Verdict } from "../index.ts";
 import "./shared-models-selection.ts";
@@ -35,12 +36,12 @@ type RunScenario =
 
 defineOracle<RunScenario>({
   id: "agents.run.loop-contracts",
-  owns: ["agents/run.ts"],
+  owns: ["agents/run.ts", "agents/agent-tool.ts"],
   law: {
     id: "AGENTS-RUN-01",
     statement:
       "startLoop discards prompts sent during stopping without persisting them to checkpoints, never invokes hooks.toolEnded without hooks.toolStarted on denied calls, transitions to asking before emitting busy:false so immediate loop.answer() succeeds, and compiles/formats tool schemas and outputs cleanly.",
-    authority: "agents/run.ts and tests/unit/agents/agent-turn.test.ts",
+    authority: "agents/run.ts, agents/agent-tool.ts and tests/unit/agents/agent-turn.test.ts",
   },
   histories: {
     enumerated: [

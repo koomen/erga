@@ -123,7 +123,7 @@ export function checkAttachments(v: unknown): Attachment[] | string {
 export const fileRefs = (files: Attachment[]): FileRef[] =>
   files.map((f) => ({ name: f.name, kind: f.kind, size: f.size, ...(f.thumb ? { thumb: f.thumb } : {}) }));
 
-/** A part of a message, as Effect AI's prompt has it (agents/run.ts): text, or a file (an image, base64). */
+/** A part of a message, as Effect AI's prompt has it (agents/model-turn.ts): text, or a file (an image, base64). */
 type Part = { type: "text"; text: string } | { type: "file"; mediaType: string; data: string };
 
 /** A message for the model: the text, each text file after it, and each image; a plain string when nothing's attached. */

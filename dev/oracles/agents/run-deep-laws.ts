@@ -3,7 +3,8 @@ import { Arbitrary, Redacted, Schema } from "effect";
 import { ChatTables, tableStore } from "../../../agents/chat-store.ts";
 import { ASK_LOST, type ChatMessage, type ChatStore, CUT, STOPPED, STOPPED_SHOWN, type StoredChat } from "../../../agents/checkpoint.ts";
 import type { AgentConfig } from "../../../agents/models.ts";
-import { type AgentTool, argumentsSchema, resultImage, resultText, startLoop, toolMessage } from "../../../agents/run.ts";
+import { type AgentTool, argumentsSchema, resultImage, resultText, toolMessage } from "../../../agents/agent-tool.ts";
+import { startLoop } from "../../../agents/run.ts";
 import { allTools } from "../../../agents/tools.ts";
 import type { LogEvent } from "../../../contracts/http/agent-log.ts";
 import { DEFAULT_MODEL, MODELS } from "../../../shared/models.ts";
@@ -45,12 +46,12 @@ type DeepRunScenario =
 
 defineOracle<DeepRunScenario>({
   id: "agents.run.lifecycle-and-faults",
-  owns: ["agents/run.ts", "agents/models.ts"],
+  owns: ["agents/run.ts", "agents/agent-tool.ts", "agents/model-turn.ts", "agents/models.ts"],
   law: {
     id: "AGENTS-RUN-02",
     statement:
       "startLoop upholds hook pairing & usage accounting, schema tidying & validation, multi-call approve/deny semantics, limit/refit/setModel/off guards, resume recovery across all call states (including Object.prototype IDs), and provider cut-short/error handling. Distinct Gemini IDs keep their own arguments and signatures. Review or role failures run nothing. A failed access check sends no model request, cancels queued prompts and marks every unrun call as an error for the model. An inferred op survives changed tools and restart, and a started call never runs twice. A malformed call runs nothing. Its correction names only offered tools and stays within the request limit.",
-    authority: "agents/run.ts",
+    authority: "agents/run.ts, agents/agent-tool.ts, agents/model-turn.ts",
   },
   histories: {
     enumerated: [

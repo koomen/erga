@@ -185,7 +185,7 @@ export default defineDemo({
       title: "PersonAgent · Erga's agent",
       zone: "pa",
       bindsTo: {
-        files: ["agents/turn.ts", "agents/run.ts", "agents/checkpoint.ts", "agents/person/sessions.ts"],
+        files: ["agents/turn.ts", "agents/run.ts", "agents/model-turn.ts", "agents/checkpoint.ts", "agents/person/sessions.ts"],
         exports: [{ file: "agents/turn.ts", symbol: "next" }],
       },
     },

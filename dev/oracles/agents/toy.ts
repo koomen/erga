@@ -10,7 +10,7 @@
 
 import type { StoredChat } from "../../../agents/checkpoint.ts";
 import type { BridgeEvent, BridgeState, BridgeStepResult, ConnectedBridge, DisconnectedBridge } from "../../../agents/person/bridge.ts";
-import type { ToolOutput } from "../../../agents/run.ts";
+import type { ToolOutput } from "../../../agents/agent-tool.ts";
 import type { Turn, TurnEffect, TurnEvent } from "../../../agents/turn.ts";
 import type { SendFacts, SendPath } from "../../../client/agent/send-gate.ts";
 import type { SendEffect, SendEvent, SendState } from "../../../client/agent/sends.ts";

@@ -15,7 +15,7 @@
 // even an admin's (its Who has no `admin`). A secret is set only on its page, never in a conversation. The directory checks again on every call
 // (Users.mustAdmin), so a tool list that's gone stale still can't do anything.
 
-import { argumentsSchema, type AgentTool, type ToolOutput } from "./run.ts";
+import { argumentsSchema, type AgentTool, type ToolOutput } from "./agent-tool.ts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import {
@@ -330,7 +330,7 @@ export const runTool = (tool: Tool, args: Record<string, unknown>, caller: Calle
   Effect.runPromise(toolAnswer(tool, args, caller, checks));
 
 /**
- * Tools as an embedded agent takes them (agents/run.ts's AgentTool), run as `caller` (a
+ * Tools as an embedded agent takes them (agents/agent-tool.ts), run as `caller` (a
  * function: the admin agent's admin, as they are now; null: tools that need no one). `guard` checks first (the person
  * still an admin, say).
  */
