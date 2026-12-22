@@ -1,6 +1,6 @@
 // Keyboard shortcuts: a dialog on every page of someone signed in, loaded the first time it's asked for. The quick
 // search's "Keyboard shortcuts" opens it (a link to "#shortcuts": client/agent/person-agent.ts), and ⌘/ does while
-// editing (client/shell/main.ts). It lists the editor's keys and its Markdown. The browser's own modal dialog: Esc, the
+// editing (client/shell/shortcuts.ts). It lists the editor's keys and its Markdown. The browser's own modal dialog: Esc, the
 // ✕ or a click outside it closes it, and the focus goes back where it was. No bar has a button for it.
 
 import { isMac } from "../../shared/browser/app-keys";

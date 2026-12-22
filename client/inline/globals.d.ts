@@ -27,7 +27,7 @@ interface ErgaFrames {
   invalidateVer?(): void;
 }
 
-/** What the editor kept for its reload, as the page opens with it (viewer-editing-head.ts; client/shell/main.ts keeps it). */
+/** What the editor kept for its reload, as the page opens with it (viewer-editing-head.ts; client/shell/kept.ts keeps it). */
 interface ErgaRestored {
   body: string[];
   /** Each part as it was (`html`), and the shape the server had made it in (`made`). */

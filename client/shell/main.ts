@@ -9,13 +9,10 @@
 import { ShellRoom, type EarlySocket, type SocketEvent } from "./shell-room";
 import { watchUnsaved } from "../../shared/browser/unsaved";
 import { mountPageFrame } from "./page-frame";
-import { pageForNav } from "./reload-state";
-import { isMac, type Keys } from "../../shared/browser/app-keys";
 import { describeProblem, ergaFileMissed } from "./problems";
 import { mountProblemHold } from "./problem-hold";
 import { normalizePageProblem } from "../../shared/browser/page-problems";
 import { colorFor, type Author } from "../../shared/author";
-import { isPage, pageUrl, resolvePage } from "../../document/model/pages";
 import { importMissed, live } from "../live/client";
 import { decodeFromPage } from "../../contracts/page/messages";
 import { restoredFor } from "../live/restore";
@@ -25,7 +22,10 @@ import { encodeStart, wholeStart } from "../../contracts/room/socket";
 import { mountLayout } from "../agent/layout";
 import { BASE, $, type Shell } from "./shell";
 import { mountEditor } from "./editor";
+import { type EditorKept, keepEditor } from "./kept";
 import { mountNaming } from "./naming";
+import { mountPages } from "./pages";
+import { appShortcut, hearShortcuts } from "./shortcuts";
 import { mountRoom } from "./room";
 import { mountPeople } from "./people";
 import { barEdge } from "../common/quick";
@@ -59,30 +59,6 @@ declare global {
     ergaStart?: Promise<ArrayBuffer | null>;
   }
 }
-/** What the editor keeps of itself across a reload for a new release. */
-interface EditorKept {
-  /** The page it was on: the rest applies only to the same one. */
-  path: string;
-  pages: boolean;
-  settings: boolean;
-}
-/**
- * The editor's look, kept across a reload for the document's page to open with from its first frame (server/pages/viewer.ts,
- * editingHead): the window's size it was for, the classes on <html> and <body> that place things (of SHELL_HTML,
- * SHELL_BODY), <html>'s style (the layout's variables, layout.ts; the page's colour), and the controls this script fills
- * in as it starts (client/inline/viewer-editing-body.ts, PARTS: the title, the pencil, the avatars), as they were and as
- * the server made them, so none appears late and moves the others. (Only those this script sets afresh as it starts, never adds to: not the agent's conversation.)
- */
-interface ShellKept {
-  width: number;
-  height: number;
-  html: string[];
-  body: string[];
-  style: string;
-  parts: NonNullable<ErgaRestored["parts"]>;
-}
-const SHELL_HTML = ["page-dark", "page-light", "page-white"],
-  SHELL_BODY = ["agent-open", "agent-right", "layout-narrow"];
 /** What the save mark's card says of edits that the server does not have (shared/browser/unsaved.ts). */
 const NOT_SAVED = {
   title: "Edits not saved yet",
@@ -180,65 +156,8 @@ const TITLE_NOT_SAVED = {
   void keepOffline(location.href);
   socket.persist();
 
-  // Which of the document's pages the editor holds: the one the viewer shows (the meta erga-page, which
-  // client/viewer/nav.ts owns), else the document's own. Another page opened in place while editing changes it (swapTo).
-  let pagePath = document.querySelector<HTMLMetaElement>('meta[name="erga-page"]')?.content || shell.info.path;
-  Object.defineProperty(shell, "pagePath", { get: () => pagePath });
-  /** A page's address (the editor's, while editing), given its path in the document; the root page's for null. */
-  const addressOf = (path: string | null) => {
-    const doc = shell.docName?.address ?? document.querySelector<HTMLMetaElement>('meta[name="erga-address"]')?.content ?? "";
-    // A path that isn't a page file ("blog/", a folder) is an address as it is: the app finds its page.
-    const at =
-      path == null
-        ? doc
-        : isPage(path)
-          ? pageUrl(doc, path)
-          : `${doc}/${path
-              .replace(/^\/+|\/+$/g, "")
-              .split("/")
-              .map(encodeURIComponent)
-              .join("/")}`;
-    return at.replace(/\/$/, "") + (as ? as + (editing() ? "&edit" : "") : editing() ? "?edit" : "");
-  };
-  /**
-   * Goes to an address, once: the tree (after its own move or delete), the "tree" event and the catch-up on
-   * reconnecting (stillHere) may all ask for the same one at once, and a second navigation would cut the first short.
-   */
-  let goingTo: string | null = null;
-  const goTo = (url: string, replace = false) => {
-    if (goingTo == url) return;
-    goingTo = url;
-    // Following this page to where it moved (or went), with the tree open: it stays open there.
-    if (replace && !$("pages").hidden) {
-      try {
-        sessionStorage.setItem("erga:pages-open", BASE);
-      } catch {
-        /* private mode */
-      }
-    }
-    // (A navigation that doesn't unload this page, only its hash changing, can be asked for again later.)
-    setTimeout(() => {
-      if (goingTo == url) goingTo = null;
-    }, 2000);
-    if (replace) location.replace(url);
-    else location.assign(url);
-  };
-  /**
-   * Goes to another of the document's pages: in place while editing (swapPage), else to its address. Only a path inside
-   * the document: the page's own script can ask (the frame's "open"), and "../.." would take this tab elsewhere on this site.
-   */
-  const openPage = (path: string) => {
-    if (
-      !path
-        .replace(/\/$/, "")
-        .split("/")
-        .every((s) => s && s != "." && s != "..")
-    )
-      return;
-    const resolved =
-      resolvePage((p) => shell.treeEntries.some((e) => e.path == p && e.type == "page"), path, shell.info.path)?.file ?? path;
-    if (!swapPage(resolved)) goTo(addressOf(path));
-  };
+  const pages = mountPages(shell);
+  Object.defineProperty(shell, "pagePath", { get: () => pages.path });
 
   // The host attributes your edits and your agent to who you are, so the tab takes that.
   const info = shell.info;
@@ -299,10 +218,10 @@ const TITLE_NOT_SAVED = {
     as,
     api,
     docId: BASE.replace(/^\/d\//, ""),
-    addressOf,
-    goTo,
-    openPage,
-    swapPage,
+    addressOf: pages.addressOf,
+    goTo: pages.goTo,
+    openPage: pages.openPage,
+    swapPage: pages.swapPage,
   });
   // (Asked each time: a load of the page again puts a new frame in its place, client/inline/viewer-frames.ts.)
   Object.defineProperty(shell, "frame", { get: () => window.ergaFrames.frame });
@@ -369,7 +288,7 @@ const TITLE_NOT_SAVED = {
     },
     here: () => (document.querySelector<HTMLMetaElement>('meta[name="erga-page"]')?.content || shell.info.path) == shell.pagePath,
     onKey: (keys) => {
-      appShortcut(keys, true);
+      appShortcut(shell, keys, true);
     },
     // The page's own problem, as an alert: once in a view of the page, until someone asks the agent to fix it (if it's
     // still broken after, it says so again). Also reports runtime problems to the host for agent attribution, and
@@ -425,13 +344,10 @@ const TITLE_NOT_SAVED = {
       shell.latestContext = { path, context };
     },
     onActivity: (chrome) => (chrome == "key" ? shell.chrome.keyPressed() : shell.chrome.hideChrome()),
-    onOpen: (path) => openPage(path),
+    onOpen: pages.openPage,
     // (client/styles/agent.css: no round agent button for that time.)
     onKeys: (on) => document.documentElement.classList.toggle("erga-page-keys", on),
-    onNav: (path) => {
-      const next = pageForNav(editing(), pagePath, path, shell.info.path);
-      return next.changed && syncPage(next.path);
-    },
+    onNav: pages.went,
     onReloadLoop: () =>
       shell.alerts.raise(
         {
@@ -506,74 +422,9 @@ const TITLE_NOT_SAVED = {
   // puts it (client/agent/layout.ts; mounted here too, for a page without that script): the editor hears of its corners.
   mountLayout($("agent"), true).corners(page.setCorners);
 
-  // ---------------------------------------------------------------- shortcuts & wiring
+  // ---------------------------------------------------------------- wiring
 
-  /** `fromPage`: the key was pressed in the page (the frame sent it). */
-  function appShortcut(e: Keys, fromPage = false): boolean {
-    if (!editing()) return false;
-    const mod = isMac ? e.metaKey : e.ctrlKey;
-    const key = e.key.toLowerCase();
-    // (In the shell itself, the agent's own script hears ⌘J: client/inline/agent-toggle.ts.)
-    if (fromPage && mod && !e.shiftKey && key == "j") {
-      window.ergaAgent?.show(!window.ergaAgent.open());
-      return true;
-    }
-    if (mod && !e.shiftKey && key == "k") {
-      window.ergaQuickSearch?.();
-      return true;
-    }
-    if (mod && !e.shiftKey && (key == "/" || key == "?")) {
-      void import("../common/shortcuts-dialog").then((m) => m.toggleShortcuts());
-      return true;
-    }
-    if (mod && !e.shiftKey && key == "s") {
-      shell.toast.flash(shell.room.connected ? "Saved: edits go to disk as you type" : "Offline: edits sync when the host is back", 2200);
-      return true;
-    }
-    // A dialog over the page (Settings, Send feedback, Keyboard shortcuts) is the browser's own: Escape closes it.
-    if (e.key == "Escape" && document.querySelector("dialog:modal")) return false;
-    if (e.key == "Escape" && (shell.save.close() || shell.alerts.close())) return true;
-    if (e.key == "Escape") {
-      // Naming something in the pages tree, a question in it or one of its menus, the comment box, or the menu of the agent's
-      // panel or its question before a new conversation: Escape is theirs to cancel.
-      if (
-        document.activeElement?.closest(".et-input, .et-row.confirm, .et-menu, erga-comment-box, .agent-menu, #agent-zoom-menu, .agent-ask")
-      )
-        return false;
-      if (shell.docSettings?.escape()) {
-        /* its menu, or itself, closed */
-      } else if (!$("account").hidden) {
-        shell.people.toggleAccount(false);
-        shell.people.accountBtn?.focus();
-      } else if (!$("naming").hidden) shell.naming.toggleNaming(false);
-      else if (!$("pages").hidden) {
-        shell.naming.togglePages(false);
-        shell.naming.opener().focus();
-      }
-      // (Its box had the focus: the caret goes back to the text.)
-      else if (!$("sharing").hidden) {
-        shell.sharing.toggleSharing(false);
-        page.focus();
-      }
-      // Nothing else to close: the controls fade (in the page, the editor takes the focus off the text itself).
-      else shell.chrome.hideChrome();
-      return true;
-    }
-    return false;
-  }
-  // (Not the quick search's keys: they're its own, client/common/quick-search.ts. Nor the Escape of a dialog in a shadow
-  // root of its own, which `dialog:modal` above can't see: Connect an agent, client/common/connect-dialog.ts.)
-  window.addEventListener(
-    "keydown",
-    (e) => {
-      const closes = e.key == "Escape" && e.composedPath().some((n) => n instanceof HTMLDialogElement && n.open);
-      if (!closes && !(e.target as Element).closest?.(".erga-qs, #erga-find") && appShortcut(e)) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
-    },
-    true
-  );
+  hearShortcuts(shell);
 
   // Full screen (client/viewer/full.ts) is for showing the page, not editing it: the editor in it stops, so the
   // page's own keys work (a deck's arrows); it starts again after.
@@ -605,116 +456,9 @@ const TITLE_NOT_SAVED = {
   }
   if (!editing()) setEditing(false);
 
-  // ---------------------------------------------------------------- a new release
+  keepEditor(shell, back);
 
-  // The page reloads by itself for a new release of the editor, once the room has this tab's edits,
-  // never while you drag or compose, and comes back as it was: the page and its caret, where it was
-  // scrolled to, the cards that were open.
-  // (The agent's panel keeps its own: its files, in person-agent.ts; its draft, the pane and its layout in this browser.) A reload by hand comes back
-  // the same way, and so does the editor's look: the document's page opens with it from its first frame,
-  // before this script has loaded.
-  live((l) => {
-    l.flush(() => shell.naming.flushTitle());
-    l.keep(
-      "editor",
-      (): EditorKept => ({
-        path: shell.pagePath,
-        pages: !$("pages").hidden,
-        settings: !!shell.docSettings?.isOpen(),
-      }),
-      { everyReload: true }
-    );
-    l.keep(
-      "shell",
-      (): ShellKept | null => {
-        if (!editing()) return null;
-        const root = document.documentElement;
-        return {
-          width: innerWidth,
-          height: innerHeight,
-          html: SHELL_HTML.filter((c) => root.classList.contains(c)),
-          body: SHELL_BODY.filter((c) => document.body.classList.contains(c)),
-          style: root.style.cssText,
-          parts: Object.fromEntries(
-            Object.entries(window.ergaMade ?? {}).flatMap(([id, made]) => {
-              const html = document.getElementById(id)?.outerHTML;
-              return html ? [[id, { html, made }]] : [];
-            })
-          ),
-        };
-      },
-      { everyReload: true }
-    );
-    // The first look at the editor's files: their builds, as it starts.
-    l.check("the editor started");
-  });
-  if (back && back.path == shell.pagePath) {
-    if (back.pages) requestAnimationFrame(() => shell.naming.togglePages(true));
-    if (back.settings) void shell.chrome.loadSettings().then((s) => s?.toggle(true));
-  }
-  // ---------------------------------------------------------------- another page
-
-  // Another of the document's pages, opened while editing (the pages card, a link on the page, your agent's open_page),
-  // opens in place: the room holds every page already, so the frame goes to the new page (page-frame.ts, load), whose
-  // editor starts from its text. The frame's address changes in place (no entry in the tab's
-  // history: Back would go through it first). The controls, the agent's pane and its conversation, and the cards stay as they are. The
-  // address changes as it would have (a new entry in the history), and Back and Forward go between the pages the same way.
-  // Anything else (viewing, a page the room hasn't got yet, a folder's address) is a page load.
-  let swaps: Promise<void> = Promise.resolve();
-  /** Opens `path` in place, if it can (else false: the caller loads its address). `push`: a new entry in the history. */
-  function swapPage(path: string, push = true): boolean {
-    if (!started || !editing() || !shell.docName?.address || !shell.treeEntries.some((e) => e.path == path && e.type == "page"))
-      return false;
-    swaps = swaps
-      .then(() => swapTo(path, push))
-      .catch((e) => {
-        console.error(e);
-        location.assign(addressOf(path));
-      });
-    return true;
-  }
-  /** Updates the editor's current page and its chrome when switching pages (in-place swap or native frame nav). */
-  function syncPage(path: string): boolean {
-    if (path == pagePath) return false;
-    pagePath = path;
-    shell.latestContext = null;
-    // What was said of the last page was of it alone.
-    shell.problemHold.clear();
-    shell.alerts.left();
-    shell.naming.togglePages(false);
-    shell.people.presenceChanged();
-    shell.naming.tree()?.setCurrent(path);
-    if (shell.docName?.address) shell.naming.viewHref(shell.docName.address);
-    return true;
-  }
-  function swapTo(path: string, push: boolean) {
-    if (!syncPage(path)) return;
-    page.load(path);
-    // The new page has the focus for its editor, unless the agent's box has it.
-    if (!$("agent").contains(document.activeElement)) page.focus();
-    // A new entry in the history, then the page shown (client/viewer/nav.ts: the address and the entry follow).
-    if (push) window.history.pushState({ ...window.history.state, ergaPage: path }, "", addressOf(path));
-    window.ergaShowPage(path);
-  }
-  // Each entry in the history says which page it is (the pencil's and the viewer's say it as they're made:
-  // client/viewer/edit-boot.ts, client/viewer/nav.ts). Viewing, the viewer follows Back and Forward alone.
-  const stamp = () => {
-    if (typeof window.history.state?.ergaPage != "string")
-      window.history.replaceState({ ...window.history.state, ergaPage: shell.pagePath }, "");
-  };
-  stamp();
-  addEventListener("popstate", () => {
-    if (!editing()) return;
-    const to = window.history.state?.ergaPage;
-    if (typeof to == "string") {
-      if (to != shell.pagePath && !swapPage(to, false)) location.reload();
-      return;
-    }
-    // An entry that doesn't say (made before this page loaded): this page, unless its address is another's.
-    if (shell.docName?.address && location.pathname != "/" && location.pathname != pageUrl(shell.docName.address, shell.pagePath))
-      location.reload();
-  });
-
+  pages.start();
   started = true;
   shell.people.presenceChanged();
   shell.room.connectionChanged(socket.status);

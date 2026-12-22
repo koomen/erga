@@ -412,7 +412,7 @@ export function mountZoom(): void {
     },
     true
   );
-  // (Before the editor's own keys, client/shell/main.ts: its Escape would fade the bars.)
+  // (Before the editor's own keys, client/shell/shortcuts.ts: its Escape would fade the bars.)
   window.addEventListener(
     "keydown",
     (e) => {

@@ -6,7 +6,7 @@
 // the editor's script (`scripts`: it and its first chunks) is fetched.
 //
 // Reloaded in the editor (by hand, or for a new release), the page opens as the editor was, from its first frame: its
-// layout and its controls, as the editor kept them (client/shell/main.ts, "shell"; client/live/restore.ts, under `restoreKey`).
+// layout and its controls, as the editor kept them (client/shell/kept.ts, "shell"; client/live/restore.ts, under `restoreKey`).
 // Only for the window's same size, and at the same address.
 
 import { asUser } from "../common/tools";

@@ -58,7 +58,7 @@ export function historyKey(e: Keys): "undo" | "redo" | null {
   return null;
 }
 
-/** Whether a key is one of the viewer's shortcuts (client/shell/main.ts, appShortcut). */
+/** Whether a key is one of the viewer's shortcuts (client/shell/shortcuts.ts, appShortcut). */
 export function isAppShortcut(e: Keys, isMac: boolean): boolean {
   const mod = isMac ? e.metaKey : e.ctrlKey,
     key = e.key.toLowerCase();

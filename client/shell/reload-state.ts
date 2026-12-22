@@ -1,4 +1,4 @@
-// Pure decisions for editor frame navigation and reload loops (client/shell/page-frame.ts, main.ts):
+// Pure decisions for editor frame navigation and reload loops (client/shell/page-frame.ts, pages.ts):
 //
 // 1. Guard against an editor frame reloading in a loop: a frame that asks for a reload (erga-reload) and comes back
 //    still wanting one gets at most MAX_RELOADS automatic retries in one burst (within RELOAD_WINDOW_MS of the previous
@@ -28,7 +28,7 @@
 //    input of theirs, a key or an edit that came with no key (dictation, a paste from the menu, a drop), and their
 //    reading (a scroll, the wheel, a touch, a press): a person who reads is not away. A focus doesn't.
 //
-// No IO here: page-frame.ts and main.ts keep the state and do what these functions return.
+// No IO here: page-frame.ts and pages.ts keep the state and do what these functions return.
 
 /** Automatic frame reloads allowed in one burst before stopping: 2 retries, stop on the 3rd ask. */
 export const MAX_RELOADS = 2;

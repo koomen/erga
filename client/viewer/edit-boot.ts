@@ -194,7 +194,7 @@ export function mountEditBoot(scripts: string[], built: Record<string, string>):
     // If the one "on" was missed, a local change also proves this page is editing. A press or focus doesn't.
     else if (m?.type == "erga-activity" && m.kind == "edit" && note.wait != "no") tell({ type: "page", on: true });
   });
-  // Back and forward: editing follows the address. The entry's page is the editor's to open, in place (client/shell/main.ts,
+  // Back and forward: editing follows the address. The entry's page is the editor's to open, in place (client/shell/pages.ts,
   // popstate: it reads the entry's ergaPage), never the page shown, which the frame's own history may not have brought back yet.
   addEventListener("popstate", () => edit(ergaEditAddress()));
   // Viewing, the editor's files are fetched ahead, at low priority, and its room woken (its details asked for), once the

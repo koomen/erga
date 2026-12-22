@@ -10,7 +10,7 @@
 
 import viewerLayoutEarly from "./viewer-layout-early";
 
-/** The bars' parts that the editor fills in as it starts, and keeps across a reload (client/shell/main.ts). */
+/** The bars' parts that the editor fills in as it starts, and keeps across a reload (client/shell/kept.ts). */
 const PARTS = ["nav-documents", "people", "btn-documents", "btn-edit", "me"];
 /** A part's shape: each of its elements, with its id and classes. */
 const shape = (el: Element) =>

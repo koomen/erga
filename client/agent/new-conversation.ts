@@ -54,7 +54,7 @@ export function mountNewConversation(input: HTMLTextAreaElement, question: () =>
     "keydown",
     (e) => {
       if (e.key != "Escape" || newAsk == "idle") return;
-      // The question closes, not the panel (client/inline/agent-toggle.ts; the editor leaves it the key: client/shell/main.ts).
+      // The question closes, not the panel (client/inline/agent-toggle.ts; the editor leaves it the key: client/shell/shortcuts.ts).
       e.preventDefault();
       e.stopPropagation();
       newConversation({ t: "cancel" });

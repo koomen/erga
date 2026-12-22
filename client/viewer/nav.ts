@@ -106,8 +106,8 @@ export function mountNav(iconBase?: string): void {
   };
   window.ergaPageAddress = () => meta("erga-address")!.content + (meta("erga-page") ? suffix(meta("erga-page")!.content) : "");
   // The page shown has one owner, the meta erga-page; the rest follows it here: the address, its entry in the history
-  // (ergaPage: which page the entry is for, client/viewer/edit-boot.ts and client/shell/main.ts read it), and the
-  // pencil's link. The editor, opening another page in place, says so here too (client/shell/main.ts, swapTo).
+  // (ergaPage: which page the entry is for, client/viewer/edit-boot.ts and client/shell/pages.ts read it), and the
+  // pencil's link. The editor, opening another page in place, says so here too (client/shell/pages.ts, swapTo).
   window.ergaShowPage = (path) => {
     let m = meta("erga-page");
     if (!m) {
