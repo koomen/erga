@@ -17,6 +17,7 @@ import {
   validAgentServiceName,
   validAgentServiceUrl,
 } from "../../../shared/agent-service.ts";
+import { INCREMENTAL_EDITS } from "../../../shared/instructions.ts";
 import {
   newServiceRun,
   qmConnectionFinder,
@@ -25,7 +26,6 @@ import {
   qmHistoryConnections,
   qmHistoryToLogItems,
   qmTurnToServiceEvents,
-  serviceBriefing,
   serviceCallOf,
   serviceRunStep,
   type AgentServiceAdapter,
@@ -209,9 +209,6 @@ describe("serviceRunStep AG-UI state machine and Quartermaster translators", () 
     ]);
 
     expect(qmTurnToServiceEvents({ status: "failed", reason: "timeout" })).toEqual([{ type: "RUN_ERROR", message: "timeout" }]);
-    const b = serviceBriefing("https://erga.example.com", "Open: Notes", "erga");
-    expect(b.instructions).toContain('use only MCP server "erga"');
-    expect(b.state).toBe("Open: Notes");
   });
 });
 
@@ -992,6 +989,9 @@ describe("quartermasterAdapter HTTP/SSE wire mapping", () => {
         idempotencyKey: "k1",
       });
       expect(started).toEqual({ ok: true, runId: "r99" });
+      const { surfaceBriefing } = calls.at(-1)!.body as { surfaceBriefing: { instructions: string; state: string } };
+      expect(surfaceBriefing.state).toBe("Open: Notes");
+      expect(surfaceBriefing.instructions).toContain(INCREMENTAL_EDITS);
 
       const seen: AgentServiceEvent[] = [];
       const stream = qm.streamRun(

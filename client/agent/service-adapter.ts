@@ -11,6 +11,7 @@
 
 import type { LogEvent, LogItem } from "../../contracts/http/agent-log";
 import type { AgentServiceKind } from "../../shared/agent-service";
+import { INCREMENTAL_EDITS } from "../../shared/instructions";
 
 /** Summary of a past conversation/run on the external agent service. */
 export interface AgentServiceThreadSummary {
@@ -292,6 +293,7 @@ export function serviceBriefing(origin: string, page: string | null, connector: 
       `You are the agent panel of Erga, a collaborative document editor, at ${origin}. The person reads and edits documents there, and talks to you beside them.`,
       `"This" and "here" mean the page in the state above. Your edits appear live in the person's editor under their name.`,
       `For Erga documents use only MCP server "${connector}". Search for that server ID with tool_search. If it offers sign_in, call that first. Show any Connect link it returns and wait for the person to connect. Keep using the same server for every mcp_call.`,
+      INCREMENTAL_EDITS,
     ].join("\n"),
   };
 }

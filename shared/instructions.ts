@@ -13,6 +13,9 @@ export const BRIDGE_GENERATED_MARKER = "<!-- erga-bridge-generated -->";
 /** Returns true when `text` starts with Erga's bridge-generated sentinel marker. */
 export const isBridgeGeneratedText = (text: string): boolean => text.startsWith(BRIDGE_GENERATED_MARKER);
 
+export const INCREMENTAL_EDITS =
+  "For large changes, save one complete section or a few items at a time. Edit only the part that changes. Wait for each edit to succeed before drafting the next batch. After an interruption, reread the affected part and continue from what's saved.";
+
 /** Universal document rules delivered to every agent working on any Erga document. */
 export const DOCUMENT_CORE = `# Erga documents
 
@@ -22,6 +25,7 @@ Every document is a folder of files and can have multiple pages: \`index.html\` 
 - Keep binary files (images, video, fonts, PDFs) separate; files over 2 MB are stored as binary assets, not text.
 - Put anything only editors should read (speaker notes, drafts, working data) under \`editors-only/\` at the document root. Only people and agents who can edit get those files; viewers, commenters, published sites and exports get a 404. Pages must still work when those files are missing, and must never copy their contents into a page viewers load.
 - Set a background colour on \`html\` or \`body\` in both light and dark themes; Erga reads it to colour viewer chrome.
+- ${INCREMENTAL_EDITS}
 - Keep the page working at every step: write new files before linking to them, check errors after code edits, and fix or undo broken edits immediately.
 - If a page has \`<meta name="erga-api" content="...">\`, inspect \`read\` op \`document_api\` and prefer \`edit\` op \`call_edit\` over raw HTML edits for what it covers.
 - Shared parts (\`/erga/*\`) are readable as \`/erga/shared\` (\`read\` op \`ls\`). Link them at \`/erga/<path>\`; copy with \`edit\` op \`cp\` only to customize one, and don't copy multi-MB engines unless asked.

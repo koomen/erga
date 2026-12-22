@@ -13,7 +13,7 @@ import { writePinnedOrigin } from "../../../bridge/core/updater.ts";
 import { DriverEvents, type AgentDriver, type AgentHandle, type OpenSessionOptions } from "../../../bridge/drivers/stdio.ts";
 import { dropFile, putText, textAt } from "../../../document/model/content.ts";
 import { MCP_GUIDE_TTL_MS } from "../../../server/api.ts";
-import { BRIDGE_GENERATED_MARKER } from "../../../shared/instructions.ts";
+import { BRIDGE_GENERATED_MARKER, INCREMENTAL_EDITS } from "../../../shared/instructions.ts";
 import { pageUsesTextEditor, resolvePageKind } from "../../../shared/page-editor.ts";
 import { bridgeHome, docOf, fakeErga, noopWatch } from "../../helpers/erga-doc.ts";
 import { mcp, mint, person, server } from "../../helpers/app.ts";
@@ -178,7 +178,7 @@ test("remote MCP persists template on create/clone, injects notes on inferred op
   const dateNow = spyOn(Date, "now").mockImplementation(() => now);
   try {
     const wideInit = (await rpc(wide, "initialize")).result.instructions ?? "";
-    expect(wideInit).toContain("# Erga documents");
+    expect(wideInit).toContain(INCREMENTAL_EDITS);
     expect(wideInit).not.toContain("# Erga text editor");
 
     const bareSlug = slidesMade.address.split("/").pop()!;
