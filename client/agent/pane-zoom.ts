@@ -22,10 +22,17 @@ export function mountPaneZoom(agent: HTMLElement): void {
   const open = (on: boolean) => {
     menu.hidden = !on;
     button.setAttribute("aria-expanded", String(on));
+    if (on) menu.style.left = Math.max(6, Math.min(button.offsetLeft, agent.clientWidth - menu.offsetWidth - 6)) + "px";
     if (on) menu.querySelector<HTMLElement>('[aria-checked="true"]')?.focus({ preventScroll: true });
   };
   show(paneZoom(person));
   button.addEventListener("click", () => open(!!menu.hidden));
+  button.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      open(true);
+    }
+  });
   menu.addEventListener("click", (e) => {
     const it = (e.target as Element).closest<HTMLElement>("[data-level]");
     if (!it) return;

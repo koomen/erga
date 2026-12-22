@@ -278,7 +278,7 @@ export function startAttachWarmup(): AttachWarmup {
           async () => {
             const page = r.page;
             await page.goto(r.origin + doc!.address);
-            const label = `Claude Code (${name})`;
+            const label = `${name} (Claude Code)`;
             const open = await r.until(async () => {
               if (!(await page.evaluate(`document.body.classList.contains("agent-open")`))) await page.click("#agent-fab");
               return (await page.textContent("#agent-model")) == label;
@@ -359,7 +359,7 @@ export function startAttachWarmup(): AttachWarmup {
             if (!mine) return { ok: false, note: `ada's menu has no row of ${connection}${others}` };
             const dc = r.page.locator(`#agent-menu .row[data-id="${mine}"] .dc`);
             const said = await dc.getAttribute("aria-label");
-            if (said != `Detach Claude Code (${name})`) return { ok: false, note: `the menu's button says "${said}"${others}` };
+            if (said != `Detach ${name} (Claude Code)`) return { ok: false, note: `the menu's button says "${said}"${others}` };
             await dc.click();
             const gone = await poll(async () => !(await bridge("status")).out.includes(connection), 15_000);
             if (!gone) return { ok: false, note: `the bridge still has ${connection}${others}` };

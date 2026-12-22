@@ -502,15 +502,12 @@ test("L6 pure evaluators catch stale kit, planned-UI status rules, mobile-quick-
   // Clean real-matching breadcrumb produces 0 issues
   expect(evaluateComponentParity(makeComp({}), refGeom, "desktop-light:breadcrumbs#0")).toEqual([]);
 
-  // 3. Agent pane legacy Stop button + wrong voice dimensions, and incomplete style-bar
+  // 3. Agent pane legacy Stop button, and incomplete style-bar
   const badAgent = makeComp({
     kind: "agent-pane",
-    props: { hasStopButton: true, open: true, glassWidth: 380, glassHeight: 500, fabSvgWidth: null, voiceWidth: 28, voiceHeight: 28 },
+    props: { hasStopButton: true, open: true, glassWidth: 380, glassHeight: 500, fabSvgWidth: null },
   });
-  expect(evaluateComponentParity(badAgent, null, "desktop-light:agent-pane#1").map((i) => i.code)).toEqual([
-    "UI_STRUCTURE_DRIFT",
-    "UI_GEOMETRY_DRIFT",
-  ]);
+  expect(evaluateComponentParity(badAgent, null, "desktop-light:agent-pane#1").map((i) => i.code)).toEqual(["UI_STRUCTURE_DRIFT"]);
   const badStyleBar = makeComp({
     kind: "style-bar",
     props: { controlCount: 5, hasTypeButton: false, hasCommentButton: false, barWidth: 160, barHeight: 36 },
@@ -540,7 +537,7 @@ test("L6 pure evaluators catch stale kit, planned-UI status rules, mobile-quick-
   const agentRef = buildLiveReferenceDoc(
     makeComp({
       kind: "agent-pane",
-      props: { open: false, modelText: "Claude Sonnet", hasPicker: true, local: false, disconnected: false, busy: false, hasVoice: true },
+      props: { open: false, modelText: "Claude Sonnet", hasPicker: true, local: false, disconnected: false, busy: false },
     }),
     43210
   );

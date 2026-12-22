@@ -1,8 +1,7 @@
-// The editor in the page frame. The reader starts room.js in edit or standby mode. Collab owns the replica,
-// Page owns the source and undo history. This frame connects both to the shell over its MessagePort.
-// Pages with their own editor opt into text.js through ergaEditor.register({ text: true }). In standby
-// the replica stays connected with no presence. In view mode it leaves the room too.
-//
+// The editor frame connects Collab (the replica) and Page (source and undo) to the shell.
+// Pages opt into text.js with ergaEditor.register({ text: true }). Standby keeps a replica without
+// presence. View mode leaves the room.
+
 // Trap: in the frame, a `setTimeout` can wait for seconds in a tab that isn't in front. Code that must run soon after
 // an edit here (the replica kept in IndexedDB, the page in the copy) runs at once, and joins what comes meanwhile.
 
@@ -621,6 +620,7 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
             void mountMenus(T, editor, {
               zoom: () => zoom,
               people: commentBridge.people,
+              handle: m.handle,
               mentioned: (at) => comments?.mentioned(at.from, at.to),
               drop: dropFiles,
               live: () => page === on,
@@ -636,6 +636,7 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
               text: () => collab?.pageText ?? null,
               person,
               me: m.me.user,
+              handle: m.handle,
               call: commentOp,
               picture: commentBridge.picture,
               explain: (message) => (controls ? controls.explain(message) : sayOnPage(message)),

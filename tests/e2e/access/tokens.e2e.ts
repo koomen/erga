@@ -360,24 +360,28 @@ journey("a person approves an agent, and keeps their keys and tokens in Settings
     await soon(() => page.textContent("#erga-settings li[data-name=google] .state")).toBe("Set · ends in …G4e0");
     expect(await page.content()).not.toContain(GOOGLE);
     await page.keyboard.press("Escape");
+    await page.click("#agent-fab");
+    await page.click("#agent-model-btn");
+    await soon(async () => (await menu(page)).sections).toEqual(["Connected agents", "Embedded agent"]);
+    await page.click("#agent-menu .more .pick");
     await soon(async () => (await menu(page))?.options).toEqual(
       ["Gemini 3.8 Flash", "Gemini 4 Argon", "Gemini 4 Hydrogen", "Gemini 4 Neon", "Gemini 4 Carbon", "Gemini Flash-Lite"].map(
         (m) => `${m} (your key)`
       )
     );
-    // The menu's two sections: the connected agents (none: only Connect your agent…), then the built-in models.
-    expect((await menu(page)).sections).toEqual(["Connected agents", "Erga Agent"]);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
   });
 
   test("a switch of the model keeps the conversation; Remove takes the key's models out of the menu", async () => {
     const replies = () => page.evaluate(() => document.getElementById("agent-log")!.innerText);
     const ask = async (model: string, steps = '[{"model": true}]') => {
       await page.click("#agent-model-btn");
+      await page.click("#agent-menu .more .pick");
       await page.click(`#agent-menu .row[data-id="${model}"] .pick`);
       await page.fill("#agent-input", `@script ${steps}`);
       await page.press("#agent-input", "Enter");
     };
-    await page.click("#agent-fab");
     // Gemini 4 Argon, then Gemini 4 Neon: each answers (the scripted model says which model answered), and the first
     // answer stays. Neon's tool call shows as one line, and then it answers.
     await ask("gemini-4-argon");
@@ -391,7 +395,7 @@ journey("a person approves an agent, and keeps their keys and tokens in Settings
     await page.click("#erga-settings li[data-name=google] .remove");
     await soon(() => page.textContent("#erga-settings li[data-name=google] .state")).toBe("Not set");
     await page.keyboard.press("Escape");
-    await soon(async () => JSON.stringify((await menu(page))?.options ?? [])).not.toContain("Gemini");
+    await soon(async () => (await menu(page)).sections).toEqual(["Connected agents"]);
   });
 
   test("tokens: the newest 5, then a count; Show 10 more loads the next ones by key or click; a revoke keeps the count", async () => {

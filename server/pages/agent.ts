@@ -26,7 +26,7 @@ const PANEL = `<div class="agent-glass">
 <div class="agent-head">
 <span class="model" id="agent-model"></span>
 <button type="button" class="icon-btn zoom-btn" id="agent-zoom" aria-haspopup="menu" aria-controls="agent-zoom-menu" aria-expanded="false" aria-label="Text size 100%" data-tip="Text size">100%</button>
-<div class="agent-menu agent-zoom-menu" id="agent-zoom-menu" role="menu" aria-label="Text size" hidden>${PANE_ZOOMS.map((l) => `<button type="button" role="menuitemradio" aria-checked="${l == 1}" data-level="${l}">${Math.round(l * 100)}%</button>`).join("")}</div>
+<div class="erga-new-menu zoom-menu" id="agent-zoom-menu" role="menu" aria-label="Text size" hidden><div class="zm-list">${PANE_ZOOMS.map((l) => `<button type="button" role="menuitemradio" aria-checked="${l == 1}" data-level="${l}">${Math.round(l * 100)}%</button>`).join("")}</div></div>
 <button type="button" class="icon-btn" id="agent-undo" aria-label="Undo the agent's last change" data-tip="Undo the agent's last change" aria-disabled="true" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4.5 9.5 9 5"/><path d="M4.5 9.5H14a5.5 5.5 0 0 1 0 11h-3"/></svg></button>
 <button type="button" class="icon-btn" id="agent-redo" aria-label="Redo the agent's last undone change" data-tip="Redo the agent's last undone change" aria-disabled="true" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 14 19.5 9.5 15 5"/><path d="M19.5 9.5H10a5.5 5.5 0 0 0 0 11h3"/></svg></button>
 <button type="button" class="icon-btn" id="agent-stop" aria-label="Stop run" data-tip="Stop run" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/></svg></button>

@@ -4,6 +4,7 @@
 import type { AgentState } from "../../contracts/http/agent";
 import type { Log } from "../../contracts/http/agent-log";
 import { backoff, transient } from "../live/client";
+import { isLocalChoiceId } from "../common/agent-panel";
 import { sleep } from "../../shared/time";
 
 export const POST_RETRY_MS = 45_000;
@@ -117,7 +118,7 @@ export function createAgentLoader({
     }
     down = 0;
 
-    if (a.service) {
+    if (a.service && !isLocalChoiceId(a.choice)) {
       keptAc.abort();
       await onService(a, ac.signal);
       if (active === run) active = null;

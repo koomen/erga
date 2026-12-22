@@ -28,12 +28,13 @@
 
 import { decodeFromPage, drawnFile } from "../../contracts/page/messages";
 import { messageHTML } from "../../shared/browser/mentions";
-import { BOX, LOOK } from "../../shared/browser/look";
+import { BOX } from "../../shared/browser/comment-look";
+import { LOOK } from "../../shared/browser/look";
 import { hintOf, initial, startOf, step, wordsIn, type Ask, type BoxEvent, type Effect, type Pic } from "./comment-box-state";
 import { base64 } from "../../shared/bytes";
 import { COMMENT_IMAGE_MAX as IMAGE_MAX, IMAGE_TYPES } from "../../shared/attach";
 import * as mentions from "../../shared/browser/mention-state";
-import { asUser, runTool } from "./tools";
+import { commentHandle, asUser, runTool } from "./tools";
 
 /** Where the page's card has its place for the box: px of the page's window. */
 interface Place {
@@ -121,6 +122,7 @@ function askOf(m: Record<string, unknown>): { ask: Ask | null; place: Place | nu
  * before it (the shell loads it at the page's first ask: client/shell/main.ts).
  */
 export function mountCommentBox(doc: string, page: () => string, on: () => boolean = () => true, heard: MessageEvent[] = []) {
+  const handle = commentHandle();
   const host = document.createElement("erga-comment-box");
   const root = host.attachShadow({ mode: "open" });
   root.innerHTML = `<style>${STYLE}</style><div class="c" id="c"><div class="reply" id="box" hidden>
@@ -280,15 +282,23 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
       Promise.all(pics.map(async (p) => ({ base64: base64(new Uint8Array(await p.file.arrayBuffer())) })))
         .then((images) => runTool("comment", { document: doc, ...args, ...(images.length ? { images } : {}) }))
         .then(
-          (r) => {
+          async (r) => {
             sent(true);
             if (r.thread) keep([r.thread]);
+            const task = r.service,
+              thread = r.thread;
+            const agent =
+              task && thread
+                ? await import("../agent/comment-service")
+                    .then((m) => m.askService(doc, thread.id, task))
+                    .catch(() => ({ reason: "check your agent connection" }))
+                : r.agent;
             send({
               type: "answered",
               card: ask.card,
               action: ask.act,
               thread: r.thread ?? null,
-              ...(r.agent ? { agent: r.agent } : {}),
+              ...(agent ? { agent } : {}),
               busy: !!window.ergaAgentPanel?.busy,
             });
           },
@@ -305,7 +315,7 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
   function grow() {
     area.style.height = "";
     area.style.height = Math.min(160, area.scrollHeight) + "px";
-    marks.innerHTML = area.value.includes("@") ? messageHTML(area.value, true) + "\n" : "";
+    marks.innerHTML = area.value.includes("@") ? messageHTML(area.value, true, handle) + "\n" : "";
     marks.scrollTop = area.scrollTop;
     box.classList.toggle("has", !!area.value.trim() || !strip.hidden);
     box.classList.toggle("any", !!area.value || !strip.hidden);
@@ -348,7 +358,7 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
     document.documentElement.classList.toggle("erga-commenting-sheet", keys && sheet);
     if (!ask || !place) return;
     area.placeholder = LABEL[ask.act];
-    const says = hintOf(ask);
+    const says = hintOf(ask, handle);
     hint.textContent = says;
     hint.hidden = !says;
     area.setAttribute("aria-label", LABEL[ask.act]);
@@ -498,7 +508,7 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
   area.addEventListener("input", (e) => {
     grow();
     if ((e as InputEvent).isComposing || area.selectionStart != area.selectionEnd) closeList();
-    else suggest({ type: "input", text: area.value, end: area.selectionStart });
+    else suggest({ type: "input", text: area.value, end: area.selectionStart, handle });
   });
   // (The space a person types after "@agent" in the page's text: the box that the tag started has it already.)
   area.addEventListener("beforeinput", (e) => {

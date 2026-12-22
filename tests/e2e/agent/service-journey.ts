@@ -2,6 +2,7 @@
 // be reached and Try again, the Connect card and its window (at the admin's connect address, with no opener), a run
 // that needs a connection (its card, its window, and the run that goes on), then the admin's test of the connection
 // on /admin/agents. No service runs: the browser's requests to it are answered here.
+import { boxFocused, noteOf, theBox, threadsOf } from "../comments/comments";
 import { openEditor } from "../helpers/editor";
 import { expect, type Server, type Tab, until } from "../helpers/fixtures";
 import { owner, resetSetting } from "../page-model/model";
@@ -14,6 +15,8 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
   let at: "down" | "signed-out" | "signed-in" = "down";
   // The service's thread: empty until the person asks; and its run after they connected their account: none yet.
   let asked = false;
+  let doc = "";
+  const requests: string[] = [];
   let goesOn = false;
   // The thread as the pane names it, in the service's list once its run is over.
   let ref: string | null = null;
@@ -58,8 +61,13 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
     }
     if (path == "/api/sessions/s1" && loading) await history.promise;
     if (path == "/api/turn") {
-      asked = true;
+      if (route.request().method() === "OPTIONS") return route.fulfill({ headers: cors, status: 204 });
       const turn = route.request().postDataJSON();
+      if (turn.text.startsWith("In a comment")) {
+        requests.push(turn.text);
+        return route.fulfill({ headers: cors, json: { status: "done", reply: "Answered." } });
+      }
+      asked = true;
       if (turn.text == "Refuse this") {
         attempts.push({ threadRef: turn.threadRef, idempotencyKey: turn.idempotencyKey });
         return attempts.length === 1
@@ -118,6 +126,7 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
     key: "agent_service_logo",
     value: 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72"/>',
   });
+  await owner(s, "set_setting", { key: "agent_service_handle", value: "@qm" });
   await owner(s, "set_setting", { key: "embedded_agent", value: "service" });
   try {
     const ed = await openEditor(tab, s, "page");
@@ -265,9 +274,12 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
 
     // The menu's New conversation asks first too. The service lists this conversation: the question says that it stays.
     await pressOn(tab.page, "#agent-model button");
+    await pressOn(tab.page, "#agent-menu .more .pick");
     await expect.poll(() => tab.page.locator("#agent-menu .row[data-run]").allInnerTexts()).toEqual(["Add my meetings"]);
     await pressOn(tab.page, "#agent-menu .row.add .pick");
-    expect(await tab.page.locator("#agent-ask-q").innerText()).toBe("Start a new conversation? This one stays under Recent conversations.");
+    expect(await tab.page.locator("#agent-ask-q").innerText()).toBe(
+      "Start a new conversation? You can reopen this one in Recent conversations."
+    );
     await pressOn(tab.page, "#agent-ask .cancel");
     expect([await tab.page.locator("#agent-ask").isVisible(), await tab.page.locator("#agent-log .msg-assistant").count()]).toEqual([
       false,
@@ -310,17 +322,18 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
       await other.fill("#agent-input", "No receipt");
       await other.press("#agent-input", "Enter");
       await log.locator(".send-unconfirmed").waitFor();
-      expect(await log.locator(".msg-user button").count()).toBe(1);
+      expect(await log.locator(".send-unconfirmed button").innerText()).toBe("Check status");
       await other.fill("#agent-input", "Still drafting");
       await pressOn(other, "#agent-reset");
       await pressOn(other, "#agent-ask .go");
       expect(await log.locator(".msg-user").count()).toBe(0);
       expect(await other.inputValue("#agent-input")).toBe("");
       await pressOn(other, "#agent-model button");
+      await pressOn(other, "#agent-menu .more .pick");
       await pressOn(other, "#agent-menu .row[data-run] .pick");
       await log.locator(".send-failed button").waitFor();
       expect(await log.locator(".send-unconfirmed").count()).toBe(1);
-      expect(await other.inputValue("#agent-input")).toBe("Still drafting");
+      expect(await other.inputValue("#agent-input")).toBe("");
       expect(attempts.length).toBe(1);
       await pressOn(other, "#agent-log .send-failed button");
       await log.getByText("Retry received.", { exact: true }).waitFor();
@@ -332,6 +345,62 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
       await other.close();
     }
 
+    // Connect while already using the service. Each choice keeps its own transcript and draft.
+    const page = tab.page;
+    doc = await ed.eval<string>(`document.querySelector('meta[name="erga-doc"]').content`);
+    await page.fill("#agent-input", "Service draft");
+    const title = () => page.locator("#agent-model-btn").innerText();
+    const state = /\/api\/agent(?:\?|$)/,
+      model = /\/api\/agent\/model/;
+    let local = true;
+    const option = { id: "local:test", group: "local", label: "Agent pane", agent: "codex", attached: true };
+    await page.route(state, async (route) => {
+      if (route.request().headers()["x-erga-check"]) return route.continue();
+      const response = await route.fetch();
+      await route.fulfill({
+        response,
+        json: {
+          ...(await response.json()),
+          models: [option],
+          ...(local
+            ? { choice: option.id, model: option.label, thread: "local:test:t", log: { items: [], busy: false, undoable: 0 } }
+            : {}),
+        },
+      });
+    });
+    await page.route(model, (route) => {
+      local = route.request().postDataJSON().model === option.id;
+      return route.fulfill({ json: { ok: true } });
+    });
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect.poll(title).toBe("Agent pane (Codex)");
+    expect(await page.inputValue("#agent-input")).toBe("");
+    await page.fill("#agent-input", "Terminal draft");
+    for (let n = 0; n < 2; n++) {
+      await pressOn(page, "#agent-model-btn");
+      await pressOn(page, "#agent-menu .embedded .pick");
+      await expect.poll(title).toBe("Team Agent");
+      await expect.poll(() => page.inputValue("#agent-input")).toBe("Service draft");
+      await page.locator("#agent-log").getByText("Add my meetings", { exact: true }).waitFor();
+      if (n === 0) {
+        await pressOn(page, "#agent-model-btn");
+        await pressOn(page, "#agent-menu .row[data-id] .pick");
+        await expect.poll(title).toBe("Agent pane (Codex)");
+        expect(await page.inputValue("#agent-input")).toBe("Terminal draft");
+        await ed.clickEnd("p.lede");
+        await ed.idle();
+        await ed.type(" @qm");
+        await boxFocused(ed, "Comment");
+        expect((await theBox(ed))!.value).toBe("@qm ");
+        expect((await noteOf(ed))?.says).toContain("Tag @qm ");
+        await ed.type("check the budget");
+        await ed.press("Enter");
+        await expect.poll(() => requests.length).toBe(1);
+        const [saved] = await threadsOf(s.root, doc);
+        expect(requests[0]).toContain(`thread ${saved.id}, comment ${saved.comments[0].id}`);
+        expect(requests[0]).toContain("@qm check the budget");
+      }
+    }
     // Page context is gathered only in the editor. A failure here must leave the box intact.
     await tab.page.evaluate(() => {
       Object.assign(window.ergaPage!, {
@@ -361,7 +430,14 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
         "Helper answers, allows this Erga, and knows you as ada. This Erga's deploy trusts no app, so Erga asks each person to approve Helper."
       );
   } finally {
-    for (const key of ["embedded_agent", "agent_service_logo", "agent_service_name", "agent_service_connect", "agent_service_url"])
+    for (const key of [
+      "embedded_agent",
+      "agent_service_handle",
+      "agent_service_logo",
+      "agent_service_name",
+      "agent_service_connect",
+      "agent_service_url",
+    ])
       await resetSetting(s, key);
   }
 }

@@ -343,6 +343,7 @@ export interface SlashRuntime {
     o: {
       zoom: () => number;
       choose: (kind: SlashKind) => void;
+      handle?: string;
       people: () => Promise<People>;
       /** A mention picked went in, here in the source: a new comment on it (comments.ts). */
       mentioned: (at: { from: number; to: number }) => void;

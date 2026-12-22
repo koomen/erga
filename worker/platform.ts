@@ -28,7 +28,6 @@ import { counted, timedCalls, timedWork } from "./timing";
 import { traced } from "./agent-trace";
 import { ERGA } from "../server/sites/index.ts";
 import { agentSettingsFrom } from "../agents/models";
-import { voiceSocket } from "./voice";
 import { documentOf } from "./objects/document-stub";
 import { blobsOf } from "./blobs";
 import { assetsOf } from "./release-files";
@@ -207,7 +206,6 @@ export const platform = (env: Env, ctx?: ExecutionContext): Platform => {
     news: env.NEWS.getByName("news"),
     personAgent: (login: string) => timedCalls(traced(env, "PersonAgent", env.AGENTS.getByName(login)), "PersonAgent", log),
     agentSettings: (login?: string) => agentSettingsFrom(env, env.DB ? directoryOf(env) : null, login),
-    voiceSocket,
     edge: {
       cache: cache && timedCalls(cache, "cache", log),
       background: (work) => {

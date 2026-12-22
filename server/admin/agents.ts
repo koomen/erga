@@ -6,7 +6,7 @@
 // its switch and, while it is on, whether viewers who aren't signed in may call it, its daily spend limit, the most
 // tokens for an answer, and the models a document's author may choose (a line of boxes for each provider with a key;
 // the document_llm_models setting holds the ones ticked); and its use this month (./page-llm.ts). The setting rows
-// are ./settings.ts's, saved by client/admin/settings.ts. Last, Voice Mode: the pause before a voice turn is sent.
+// are ./settings.ts's, saved by client/admin/settings.ts.
 
 import * as Effect from "effect/Effect";
 import type { CredentialEntry } from "../directory/index.ts";
@@ -97,7 +97,7 @@ export async function agentsPage(platform: Platform, session: Session) {
   const who = whoOf(session);
   const { config } = platform.directory;
   const credentials = await Effect.runPromise(platform.directory.credentials.list(who));
-  const [embeddedMode, embeddedAgent, agentService, limit, llmApi, llmApiOn, use, mode, off, llmOn, voice] = await Promise.all([
+  const [embeddedMode, embeddedAgent, agentService, limit, llmApi, llmApiOn, use, mode, off, llmOn] = await Promise.all([
     config.get("embedded_agent"),
     settingsSection(platform, session, PAGE_SETTINGS.embeddedAgent, "agents-embedded"),
     config
@@ -114,7 +114,6 @@ export async function agentsPage(platform: Platform, session: Session) {
     config.get("agent_keys"),
     config.get("agent_models_off"),
     config.get("document_llm_models"),
-    settingsSection(platform, session, PAGE_SETTINGS.voice, "agents-voice"),
   ]);
   const own = mode == "own";
   return adminPage({
@@ -158,11 +157,7 @@ ${llmModelsRow(credentials, llmOn)}
     </ol>
     </div>
   </section>
-  <section class="voice-mode" aria-labelledby="voice-mode-head">
-    <h3 class="sub-head" id="voice-mode-head">Voice Mode</h3>
-    <p class="lede">With a Google Gemini key, Voice Mode transcribes with Gemini Transcribe Live 1 and sends a turn by itself after a pause, when Gemini Flash-Lite agrees the person is done. Without one, it uses the browser's speech recognition, and “send prompt” sends.</p>
-    ${voice}
-  </section>${pageLlmSection(use, session)}`,
+${pageLlmSection(use, session)}`,
   });
 }
 
@@ -186,7 +181,6 @@ export const agentsEmbeddedRows: LiveRows = llmRows(PAGE_SETTINGS.embeddedAgent)
 export const agentsServiceRows: LiveRows = llmRows(PAGE_SETTINGS.agentService);
 export const agentsLlmRows: LiveRows = llmRows(PAGE_SETTINGS.llmApi);
 export const agentsLlmOnRows: LiveRows = llmRows(PAGE_SETTINGS.llmApiOn);
-export const agentsVoiceRows: LiveRows = llmRows(PAGE_SETTINGS.voice);
 /**
  * The models' row, in a list and a view of its own, as the server's keys and the setting are now: the page's own
  * script saves it and keeps it live (client/admin/agents.ts), since a key's change changes it too.

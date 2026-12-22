@@ -13,6 +13,7 @@ export async function mountMenus(
   editor: TextEditor,
   o: {
     zoom: () => number;
+    handle?: string;
     people: () => Promise<People>;
     mentioned: (at: { from: number; to: number }) => void;
     drop: (list: File[], to: { at: number }) => unknown;
@@ -26,6 +27,7 @@ export async function mountMenus(
   const menu = M.mountSlash(window, {
     zoom: o.zoom,
     people: o.people,
+    handle: o.handle,
     mentioned: o.mentioned,
     editor,
     choose: (kind) => {

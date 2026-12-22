@@ -14,6 +14,8 @@
 // to set. To add a setting, add it to SETTINGS; nothing in the database
 // changes.
 
+import { HANDLE } from "../../shared/comment-tags.ts";
+import { reservedAs } from "../../shared/reserved-names.ts";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -266,17 +268,6 @@ export const SETTINGS = {
     },
     choices: ["server", "own"],
   }),
-  voice_pause_seconds: setting<number>({
-    label: "Pause before Voice Mode sends a message",
-    description: "Seconds of silence before Voice Mode sends what a person said, once Gemini Flash-Lite agrees they're done.",
-    values: "Seconds from 0.5 to 5, in tenths. Voice Mode reads it each time it connects; it needs a Google Gemini key.",
-    default: 1,
-    parse: (v) => {
-      if (typeof v != "number" || !Number.isFinite(v) || v < 0.5 || v > 5)
-        throw new ConfigError({ message: "must be a number of seconds from 0.5 to 5" });
-      return Math.round(v * 10) / 10;
-    },
-  }),
   agent_daily_tokens: setting<number | null>({
     label: "Daily token limit for each user",
     description: "The most tokens one user's agent can use each day on the server's keys, or no limit.",
@@ -363,6 +354,20 @@ export const SETTINGS = {
       const r = validAgentServiceName(v);
       if ("problem" in r) throw new ConfigError({ message: r.problem });
       return r.value;
+    },
+  }),
+  agent_service_handle: setting<string>({
+    label: "Comment handle",
+    description: "One optional handle for this agent in comments and page text. Clear it to restore the default.",
+    values: "An @ followed by a letter and up to 38 more letters, digits or dashes.",
+    placeholder: "@qm",
+    default: "",
+    parse: (v) => {
+      const handle = typeof v === "string" ? v.trim().toLowerCase() : null;
+      if (handle === "") return "";
+      if (!handle || !HANDLE.test(handle) || reservedAs(handle.slice(1)))
+        throw new ConfigError({ message: "Choose one available handle, such as @qm." });
+      return handle;
     },
   }),
   agent_service_logo: setting<string>({
@@ -735,6 +740,13 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
     return Effect.gen({ self: this }, function* () {
       yield* this.users.mustAdmin(by);
       const parsed = yield* this.parse(key, value);
+      if (
+        key === "agent_service_handle" &&
+        typeof parsed === "string" &&
+        parsed &&
+        (yield* Effect.promise(() => this.users.get(parsed.slice(1), { fresh: true })))
+      )
+        return yield* new ConfigError({ message: "That handle belongs to a person. Choose another." });
       const s = this.settings[key];
       // (Read afresh. A write that slips in beside that one's off is deleted by its next change, on as well as off.)
       const under = s.under;

@@ -21,6 +21,7 @@
 // is this document's to show (op image: server/operations/comments.ts, commentImage); a deleted comment's go with it.
 // A Durable Object's deleteAll drops these tables too, so each call makes them again if they're gone.
 
+import { commentHandles } from "../../shared/comment-tags.ts";
 import type * as Y from "yjs";
 import { base64, fromBase64, randomToken } from "../../shared/bytes.ts";
 import { anchorOfQuote, anchorToJSON } from "../../contracts/page/anchors.ts";
@@ -86,8 +87,12 @@ export interface Thread {
   comments: Comment[];
 }
 
+/** Only the server can choose a recipient. A blank destination keeps Erga's normal routing. */
+interface Recipient {
+  target?: string;
+}
 /** Who acts: their login, and how (an agent's `via`). */
-export interface Author {
+export interface Author extends Recipient {
   by: string;
   via?: string | null;
 }
@@ -106,19 +111,19 @@ export type CommentCall =
       replace?: string;
       images?: Picture[];
     } & Author)
-  | ({ op: "reply"; thread: string; text: string; images?: Picture[] } & Author)
+  | ({ op: "reply"; thread: string; answerTo?: string; text: string; images?: Picture[] } & Author)
   /** A picture of a comment here, by its sha-256: its type and size, or null. */
   | { op: "image"; id: string }
   | { op: "resolve"; thread: string; by: string; own: boolean }
   | { op: "reopen"; thread: string; by: string; own: boolean }
-  | { op: "edit"; comment: string; text: string; by: string }
+  | ({ op: "edit"; comment: string; text: string; by: string; triggers?: string[] } & Recipient)
   | { op: "delete"; comment: string; by: string };
 
 export type CommentAnswer =
   | { ok: true; threads: Thread[] }
-  | { ok: true; thread: Thread | null }
+  | { ok: true; thread: Thread | null; service?: string | null }
   /** An edit alone returns the text it replaced, read in the same transaction as the write. */
-  | { ok: true; thread: Thread | null; before: string }
+  | { ok: true; thread: Thread | null; before: string; service?: string | null }
   | { ok: true; image: Picture | null }
   | { ok: false; status: number; error: string };
 
@@ -203,6 +208,7 @@ export class CommentTables {
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS comments (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, by TEXT NOT NULL, via TEXT, text TEXT NOT NULL, at INTEGER NOT NULL, edited_at INTEGER)"
     );
+    this.sql.exec("CREATE TABLE IF NOT EXISTS comment_requests (comment_id TEXT PRIMARY KEY, destination TEXT NOT NULL, answer_id TEXT)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS comment_unread (comment_id TEXT PRIMARY KEY)");
     this.sql.exec("CREATE INDEX IF NOT EXISTS comments_thread ON comments (thread_id, at)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS comment_suggestions (thread_id TEXT PRIMARY KEY, text TEXT NOT NULL)");
@@ -252,15 +258,23 @@ export class CommentTables {
           call.by
         );
         if (call.replace != null) this.sql.exec("INSERT INTO comment_suggestions (thread_id, text) VALUES (?, ?)", id, call.replace);
-        this.insert(id, call, call.text, now, call.images);
-        return { ok: true, thread: thread(id) };
+        const first = this.insert(id, call, call.text, now, call.images);
+        return { ok: true, thread: thread(id), ...this.recipient(call, first, id) };
       }
       case "reply": {
         const t = this.row(call.thread);
         if (!t) return no(404, `There's no thread "${call.thread}".`);
         const id = this.insert(call.thread, call, call.text, now, call.images);
+        if (call.via && call.answerTo)
+          this.sql.exec(
+            "UPDATE comment_requests SET answer_id=? WHERE comment_id=? AND comment_id IN (SELECT id FROM comments WHERE thread_id=? AND by=?)",
+            id,
+            call.answerTo,
+            call.thread,
+            call.by
+          );
         if (call.by != t.created_by || call.via) this.sql.exec("INSERT INTO comment_unread VALUES (?)", id);
-        return { ok: true, thread: thread(call.thread) };
+        return { ok: true, thread: thread(call.thread), ...this.recipient(call, id, call.thread) };
       }
       case "seen": {
         const t = this.row(call.thread);
@@ -291,10 +305,18 @@ export class CommentTables {
         if (!c) return no(404, `There's no comment "${call.comment}".`);
         if (c.by != call.by) return no(403, `You can ${call.op} only your own comments.`);
         if (call.op == "edit") {
+          const prior = call.triggers && commentHandles(c.text);
+          const already = call.triggers?.some((name) => prior?.has(name));
           this.sql.exec("UPDATE comments SET text = ?, edited_at = ? WHERE id = ?", call.text, now, c.id);
-          return { ok: true, thread: thread(c.thread_id), before: c.text };
+          return {
+            ok: true,
+            thread: thread(c.thread_id),
+            before: c.text,
+            ...(!c.via && !already ? this.recipient(call, c.id, c.thread_id) : {}),
+          };
         }
         this.sql.exec("DELETE FROM comment_unread WHERE comment_id = ?", c.id);
+        this.sql.exec("DELETE FROM comment_requests WHERE comment_id = ?", c.id);
         this.sql.exec("DELETE FROM comments WHERE id = ?", c.id);
         this.sql.exec("DELETE FROM comment_images WHERE comment_id = ?", c.id);
         // A thread with no comments left goes with its last one.
@@ -313,6 +335,26 @@ export class CommentTables {
         return { ok: true, image: p ? { id: call.id, type: p.type, size: p.size } : null };
       }
     }
+  }
+
+  /** A tag asks once. Follow only an answer to this author's request, even on a busy thread. */
+  private recipient(call: Extract<CommentCall, { op: "add" | "reply" | "edit" }>, id: string, thread: string): { service?: string | null } {
+    if ("via" in call && call.via) return {};
+    if (call.target !== undefined) {
+      const saved = this.sql.exec<{ destination: string }>("SELECT destination FROM comment_requests WHERE comment_id = ?", id);
+      if (saved.length) return { service: null };
+      this.sql.exec("INSERT INTO comment_requests (comment_id,destination) VALUES (?, ?)", id, call.target);
+      return call.target ? { service: call.target } : {};
+    }
+    if (call.op !== "reply") return {};
+    const last = this.sql.exec<{ destination: string; answered: number }>(
+      `SELECT r.destination,
+      EXISTS(SELECT 1 FROM comments a WHERE a.id=r.answer_id) AS answered
+      FROM comment_requests r JOIN comments c ON r.comment_id=c.id WHERE c.thread_id=? AND c.by=? ORDER BY r.rowid DESC LIMIT 1`,
+      thread,
+      call.by
+    )[0];
+    return last?.destination ? { service: last.answered ? last.destination : null } : {};
   }
 
   private insert(thread: string, who: Author, text: string, now: number, images: Picture[] = []): string {

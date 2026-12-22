@@ -159,9 +159,7 @@ export const agentOn = (page: Page) =>
   until(
     () =>
       page.evaluate(
-        () =>
-          document.body.classList.contains("agent-open") &&
-          document.getElementById("agent-model")!.textContent == "Erga Agent (script (test model))"
+        () => document.body.classList.contains("agent-open") && document.getElementById("agent-model")!.textContent == "Erga Agent"
       ),
     10_000,
     "the agent is on"
@@ -222,9 +220,9 @@ export async function newConversation(page: Page) {
  * then "The confirm new conversation dialog should show up over the agent pane, not at the bottom of it."
  *
  * The + on a conversation with messages asks first, in a dialog in the middle of the pane, which is dimmed behind it
- * and takes no click; the focus is on New conversation, and Tab keeps it in the dialog. Cancel, Esc, a click on the
+ * and takes no click; the focus is on Cancel, and Tab keeps it in the dialog. Cancel, Esc, a click on the
  * dimmed pane and the focus going elsewhere keep the conversation, what is typed for it, and the pane open; Enter
- * starts the new one. The + on that empty one asks nothing.
+ * starts the new one. The + on that empty one asks too.
  */
 export async function asksFirst(page: Page) {
   const rows = () => page.locator("#agent-log .msg-user, #agent-log .msg-assistant").count();
@@ -236,14 +234,18 @@ export async function asksFirst(page: Page) {
         ? null
         : [...ask.querySelectorAll("p, button")].map((e) => e.textContent).concat(document.activeElement?.textContent ?? "");
     });
-  const SAID = ["Start a new conversation? This one can't be opened again.", "Cancel", "New conversation"];
   const [had, box] = [await rows(), await typed(page)];
+  const SAID = [
+    "Start a new conversation? This thread will be discarded. You can’t reopen it here." + (box ? " Your draft will be cleared." : ""),
+    "Cancel",
+    "New conversation",
+  ];
   expect(had).toBeGreaterThan(0);
   const dimmed = () => page.click("#agent-ask", { position: { x: 12, y: 12 } });
   const elsewhere = () => page.focus("#agent-input");
   for (const cancel of [() => pressOn(page, "#agent-ask .cancel"), () => page.keyboard.press("Escape"), dimmed, elsewhere]) {
     await pressOn(page, "#agent-reset");
-    expect(await asks()).toEqual([...SAID, "New conversation"]);
+    expect(await asks()).toEqual([...SAID, "Cancel"]);
     await cancel();
     expect([await asks(), await rows(), await typed(page), await paneOpen(page)]).toEqual([null, had, box, true]);
   }
@@ -263,15 +265,17 @@ export async function asksFirst(page: Page) {
   ).toEqual({ dim: "rgba(0, 0, 0, 0.25)", middle: true, overBox: "agent-ask" });
   const focus = async (key: string) => (await page.keyboard.press(key), (await asks())?.at(-1));
   expect([await focus("Tab"), await focus("Tab"), await focus("Shift+Tab"), await focus("Shift+Tab")]).toEqual([
-    "Cancel",
     "New conversation",
     "Cancel",
     "New conversation",
+    "Cancel",
   ]);
+  await page.keyboard.press("Tab");
   await page.keyboard.press("Enter");
   await expect.poll(rows).toBe(0);
   await pressOn(page, "#agent-reset");
-  expect(await asks()).toBeNull();
+  expect((await asks())?.at(-1)).toBe("Cancel");
+  await page.keyboard.press("Escape");
 }
 
 /**

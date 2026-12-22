@@ -22,7 +22,6 @@
     "node_modules/bun-types/test.d.ts",
     "tests/unit/worker/r2-blobs.test.ts",
     "tests/unit/worker/release-files.test.ts",
-    "tests/unit/worker/render-browser.test.ts",
-    "tests/unit/worker/voice-relay.test.ts"
+    "tests/unit/worker/render-browser.test.ts"
   ]
 }

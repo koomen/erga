@@ -65,7 +65,7 @@ export interface Act {
  * What a person's comment with @agent did (server/operations/comments.ts, the answer's `agent`): their agent took the
  * thread and works on it, or the reason it didn't start. Their thread shows it until the agent's reply comes.
  */
-export type AgentNote = { working: true } | { reason: string };
+export type AgentNote = { working: true } | { reason: string } | { message: string };
 
 /**
  * How an agent shows on a page, at its caret: short, so it fits. `label`: the name of its connection (a shared agent's
@@ -104,3 +104,10 @@ function sharedLabel(via: string): string | null {
   if (label == null) return null;
   return label == "no label" ? "" : label.replace(/\s*\([^()]*\)$/, "").trim();
 }
+
+/** Display names shared by the terminal and the pane. */
+export const ATTACHED_AGENT_LABELS = {
+  "claude-code": "Claude Code",
+  antigravity: "Antigravity",
+  codex: "Codex",
+} as const;

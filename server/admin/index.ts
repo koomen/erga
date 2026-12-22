@@ -14,7 +14,6 @@ export {
   agentsLlmRows,
   agentsRows,
   agentsServiceRows,
-  agentsVoiceRows,
 } from "./agents.ts";
 export { authRows, authSettingsRows } from "./auth.ts";
 export { adminDocumentsRows, adminSitesRows } from "./documents.ts";

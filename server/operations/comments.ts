@@ -6,16 +6,11 @@
 // take any thread for one who may edit, else only their own. Edit and delete take only one's own comment. Viewers see
 // no comments.
 //
-// "@agent" (shared/agent-tag.ts) in a new comment or reply, or added by an edit, asks the person's own agent
-// (agents/person/): the one their panel for the document is on, Erga's own or one they connected. So is their reply,
-// with no tag, in a thread that has a comment of an agent of theirs. The agent gets the thread as its task, in their
-// panel's conversation, and replies in the thread with the comment tool: its message says so, with the thread's id
-// (agentTask), since a connected agent gets the message alone. The rest of the thread stays data. An agent's own
-// comment never asks one, so agents don't ask each other, or themselves.
-//
-// A person types a comment in the box that the window around the page draws (client/common/comment-box.ts), and it
-// comes with their session: their @agent runs at once, and the answer says so (`agent`: working, or why not).
-// "@agent" typed in a page's text starts such a comment, on its paragraph (page-runtime/room/agent-tag.ts).
+// A saved tag asks the selected agent, or the external service named by its own handle.
+// Only the submitting browser can forward the saved request to that service. An answer
+// references the exact comment, so later replies by the same author follow it. Older threads
+// keep their original reply rules. Comments written via a tool never start a second agent.
+// The box around the document sends with the person's session (client/common/comment-box.ts).
 // A document's page never writes comments directly: it uses the shell's narrow bridge (list, seen, resolve, reopen, and a
 // picture's bytes).
 //
@@ -32,9 +27,9 @@ import { COMMENT_IMAGE_MAX as IMAGE_MAX, COMMENT_IMAGES_MAX as IMAGES_MAX } from
 import { isTextPath } from "../../document/model/content.ts";
 import { editorsOnly, forReaders } from "../../document/model/editors-only.ts";
 import { addressOf } from "../../document/model/names.ts";
-import { asksAgent, namesEmptyLine } from "../../shared/agent-tag.ts";
+import { isLocalChoice } from "../../contracts/bridge/protocol.ts";
+import { namesEmptyLine, tagged } from "../../shared/agent-tag.ts";
 import { aboutOf } from "../../contracts/page/anchors.ts";
-import type { AgentNote } from "../../shared/attribution.ts";
 import { base64, fromBase64 } from "../../shared/bytes.ts";
 import { type Attachment, MAX_IMAGE_DATA } from "../../shared/attach.ts";
 import { pictureSize, tooLarge } from "../../shared/picture.ts";
@@ -76,7 +71,7 @@ const repliesToAgent = (thread: Thread, by: string) => thread.comments.some((c) 
  * shows it, and its note, that says where the thread is and what to do. The message alone names the thread and the
  * tool that answers in it: an agent attached from a terminal gets no note (bridge/core/daemon.ts).
  */
-export function agentTask(doc: Pick<DocRow, "id" | "owner" | "slug" | "title">, thread: Thread, asked: Comment) {
+export function agentTask(doc: Pick<DocRow, "id" | "owner" | "slug" | "title">, thread: Thread, asked: Comment, service = false) {
   // (A comment on an empty line has no text of the page: its thread names the line.)
   const quote = thread.quote.slice(0, 200),
     // (A thread with no anchor and a quote: on a thing with no text, in its page's own words for it.)
@@ -87,15 +82,15 @@ export function agentTask(doc: Pick<DocRow, "id" | "owner" | "slug" | "title">, 
         : namesEmptyLine(quote)
           ? `, on the ${quote}`
           : `, on the text "${quote}"`;
-  const how = asksAgent(asked.text) ? "tagging you" : "in a thread where an agent of theirs commented";
+  const how = service || tagged(asked.text) ? "tagging you" : "in a thread where an agent of theirs commented";
   return {
     text: [
       `In a comment on "${doc.title}": ${asked.text}`,
       "",
-      `Answer in its thread with the comment tool (edit op comment, action reply, thread ${thread.id}), in document ${addressOf(doc)}, page ${thread.page}.`,
+      `Answer in its thread with the comment tool (edit op comment, action reply, thread ${thread.id}${service ? ", comment " + asked.id : ""}), in document ${addressOf(doc)}, page ${thread.page}.`,
       ...(asked.images?.length
         ? [
-            `It has ${asked.images.length == 1 ? "a picture" : `${asked.images.length} pictures`} (each one a model takes, attached); read op comment_image shows each: id ${asked.images.map((p) => p.id).join(", ")}.`,
+            `It has ${asked.images.length == 1 ? "a picture" : `${asked.images.length} pictures`}${service ? "" : " (each one a model takes, attached)"}; read op comment_image shows each: id ${asked.images.map((p) => p.id).join(", ")}.`,
           ]
         : []),
     ].join("\n"),
@@ -115,7 +110,7 @@ const agentFor = Effect.fnUntraced(function* (
   doc: DocRow,
   thread: Thread,
   asked: Comment | undefined
-): Effect.fn.Return<AgentNote, OperationError> {
+): Effect.fn.Return<ToolResult<"comment">["agent"], OperationError> {
   if (!asked) return { reason: "the comment is gone" };
   const login = caller.who.login.toLowerCase(),
     origin = caller.origin;
@@ -345,7 +340,15 @@ export const COMMENT_OPERATIONS = byContract([
       } else if (action == "reply") {
         const thread = yield* need(args, "thread", action),
           { text, images } = yield* wordsAndPictures(caller, args, action);
-        call = { op: "reply", thread, text, by, via, ...(images.length ? { images } : {}) };
+        call = {
+          op: "reply",
+          thread,
+          text,
+          by,
+          via,
+          ...(via && typeof args.comment === "string" ? { answerTo: args.comment } : {}),
+          ...(images.length ? { images } : {}),
+        };
       } else if (action == "seen") {
         const replies = args.replies;
         if (
@@ -371,21 +374,50 @@ export const COMMENT_OPERATIONS = byContract([
         "thread" in call ? t.id == call.thread : "comment" in call && t.comments.some((c) => c.id == call.comment);
       if (call.op != "add" && !(yield* seenBy(caller, doc, named)))
         return yield* new OperationError({ message: "There's no such thread here.", status: 404 });
+      let address = "",
+        handle = "";
+      if (!via && (call.op === "add" || call.op === "reply" || call.op === "edit")) {
+        const cfg = caller.dir.config;
+        const mode = yield* Effect.promise(() => cfg.get("embedded_agent"));
+        if (mode === "service") {
+          [address, handle] = yield* Effect.promise(() => Promise.all([cfg.get("agent_service_url"), cfg.get("agent_service_handle")]));
+        }
+        const tag = tagged(call.text, handle);
+        if (tag && mode === "service") {
+          if (call.op === "edit") call.triggers = ["@agent", handle];
+          // The generic tag follows a connected session if selected. An explicit handle always wins.
+          const platform = yield* platformOf(caller);
+          const selected =
+            tag === "selected" && caller.origin
+              ? yield* Effect.promise(() =>
+                  platform
+                    .personAgent(by)
+                    .agentState(by, doc.id, caller.origin!, caller.name)
+                    .catch(() => null)
+                )
+              : null;
+          const local = selected?.enabled && isLocalChoice(selected.choice);
+          call.target = local ? "" : tag === "selected" && !selected ? "unavailable" : address || "unavailable";
+        } else if (tag && call.op === "reply") call.target = "";
+      }
       const r = yield* ask(caller, doc, call);
       if (!("thread" in r)) return yield* Effect.die(new Error(`comment: the tables' answer to ${call.op} has no thread.`));
       const answer = { note: DATA, thread: r.thread };
       // In person only: an agent's own comment asks no agent.
       if (via || !answer.thread) return answer;
-      // An edit may be well behind the author's latest reply. Only the first tag in this saved comment asks.
-      if (call.op == "edit" && "before" in r) {
-        if (asksAgent(r.before) || !asksAgent(call.text)) return answer;
-        const edited = answer.thread.comments.find((c) => c.id == call.comment);
-        if (!edited || edited.via) return answer;
-        return { ...answer, agent: yield* agentFor(caller, doc, answer.thread, edited) };
+      if (call.op !== "edit" && call.op !== "add" && call.op !== "reply") return answer;
+      if (call.op === "edit" && (!("before" in r) || tagged(r.before, handle) || !tagged(call.text, handle))) return answer;
+      const asked =
+        call.op === "edit"
+          ? answer.thread.comments.find((c) => c.id === call.comment)
+          : answer.thread.comments.filter((c) => c.by === by && !c.via).at(-1);
+      if (r.service === null || (call.op === "edit" && (!asked || asked.via || asked.by !== by))) return answer;
+      if (r.service) {
+        if (!asked) return { ...answer, agent: { reason: "the comment is gone" } };
+        if (address !== r.service) return { ...answer, agent: { reason: "the original agent is unavailable" } };
+        return { ...answer, service: { address, author: by, request: asked.id, ...agentTask(doc, answer.thread, asked, true) } };
       }
-      if (call.op != "add" && call.op != "reply") return answer;
-      if (!asksAgent(call.text) && !(call.op == "reply" && repliesToAgent(answer.thread, by))) return answer;
-      const asked = answer.thread.comments.filter((c) => c.by == by && !c.via).at(-1);
+      if (!tagged(call.text, handle) && !(call.op === "reply" && repliesToAgent(answer.thread, by))) return answer;
       return { ...answer, agent: yield* agentFor(caller, doc, answer.thread, asked) };
     }),
   },

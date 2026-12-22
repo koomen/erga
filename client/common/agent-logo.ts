@@ -15,26 +15,8 @@ export function keptName(): string | null {
 }
 
 function labelButton(fab: HTMLElement, name: string | null) {
-  const status = fab.classList.contains("voice-on") ? "Voice Mode is on" : "";
-  fab.setAttribute("aria-label", `Open ${name ?? "the agent"} (${status || "⌘J"})`);
-  fab.setAttribute("title", [name ?? "Agent", status, "⌘J"].filter(Boolean).join("  "));
-}
-
-/** Voice Mode's badge on the minimized agent, outside the glass so the circle never clips it. */
-export function voiceMarker(icon: string) {
-  const fab = document.getElementById("agent-fab")!;
-  const badge = document.createElement("span");
-  badge.className = "agent-fab-voice";
-  badge.setAttribute("aria-hidden", "true");
-  badge.innerHTML = icon;
-  document.getElementById("agent")!.append(badge);
-  return (on: boolean, active: boolean) => {
-    if (badge.dataset.active != String(active)) badge.dataset.active = String(active);
-    if (badge.dataset.on == String(on)) return;
-    badge.dataset.on = String(on);
-    fab.classList.toggle("voice-on", on);
-    labelButton(fab, keptName());
-  };
+  fab.setAttribute("aria-label", `Open ${name ?? "the agent"} (⌘J)`);
+  fab.setAttribute("title", `${name ?? "Agent"}  ⌘J`);
 }
 
 /** Updates button tooltip, aria-labels, and composer placeholder for `name` (null: Erga's default). */

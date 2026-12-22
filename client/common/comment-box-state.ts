@@ -20,7 +20,7 @@
 //   attach (pictures dropped or pasted on a new comment's or a reply's box) --> they show in the box, and go with its
 //        comment (at most IMAGES_MAX); with pictures, a comment may have no words. Refused files: the page told why.
 
-import { TAG_HINT } from "../../shared/agent-tag";
+import { tagHint } from "../../shared/agent-tag";
 import type { AgentNote } from "../../shared/attribution";
 import { COMMENT_IMAGES_MAX as IMAGES_MAX } from "../../shared/attach";
 
@@ -101,7 +101,7 @@ export const initial: State = { ask: null, was: null, busy: [], held: null, ende
 const unpic = (s: State): Effect[] => (s.pics.length ? [{ do: "pics", pics: [] }] : []);
 
 /** The line at the bottom of a new comment's or a reply's box: how its words reach the agent. Edits have no hint. */
-export const hintOf = (ask: Ask): string | null => (ask.act != "edit" ? TAG_HINT : null);
+export const hintOf = (ask: Ask, handle?: string): string | null => (ask.act != "edit" ? tagHint(handle) : null);
 
 /**
  * Whether the box holds words of the person's that are not sent: any in a new comment's or a reply's (more than the

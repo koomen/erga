@@ -18,7 +18,8 @@
 // runs in another thread goes on there, and this panel shows nothing of it. A thread follows the person from browser
 // to browser and sign-in to sign-in: the server keeps it. Built by client/build.ts to agent.js.
 
-import { chat, END, type Place } from "./agent-chat";
+import { mountNewConversation } from "./new-conversation";
+import { chat, safeReason, END, type Place } from "./agent-chat";
 import { classify, fileRefs, type Attachment } from "../../shared/attach";
 import { attachments } from "./attach-ui";
 import { canSend, type SendPath } from "./send-gate";
@@ -46,11 +47,8 @@ import {
   pageDoc,
   panelStep,
   savePanel,
-  newAskStep,
   threadEventStep,
   type BlockedState,
-  type NewAsk,
-  type NewAskEvent,
   type DraftEvent,
   type DraftState,
   type ConnectionEvent,
@@ -67,7 +65,6 @@ import { context, feedbackContext, mountDialogs, store, VERBS } from "./panel-pa
 import { CONNECT_CARD } from "./service-connect";
 import type { AgentServiceThreadSummary } from "./service-adapter";
 import { mountTurn, type TurnFacts } from "./turn-summary";
-import { mountVoice, type VoiceControl } from "./voice";
 import { paneSends } from "./pane-sends";
 import { steerRefusal } from "./sends";
 
@@ -93,6 +90,8 @@ const input = $("agent-input") as HTMLTextAreaElement,
   banner = $("agent-banner");
 let service: ServicePanel | null = null;
 let serviceKey = "";
+let configured: AgentState["service"];
+let localOptions: readonly PickerOption[] = [];
 let serviceSignIn: string | null = null;
 // The service gave no answer: the pane offers Try again, and asks again by itself when the tab or the network comes back.
 let serviceRetry = false;
@@ -100,6 +99,7 @@ let serviceRuns: readonly AgentServiceThreadSummary[] = [];
 let serviceThread: string | null = null;
 const talk = chat({
   logEl: $("agent-log"),
+  checkStatus: () => load(0, true),
   jump: $("agent-jump") as HTMLButtonElement,
   verbs: VERBS,
   imageAlt: "The screenshot the agent looked at",
@@ -110,7 +110,10 @@ const talk = chat({
       if (!card) return;
       for (const button of card.querySelectorAll<HTMLButtonElement>("button[data-answer]")) button.disabled = false;
       card.querySelector(".msg-error")?.remove();
-      if (reason) card.append(Object.assign(document.createElement("div"), { className: "msg-error", role: "alert", textContent: reason }));
+      if (reason)
+        card.append(
+          Object.assign(document.createElement("div"), { className: "msg-error", role: "alert", textContent: safeReason(reason) })
+        );
     };
     if (service) {
       const err = await service.answer(id, approve);
@@ -220,25 +223,21 @@ function busyChanged() {
   turn?.busy(log.busy);
   if (!log.busy) void readUndo();
 }
-function showHint(text: string, sticky = false, error = false) {
+function showHint(text: string, sticky = false) {
   clearTimeout(hintTimer);
   delete hint.dataset.off;
-  delete hint.dataset.voice;
-  hint.textContent = text;
+  hint.textContent = safeReason(text);
   hint.hidden = false;
   hint.classList.toggle("sticky", sticky);
-  hint.classList.toggle("error", error);
   if (!sticky) hintTimer = window.setTimeout(hideHint, 2600);
 }
 function hideHint() {
   clearTimeout(hintTimer);
-  if (hint.hidden && !hint.dataset.off && !hint.dataset.voice) return;
+  if (hint.hidden && !hint.dataset.off) return;
   delete hint.dataset.off;
-  delete hint.dataset.voice;
   hint.hidden = true;
-  hint.classList.remove("sticky", "error");
+  hint.classList.remove("sticky");
 }
-let voice: VoiceControl | null = null;
 let blocked: BlockedState = IDLE_BLOCKED;
 let conn: ConnectionState = IDLE_CONNECTION;
 let connTimer = 0;
@@ -273,7 +272,7 @@ function renderBanner() {
     const detail = document.createElement("span");
     detail.className = "b-detail";
     if (hasEmbeddedModels) {
-      detail.textContent = "Waiting to reconnect. Switch models above to use another agent.";
+      detail.textContent = "Waiting to reconnect. Choose another agent above.";
     } else {
       detail.append("Waiting to reconnect, or ");
       const link = document.createElement("a");
@@ -341,7 +340,9 @@ function renderBusy() {
   const busy = log.busy || talk.sending();
   // (The Connect card waits for no answer of a turn's: a closed pane stays closed.)
   const askingIds = log.items.flatMap((it) => (it.kind == "tool" && it.status == "asking" && it.id != CONNECT_CARD ? [it.id] : []));
-  const asking = askingIds.length > 0;
+  ($("agent-reset") as HTMLButtonElement).disabled = askingIds.length > 0 || !!disconnectedReason() || (!!service && !!off);
+  const newRow = document.querySelector<HTMLButtonElement>("#agent-menu .row.add [data-new]");
+  if (newRow) newRow.disabled = $("agent-reset").hasAttribute("disabled");
   const nextBlocked = blockedStep(blocked, { t: "sync", asking: askingIds, open: !!window.ergaAgent?.open() });
   blocked = nextBlocked.state;
   if (nextBlocked.expand) window.ergaAgent?.show(true, { focus: false, persist: false });
@@ -368,6 +369,7 @@ function renderBusy() {
         : service
           ? `Ask ${service.adapter.name}…`
           : "Ask the agent…";
+  input.placeholder = placeholder;
   // (Drawn again only when it changed: the key field below it keeps what's typed.)
   // (Not signed in at the service: its Connect card says so, in the log.)
   if (off && !serviceSignIn) {
@@ -390,7 +392,6 @@ function renderBusy() {
     }
     if (!service) noKeyLinks();
   } else if (hint.dataset.off) hideHint();
-  voice?.sync({ placeholder, busy, asking, off: off ?? disc, readingFiles: att.reading, files: att.files.length });
 }
 
 /**
@@ -453,7 +454,7 @@ function ask(text: string, ctx: string | null, files: Attachment[] = []) {
   void sends.send(body, original, steer, false);
   renderBusy();
 }
-function sendPrompt(text: string, clearInput = false): boolean {
+function sendPrompt(text: string): boolean {
   const files = att.files;
   const why = gate("box", text);
   if (why || (!text && !files.length)) {
@@ -470,23 +471,20 @@ function sendPrompt(text: string, clearInput = false): boolean {
   try {
     ctx = context();
   } catch {
-    showHint("Couldn’t prepare the message. Your draft is still here.", false, true);
+    showHint("Couldn’t prepare the message. Your draft is still here.");
     return false;
   }
   if (service) ask(text, ctx, files);
-  if (clearInput) {
-    voice?.manualSend();
-    input.value = "";
-  }
+  input.value = "";
   draft({ t: "typed", text: input.value });
   att.clear();
-  if (clearInput) sizeInput();
+  sizeInput();
   if (!service) ask(text, ctx, files);
   else renderSend();
   return true;
 }
 function sendNow() {
-  if (!sendPrompt(input.value.trim(), true)) input.focus();
+  if (!sendPrompt(input.value.trim())) input.focus();
 }
 
 // The box sizes itself with field-sizing: content, and its wrapper eases to the new height (as in the editor).
@@ -502,29 +500,6 @@ function sizeInput() {
   }
   renderSend();
 }
-// Persistent Voice Mode (client/agent/voice.ts): waveform button, Google's transcription (else Web Speech), turns, and queue.
-voice = mountVoice({
-  form: $("agent-form"),
-  field,
-  input,
-  sendBtn: send,
-  send: (text) => {
-    sendPrompt(text);
-  },
-  onInput: (committed) => {
-    draft({ t: "typed", text: committed ?? "" });
-    sizeInput();
-  },
-  hint: (text, sticky, error) => {
-    showHint(text, sticky, error);
-    if (sticky) hint.dataset.voice = "1";
-  },
-  clearVoiceHint: () => {
-    if (hint.dataset.voice) hideHint();
-  },
-  lastReply: () => [...$("agent-log").querySelectorAll(".msg-assistant")].at(-1)?.textContent ?? "",
-});
-
 // (In the next frame, not in the observer's own call: the wrapper's height changes the log's, which has an observer too
 // (agent-chat.ts), and a size that an observer's call changes gives the window an error event, "ResizeObserver loop
 // completed with undelivered notifications", in every browser.)
@@ -567,16 +542,13 @@ function draft(ev: DraftEvent) {
     } else {
       input.value = e.text;
       sizeInput();
-      voice?.inputEdited(e.text);
     }
   }
 }
 input.addEventListener("input", () => {
-  if (voice?.writing) return;
   if (!hint.hidden && !hint.classList.contains("sticky")) hideHint();
   sizeInput();
   draft({ t: "typed", text: input.value });
-  voice?.inputEdited(input.value);
 });
 window.addEventListener("storage", (e) => {
   if (e.storageArea == localStorage && e.key) {
@@ -599,74 +571,40 @@ send.addEventListener("click", (e) => {
   if (e.detail > 1) e.preventDefault();
 });
 stopBtn.addEventListener("click", () => service?.cancel());
-// New conversation (the +, and the row of a service's menu): a conversation with messages asks first, in a dialog over
-// the panel (#agent-ask), and says whether this one can be opened again. The focus stays in it: Enter on its button
-// starts it; Cancel, Esc, a click on the dimmed panel, or a click or the focus anywhere else keeps the conversation.
-const askEl = $("agent-ask"),
-  resetBtn = $("agent-reset");
-let newAsk: NewAsk = "idle";
-function newConversation(ev: NewAskEvent) {
-  const res = newAskStep(newAsk, ev);
-  newAsk = res.state;
-  askEl.hidden = newAsk == "idle";
-  if (newAsk == "asking") {
-    // (Only a service keeps a list, and only of the conversations that it has.)
+const restart = mountNewConversation(
+  input,
+  () => {
     const kept = serviceRuns.some((r) => r.threadRef == serviceThread);
-    $("agent-ask-q").textContent =
-      `Start a new conversation? This one ${kept ? "stays under Recent conversations" : "can't be opened again"}.`;
-    askEl.querySelector<HTMLElement>(".go")!.focus();
-  }
-  if (!res.start) return;
-  voice?.resetConversation();
-  if (service) service.reset();
-  else {
-    const failed = () => showHint("Couldn't start a new conversation.");
-    call("/api/agent/conversation", { method: "DELETE" }).then((r) => {
-      if (!r.ok) failed();
-    }, failed);
-  }
-  // (A finger's tap opens no keyboard: the focus stays on the +, not in the question that went.)
-  (matchMedia("(pointer: coarse)").matches ? resetBtn : input).focus();
-}
-function askNewConversation() {
-  if (disconnectedReason()) return syncConnection({ t: "remind" });
-  newConversation({ t: "new", empty: !log.items.length && !$("agent-log").querySelector(".msg-user") });
-}
-resetBtn.addEventListener("click", askNewConversation);
-askEl.addEventListener("click", (e) => {
-  const at = e.target as Element,
-    button = at.closest("button");
-  // (A click on the dimmed panel cancels; one in the dialog, off its buttons, does nothing.)
-  if (!button && at != askEl) return;
-  const go = !!button?.classList.contains("go");
-  newConversation({ t: go ? "confirm" : "cancel" });
-  if (!go) resetBtn.focus();
-});
-askEl.addEventListener("keydown", (e) => {
-  if (e.key != "Tab") return;
-  // The focus stays in the dialog: Tab goes from one of its two buttons to the other.
-  e.preventDefault();
-  askEl.querySelector<HTMLElement>(document.activeElement?.classList.contains("go") ? ".cancel" : ".go")!.focus();
-});
-for (const type of ["pointerdown", "focusin"])
-  document.addEventListener(
-    type,
-    (e) => {
-      if (newAsk == "asking" && !askEl.contains(e.target as Node)) newConversation({ t: "cancel" });
-    },
-    true
-  );
-document.addEventListener(
-  "keydown",
-  (e) => {
-    if (e.key != "Escape" || newAsk == "idle") return;
-    // The question closes, not the panel (client/inline/agent-toggle.ts; the editor leaves it the key: client/shell/main.ts).
-    e.preventDefault();
-    e.stopPropagation();
-    newConversation({ t: "cancel" });
-    resetBtn.focus();
+    const detail = kept
+      ? "You can reopen this one in Recent conversations."
+      : attached
+        ? "This clears the pane. The terminal session keeps its context."
+        : log.items.length
+          ? "This thread will be discarded. You can’t reopen it here."
+          : "The new chat will use the same agent.";
+    return (
+      "Start a new conversation? " +
+      detail +
+      (input.value ? " Your draft will be cleared." : "") +
+      (att.files.length || att.reading ? " Your attachments will be removed." : "")
+    );
   },
-  true
+  () => {
+    if (service) {
+      att.clear();
+      input.value = "";
+      draft({ t: "typed", text: "" });
+      sizeInput();
+      service.reset();
+    } else {
+      const thread = activeThread;
+      const failed = () => showHint("Couldn't start a new conversation.");
+      call("/api/agent/conversation", { method: "DELETE" }).then((r) => {
+        if (!r.ok) failed();
+        else if (thread === activeThread) att.clear();
+      }, failed);
+    }
+  }
 );
 window.addEventListener("erga:agent-shown", (e) => {
   talk.follow(true);
@@ -677,6 +615,7 @@ window.addEventListener("erga:agent-shown", (e) => {
 let activeThread: string | null = null;
 /** The panel is on `thread` (null: not known yet): its box shows what was typed for it. */
 function onThread(thread: string | null) {
+  if (thread !== activeThread) restart.cancel();
   activeThread = thread;
   if (!thread) return;
   flushDrafts();
@@ -729,8 +668,8 @@ function applyThreadState(
   onThread(res.thread);
   if (switched) {
     blocked = IDLE_BLOCKED;
-    talk.clearPending();
-    if (!hint.dataset.off && !hint.dataset.voice) hideHint();
+    talk.clearPending(false);
+    if (!hint.dataset.off) hideHint();
     turn?.facts(null);
     void readUndo();
   }
@@ -748,7 +687,9 @@ const picker = mountPicker({
   card: $("agent").querySelector<HTMLElement>(".agent-card")!,
   working: () => log.busy,
   pick: (o) =>
-    void change("model", o, "Couldn't switch models.", () => (log.busy ? `${o.label}: from your next message` : `Switched to ${o.label}`)),
+    void change("model", o, "Couldn't switch agents. Try again.", () =>
+      log.busy ? `${o.label}: from your next message` : `Switched to ${o.label}`
+    ),
   disconnect(o) {
     const inView = o.id == choice;
     const past = o.disconnected ? "Removed" : o.attached ? "Detached" : "Disconnected";
@@ -762,25 +703,41 @@ const picker = mountPicker({
   },
   connect: () => window.dispatchEvent(new Event(CONNECT_AGENT)),
   pickRun: (ref) => void service?.selectThread(ref),
-  newRun: askNewConversation,
+  newRun: restart.ask,
 });
 function renderServicePicker() {
   if (!service) return;
   picker.render({
     label: service.adapter.name,
     choice: null,
-    options: [],
-    service: { name: service.adapter.name, runs: serviceRuns, current: serviceThread },
+    options: localOptions,
+    service: {
+      name: service.adapter.name,
+      status: serviceSignIn ? "Sign in" : serviceRetry ? "Offline" : configured?.handle,
+      runs: serviceRuns,
+      current: serviceThread,
+    },
   });
 }
 /** The option in use, and the connected agents of the menu (null: not drawn yet): a new one connected just now. */
+let attached = false;
 let choice: string | null = null,
   locals: string[] | null = null;
 function renderModel(m: AgentState | null) {
-  const options = m?.enabled ? (m.models ?? []) : [];
-  hasEmbeddedModels = options.some((o) => o.group != "local");
+  const options = m?.models ?? [];
+  hasEmbeddedModels = !!configured || options.some((o) => o.group != "local");
   choice = m?.enabled ? (m.choice ?? null) : null;
-  picker.render({ label: m?.enabled ? (m.model ?? "") : "off", choice, options });
+  attached = !!options.find((o) => o.id === choice)?.attached;
+  if (service) {
+    localOptions = options;
+    renderServicePicker();
+  } else
+    picker.render({
+      label: m?.enabled ? (m.model ?? "") : "off",
+      choice,
+      options,
+      service: configured ? { name: configured.name, runs: [], current: null, status: configured.handle } : null,
+    });
   const now = options.filter((o) => o.group == "local" && !o.disconnected).map((o) => o.id);
   // (Connect an agent, if it is open, closes: client/common/connect-dialog.ts.)
   if (locals && now.some((id) => !locals!.includes(id))) window.dispatchEvent(new Event(AGENT_CONNECTED));
@@ -792,12 +749,12 @@ function applyState(m: Partial<AgentState>) {
   const on = m.enabled !== false;
   if (m.log) phase = panelStep(phase, { t: "loaded" }).state;
   loader.supersede(phase == "as-left" && !m.log);
-  off = on ? null : `The agent is off: ${m.reason ?? "the server did not start it"}.`;
+  off = on ? null : safeReason(`The agent is off: ${m.reason ?? "the server did not start it"}.`);
   steerable = on && !!m.steer;
-  renderModel(on ? { ...m, enabled: true } : null);
+  renderModel({ ...m, enabled: on });
   syncConnection(connectionSync(m));
   applyThreadState(on ? m.thread : "embedded", m.log, on ? m.choice : null, on ? m.model : null, on && !!m.disconnected);
-  if (!on || m.models) sweepDrafts(on ? m.models! : []);
+  if (!on || m.models) sweepDrafts(m.models ?? []);
   window.dispatchEvent(new Event("erga:agent-state"));
   renderBusy();
 }
@@ -811,6 +768,7 @@ async function change(what: "model" | "disconnect", o: PickerOption, failed: str
     .then((r) => r.json())
     .catch(() => ({ ok: false }))) as AgentState & { ok: boolean };
   if (!r.ok) return showHint(failed);
+  if (configured) return load(0, true);
   applyState(r);
   // (Off, with its last agent gone: the panel's own line says how to turn it on.)
   if (r.enabled !== false) showHint(done(r));
@@ -826,14 +784,24 @@ const loader = createAgentLoader({
   heard: () => heard,
   async onService(a, signal) {
     if (!sends.accept(a)) return;
-    events.stop();
+    configured = a.service;
     syncConnection({ t: "sync", choice: null, label: null, disconnected: false });
     updateThreadChrome(null, null, false);
     showLogo(a.logo ?? null);
     showName(a.service!.name);
-    const nextKey = serviceKeyOf(a);
+    const nextKey = serviceKeyOf(a.service);
     if (!service || serviceKey != nextKey) {
-      service?.destroy();
+      if (service) service.destroy();
+      else if (activeThread) {
+        places.set(activeThread, talk.kept());
+        flushDrafts();
+        drafted = null;
+        onThread(null);
+        input.value = "";
+        sizeInput();
+        talk.clearPending(false);
+        swapLog({ items: [], busy: false, undoable: 0 });
+      }
       off = "Connecting to the agent…";
       serviceKey = nextKey;
       serviceSignIn = null;
@@ -860,7 +828,7 @@ const loader = createAgentLoader({
                   kind: "error",
                   source: "agent",
                   title: `${service?.adapter.name ?? "Your agent"} stopped`,
-                  detail: ev.text,
+                  detail: safeReason(ev.text),
                   actions: [{ id: "show", label: "Show" }],
                 },
                 (action) => {
@@ -870,9 +838,10 @@ const loader = createAgentLoader({
             if (ev.t == "tool" && ev.status != "running") window.dispatchEvent(new Event("erga:agent-tool"));
           },
           off(reason, signIn, retry) {
-            off = reason;
+            off = reason ? safeReason(reason) : null;
             serviceSignIn = signIn ?? null;
             serviceRetry = retry;
+            renderServicePicker();
             renderBusy();
           },
           runs(list, current, scope) {
@@ -897,7 +866,8 @@ const loader = createAgentLoader({
         a.service!
       );
     }
-    renderServicePicker();
+    renderModel(a);
+    renderBusy();
     await service.load();
     if (signal.aborted) return;
     phase = panelStep(phase, { t: "loaded" }).state;
@@ -906,6 +876,7 @@ const loader = createAgentLoader({
   },
   onState(a, l) {
     if (!sends.accept(a)) return;
+    configured = a.service;
     if (service) {
       service.destroy();
       service = null;
@@ -918,7 +889,7 @@ const loader = createAgentLoader({
     }
     showLogo(a.logo ?? null);
     showName(null);
-    off = a.enabled ? null : `The agent is off: ${a.reason ?? "the server did not start it"}.`;
+    off = a.enabled ? null : safeReason(`The agent is off: ${a.reason ?? "the server did not start it"}.`);
     steerable = a.enabled && !!a.steer;
     // The editor's buttons that ask the agent (an alert's fix: client/shell/alerts.ts) follow its state.
     window.dispatchEvent(new Event("erga:agent-state"));
@@ -943,7 +914,7 @@ const events = liveSocket({
   ping: true,
   up: () => void load(),
   message(e) {
-    if (service || sends.paused()) return;
+    if (sends.paused()) return;
     let m: { type?: string; ev?: LogEvent; id?: string; reason?: string } & Partial<AgentState>;
     try {
       m = JSON.parse(String(e.data));
@@ -953,8 +924,10 @@ const events = liveSocket({
     // The model or connected local agent changed (a bridge connected/disconnected, or switched in another tab).
     if (m.type == "model") {
       heard++;
+      if (configured) return void load(0, true);
       applyState(m);
     }
+    if (service) return;
     // (An unconfirmed steer, refused late.)
     const refusal = steerRefusal(m, activeThread);
     if (refusal) talk.failed(refusal.id, refusal.reason);
@@ -991,7 +964,7 @@ const events = liveSocket({
             kind: "error",
             source: "agent",
             title: "Your agent stopped",
-            detail: m.ev.text,
+            detail: safeReason(m.ev.text),
             actions: [{ id: "show", label: "Show" }],
           },
           (action) => {
@@ -1010,20 +983,20 @@ const events = liveSocket({
 // opens its sockets to one host one at a time).
 let begun = false;
 function begin() {
-  if (begun || service || sends.paused()) return;
+  if (begun || sends.paused()) return;
   begun = true;
   events.start();
 }
 /** The service's settings in `a`, as one text; "": no service. */
-const serviceKeyOf = (a: AgentState) => (a.service ? [a.service.kind, a.service.url, a.service.name, a.service.connect].join("\n") : "");
+const serviceKeyOf = (s: AgentState["service"]) => (s ? [s.kind, s.url, s.name, s.connect, s.handle, ...s.emails].join("\n") : "");
 // The person is back at the tab: an admin's change to the service's settings shows now, with no reload (asked only
 // of a service's pane, or one that is off); else a pane that waits for the service asks it again.
 const serviceAgain = async () => {
-  if (sends.paused() || (!service && !off)) return;
+  if (sends.paused() || (!configured && !off)) return;
   const a = await call("/api/agent?fresh")
     .then((r) => r.json() as Promise<AgentState>)
     .catch(() => null);
-  if (a && serviceKeyOf(a) != serviceKey) void load(0, true);
+  if (a && (serviceKeyOf(a.service) !== serviceKeyOf(configured) || (configured && (a.choice ?? null) !== choice))) void load(0, true);
   else if (service && (serviceSignIn || serviceRetry)) void service.load();
 };
 window.addEventListener("focus", serviceAgain);
@@ -1077,7 +1050,7 @@ interface Kept {
   files: Attachment[];
 }
 live((l) => {
-  l.hold(() => (voice?.armed ? "Voice Mode is on" : att.reading ? "files are being read" : null));
+  l.hold(() => (att.reading ? "files are being read" : null));
   // (By hand too, where the editor's shell is: it keeps its page by hand already. Elsewhere, an admin page's fields show
   // the server's state, and a reload by hand that kept them would show the old ones.)
   l.keep("agent", (): Kept => ({ person: $("agent").dataset.person!, files: sends.locked() ? [] : att.files }), {

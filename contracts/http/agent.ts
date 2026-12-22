@@ -60,6 +60,7 @@ const ControlModelOption = Schema.Struct({
 /** External agent service backing the sidebar pane when `embedded_agent` is `"service"`. */
 export const AgentServiceConfig = Schema.Struct({
   kind: Schema.Literals(AGENT_SERVICE_KINDS),
+  handle: Schema.optional(Schema.String),
   url: Schema.String,
   name: Schema.String,
   /** The signed-in person's verified addresses: the pane compares them with the account that the service knows. */

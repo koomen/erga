@@ -90,7 +90,6 @@ export async function checkAgentPaneDropGrid(page: Page): Promise<void> {
       ["#agent-form", "composer"],
       [".agent-attach", "composer-attach-btn"],
       ["#agent-input", "composer-input"],
-      ["#agent-voice", "composer-voice-btn"],
       ["#agent-send", "composer-send-btn"],
     ] as const) {
       const pt = await centerOf(page, sel, label);

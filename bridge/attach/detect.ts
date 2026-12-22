@@ -6,20 +6,15 @@
 // `sanitizeAttachForDisk`) does zero IO so it unit-tests cleanly. Thin helpers at
 // the bottom probe `hc get --json` and locate live JSONL transcripts on disk.
 
+import { ATTACHED_AGENT_LABELS } from "../../shared/attribution.ts";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { withoutHcTerminalIdentity } from "../core/daemon-io.ts";
 
-export type AttachedAgentKind = "claude-code" | "antigravity" | "codex";
+export type AttachedAgentKind = keyof typeof ATTACHED_AGENT_LABELS;
 export type AttachDelivery = "hc" | "antigravity" | "codex" | "waiter";
-
-export const ATTACHED_AGENT_LABELS: Readonly<Record<AttachedAgentKind, string>> = {
-  "claude-code": "Claude Code",
-  antigravity: "Antigravity",
-  codex: "Codex",
-};
 
 const AGENT_ALIASES: Readonly<Record<string, string>> = {
   agy: "antigravity",

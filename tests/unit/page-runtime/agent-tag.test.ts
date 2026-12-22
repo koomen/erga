@@ -3,7 +3,8 @@
 
 import { expect, test } from "bun:test";
 import { tagsOf, typedTag } from "../../../page-runtime/room/agent-tag.ts";
-import { tagsIn } from "../../../shared/agent-tag.ts";
+import { initial, step } from "../../../shared/browser/mention-state";
+import { tagged, tagsIn } from "../../../shared/agent-tag.ts";
 import { analyzeHtml } from "../../../shared/manuscript.ts";
 
 test("an address or a longer name is no tag", () => {
@@ -46,4 +47,14 @@ test("the typed tag: whole in the text the person is typing, with the caret at i
   expect(at({ from: 20, to: 30 }, 27)).toBeNull();
   expect(at({ from: 3, to: 6 }, 13)).toBeNull();
   expect(at({ from: 14, to: 19 }, 13)).toBeNull();
+});
+
+test("only the current agent handle is offered, and code never asks", () => {
+  for (const handle of ["@qm", "@quartermaster", ""]) {
+    const { state } = step(initial, { type: "input", text: "@", end: 1, handle });
+    expect(state.kind === "open" && state.options).toEqual([{ login: handle.slice(1) || "agent", role: "agent" }]);
+    expect(tagged("`@agent` or\n```ts\n@qm\n```\n~~~\n@quartermaster", handle)).toBeNull();
+    expect(tagged("@agent!", handle)).toBe("selected");
+    if (handle) expect(tagged(handle.toUpperCase() + " @agent", handle)).toBe("service");
+  }
 });

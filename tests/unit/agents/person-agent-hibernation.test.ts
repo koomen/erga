@@ -576,3 +576,19 @@ test("cold Cloudflare/AWS PersonAgent DO isolate loads manifest.json and sends u
     useAssets(null);
   }
 });
+
+test("switching to an external service without a built-in key leaves the connected session selectable", async () => {
+  const pool = socketPool(),
+    origin = "https://erga.example";
+  const agents = new PersonAgents({ sql: objectSql(), platform: makePlatform({ enabled: false }), sockets: pool.sockets });
+  const { entry } = pool.addBridge({ login: "ada", grantId: "g1", label: "Erga Bridge", onlyDoc: null, origin });
+  await agents.bridgeMessage(entry, JSON.stringify({ type: "hello", id: "desk", agent: "codex", label: "Codex", version: "dev" }));
+  await agents.bridgeMessage(entry, JSON.stringify({ type: "bind", doc: "doc1", label: "Agent pane", sessionId: "one" }));
+  const state = () => agents.agentState("ada", "doc1", origin);
+  const local = localChoice("desk");
+  expect(await state()).toMatchObject({ choice: local });
+  expect((await agents.agentControl("ada", "doc1", "model", "embedded")).ok).toBe(true);
+  expect(await state()).toMatchObject({ models: [{ id: local, label: "Agent pane" }] });
+  expect((await agents.agentControl("ada", "doc1", "model", local)).ok).toBe(true);
+  expect(await state()).toMatchObject({ choice: local });
+});

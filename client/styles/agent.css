@@ -80,7 +80,9 @@ body.layout-dragging, body.layout-dragging * { cursor: grabbing !important; user
 .agent-menu .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: #12a594; }
 .agent-menu .row.dropped .dot { background: #d97706; }
 .agent-menu .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-menu .pick small { margin-left:auto; min-width:0; max-width:54%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--soft); font-size:12px; }
 .agent-menu .name i { font-style: normal; color: var(--soft); }
+.agent-menu .pick:disabled { cursor: default; opacity: .55; }
 .agent-menu .row.add .pick { color: var(--soft); }
 .agent-menu .row.add:hover .pick { color: var(--fg-strong); }
 .agent-menu .empty-runs { margin: 0; padding: 6px 10px; color: var(--soft); font-size: 13px; }
@@ -116,13 +118,14 @@ body.layout-dragging, body.layout-dragging * { cursor: grabbing !important; user
   content: attr(data-thread-note); margin: auto 8px; text-align: center; font-size: 12.5px; line-height: 1.45; color: var(--soft);
   padding: 10px 14px; border-radius: 10px; background: color-mix(in srgb, #12a594 8%, transparent); border: 1px dashed color-mix(in srgb, #12a594 35%, transparent);
 }
-.msg-user.pending, .msg-user.unconfirmed { opacity: 0.55; }
-.send-unconfirmed { display: block; margin-top: 4px; font-size: 12.5px; }
-.msg-user.failed { box-shadow: inset 0 0 0 1px #d0453a; }
-.send-failed { display: block; margin-top: 4px; color: #d0453a; font-size: 12.5px; }
+.msg-user.pending { opacity: 0.55; }
+.send-unconfirmed, .send-failed, .agent-detail { display: block; margin-top: 4px; font-size: 12.5px; color: var(--soft); overflow-wrap: anywhere; white-space: pre-wrap; }
+.send-failed { display: flex; align-items: baseline; column-gap: 6px; flex-wrap: wrap; }
+.send-failed .agent-detail { order: 1; flex-basis: 100%; }
+.agent-detail summary { cursor: pointer; width: fit-content; }
 .agent-card.agent-locked > :not(.agent-recovery) { display: none !important; }
 .agent-recovery:not([hidden]) { display: grid; justify-items: center; align-content: center; text-align: center; gap: 12px; flex: 1; padding: 22px; }
-.agent-recovery a, .agent-recovery button, .send-failed a, .send-failed button { border: 0; background: none; padding: 0; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
+.agent-recovery a, .agent-recovery button, .send-failed a, .send-unconfirmed button, .send-failed button { border: 0; background: none; padding: 0; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
 .send-failed button:disabled { opacity: .55; cursor: default; }
 .msg-user { align-self: flex-end; max-width: 88%; background: var(--code-bg); border-radius: 12px; padding: 7px 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* An answer is Markdown (shared/browser/markdown.ts). It reads as one calm column: a heading is the answer's own size
@@ -206,8 +209,7 @@ body.layout-dragging, body.layout-dragging * { cursor: grabbing !important; user
 .msg-tool { color: var(--soft); font-size: 12.5px; display: flex; gap: 7px; align-items: baseline; }
 .msg-tool::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--chrome); transform: translateY(-1px); }
 .msg-tool.running::before { background: var(--caret); animation: agent-pulse 1s ease-in-out infinite alternate; }
-.msg-tool.error { color: #d0453a; }
-.msg-tool.error::before { background: #d0453a; }
+.msg-tool.error > div { min-width: 0; overflow-wrap: anywhere; }
 .msg-tool > span { min-width: 0; flex: 1; }
 .msg-tool img.shot { display: block; max-width: 100%; max-height: 220px; object-fit: contain; object-position: left top; margin-top: 6px; border: 1px solid var(--rule); border-radius: 8px; background: #fff; }
 .msg-tool[hidden] { display: none; }
@@ -232,7 +234,7 @@ body.layout-dragging, body.layout-dragging * { cursor: grabbing !important; user
 .msg-tool .detail { display: block; white-space: pre-wrap; font-size: 12px; opacity: 0.85; }
 /* The admin agent's panel, off for want of an Anthropic API key: the key, pasted in place. */
 .agent-no-key a { color: var(--link); }
-.msg-error { color: #d0453a; white-space: pre-wrap; font-size: 13px; }
+.msg-error { color: var(--soft); white-space: pre-wrap; font-size: 13px; }
 @keyframes agent-pulse { from { opacity: 0.35; } to { opacity: 1; } }
 .agent-compose { padding: 10px; border-top: 1px solid var(--rule); display: flex; gap: 6px; align-items: flex-end; }
 /* The box grows with what you type (field-sizing: content) and its
@@ -252,56 +254,6 @@ body.layout-dragging, body.layout-dragging * { cursor: grabbing !important; user
 /* Attachments: the paperclip, the chips above the box, the panel lit up while files are dragged over it, and the chips in a sent message. */
 .agent-attach { flex: none; height: 38px; width: 34px; color: var(--soft); }
 .agent-attach svg { width: 19px; height: 19px; }
-/* Voice Mode stays blue while pressed. Keep keyboard focus visible when off. */
-.agent-voice { flex: none; height: 38px; width: 34px; border-radius: 10px; border: 1px solid transparent; color: var(--chrome-hover); }
-.agent-voice[aria-pressed="false"]:focus-visible { outline-color: currentColor; transition: none; }
-.agent-voice svg { width: 19px; height: 19px; stroke-width: 1.75; }
-.agent-voice[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--caret) 13%, transparent);
-  color: var(--caret);
-  border-color: color-mix(in srgb, var(--caret) 40%, transparent);
-}
-.agent-voice[data-armed-busy="true"] { border-color: color-mix(in srgb, var(--caret) 28%, transparent); }
-.agent-voice[data-voice="error"] { background: color-mix(in srgb, #d0453a 12%, transparent); color: #d0453a; border-color: color-mix(in srgb, #d0453a 40%, transparent); }
-.agent-voice[aria-disabled="true"] { opacity: 0.4; cursor: not-allowed; }
-.agent-voice .voice-wave .bar,
-.agent-fab-voice .voice-wave .bar { transform-box: fill-box; transform-origin: center; }
-.agent-voice[data-speaking="true"] .voice-wave .bar,
-.agent-fab-voice[data-active="true"] .voice-wave .bar { animation: agent-voice-wave 0.65s ease-in-out infinite; }
-.voice-wave .b1 { animation-delay: 0ms; }
-.voice-wave .b2 { animation-delay: 120ms; }
-.voice-wave .b3 { animation-delay: 240ms; }
-.voice-wave .b4 { animation-delay: 80ms; }
-.voice-wave .b5 { animation-delay: 190ms; }
-@keyframes agent-voice-wave { 0%, 100% { transform: scaleY(0.45); } 50% { transform: scaleY(1.1); } }
-.agent-field.voice-live textarea { border-color: color-mix(in srgb, var(--caret) 65%, var(--rule)); }
-.agent-field.voice-busy textarea { border-color: color-mix(in srgb, var(--caret) 45%, var(--rule)); }
-.agent-voice-queue {
-  margin: 0 10px 8px; padding: 6px 9px; border-radius: 10px; background: color-mix(in srgb, var(--caret) 12%, transparent);
-  color: var(--fg); font-size: 12.5px; line-height: 1.4; display: flex; align-items: center; justify-content: space-between; gap: 8px;
-}
-.agent-voice-queue[hidden] { display: none; }
-.agent-voice-queue .queue-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agent-voice-queue .queue-acts { display: flex; gap: 5px; flex: none; }
-.agent-voice-queue button {
-  height: 24px; padding: 0 8px; border: 1px solid var(--panel-border); border-radius: 7px;
-  background: var(--bg); color: var(--fg); font: 600 11.5px var(--font-text); cursor: pointer;
-}
-.agent-hint.error { background: color-mix(in srgb, #d0453a 12%, transparent); color: #d0453a; }
-/* The waveform sits on a lower corner of the minimized agent. */
-.agent-fab-voice {
-  position: absolute; left: -4px; bottom: -4px; z-index: 2; width: 22px; height: 22px; border-radius: 50%;
-  display: grid; place-items: center; pointer-events: none;
-  background: var(--caret); color: #fff; box-shadow: 0 0 0 2px var(--bg), 0 1px 4px rgba(0, 0, 0, 0.18);
-  opacity: 0; transform: scale(0.6); transition: opacity 150ms ease, transform 150ms ease;
-}
-.agent-fab-voice svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
-body.agent-right .agent-fab-voice { left: auto; right: calc(var(--agent-fab) - 18px); }
-body:not(.agent-open) .agent-fab-voice[data-on="true"] { opacity: 1; transform: none; transition-delay: 260ms; }
-@media (prefers-reduced-motion: reduce) {
-  .agent-voice .voice-wave .bar, .agent-fab-voice .voice-wave .bar { animation: none !important; }
-  .agent-fab-voice { transition: none !important; }
-}
 .agent-attachments { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px 0; border-top: 1px solid var(--rule); }
 .agent-attachments[hidden] { display: none; }
 .agent-attachments + .agent-compose { border-top: 0; }
@@ -383,7 +335,10 @@ dialog.agent-changes pre { margin: 0; padding: 12px 14px; overflow: auto; font: 
 dialog.agent-changes pre .add { background: color-mix(in srgb, #1a7f37 16%, transparent); }
 dialog.agent-changes pre .del { background: color-mix(in srgb, #cf222e 14%, transparent); }
 dialog.agent-changes pre .at { color: var(--soft); }
-#agent-undo[aria-disabled="true"], #agent-redo[aria-disabled="true"] { opacity: 0.4; cursor: not-allowed; }
+#agent :is(#agent-undo,#agent-redo)[aria-disabled="true"] { cursor: not-allowed; opacity: 1; }
+:is(#agent-undo,#agent-redo)[aria-disabled="true"] svg { opacity: 0.4; }
+.agent-head { position:relative; z-index:5; }
+.agent-head .icon-btn[data-tip]::after { background: var(--bg); color:var(--fg-strong); max-width: min(260px, 80vw); white-space:normal; }
 /* Shown while you've scrolled back and the agent has written more below. Net flex height is 0 (28 - 36 + 8) so
    showing or hiding it never resizes #agent-log or shifts scrollTop. */
 .agent-jump {
@@ -511,13 +466,4 @@ body.no-motion, body.no-motion *, body.no-motion::before { transition: none !imp
 /* (A finger: never under 16px, or iOS Safari zooms the page as the box takes the focus; the conversation still shrinks.) */
 @media (pointer: coarse) { .agent-compose textarea { font-size: max(16px, calc(16px * var(--agent-zoom, 1))); line-height: max(22px, calc(22px * var(--agent-zoom, 1))); } }
 .agent-head .icon-btn.zoom-btn { width: auto; min-width: 46px; padding: 0 7px; font-size: 12.5px; font-weight: 550; font-variant-numeric: tabular-nums; color: var(--fg); }
-/* (The agent's menu, .agent-menu, at the right.) */
-.agent-zoom-menu { left: auto; right: 10px; width: 120px; display: grid; gap: 1px; font-size: 14px; }
-.agent-zoom-menu[hidden] { display: none; }
-.agent-zoom-menu button {
-  display: flex; justify-content: space-between; padding: 6px 10px; border: 0; border-radius: 7px; background: transparent; color: var(--fg);
-  font: inherit; text-align: left; font-variant-numeric: tabular-nums; cursor: pointer;
-}
-.agent-zoom-menu button[aria-checked="true"]::after { content: "✓"; color: var(--soft); }
-.agent-zoom-menu button:hover, .agent-zoom-menu button:focus-visible { background: color-mix(in srgb, var(--chrome) 14%, transparent); outline: none; }
-@media (pointer: coarse) { .agent-zoom-menu button { padding: 10px 12px; } }
+#agent-zoom-menu { position:absolute; top:calc(100% + 2px); z-index:6; max-height:min(50vh, 300px); }

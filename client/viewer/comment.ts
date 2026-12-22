@@ -7,7 +7,7 @@
 // each change in place, and the viewer's own reload stops (client/viewer/live.ts reads the class).
 
 import { decodeFromPage } from "../../contracts/page/messages";
-import { asUser } from "../common/tools";
+import { commentHandle, asUser } from "../common/tools";
 import { mountCommentBox } from "../common/comment-box";
 import type { DocName, Hello } from "../../contracts/http/document";
 import { showDocumentTitle } from "./nav";
@@ -65,6 +65,7 @@ export function mountComment(base: string, me: Commenter): void {
         type: "erga-mode",
         mode: "edit",
         comment: true,
+        handle: commentHandle(),
         doc: location.origin + base,
         me: { ...me, kind: "person" },
         path: page(),

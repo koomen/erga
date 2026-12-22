@@ -54,12 +54,13 @@ const timestampOf = (v: number | string | null | undefined): number | undefined 
   return undefined;
 };
 
-export function quartermasterAdapter(baseUrl: string, name: string): AgentServiceAdapter {
+export function quartermasterAdapter(baseUrl: string, name: string, signal?: AbortSignal): AgentServiceAdapter {
   const base = baseUrl.replace(/\/+$/, "");
 
   async function req<T>(method: string, path: string, json?: unknown): Promise<{ status: number; body: T }> {
     const r = await fetch(`${base}${path}`, {
       method,
+      signal,
       credentials: "include",
       ...(json === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(json) }),
     });

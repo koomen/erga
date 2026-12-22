@@ -3,7 +3,6 @@
 
 import type { People } from "../../contracts/page/editor";
 type Choice = People[number] | { login: string; role: "agent" };
-const agents: Choice[] = [{ login: "agent", role: "agent" }];
 
 /** A row's role, as the list shows it. */
 export const ROLE = { agent: "Agent", owner: "Owner", editor: "Editor" } as const;
@@ -16,7 +15,7 @@ export type State =
   | { kind: "open"; request: number; start: number; end: number; query: string; people: People | null; options: Choice[]; index: number };
 
 export type Event =
-  | { type: "input"; text: string; end: number }
+  | { type: "input"; text: string; end: number; handle?: string }
   | { type: "loaded"; request: number; people: People }
   | { type: "move"; by: number }
   | { type: "pick"; index: number }
@@ -37,7 +36,8 @@ export function step(s: State, e: Event): { state: State; effect?: Effect } {
     const same = s.kind == "open" && s.start == start;
     const request = same ? s.request : s.request + 1;
     const people = same ? s.people : null;
-    const options = [...agents, ...(people ?? [])].filter((c) => c.login.includes(query));
+    const agent: Choice = { login: e.handle?.slice(1) || "agent", role: "agent" };
+    const options = [agent, ...(people ?? [])].filter((c) => c.login.includes(query));
     return {
       state: { kind: "open", request, start, end: e.end, query, people, options, index: 0 },
       ...(!same ? { effect: { do: "read" as const, request } } : {}),

@@ -7,6 +7,7 @@
 //     past runs list/switch, cancel, reset, approval replies);
 //   - client/agent/quartermaster.ts HTTP + SSE adapter wiring against a mocked fetch/EventSource.
 
+import { askService } from "../../../client/agent/comment-service.ts";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { emptyLog, planRoles, reduce, role, type LogEvent, type LogItem } from "../../../contracts/http/agent-log.ts";
 import {
@@ -1014,4 +1015,39 @@ describe("quartermasterAdapter HTTP/SSE wire mapping", () => {
       (globalThis as Record<string, unknown>).EventSource = origEs;
     }
   });
+});
+
+test("a saved comment only goes to the verified service and a missing receipt never retries", async () => {
+  const g = globalThis as Record<string, unknown>,
+    old = { window: g.window, location: g.location, fetch };
+  const address = "https://example.com";
+  const task = { author: "ada", address, request: "c1", text: "@qm question", context: "page" };
+  try {
+    g.window = {};
+    g.location = new URL("https://erga.example.com");
+    for (const mode of ["account", "service", "signed-out", "refused", "unknown"]) {
+      let sends = 0;
+      g.fetch = async (url: string) => {
+        if (url.startsWith("/api/agent?"))
+          return Response.json({
+            person: mode === "account" ? "bob" : "ada",
+            service: {
+              url: mode === "service" ? "https://another.example.com" : address,
+              name: "Desk",
+              kind: "quartermaster",
+              emails: ["ada@example.com"],
+            },
+          });
+        if (url === address + "/me") return Response.json({ user: "ada@example.com" }, { status: mode === "signed-out" ? 401 : 200 });
+        sends++;
+        return Response.json({ reason: "no" }, { status: mode === "refused" ? 403 : 503 });
+      };
+      const res = await askService("doc", "t1", task);
+      expect(sends).toBe(mode === "refused" || mode === "unknown" ? 1 : 0);
+      if (mode === "unknown") expect(res).toMatchObject({ message: expect.stringContaining("unconfirmed") });
+      else expect(res).toHaveProperty("reason");
+    }
+  } finally {
+    Object.assign(g, old);
+  }
 });

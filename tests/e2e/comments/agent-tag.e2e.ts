@@ -136,7 +136,7 @@ journey("@agent in the page's text", () => {
       await bridge.start();
       bridge.bind(id, { label: "Claude Code (tag)", sessionId: "tag-e2e", attached: true });
       await until(
-        () => ed.eval<boolean>(`document.getElementById("agent-model").textContent == "Claude Code (tag)"`),
+        () => ed.eval<boolean>(`document.getElementById("agent-model").textContent == "tag (Claude Code)"`),
         5_000,
         "the connected agent is the document's"
       );

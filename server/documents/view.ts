@@ -580,14 +580,16 @@ async function render(
   const canComment = !canEdit && !!session && !session.agent && roleMay(role, "comment");
   // Send feedback, in the menu on the avatar: while the setting is on.
   const gated = platform.signIn?.mode == "gate";
-  const [admin, feedback, feedbackContext, repo] = session
+  const [admin, feedback, feedbackContext, repo, embedded, handle] = session
     ? await Promise.all([
         dir.users.isAdmin(whoOf(session)),
         dir.config.get("feedback"),
         dir.config.get("feedback_context"),
         gated ? dir.deploys.repo().catch(() => null) : Promise.resolve(null),
+        dir.config.get("embedded_agent"),
+        dir.config.get("agent_service_handle"),
       ])
-    : [false, false, false, null];
+    : [false, false, false, null, null, null];
   const slug = repo ? githubRepo(repo) : null;
   const accountExtra = {
     pastedTokens: pastedTokensOn(platform),
@@ -612,6 +614,7 @@ async function render(
   const meta =
     `<meta name="erga-address" content="${esc(address)}"><meta name="erga-page" content="${esc(d.file)}"><meta name="erga-pages" content="${esc(files)}">` +
     (session && !session.agent && !session.view ? `<meta name="erga-person" content="${esc(session.login.toLowerCase())}">` : "") +
+    (embedded === "service" && handle ? `<meta name="erga-agent-handle" content="${esc(handle)}">` : "") +
     (llmToken ? `<meta name="erga-llm-token" content="${esc(llmToken)}">` : "") +
     (canEdit ? `<meta name="erga-base" content="/d/${d.id}">${accountMeta(session!, admin, feedback, feedbackContext)}` : "");
   const shell = viewerPage({

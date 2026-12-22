@@ -1,7 +1,8 @@
 // The look of the comments on the page (comments.ts draws them): the cards' styles, in the controls' look, their
 // measures, and their icons.
 
-import { BOX, LOOK } from "../../shared/browser/look";
+import { BOX } from "../../shared/browser/comment-look";
+import { LOOK } from "../../shared/browser/look";
 
 /** The rail's cards: their width, their gap to the text's column, and the room they need after it (8 px). */
 export const RAIL = { width: 272, gap: 24, after: 8 };

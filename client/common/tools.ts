@@ -63,3 +63,6 @@ export function lsAtMount(document: string): Promise<ToolResult<"ls">> {
     asked = { document, at: Date.now(), answer: runTool("ls", { document }) };
   return asked.answer.then((a) => structuredClone(a));
 }
+
+/** The site’s one optional external comment handle. */
+export const commentHandle = () => document.querySelector<HTMLMetaElement>('meta[name="erga-agent-handle"]')?.content;

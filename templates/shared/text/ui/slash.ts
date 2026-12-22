@@ -62,6 +62,7 @@ export function mountSlash(
   o: {
     zoom: () => number;
     choose: (kind: SlashKind) => void;
+    handle?: string;
     people: () => Promise<People>;
     mentioned: (at: { from: number; to: number }) => void;
     editor: Pick<TextEditor, "slashText" | "mentionText" | "mention">;
@@ -187,7 +188,7 @@ export function mountSlash(
       drawSlash();
       if (before == null) {
         if (people.kind == "open") suggest({ type: "close" });
-      } else suggest({ type: "input", text: before, end: before.length });
+      } else suggest({ type: "input", text: before, end: before.length, handle: o.handle });
     },
     key(e: KeyboardEvent): boolean {
       if (e.metaKey || e.ctrlKey || e.altKey) return false;

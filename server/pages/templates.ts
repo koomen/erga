@@ -79,5 +79,5 @@ export function newDocDialog(href: (path: string) => string, off: readonly strin
   return `<dialog id="erga-new-dialog" aria-labelledby="erga-new-title" data-me="${esc(me)}"><h2 id="erga-new-title">New document</h2><div class="erga-new-grid">${on.map(item).join("")}</div><div class="erga-new-own" hidden><hr><div class="erga-new-grid"></div><p class="hint error" role="alert"></p></div></dialog>`;
 }
 
-/** New's button, and the card of a menu, which the viewer's zoom menu is (client/inline/new-doc.css). */
+/** New’s button (client/inline/new-doc.css). The shared menu card is in bars.css. */
 export const NEW_DOC_STYLE = `<style>${inlineStyle("new-doc")}</style>`;

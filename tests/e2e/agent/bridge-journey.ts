@@ -11,8 +11,8 @@ import type { ToBridge } from "../../../contracts/bridge/protocol";
 import { openEditor } from "../helpers/editor";
 import { expect, settle, until, type Server, type Tab } from "../helpers/fixtures";
 import { hold } from "../helpers/hold";
-import { onDisk } from "../helpers/drops";
 import { newToken } from "../helpers/new-token";
+import { onDisk } from "../helpers/drops";
 import { answered, answers, atPlace, logPlace, newConversation, paneOpen, say } from "./panel";
 import { clickOn, pressOn } from "../helpers/press";
 import { inWay } from "../viewer/viewer";
@@ -153,20 +153,15 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
     await until(
       () =>
         ed.eval<boolean>(
-          `document.getElementById("agent-model").textContent == 'Antigravity ("repo")' && document.getElementById("agent-hint").hidden && document.querySelector(".agent-head")?.classList.contains("is-local")`
+          `document.getElementById("agent-model").textContent == 'repo (Antigravity)' && document.getElementById("agent-hint").hidden && document.querySelector(".agent-head")?.classList.contains("is-local")`
         ),
       5_000,
       "chat-native bridge enables panel"
     );
     await expect.poll(() => dialog.evaluate((d: HTMLDialogElement) => d.open)).toBe(false);
     await pressOn(page, "#agent-model-btn");
-    expect(await menu()).toEqual([
-      'Antigravity ("repo")',
-      "# Connected agents",
-      '✓ Antigravity ("repo") [Disconnect]',
-      "Connect your agent…",
-    ]);
-    expect(await page.getAttribute("#agent-menu .dc", "aria-label")).toBe('Disconnect Antigravity ("repo")');
+    expect(await menu()).toEqual(["repo (Antigravity)", "# Connected agents", "✓ repo (Antigravity) [Disconnect]", "Connect your agent…"]);
+    expect(await page.getAttribute("#agent-menu .dc", "aria-label")).toBe("Disconnect repo (Antigravity)");
     // The arrow keys go from button to button, from the row in use; Escape closes the menu, not the panel.
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("ArrowDown");
@@ -286,12 +281,9 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
     expect(received[6]).toMatchObject({ type: "prompt", text: "And underline it", steer: true });
     await late.answer(200, { ok: true, unconfirmed: true });
     const unconfirmed = page.locator("#agent-log .msg-user.unconfirmed");
-    await expect
-      .poll(() => unconfirmed.locator(".send-unconfirmed").allTextContents())
-      .toEqual([
-        "Delivery unconfirmed: the agent hasn't said it has this message. It may have it, even after this turn ends; it shows here as sent once it does, or Not sent if it refuses it.",
-      ]);
-    expect(await unconfirmed.locator("button").count()).toBe(0);
+    await unconfirmed.getByText("Check status").click();
+    await unconfirmed.getByText("Check again").waitFor();
+    expect(received).toHaveLength(7);
     bridge.sendEvent(docId, { t: "busy", busy: false });
     bridge.turnDone(docId);
     bridge.send({ type: "steered", doc: docId, id: (received[6] as { id?: string }).id ?? "", ok: true });
@@ -472,7 +464,7 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
             const b = document.getElementById("agent-banner"), f = document.getElementById("agent-form");
             const opt = document.getElementById("agent-model").textContent;
             return !b.hidden && b.classList.contains("disconnected") && b.getBoundingClientRect().bottom <= f.getBoundingClientRect().top + 1
-              && opt == 'Antigravity ("repo") (disconnected)'
+              && opt == 'repo (Antigravity) (disconnected)'
               && document.querySelector(".agent-head")?.classList.contains("is-disconnected")
               && document.getElementById("agent-fab")?.classList.contains("disconnected")
               && document.getElementById("agent-hint").hidden
@@ -488,9 +480,9 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
     // In the menu, the agent that dropped has Remove where a connected one has Disconnect.
     await pressOn(page, "#agent-model-btn");
     expect(await menu()).toEqual([
-      'Antigravity ("repo") (disconnected)',
+      "repo (Antigravity) (disconnected)",
       "# Connected agents",
-      '✓ Antigravity ("repo") (disconnected) [Remove]',
+      "✓ repo (Antigravity) (disconnected) [Remove]",
       "Connect your agent…",
     ]);
     await pressOn(page, "#agent-model-btn");
@@ -556,9 +548,9 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
       await pressOn(page, "#agent-model-btn");
       await pressOn(page, "#agent-menu .dc");
       expect(await menu()).toEqual([
-        'Antigravity ("repo")',
+        "repo (Antigravity)",
         "# Connected agents",
-        '✓ Antigravity ("repo") [Stop and disconnect]',
+        "✓ repo (Antigravity) [Stop and disconnect]",
         "Connect your agent…",
       ]);
       expect(told).toEqual([]);
@@ -602,7 +594,7 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
       await b.start();
       b.bind(docId, { label: "Claude Code (manager)", sessionId: "cc-live-e2e", attached: true });
       await until(
-        () => ed.eval<boolean>(`document.getElementById("agent-model").textContent == "Claude Code (manager)"`),
+        () => ed.eval<boolean>(`document.getElementById("agent-model").textContent == "manager (Claude Code)"`),
         5_000,
         "attached session in header"
       );
@@ -612,12 +604,12 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
     try {
       await pressOn(page, "#agent-model-btn");
       expect(await menu()).toEqual([
-        "Claude Code (manager)",
+        "manager (Claude Code)",
         "# Connected agents",
-        "✓ Claude Code (manager) [Detach]",
+        "✓ manager (Claude Code) [Detach]",
         "Connect your agent…",
       ]);
-      expect(await page.getAttribute("#agent-menu .dc", "aria-label")).toBe("Detach Claude Code (manager)");
+      expect(await page.getAttribute("#agent-menu .dc", "aria-label")).toBe("Detach manager (Claude Code)");
       await pressOn(page, "#agent-model-btn");
 
       // Mirror a turn typed directly in the terminal into Erga's pane.

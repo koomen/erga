@@ -20,7 +20,7 @@ import { importMissed, live } from "../live/client";
 import { decodeFromPage } from "../../contracts/page/messages";
 import { restoredFor } from "../live/restore";
 import { fastClick } from "../common/fast-click";
-import { asUser } from "../common/tools";
+import { commentHandle, asUser } from "../common/tools";
 import { encodeStart, wholeStart } from "../../contracts/room/socket";
 import { mountLayout } from "../agent/layout";
 import { BASE, $, type Shell } from "./shell";
@@ -359,6 +359,7 @@ const TITLE_NOT_SAVED = {
       doc: `${location.origin}${BASE}`,
       me,
       path: shell.pagePath,
+      handle: commentHandle(),
       tab,
     }),
     onRoomPort: (port: MessagePort) => socket.attachRoomPort(port),
@@ -536,7 +537,10 @@ const TITLE_NOT_SAVED = {
     if (e.key == "Escape") {
       // Naming something in the pages tree, a question in it or one of its menus, the comment box, or the menu of the agent's
       // panel or its question before a new conversation: Escape is theirs to cancel.
-      if (document.activeElement?.closest(".et-input, .et-row.confirm, .et-menu, erga-comment-box, .agent-menu, .agent-ask")) return false;
+      if (
+        document.activeElement?.closest(".et-input, .et-row.confirm, .et-menu, erga-comment-box, .agent-menu, #agent-zoom-menu, .agent-ask")
+      )
+        return false;
       if (shell.docSettings?.escape()) {
         /* its menu, or itself, closed */
       } else if (!$("account").hidden) {

@@ -200,7 +200,13 @@ const upsert = (threads: Thread[], t: Thread) =>
 function askedIn(s: State, thread: Thread, agent: AgentNote | undefined): State["asked"] {
   const last = agent && thread.comments.at(-1);
   if (!last) return s.asked;
-  return { ...s.asked, [thread.id]: { after: last.id, ...("reason" in agent ? { reason: `It didn't start: ${agent.reason}.` } : {}) } };
+  return {
+    ...s.asked,
+    [thread.id]: {
+      after: last.id,
+      ...("message" in agent ? { reason: agent.message } : "reason" in agent ? { reason: `It didn't start: ${agent.reason}.` } : {}),
+    },
+  };
 }
 
 /** ✎ or ✓ that was pressed on a comment on its way (`after`): done, now that `thread` has it as `comment`. */

@@ -53,11 +53,7 @@ journey("the agent on the documents' list", () => {
       })
     );
     await page.goto(docs());
-    await until(
-      () => page.evaluate(() => document.getElementById("agent-model")!.textContent == "Erga Agent (script (test model))"),
-      10_000,
-      "the agent is on"
-    );
+    await until(() => page.evaluate(() => document.getElementById("agent-model")!.textContent == "Erga Agent"), 10_000, "the agent is on");
     // Its socket is open, and nothing more is on its way.
     await until(() => socket, 10_000, "the agent's socket");
     await page.waitForLoadState("networkidle");
@@ -294,10 +290,10 @@ journey("the agent on the documents' list", () => {
     for (const to of [`${s.root}/documents/archived?user=${LISA}`, docs()]) {
       const asks = await hold(page, { url: /\/api\/agent\/conversation\?/ }, { loads: true });
       reads.length = 0;
-      // The copy names another model: only the agent's state from the server, as its conversation lands, puts it right.
+      // The copy names another agent: only the agent's state from the server, as its conversation lands, puts it right.
       const copy = await page.addInitScript(() => {
         const v = sessionStorage.getItem("erga:agent-panel");
-        if (v) sessionStorage.setItem("erga:agent-panel", v.replace("(test model)", "(copy model)"));
+        if (v) sessionStorage.setItem("erga:agent-panel", v.replaceAll("Erga Agent", "Cached Agent"));
       });
       await page.goto(to);
       await copy.dispose();
@@ -309,7 +305,7 @@ journey("the agent on the documents' list", () => {
       ).toEqual({
         n: before.n,
         top: before.top,
-        model: "Erga Agent (script (copy model))",
+        model: "Cached Agent",
       });
       await until(async () => (await asks.seen()) >= 2, 5000, "the page and its socket ask");
       await asks.end();
@@ -324,7 +320,7 @@ journey("the agent on the documents' list", () => {
       // (The panel's height may differ by a few pixels from page to page: only its place counts.)
       const { max: _, ...now } = await log();
       expect(now, `${to}: the panel once loaded`).toEqual({ n: before.n, top: before.top, same: true });
-      expect(await page.innerText("#agent-model"), `${to}: the server's`).toBe("Erga Agent (script (test model))");
+      expect(await page.innerText("#agent-model"), `${to}: the server's`).toBe("Erga Agent");
     }
 
     // Another person in this tab (local development's ?user=) never sees the copy: their panel starts empty.

@@ -34,7 +34,6 @@ export const UI_SOURCE_FILES: readonly string[] = [
   "client/pages/pages-tree-style.ts",
   "client/common/connect-dialog.ts",
   "client/agent/agent-picker.ts",
-  "client/agent/voice.ts",
   "templates/shared/text/ui/controls.ts",
   "shared/browser/look.ts",
   "server/pages/bars.ts",
@@ -235,7 +234,6 @@ export function extractErgaIcons(root = ROOT): Record<string, string> {
     person: extractSvg("server/pages/account-menu.ts", "const PERSON", root),
     caret: `<svg class="erga-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 10 4 4 4-4"/></svg>`,
     navCaret: `<svg class="nav-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 10 4 4 4-4"/></svg>`,
-    voice: extractSvg("client/agent/voice.ts", "const WAVE_ICON", root),
     undo: extractSvg("server/pages/agent.ts", 'id="agent-undo"', root),
     redo: extractSvg("server/pages/agent.ts", 'id="agent-redo"', root),
     reset: extractSvg("server/pages/agent.ts", 'id="agent-reset"', root),
@@ -477,7 +475,7 @@ export function generateDemoUiScript(root = ROOT): { code: string; hash: string 
     var headCls = "agent-head" + (o.local ? " is-local" : "") + (o.disconnected ? " is-disconnected" : "");
     var headBtnHtml = o.local
       ? '<span class="dot"></span><b>' + esc(modelLabel) + "</b>" + (o.disconnected ? " <i>(disconnected)</i>" : "")
-      : "<b>Erga Agent</b>" + (modelLabel ? " (" + esc(modelLabel) + ")" : "");
+      : "<b>Erga Agent</b>";
     var modelHtml = hasPicker
       ? '<button type="button" class="model-btn" id="agent-model-btn" aria-haspopup="menu" aria-expanded="' + (o.pickerOpen ? "true" : "false") + '">' + headBtnHtml + "</button>"
       : headBtnHtml;
@@ -504,7 +502,7 @@ export function generateDemoUiScript(root = ROOT): { code: string; hash: string 
         '<div class="agent-menu" id="agent-menu" role="menu">' +
         '<p class="grp">Connected agents</p>' + locals.map(rowHtml).join("") +
         '<div class="row add"><button type="button" class="pick" role="menuitem"><span class="tick"></span>' + DATA.icons.plusSmall + '<span class="name">Connect your agent…</span></button></div>' +
-        (models.length ? '<p class="grp">Erga Agent</p>' + models.map(rowHtml).join("") : "") + "</div>";
+        (models.length ? '<p class="grp">Embedded agent</p>' + rowHtml({group:"embedded",label:"Erga Agent",active:!o.local}) + (o.local ? "" : '<div class="row more"><button type="button" class="pick"><span class="tick"></span><span class="name">Model</span><small>'+esc(modelLabel)+'  ›</small></button></div>') : "") + "</div>";
     }
     var msgsHtml = (Array.isArray(o.messages) ? o.messages : []).map(function (m) {
       if (m.role === "user") return '<div class="msg-user">' + esc(m.text) + "</div>";
@@ -516,9 +514,6 @@ export function generateDemoUiScript(root = ROOT): { code: string; hash: string 
     var bannerHtml = o.banner
       ? '<div class="agent-banner ' + esc(o.banner.kind || "disconnected") + '" id="agent-banner" role="status"><span class="b-dot"></span><div class="b-body"><span class="b-title">' + esc(o.banner.title || "") + '</span><span class="b-detail">' + esc(o.banner.detail || "") + '</span></div><button type="button" class="b-close" aria-label="Dismiss">×</button></div>'
       : '<div class="agent-banner" id="agent-banner" role="status" hidden></div>';
-    var voiceHtml = o.voice !== false
-      ? '<button type="button" id="agent-voice" class="icon-btn agent-voice" title="Voice Mode" aria-label="Voice Mode"' + (o.voiceState ? ' data-voice="' + esc(o.voiceState) + '"' : "") + (o.speaking ? ' data-speaking="true"' : "") + ">" + DATA.icons.voice + "</button>"
-      : "";
     var fabCls = "agent-fab" + (o.busy ? " busy" : "") + (o.disconnected ? " disconnected" : "");
     var html =
       '<aside id="agent" class="agent" aria-label="Agent"><div class="agent-glass">' +
@@ -532,7 +527,6 @@ export function generateDemoUiScript(root = ROOT): { code: string; hash: string 
       bannerHtml +
       '<form class="agent-compose" id="agent-form">' +
       '<div class="agent-field" id="agent-field"><textarea id="agent-input" rows="1" placeholder="' + esc(o.placeholder || "Ask the agent…") + '" aria-label="Message the agent">' + esc(o.draft || "") + "</textarea></div>" +
-      voiceHtml +
       '<button type="submit" class="agent-send" id="agent-send">Send</button>' +
       "</form></div></div></aside>";
     return applyCommon(elFromHtml(html), "agent-pane", o);

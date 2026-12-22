@@ -45,6 +45,7 @@ async function world() {
       bytes: async (h: string) => blobs.get(h) ?? null,
     }),
     personAgent: () => ({
+      agentState: async () => ({ enabled: true, choice: "local:desk" }),
       agentPrompt: async (...a: unknown[]) => (asked.push(a), { ok: true }),
     }),
     agentSettings: async () => ({ missing: "no API key" }),
@@ -411,4 +412,54 @@ test("a picture whose thread isn't in the list (or no list came) is no commenter
     await expect(image("di")).rejects.toThrow(/No comment/);
   }
   expect((await image("ada")).type).toBe("image/png");
+});
+
+test("one external handle routes a saved edit once, then only its author's follow-ups after the requested answer", async () => {
+  const { person, as, asked } = await world();
+  const set = (key: string, value: string) => Effect.runPromise(person("ada").dir.config.set({ login: "ada", admin: true }, key, value));
+  const handle = (value: string) => set("agent_service_handle", value);
+  for (const name of ["@agent", "@bo", "@qm @desk", "@a,@b"]) await expect(handle(name)).rejects.toThrow(/handle/);
+  const ada = await as("ada", true),
+    bo = await as("bo", true),
+    agent = await as("ada");
+  const { thread: old } = await ada("comment", { action: "add", page: "index", text: "@agent first" });
+  await agent("comment", { action: "reply", thread: old.id, text: "yes" });
+  expect(asked).toHaveLength(1);
+  await handle("@QM");
+  const address = "https://example.com";
+  await set("agent_service_url", address);
+  await set("embedded_agent", "service");
+  await ada("comment", { action: "edit", comment: old.comments[0].id, text: "@qm edited" });
+  expect((await ada("comment", { action: "reply", thread: old.id, text: "follow up" })).agent).toEqual({ working: true });
+  asked.length = 0;
+  const first = await ada("comment", { action: "add", page: "index", text: "mail a@qm.com, `@qm` or @qm-other" });
+  expect(first.service).toBeUndefined();
+  const thread = first.thread.id,
+    comment = first.thread.comments[0].id;
+  const reply = { action: "reply", thread };
+  await ada("comment", { ...reply, text: "newer reply" });
+  const edit = { action: "edit", comment, text: "@agent and @Qm!" };
+  const r = await ada("comment", edit);
+  expect(r.service).toMatchObject({ address, author: "ada", request: comment });
+  expect(r.service.text).toContain("thread " + thread + ", comment " + comment);
+  expect(r.service.text).toContain(edit.text);
+  expect((await ada("comment", edit)).service).toBeUndefined();
+  await ada("comment", { ...edit, text: "no tag" });
+  expect((await ada("comment", edit)).service).toBeUndefined();
+  await agent("comment", { ...reply, text: "unrelated" });
+  expect((await ada("comment", { ...reply, text: "before" })).service).toBeUndefined();
+  expect((await agent("comment", { ...reply, comment, text: "@qm answered" })).service).toBeUndefined();
+  expect((await bo("comment", { ...reply, text: "different person" })).service).toBeUndefined();
+  expect((await ada("comment", { ...reply, text: "after" })).service.address).toBe(address);
+  await set("agent_service_url", "https://other.example.com");
+  expect((await ada("comment", { ...reply, text: "keep here" })).agent.reason).toContain("unavailable");
+  expect(asked).toHaveLength(0);
+  await set("embedded_agent", "builtin");
+  await ada("comment", { ...reply, text: "@agent after changing the site" });
+  expect(asked).toHaveLength(1);
+  await set("embedded_agent", "service");
+  await handle("");
+  expect((await ada("comment", { action: "add", page: "index", text: "@qm" })).service).toBeUndefined();
+  await ada("comment", { ...reply, text: "@agent" });
+  expect(asked).toHaveLength(2);
 });

@@ -439,7 +439,7 @@ export class PersonAgents {
         log: embedded.agent.log(),
       };
     }
-    return { enabled: false as const, reason: typeof s == "string" ? s : "the agent is off" };
+    return { enabled: false as const, reason: typeof s == "string" ? s : "the agent is off", ...(models.length ? { models } : {}) };
   }
 
   /** Pushes updated model/agent options and active thread log to open browser tabs for `targets` ("*" = all). */
@@ -660,7 +660,7 @@ export class PersonAgents {
     if (op == "model") {
       const origin = this.originOf(login);
       const wasThread = selectedThreadKey(this.bridgesOf(login), doc);
-      if (isLocalChoice(model)) {
+      if (isLocalChoice(model) || model === EMBEDDED_THREAD) {
         const res = bridgeStep(this.bridgesOf(login), { on: "select", doc, choice: model });
         if (!res.ok) return { ok: false, reason: "that connected agent isn't available" };
         this.setBridgeState(login, res.state);

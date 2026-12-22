@@ -211,10 +211,11 @@ export function threadEventStep(
  * Disconnect waits for a second click, because the agent is at work and the click stops its turn too.
  */
 export interface PickerState {
-  readonly open: boolean;
+  readonly open: false | "agents" | "options";
   readonly sure: string | null;
 }
 export type PickerEvent =
+  | { readonly t: "options" | "back" }
   | { readonly t: "toggle" }
   | { readonly t: "close" }
   | { readonly t: "pick"; readonly id: string; readonly current: string | null }
@@ -231,13 +232,16 @@ export const CLOSED_PICKER: PickerState = { open: false, sure: null };
 export function pickerStep(s: PickerState, ev: PickerEvent): { readonly state: PickerState; readonly effect: PickerEffect | null } {
   switch (ev.t) {
     case "toggle":
-      return { state: { open: !s.open, sure: null }, effect: null };
+      return { state: s.open ? CLOSED_PICKER : { open: "agents", sure: null }, effect: null };
+    case "back":
+    case "options":
+      return { state: s.open ? { open: ev.t === "back" ? "agents" : "options", sure: null } : s, effect: null };
     case "close":
       return { state: CLOSED_PICKER, effect: null };
     case "pick":
       return { state: CLOSED_PICKER, effect: ev.id == ev.current ? null : { t: "pick", id: ev.id } };
     case "disconnect":
-      if (ev.working && s.sure != ev.id) return { state: { open: true, sure: ev.id }, effect: null };
+      if (ev.working && s.sure != ev.id) return { state: { open: "agents", sure: ev.id }, effect: null };
       return { state: CLOSED_PICKER, effect: { t: "disconnect", id: ev.id } };
     case "connect":
       return { state: CLOSED_PICKER, effect: { t: "connect" } };
@@ -245,15 +249,15 @@ export function pickerStep(s: PickerState, ev: PickerEvent): { readonly state: P
 }
 
 /**
- * New conversation (the + in the panel's head, the row of a service's menu): a conversation with messages asks first,
+ * New conversation (the + in the panel's head, the row of a service's menu): always ask first,
  * in a dialog over the panel (#agent-ask), because the + is one click from the box and ends what the panel shows.
  */
 export type NewAsk = "idle" | "asking";
-export type NewAskEvent = { readonly t: "new"; readonly empty: boolean } | { readonly t: "confirm" } | { readonly t: "cancel" };
+export type NewAskEvent = { readonly t: "new" } | { readonly t: "confirm" } | { readonly t: "cancel" };
 
 /** The question after one press: `start` starts the new conversation now. Only New conversation, while it asks, starts one. */
 export function newAskStep(s: NewAsk, ev: NewAskEvent): { readonly state: NewAsk; readonly start: boolean } {
-  if (ev.t == "new") return ev.empty ? { state: "idle", start: true } : { state: "asking", start: false };
+  if (ev.t == "new") return { state: "asking", start: false };
   return { state: "idle", start: ev.t == "confirm" && s == "asking" };
 }
 

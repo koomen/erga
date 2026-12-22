@@ -4,15 +4,20 @@
 
 import type * as M from "./manuscript";
 
-/** What stands before a tag's "@" and after its name, as a regex's source: no address, no longer name. */
-export const BEFORE = String.raw`(?<![\w@.\/-])`,
-  AFTER = String.raw`(?![\w.-]*\w)`;
+import { BEFORE, AFTER, HANDLE, commentHandles } from "./comment-tags";
+/** The handle is validated before it enters a regular expression. */
+export const agentNames = (handle?: string) => (handle && HANDLE.test(handle) ? `(?:agent|${handle.slice(1)})` : "agent");
 
-/** One tag. Not in an address or a longer name ("x@agent.example", "@agents", "@agent-x"). */
+/** One tag, outside an address or a longer name. */
 const TAG = new RegExp(`${BEFORE}@agent${AFTER}`, "gi");
+export const tagMatches = (text: string, handle?: string) =>
+  text.matchAll(handle ? new RegExp(`${BEFORE}@${agentNames(handle)}${AFTER}`, "gi") : TAG);
 
-/** A tag's length. */
-export const TAG_LENGTH = "@agent".length;
+/** In a Markdown comment, examples in code stay examples. */
+export function tagged(text: string, handle?: string) {
+  const found = commentHandles(text);
+  return handle && found.has(handle) ? "service" : found.has("@agent") ? "selected" : null;
+}
 
 /**
  * What the thread of a comment on an empty line says it is on, in place of text of the page: the line, by the end of
@@ -24,10 +29,10 @@ export const emptyLine = (after: string): string => (after ? `empty line after "
 export const namesEmptyLine = (quote: string): boolean => /^empty line (after ".*"|at the start of the page)$/s.test(quote);
 
 /** The line under a new comment's or a reply's box. */
-export const TAG_HINT = "Tag @agent to send this comment to the agent";
+export const tagHint = (handle?: string) => `Tag ${handle || "@agent"} to send this comment to the agent`;
 
 /** Where each tag is in `text`: its "@". */
-export const tagsIn = (text: string): number[] => [...text.matchAll(TAG)].map((m) => m.index);
+export const tagsIn = (text: string): number[] => [...tagMatches(text)].map((m) => m.index);
 
 /** Whether `text` has a tag: its author asks their own agent. */
 export const asksAgent = (text: string): boolean => tagsIn(text).length > 0;

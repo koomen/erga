@@ -56,7 +56,7 @@ import { KEPT } from "../../shared/browser/look";
 import type { Shows } from "../../shared/browser/zoom";
 import { ms } from "../../shared/browser/timescale";
 import { TOP_ROOM } from "../../shared/browser/top-room";
-import { TAG_HINT } from "../../shared/agent-tag";
+import { tagHint } from "../../shared/agent-tag";
 import { typedTag } from "./agent-tag";
 import { dispatch } from "./change";
 import { commentPictures } from "./comments-pics";
@@ -90,6 +90,7 @@ export interface CommentsOptions {
   person: (login: string) => Person;
   /** This tab's person's login. */
   me: string;
+  handle?: string;
   /** The edit op comment, and the read op comments, on this page: the answer's result, or throws with the reason. */
   call: (op: "comment" | "comments", args: Record<string, unknown>) => Promise<{ thread?: Thread | null; threads?: Thread[] }>;
   explain: (message: string) => void;
@@ -123,7 +124,7 @@ const TALL = 0.6;
 const PIN = 7;
 
 /** The line under a new comment's or a reply's box; `gap`: its room alone, in a card with an edit open. */
-const hint = (gap = "") => `<p class="hint${gap}" data-l="${TAG_HINT}"></p>`;
+const hint = (handle?: string, gap = "") => `<p class="hint${gap}" data-l="${esc(tagHint(handle))}"></p>`;
 
 /**
  * When, as short as the card has room for: "now", "5 min", "2 h", "yesterday", "3 d", then the date. Not timeAgo
@@ -357,7 +358,9 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
         action,
         thread: (m.thread as Thread | null) ?? null,
         card,
-        ...(agent && ("working" in agent || typeof (agent as { reason?: unknown }).reason == "string") ? { agent } : {}),
+        ...(agent && ("working" in agent || "message" in agent || typeof (agent as { reason?: unknown }).reason == "string")
+          ? { agent }
+          : {}),
       });
     } else if (m.type == "erga-comment-failed" && typeof m.message == "string" && ["add", "reply", "edit"].includes(action))
       send({ type: "failed", action, message: m.message, card });
@@ -774,9 +777,9 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     const ask = state.asking
       ? `<p class="ask${edit}" role="alert"><span>Discard what you wrote?</span><button type="button" data-act="keep">Keep</button><button type="button" data-act="discard">Discard</button></p>`
       : "";
-    return `${error ? `<p class="err${edit}" role="alert">${esc(error)}</p>` : ""}${ask}<div class="slot${edit}"><div class="reply${edit && `${edit} was`}" aria-hidden="true"><div class="draft"><div class="text" data-ph="${label}"${text == null ? "" : ` data-text="${esc(text)}"`}></div></div>${PRESSES[edit ? "edit" : "send"]}</div></div>${edit ? "" : hint()}`;
+    return `${error ? `<p class="err${edit}" role="alert">${esc(error)}</p>` : ""}${ask}<div class="slot${edit}"><div class="reply${edit && `${edit} was`}" aria-hidden="true"><div class="draft"><div class="text" data-ph="${label}"${text == null ? "" : ` data-text="${esc(text)}"`}></div></div>${PRESSES[edit ? "edit" : "send"]}</div></div>${edit ? "" : hint(o.handle)}`;
   };
-  const message = (text: string, mark = "") => `<div class="msg"${mark}>${commentMarkdown(text)}</div>`;
+  const message = (text: string, mark = "") => `<div class="msg"${mark}>${commentMarkdown(text, o.handle)}</div>`;
   /** A comment on its way, with its pencil and, for a new thread, Resolve. */
   const sentHTML = (card: string, resolve: boolean) =>
     card in state.sending
@@ -822,7 +825,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
   }
   const threadHTML = (t: Thread, on: boolean) =>
     `<div class="msgs">${aboutHTML(t.anchor ? "" : t.quote)}${suggestHTML(t.replace, accepts(t))}${t.comments.map((c, i) => commentHTML(c, i == 0, on)).join("") + sentHTML(t.id, false) + agentHTML(t)}</div><div class="more" hidden></div>` +
-    (!on ? "" : state.editing?.thread != t.id ? slotHTML(t.id, "Reply") : hint(" gap"));
+    (!on ? "" : state.editing?.thread != t.id ? slotHTML(t.id, "Reply") : hint(o.handle, " gap"));
   /** The new comment's card: who writes it, and its box; sent, as the thread that it will be. */
   const draftHTML = () =>
     `<div class="msgs">${aboutHTML(state.draft?.about)}${sentHTML("", true) || whoHTML(o.me, undefined, null, false, { close: true })}</div><div class="more" hidden></div>` +
@@ -936,7 +939,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
   function typed() {
     const ed = o.tags;
     if (!ed) return;
-    const tag = typedTag(ed.units, src(ed), ed.typedSpan, ed.state.selection.main.head);
+    const tag = typedTag(ed.units, src(ed), ed.typedSpan, ed.state.selection.main.head, o.handle);
     if (tag) mentioned(tag.at, tag.end);
   }
 

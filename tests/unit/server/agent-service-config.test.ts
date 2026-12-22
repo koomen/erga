@@ -36,6 +36,28 @@ test("GET /api/agent defaults to builtin, refuses missing URL in service mode, a
     service: { kind: "quartermaster", url: "https://agents.example.com", name: "Agent service", emails: [], connect: "" },
   });
 
+  const builtin = s.platform.personAgent;
+  const local = { id: "local:one", label: "Agent pane", agent: "codex", group: "local" };
+  const remote = async () => (await (await s.fetch("http://127.0.0.1/api/agent")).json()) as Record<string, unknown>;
+  s.platform.personAgent = () =>
+    ({
+      agentState: async () => ({
+        enabled: true,
+        choice: local.id,
+        model: local.label,
+        thread: "local:one:session",
+        models: [local, { id: "model", label: "Model", group: "embedded" }],
+      }),
+    }) as unknown as ReturnType<Platform["personAgent"]>;
+  expect(await remote()).toMatchObject({ choice: local.id, models: [local], service: minimal.service });
+  s.platform.personAgent = () =>
+    ({ agentState: async () => ({ enabled: false, reason: "no key", models: [local] }) }) as unknown as ReturnType<Platform["personAgent"]>;
+  expect(await remote()).toEqual({ ...minimal, models: [local] });
+  await Effect.runPromise(s.dir.config.set(ADMIN, "agent_service_url", ""));
+  expect(await remote()).toEqual({ ...missing, models: [local] });
+  await Effect.runPromise(s.dir.config.set(ADMIN, "agent_service_url", "https://agents.example.com"));
+  s.platform.personAgent = builtin;
+
   // The person's verified addresses go with it: the pane compares them with the account the service knows.
   await s.dir.identities.refreshEmails("tester", {
     provider: "sso",
@@ -113,6 +135,8 @@ test("deploy-locked embedded agent settings (SERVER_CONFIG) win over DB changes 
     },
   });
 
+  s.platform.personAgent = () =>
+    ({ agentState: async () => ({ enabled: false, reason: "No key" }) }) as unknown as ReturnType<Platform["personAgent"]>;
   const state = (await (await s.fetch("http://127.0.0.1/api/agent")).json()) as Record<string, unknown>;
   expect(state).toEqual({
     enabled: true,

@@ -16,12 +16,9 @@ import { apiHandler, call, ctx, fromWeb, json, toWeb, type Route } from "../../s
 import type { Platform } from "../../server/platform.ts";
 import { agentServiceConnect } from "../../shared/agent-service.ts";
 import { docOf } from "./sessions.ts";
-import { localChoice } from "../../contracts/bridge/protocol.ts";
+import { isLocalChoice, localChoice } from "../../contracts/bridge/protocol.ts";
 import { addressOf } from "../../document/model/names.ts";
 import { roleMay } from "../../server/directory/index.ts";
-import { CHECK_MODEL, runCheck } from "./voice.ts";
-import { keyFor, MODELS } from "../models.ts";
-import * as Redacted from "effect/Redacted";
 
 /** Someone signed in, in person (in a browser: for their own agent panel, which is no agent's). */
 const personOf = (platform: Platform, request: Request) =>
@@ -65,25 +62,37 @@ const agentGroup = HttpApiBuilder.group(AgentApi, "panel", (h) =>
           const cfg = a.platform.directory?.config;
           const mode = cfg ? await cfg.get("embedded_agent", { fresh }) : "builtin";
           if (cfg && mode == "service") {
-            const [kind, url, name, logo, connect] = await Promise.all([
+            const [kind, url, name, logo, connect, handle] = await Promise.all([
               cfg.get("agent_service_kind", { fresh }),
               cfg.get("agent_service_url", { fresh }),
               cfg.get("agent_service_name", { fresh }),
               cfg.get("agent_service_logo", { fresh }),
               cfg.get("agent_service_connect", { fresh }),
+              cfg.get("agent_service_handle", { fresh }),
             ]);
+            const state = await a.h.agentState(a.me.login, docOf(a.url), a.url.origin, a.me.name, fresh);
+            const local = state.enabled && isLocalChoice(state.choice);
+            const models = (state.models ?? []).filter((o) => o.group === "local");
+            const account = a.request.headers.get("x-erga-check") === "pane" ? { person: a.me.login } : {};
+            if (!url && local) return { ...state, models, ...account };
             if (!url)
               return {
                 enabled: false as const,
+                ...(models.length ? { models } : {}),
+                ...account,
                 reason: "the embedded agent is set to an external service, but no service address is configured",
                 ...(logo ? { logo } : {}),
               };
             return {
+              ...(local ? state : {}),
+              ...(models.length ? { models } : {}),
+              ...account,
               enabled: true as const,
               service: {
                 kind,
                 url,
                 name: name || "Agent service",
+                ...(handle ? { handle } : {}),
                 emails: await a.platform.directory.identities.emailsOf(a.me.login),
                 connect: agentServiceConnect(url, connect),
               },
@@ -260,31 +269,5 @@ export const ROUTES: readonly RouteRow<(a: Asked) => Route>[] = [
     action: "A local agent bridges prompts and streamed responses for the person's panel",
     domain: "none",
     exempt: AGENT_SIGN_IN,
-  },
-  {
-    method: "GET",
-    path: "/api/agent/voice",
-    // Voice Mode on Google (./voice.ts): a WebSocket that the server joins to its own to Google, with the Google key
-    // that runs Gemini Flash-Lite for this person. The page never has the key.
-    run: (a) =>
-      Effect.gen(function* () {
-        if (a.request.headers.get("upgrade")?.toLowerCase() != "websocket")
-          return json({ error: "Connect with a WebSocket upgrade." }, 426);
-        const [cfg, pauseSeconds] = yield* call(() =>
-          Promise.all([a.platform.agentSettings(a.me.login), a.platform.directory.config.get("voice_pause_seconds")])
-        );
-        const key = "missing" in cfg ? null : keyFor(cfg, CHECK_MODEL);
-        return fromWeb(
-          a.platform.voiceSocket({
-            key: key ? Redacted.value(key) : null,
-            reason: "missing" in cfg ? cfg.missing : `${MODELS[CHECK_MODEL].label} has no key to run it now`,
-            pauseSeconds,
-            check: (text, last) => ("missing" in cfg ? Promise.resolve({ error: cfg.missing }) : runCheck(cfg, text, last)),
-          })
-        );
-      }),
-    action: "Voice Mode transcribes speech with Google",
-    domain: "none",
-    exempt: STREAM,
   },
 ];

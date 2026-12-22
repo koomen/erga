@@ -116,12 +116,24 @@ export const COMMENT_TOOL_SPECS = {
           description: "seen: 1 to 100 IDs of replies viewed in a thread you started. Listing comments leaves them unread.",
         })
       ),
-      comment: Schema.optionalKey(str("edit, delete: the comment's id.")),
+      comment: Schema.optionalKey(
+        str("edit, delete: the comment's id. reply: include the requested comment id when answering an external agent request.")
+      ),
     }),
     result: Schema.Struct({
       note: Schema.String,
       thread: Schema.NullOr(ThreadSchema),
       agent: Schema.optionalKey(AgentNoteSchema),
+      // For the submitting browser only. Never part of the thread, a broadcast or the page frame.
+      service: Schema.optionalKey(
+        Schema.Struct({
+          address: Schema.String,
+          author: Schema.String,
+          request: Schema.String,
+          text: Schema.String,
+          context: Schema.String,
+        })
+      ),
     }),
   },
   comment_image: {

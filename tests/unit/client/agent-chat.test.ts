@@ -3,7 +3,7 @@
 // None of them may become markup in the person's page.
 
 import { describe, expect, test } from "bun:test";
-import { toolLine } from "../../../client/agent/agent-chat.ts";
+import { errorLine, safeReason, toolLine } from "../../../client/agent/agent-chat.ts";
 
 const VERBS: Record<string, [string, string]> = { read: ["Reading", "Read"] };
 const ATTACK = `<img src=x onerror="alert(1)">`;
@@ -14,7 +14,7 @@ describe("a tool call's line", () => {
       `<span>Read <code>index.html</code><span class="detail">the page</span></span>`
     );
     expect(toolLine({ kind: "tool", id: "c1", name: "read", path: null, status: "running" }, VERBS)).toBe("<span>Reading</span>");
-    expect(toolLine({ kind: "tool", id: "c1", name: "read", path: null, status: "error" }, VERBS)).toBe("<span>Reading failed:</span>");
+    expect(toolLine({ kind: "tool", id: "c1", name: "read", path: null, status: "error" }, VERBS)).toBe("<div>Reading failed.</div>");
   });
 
   test("a name that the agent chose shows as its letters, in each state of the call", () => {
@@ -34,4 +34,22 @@ describe("a tool call's line", () => {
     const html = toolLine({ kind: "tool", id: "c1", name: "read", path: null, status: "done", image: `x" onerror="alert(1)` }, VERBS);
     expect(html).toContain(`src="x&quot; onerror=&quot;alert(1)"`);
   });
+});
+
+test("provider details keep the diagnostic but hide credentials and signed links", () => {
+  for (const reason of [
+    "https://user:secret@example.com/a",
+    "https://example.com/file?signature=secret",
+    "sk-secret1234",
+    "ghp_secret1234",
+    "Cookie: session=secret",
+  ])
+    expect(safeReason("Offline " + reason)).not.toContain("secret");
+});
+
+test("instructions stay visible and a provider diagnostic stays under Details", () => {
+  const next = "Check the API key and its account";
+  expect(errorLine("The model declined this. Ask in another way.")).not.toContain("<details");
+  expect(errorLine(ATTACK.repeat(4) + " " + next)).toStartWith(next + "<details");
+  expect(errorLine(ATTACK)).toContain("<summary>Details</summary>&lt;img");
 });

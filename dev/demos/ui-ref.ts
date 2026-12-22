@@ -188,16 +188,14 @@ export function buildLiveReferenceDoc(comp: DemoScanComponent, port: number): { 
       local: boolean;
       disconnected: boolean;
       busy: boolean;
-      hasVoice: boolean;
     };
     const headCls = `agent-head${p.local ? " is-local" : ""}${p.disconnected ? " is-disconnected" : ""}`;
     const headBtnHtml = p.local
       ? `<span class="dot"></span><b>${escHtml(p.modelText)}</b>${p.disconnected ? " <i>(disconnected)</i>" : ""}`
-      : `<b>Erga Agent</b>${p.modelText ? ` (${escHtml(p.modelText)})` : ""}`;
+      : "<b>Erga Agent</b>";
     const modelHtml = p.hasPicker ? `<button type="button" class="model-btn" id="agent-model-btn">${headBtnHtml}</button>` : headBtnHtml;
-    const voiceHtml = p.hasVoice ? `<button type="button" id="agent-voice" class="icon-btn agent-voice">${icons.voice}</button>` : "";
     const fabCls = `agent-fab${p.busy ? " busy" : ""}${p.disconnected ? " disconnected" : ""}`;
-    const body = `<aside id="agent" class="agent"><div class="agent-glass"><button type="button" class="${fabCls}" id="agent-fab">${icons.mark}</button><div class="agent-card"${p.open ? "" : " inert"}><div class="${headCls}"><span class="model">${modelHtml}</span><button type="button" class="icon-btn" id="agent-reset">${icons.reset}</button><button type="button" class="icon-btn" id="agent-close">${icons.collapse}</button></div><div class="agent-log"></div><form class="agent-compose"><div class="agent-field"><textarea rows="1" placeholder="Ask the agent…"></textarea></div>${voiceHtml}<button type="submit" class="agent-send">Send</button></form></div></div></aside>`;
+    const body = `<aside id="agent" class="agent"><div class="agent-glass"><button type="button" class="${fabCls}" id="agent-fab">${icons.mark}</button><div class="agent-card"${p.open ? "" : " inert"}><div class="${headCls}"><span class="model">${modelHtml}</span><button type="button" class="icon-btn" id="agent-reset">${icons.reset}</button><button type="button" class="icon-btn" id="agent-close">${icons.collapse}</button></div><div class="agent-log"></div><form class="agent-compose"><div class="agent-field"><textarea rows="1" placeholder="Ask the agent…"></textarea></div><button type="submit" class="agent-send">Send</button></form></div></div></aside>`;
     return { html: wrapPage(body), targetSel: p.open ? ".agent-head" : ".agent-glass" };
   }
 

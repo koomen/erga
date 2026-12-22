@@ -500,6 +500,9 @@ journey("the panels and the bars over a page", () => {
     const was = await pane();
     expect(was.level).toBe("100%");
     await clickOn("#agent-zoom");
+    expect(
+      await page.locator("#agent-zoom-menu").evaluate((el) => el.clientWidth + 2 * parseFloat(getComputedStyle(el).borderLeftWidth))
+    ).toBe(160);
     await clickOn('#agent-zoom-menu [data-level="1.25"]');
     await soon(pane).toEqual({ level: "125%", text: was.text * 1.25, width: was.width });
     // Its menu as a menu: the arrows move in it, and Escape closes it, not the pane.
@@ -681,82 +684,9 @@ journey("the panels and the bars over a page", () => {
     expect(composer.multiH).toBeGreaterThan(50);
     expect(composer.multiClip).toBe(false);
     await soon(() => ed.eval<number>(`Number(getComputedStyle(document.body, "::before").opacity)`)).toBe(1);
-    // Voice Mode recovery on mobile: transient audio-capture keeps Voice Mode armed and recovers via backoff.
-    await ed.eval(`(() => {
-      const origS = window.SpeechRecognition, origW = window.webkitSpeechRecognition;
-      const log = { starts: 0, aborts: 0, instances: [] };
-      class StubRec {
-        start() { log.starts++; log.instances.push(this); queueMicrotask(() => this.onstart?.()); }
-        stop() { queueMicrotask(() => this.onend?.()); }
-        abort() { log.aborts++; }
-      }
-      window.__voiceStub = { log, restore() { window.SpeechRecognition = origS; window.webkitSpeechRecognition = origW; delete window.__voiceStub; } };
-      window.SpeechRecognition = window.webkitSpeechRecognition = StubRec;
-    })()`);
-    // Voice Mode is the pane's one mode: its composer has the paperclip, the waveform and Send, and no other control.
     const modeLabels = () =>
       page.locator("#agent-form button").evaluateAll((buttons) => buttons.map((b) => b.getAttribute("aria-label") ?? b.textContent));
-    const labels = ["Attach files", "Voice Mode", "Send"];
-    expect(await modeLabels()).toEqual(labels);
-    expect(await page.locator("#agent-voice").getAttribute("title")).toBe("Voice Mode");
-    await pressOn(page, "#agent-voice");
-    await soon(() => ed.eval<string>(`document.getElementById("agent-voice").dataset.voice`)).toBe("listening");
-    expect(await modeLabels()).toEqual(labels);
-    expect(await page.locator("#agent-input").getAttribute("placeholder")).toBe("Voice Mode is listening…");
-    await ed.eval(`(() => {
-      const r = window.__voiceStub.log.instances[0];
-      r.onerror?.({ error: "audio-capture" });
-      r.onend?.();
-    })()`);
-    expect(
-      await ed.eval<{ phase: string; pressed: string; hintHidden: boolean; aborts: number }>(
-        `({ phase: document.getElementById("agent-voice").dataset.voice, pressed: document.getElementById("agent-voice").getAttribute("aria-pressed"), hintHidden: document.getElementById("agent-hint").hidden, aborts: window.__voiceStub.log.aborts })`
-      )
-    ).toEqual({ phase: "restarting", pressed: "true", hintHidden: true, aborts: 1 });
-    await soon(() =>
-      ed.eval<{ phase: string; starts: number; hintHidden: boolean }>(
-        `({ phase: document.getElementById("agent-voice").dataset.voice, starts: window.__voiceStub.log.starts, hintHidden: document.getElementById("agent-hint").hidden })`
-      )
-    ).toEqual({ phase: "listening", starts: 2, hintHidden: true });
-    // Voice Mode keeps its corner of the minimized button. Reduced motion makes these transitions immediate.
-    await page.emulateMedia({ reducedMotion: "reduce" });
-    const markers = () =>
-      page.evaluate(() => {
-        const fab = document.getElementById("agent-fab")!;
-        const rect = fab.getBoundingClientRect();
-        return [...document.querySelectorAll("#agent > [class^=agent-fab-]")]
-          .filter((el) => getComputedStyle(el).opacity == "1")
-          .map((el) => {
-            const r = el.getBoundingClientRect();
-            const icon = el.querySelector(".voice-wave") ? "wave" : "?";
-            const side = r.right <= rect.left + rect.width / 2 ? "left" : r.left >= rect.right - rect.width / 2 ? "right" : "overlap";
-            return [icon, side, r.width, r.height, r.bottom <= innerHeight, getComputedStyle(el).pointerEvents];
-          });
-      });
-    const wave = ["wave", "left", 22, 22, true, "none"];
-    async function collapsed(expected: (string | number | boolean)[][], label: string) {
-      await page.keyboard.press("ControlOrMeta+j");
-      await soon(() => page.locator("#agent-fab").getAttribute("aria-expanded")).toBe("false");
-      expect(await markers()).toEqual(expected);
-      expect(await page.locator("#agent-fab").getAttribute("aria-label")).toBe("Open the agent (" + label + ")");
-      await page.keyboard.press("ControlOrMeta+j");
-      expect(await markers()).toEqual([]);
-    }
-    await collapsed([wave], "Voice Mode is on");
-    await page.emulateMedia({ reducedMotion: null });
-    // Space stops recording but leaves keyboard focus on the waveform.
-    await page.locator("#agent-voice").press("Space");
-    await soon(() =>
-      ed.eval(`(() => {
-      const b = document.getElementById("agent-voice"), css = getComputedStyle(b);
-      return { phase: b.dataset.voice, pressed: b.ariaPressed, focus: b.matches(":focus-visible"),
-        neutralRing: css.outlineColor === css.color && !b.getAnimations().length, placeholder: document.getElementById("agent-input").placeholder };
-    })()`)
-    ).toEqual({ phase: "off", pressed: "false", focus: true, neutralRing: true, placeholder: "Ask the agent…" });
-    await page.emulateMedia({ reducedMotion: "reduce" });
-    await collapsed([], "⌘J");
-    await page.emulateMedia({ reducedMotion: null });
-    await ed.eval(`window.__voiceStub.restore()`);
+    expect(await modeLabels()).toEqual(["Attach files", "Send"]);
     await ed.eval(`window.ergaAgent.show(false)`);
     await soon(() => ed.eval<boolean>(`document.body.classList.contains("agent-open")`)).toBe(false);
   });

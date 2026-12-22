@@ -16,10 +16,10 @@
 // its case to tests/unit/client/agent-markdown.test.ts.
 
 import { esc } from "../html";
-import { MENTION_AT, messageHTML } from "./mentions";
+import { mentionAt, messageHTML } from "./mentions";
 
 /** A link label can have marks and mentions but never another link. */
-type Prose = { comment: boolean; links: boolean };
+type Prose = { comment: boolean; links: boolean; handle?: string; mention?: RegExp };
 
 /** Marks and blocks nest this deep; a deeper one stays as written, so no reply makes the parser recurse without end. */
 const DEEP = 12;
@@ -127,8 +127,8 @@ function inline(s: string, tail: boolean, prose: Prose, depth = 0, source = s, o
         out += esc(s.slice(i, i + n));
         i += n;
       }
-    } else if (c == "@" && prose.comment && (m = at(MENTION_AT, source, offset + i))) {
-      out += messageHTML(m[0]);
+    } else if (c == "@" && prose.comment && (m = at(prose.mention!, source, offset + i))) {
+      out += messageHTML(m[0], false, prose.handle);
       i += m[0].length;
     } else if (c == "<" && (m = at(BR, s, i))) {
       out += "<br>";
@@ -406,7 +406,7 @@ export function markdown(src: string, streaming = false): string[] {
 }
 
 /** A posted comment or reply. Keep a lone marker visible if it would make the whole comment disappear. */
-export function commentMarkdown(text: string): string {
-  const html = parse(linesOf(text), false, 0, { comment: true, links: true }).join("");
+export function commentMarkdown(text: string, handle?: string): string {
+  const html = parse(linesOf(text), false, 0, { comment: true, links: true, handle, mention: mentionAt(handle) }).join("");
   return html.replace(/<[^>]*>/g, "").trim() ? html : esc(text);
 }

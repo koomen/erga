@@ -54,6 +54,14 @@ journey("a turn of the agent in the editor", () => {
     await agentOn(page);
     expect(await turnLine(page)).toBeNull();
     expect(await button(page, "agent-redo")).toBe("off");
+    for (const id of ["agent-undo", "agent-redo"]) {
+      const arrow = page.locator("#" + id);
+      await arrow.hover();
+      await expect.poll(() => arrow.evaluate((el) => getComputedStyle(el, "::after").opacity)).toBe("1");
+      expect(await arrow.evaluate((el) => getComputedStyle(el, "::after").backgroundColor)).toMatch(/^rgb\(/);
+      expect(await arrow.evaluate((el) => getComputedStyle(el).opacity)).toBe("1");
+      expect(await arrow.evaluate((el) => getComputedStyle(el.querySelector("svg")!).opacity)).toBe("0.4");
+    }
   });
 
   test("the agent panel is each person's own: the others see the agent's edit and its badge, and none of the conversation", async () => {
@@ -350,13 +358,17 @@ journey("a turn of the agent in the editor", () => {
   test("a message that can't be sent says so, and can be tried again", async () => {
     // The host refuses the agent's endpoint for a moment, with an error that isn't a redeploy's (a message waits through that).
     await ada.eval(
-      `window.__realFetch = window.fetch; window.fetch = (u, o) => String(u).includes("/api/agent?") && o?.method == "POST" ? Promise.resolve(new Response(JSON.stringify({ reason: "the host is down" }), { status: 500 })) : window.__realFetch(u, o)`
+      `window.__realFetch = window.fetch; window.fetch = (u, o) => String(u).includes("/api/agent?") && o?.method == "POST" ? Promise.resolve(new Response(JSON.stringify({ reason: "the host is down. Authorization: Bearer EXAMPLE_SECRET" }), { status: 500 })) : window.__realFetch(u, o)`
     );
     const sent = (await answers(page)).length;
     await say(page, "hello there");
     const failed = page.locator("#agent-log .msg-user.failed");
     await expect.poll(() => failed.locator(".send-failed button").count()).toBe(1);
     expect(await failed.textContent()).toMatch(/Not sent/);
+    expect(await failed.textContent()).not.toContain("EXAMPLE_SECRET");
+    expect(await failed.innerText()).not.toContain("host is down");
+    await failed.locator("summary").click();
+    expect(await failed.innerText()).toContain("host is down");
     // The message failed: nothing says that the agent works.
     expect(await tail(page)).toEqual(["user failed"]);
     await ada.eval(`window.fetch = window.__realFetch`);

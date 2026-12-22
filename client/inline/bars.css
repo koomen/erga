@@ -14,6 +14,25 @@
    circle's animation there but paused, the browser at times stopped giving the pointer to the document's page after a
    reload at a phone's width: every move went to the viewer, for good (tests/e2e/shell/panels.e2e.ts failed in 1 whole run of
    4; without them, in 0 of 8). The cause in the browser is not known. tests/unit/shared/unsaved.test.ts holds this. */
+
+.erga-new-menu { --nm-bg: #fff; --nm-fg: #1c1c1f; --nm-soft: #6b6b73; --nm-ring: #e6e6ea; --nm-hover: rgba(161, 161, 169, .14);
+  position: fixed; z-index: 2147483000; width: min(300px, calc(100vw - 24px)); max-height: calc(100vh - 80px); overflow: auto; box-sizing: border-box; padding: 6px;
+  color: var(--nm-fg); background: var(--nm-bg); border: 1px solid var(--nm-ring); border-radius: 12px; text-align: left;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, .12), 0 1px 2px rgba(0, 0, 0, .05); font: 400 14px/1.35 "Erga Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+html.page-dark .erga-new-menu { --nm-bg: #1f1f23; --nm-fg: #ececf1; --nm-soft: #8f8f99; --nm-ring: #2f2f35; --nm-hover: rgba(161, 161, 169, .16); }
+.erga-new-menu[hidden] { display: none; }
+/* One typeface throughout, the app's. */
+.erga-new-menu * { font: inherit; letter-spacing: normal; text-transform: none; }
+/* The zoom's menu (server/pages/viewer.ts, ZOOM_PARTS), in a shared menu card: 100% and Fit, then the levels. */
+.erga-new-menu.zoom-menu { width: 160px; }
+.zoom-menu button { border: 0; background: transparent; color: var(--nm-fg); border-radius: 7px; cursor: pointer; }
+.zoom-menu .zm-list { display: grid; gap: 1px; }
+.zoom-menu .zm-list button { display: flex; justify-content: space-between; padding: 6px 10px; text-align: left; font-variant-numeric: tabular-nums; }
+.zoom-menu .zm-list button[aria-checked="true"]::after { content: "✓"; color: var(--nm-soft); }
+.zoom-menu button:hover, .zoom-menu button:focus-visible { background: var(--nm-hover); outline: none; }
+/* (A finger: larger rows.) */
+@media (pointer: coarse) { .zoom-menu .zm-list button { padding: 10px 12px; } }
+
 :root, :host {
   /* The bars' bottom edge, from the window's top: a sticky header on a page that scrolls under the bars sticks here. */
   --bars-top: max(8px, env(safe-area-inset-top)); --bars-height: 42px; --bars-bottom: calc(var(--bars-top) + var(--bars-height));

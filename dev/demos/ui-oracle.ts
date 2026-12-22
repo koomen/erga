@@ -158,8 +158,6 @@ export function evaluateComponentParity(comp: DemoScanComponent, refGeom: RefGeo
       glassWidth: number;
       glassHeight: number;
       fabSvgWidth: number | null;
-      voiceWidth: number | null;
-      voiceHeight: number | null;
     };
     if (p.hasStopButton) {
       issues.push({
@@ -168,16 +166,6 @@ export function evaluateComponentParity(comp: DemoScanComponent, refGeom: RefGeo
         where,
         message: "agent-pane renders deprecated .agent-send.stop button (removed in live Erga; use Disconnect in agent picker)",
       });
-    }
-    if (p.open && p.voiceWidth != null && p.voiceHeight != null) {
-      if (Math.abs(p.voiceWidth - 34) > GEOM_TOL_PX || Math.abs(p.voiceHeight - 38) > GEOM_TOL_PX) {
-        issues.push({
-          layer: "L6",
-          code: "UI_GEOMETRY_DRIFT",
-          where,
-          message: `.agent-voice is ${p.voiceWidth.toFixed(1)}x${p.voiceHeight.toFixed(1)}px, expected 34x38px`,
-        });
-      }
     }
     if (!p.open && refGeom) {
       if (Math.abs(p.glassWidth - refGeom.width) > GEOM_TOL_PX || Math.abs(p.glassHeight - refGeom.height) > GEOM_TOL_PX) {
@@ -447,8 +435,6 @@ async function scanDemoComponents(page: Page, scheme: "light" | "dark"): Promise
         const open = agentOpen || gr.width / scale > 100;
         const fab = el.querySelector<HTMLElement>(".agent-fab");
         const fabSvg = fab?.querySelector<SVGElement>("svg");
-        const voice = el.querySelector<HTMLElement>(".agent-voice");
-        const voiceRect = voice && getComputedStyle(voice).display != "none" ? voice.getBoundingClientRect() : null;
         const head = el.querySelector<HTMLElement>(".agent-head");
         const modelBtn = el.querySelector<HTMLElement>(".model-btn");
         const modelEl = el.querySelector<HTMLElement>(".agent-head .model");
@@ -457,9 +443,6 @@ async function scanDemoComponents(page: Page, scheme: "light" | "dark"): Promise
           glassWidth: gr.width / scale,
           glassHeight: gr.height / scale,
           fabSvgWidth: fabSvg ? fabSvg.getBoundingClientRect().width / scale : null,
-          voiceWidth: voiceRect ? voiceRect.width / scale : null,
-          voiceHeight: voiceRect ? voiceRect.height / scale : null,
-          hasVoice: Boolean(voiceRect && voiceRect.width > 0),
           hasStopButton: Boolean(el.querySelector(".agent-send.stop")),
           hasPicker: Boolean(modelBtn),
           modelText: (modelBtn?.textContent ?? modelEl?.textContent ?? "").trim(),

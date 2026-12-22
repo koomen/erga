@@ -37,6 +37,28 @@ import {
   type WindowRange,
 } from "./transcript-window";
 
+/** Provider diagnostics sometimes include request headers, credentials or signed links. */
+export const safeReason = (text: string) =>
+  text
+    .replace(/(https?:\/\/)(?:[^/\s]+@)?([^?#\s]+)[?#]\S+/gi, "$1$2?[hidden]")
+    .replace(/(https?:\/\/)[^/\s]+@/gi, "$1[hidden]@")
+    .replace(/((?:authorization|cookie|api[-_ ]?key|access[-_ ]?token|password|secret|token)["']?\s*[:=]\s*)[^\r\n]+/gi, "$1[hidden]")
+    .replace(/\b(?:(?:Bearer|Basic)\s+\S+|(?:sk-|gh[pousr]_|github_pat_|eyJ)[\w.-]{8,})/gi, "[hidden]");
+const details = (reason: string) => `<details class="agent-detail"><summary>Details</summary>${esc(safeReason(reason))}</details>`;
+
+/** Keep the next action visible, with long provider diagnostics under Details. */
+export function errorLine(reason: string) {
+  const text = safeReason(reason);
+  const instruction = /(?:Check the API key and its account|Erga sent a request that|Say "go on" to )/.exec(text);
+  if (
+    /^(Your agent used |The agent stopped after |The model declined |The model's answer |The connection to the model )/.test(text) ||
+    (instruction && text.length < 100)
+  )
+    return esc(text);
+  if (instruction) return esc(text.slice(instruction.index)) + details(text.slice(0, instruction.index).trim());
+  return "The agent stopped. Check its last step before trying again." + details(text);
+}
+
 /**
  * A tool call's line, as HTML: what it does, its file, its detail and its picture. A call with no verb of its own
  * shows its name, which an agent service or an outside agent chose, as do its file, detail and picture: each one is
@@ -53,12 +75,16 @@ export function toolLine(
     item.via == "external"
       ? `<span class="via" title="${esc(opts.externalTip ?? "An outside agent, working as your agent")}">External agent:</span> `
       : "";
-  return `<span>${via}${item.status == "running" ? doing : item.status == "error" ? `${doing} failed:` : done}${what}${item.detail ? `<span class="detail">${esc(item.detail)}</span>` : ""}${item.image ? `<img class="shot" alt="${esc(opts.imageAlt ?? "What the agent saw")}" src="${esc(item.image)}">` : ""}</span>`;
+  if (item.status === "error" && item.detail === "Not approved.")
+    return `<span>${via}${doing}${what}<span class="detail">Not approved.</span></span>`;
+  if (item.status === "error") return `<div>${via}${doing} failed${what}.${item.detail ? details(item.detail) : ""}</div>`;
+  return `<span>${via}${item.status == "running" ? doing : done}${what}${item.detail ? `<span class="detail">${esc(item.detail)}</span>` : ""}${item.image ? `<img class="shot" alt="${esc(opts.imageAlt ?? "What the agent saw")}" src="${esc(item.image)}">` : ""}</span>`;
 }
 
 export interface ChatOptions {
   /** The log's element (#agent-log) and its "Jump to latest" button. */
   logEl: HTMLElement;
+  checkStatus?: () => Promise<void> | undefined;
   jump: HTMLButtonElement;
   /** What a tool call says while it runs, and once done: [doing, done]; others show their name. */
   verbs: Record<string, [string, string]>;
@@ -122,7 +148,7 @@ export interface Chat {
   /** A message of this tab's is on its way, or the transcript has it and the agent hasn't said it works on it yet. */
   awaiting(): boolean;
   /** Drops pending/failed outgoing bubbles when switching to a different thread. */
-  clearPending(): void;
+  clearPending(forgetParked?: boolean): void;
   /** Park this service thread's outgoing rows until the same account and thread return. */
   serviceScope(key: string | null): void;
 }
@@ -242,8 +268,9 @@ export function chat(opts: ChatOptions): Chat {
       return el;
     }
     if (item.at != null && !(item.kind == "tool" && item.status == "asking")) el.dataset.time = clock.format(item.at);
-    if (item.kind == "error") el.textContent = item.text;
-    else if (item.kind == "assistant") answer(el, i);
+    if (item.kind === "error") {
+      el.innerHTML = errorLine(item.text);
+    } else if (item.kind == "assistant") answer(el, i);
     else if (item.kind == "thinking") {
       el.classList.toggle("whole", as == "whole");
       el.append(Object.assign(document.createElement("span"), { textContent: as == "whole" ? item.text.trim() : lastLine(item.text) }));
@@ -786,9 +813,11 @@ export function chat(opts: ChatOptions): Chat {
       m.el.classList.remove("pending", "unconfirmed");
       m.el.classList.add("failed");
       m.el.querySelector(".send-unconfirmed")?.remove();
-      const note = document.createElement("span");
+      const note = document.createElement("div");
       note.className = "send-failed";
-      note.textContent = `Not sent: ${effect.reason}. `;
+      const brief = ["the turn has ended", "no turn is running"].includes(effect.reason);
+      note.textContent = brief ? `Not sent: ${effect.reason}. ` : "Not sent. ";
+      if (!brief && effect.reason) note.insertAdjacentHTML("beforeend", details(effect.reason));
       const again = Object.assign(document.createElement("button"), { type: "button", textContent: "Try again" });
       again.addEventListener("click", () => step(id, { t: "retry" }));
       note.append(again);
@@ -800,10 +829,21 @@ export function chat(opts: ChatOptions): Chat {
       m.el.classList.replace("pending", "unconfirmed");
       const note = document.createElement("span");
       note.className = "send-unconfirmed";
-      note.textContent =
-        scope || rows !== sends
-          ? "Delivery unconfirmed. Check the conversation before sending again."
-          : "Delivery unconfirmed: the agent hasn't said it has this message. It may have it, even after this turn ends; it shows here as sent once it does, or Not sent if it refuses it.";
+      note.textContent = "Delivery unconfirmed. ";
+      const check = opts.checkStatus;
+      if (check) {
+        const button = Object.assign(document.createElement("button"), { type: "button", textContent: "Check status" });
+        button.addEventListener("click", async () => {
+          button.disabled = true;
+          try {
+            await check();
+          } finally {
+            button.disabled = false;
+            button.textContent = "Check again";
+          }
+        });
+        note.append(button);
+      }
       m.el.append(note);
       pin();
     } else if (effect?.t == "resend") {
@@ -925,10 +965,10 @@ export function chat(opts: ChatOptions): Chat {
     return slice.map((el) => el.outerHTML).join("");
   };
 
-  function clearPending() {
+  function clearPending(forgetParked = true) {
     for (const m of sends.values()) m.el.remove();
     sends.clear();
-    parked.clear();
+    if (forgetParked) parked.clear();
     awaited = false;
   }
 

@@ -25,5 +25,6 @@ export type EditMode =
       timescale?: number;
       check?: boolean;
       comment?: true;
+      handle?: string;
     }
   | { type: "erga-mode"; mode: "view" };

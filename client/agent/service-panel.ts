@@ -103,10 +103,10 @@ export interface ServicePanel {
 }
 
 /** Instantiates the adapter for `kind`. Adding a new protocol (e.g. AG-UI) adds one branch here. */
-export function createServiceAdapter(kind: AgentServiceKind, baseUrl: string, name: string): AgentServiceAdapter {
+export function createServiceAdapter(kind: AgentServiceKind, baseUrl: string, name: string, signal?: AbortSignal): AgentServiceAdapter {
   switch (kind) {
     case "quartermaster":
-      return quartermasterAdapter(baseUrl, name);
+      return quartermasterAdapter(baseUrl, name, signal);
   }
 }
 

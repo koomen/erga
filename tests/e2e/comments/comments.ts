@@ -40,6 +40,7 @@ export interface Thread {
   id: string;
   quote: string;
   comments: {
+    id: string;
     by: string;
     via?: string;
     unread?: true;

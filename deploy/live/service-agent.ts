@@ -399,6 +399,7 @@ export async function checkServiceAgent(o: {
 
     // 3. Header menu lists past runs (`listRuns`).
     await tab.locator("#agent-model-btn").click();
+    await tab.locator("#agent-menu .more .pick").click();
     const menuText = await o.until(async () => {
       const t =
         (await tab!
@@ -410,6 +411,7 @@ export async function checkServiceAgent(o: {
     if (!menuText) return fail("header menu did not list past runs from the service");
     await tab.keyboard.press("Escape");
 
+    await tab.keyboard.press("Escape");
     // 4. Start a second run and cancel it via the Stop button.
     await tab.locator("#agent-input").fill("Cancel this run");
     await tab.locator("#agent-send").click();

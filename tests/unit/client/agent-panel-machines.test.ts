@@ -91,7 +91,7 @@ test("a new conversation drops a failed message; one on its way stays", () => {
 // (The rest of the question is the page's: tests/e2e/agent/panel.ts, asksFirst.)
 test("a new conversation: only New conversation while it asks starts one; asked again, it still asks", () => {
   expect(newAskStep("idle", { t: "confirm" })).toEqual({ state: "idle", start: false });
-  expect(newAskStep("asking", { t: "new", empty: false })).toEqual({ state: "asking", start: false });
+  expect(newAskStep("asking", { t: "new" })).toEqual({ state: "asking", start: false });
 });
 
 const facts = (f: Partial<SendFacts>): SendFacts => ({ off: null, reading: 0, text: "hi", files: 0, ...f });
@@ -291,7 +291,7 @@ test("connectionStep tracks connect -> disconnect -> dismiss/remind -> reconnect
 
 test("the panel's menu: each choice closes it; Disconnect asks a second time only for an agent at work", () => {
   let r = pickerStep(CLOSED_PICKER, { t: "toggle" });
-  expect(r).toEqual({ state: { open: true, sure: null }, effect: null });
+  expect(r).toEqual({ state: { open: "agents", sure: null }, effect: null });
 
   // An idle agent: one press. The one in use, or another: the same.
   expect(pickerStep(r.state, { t: "disconnect", id: "local:one", working: false })).toEqual({
@@ -300,13 +300,13 @@ test("the panel's menu: each choice closes it; Disconnect asks a second time onl
   });
   // An agent at work: the first press asks (the menu stays), the second one does it.
   r = pickerStep(r.state, { t: "disconnect", id: "local:one", working: true });
-  expect(r).toEqual({ state: { open: true, sure: "local:one" }, effect: null });
+  expect(r).toEqual({ state: { open: "agents", sure: "local:one" }, effect: null });
   expect(pickerStep(r.state, { t: "disconnect", id: "local:one", working: true })).toEqual({
     state: CLOSED_PICKER,
     effect: { t: "disconnect", id: "local:one" },
   });
   // Closed and opened again, it asks again.
-  expect(pickerStep(pickerStep(r.state, { t: "close" }).state, { t: "toggle" }).state).toEqual({ open: true, sure: null });
+  expect(pickerStep(pickerStep(r.state, { t: "close" }).state, { t: "toggle" }).state).toEqual({ open: "agents", sure: null });
 
   // A row: the one in use changes nothing; another switches to it. Connect your agent… opens the dialog.
   expect(pickerStep(r.state, { t: "pick", id: "sonnet", current: "sonnet" })).toEqual({ state: CLOSED_PICKER, effect: null });
@@ -352,6 +352,8 @@ test("Connect an agent: one row is open at a time, the bridge's copy waits for i
 test("the head's title names the agent in use: a connected agent with its dot, a built-in model as Erga Agent", () => {
   const local = (label: string, disconnected = false): PickerOption => ({ id: "local:a", label, group: "local", disconnected });
   const view = (choice: string | null, options: PickerOption[], label = "") => headHtml({ label, choice, options });
+  for (const agent of ["codex", "codex-app-server"])
+    expect(view("local:a", [{ ...local("Agent pane"), agent }])).toContain("<b>Agent pane</b> (Codex)");
   const DOT = `<span class="dot"></span>`;
   expect(view("local:a", [local('Antigravity ("erga")')])).toBe(`${DOT}<b>Antigravity</b> (&quot;erga&quot;)`);
   expect(view("local:a", [local("Claude Code (manager)")])).toBe(`${DOT}<b>Claude Code</b> (manager)`);
@@ -362,8 +364,8 @@ test("the head's title names the agent in use: a connected agent with its dot, a
     "Detach",
     "Remove",
   ]);
-  expect(view("opus", [{ id: "opus", label: "Opus 5.5", group: "embedded" }])).toBe("<b>Erga Agent</b> (Opus 5.5)");
-  expect(view("opus", [{ id: "opus", label: "Opus 5.5", group: "embedded", key: "own" }])).toBe("<b>Erga Agent</b> (Opus 5.5, your key)");
+  expect(view("opus", [{ id: "opus", label: "Opus 5.5", group: "embedded" }])).toBe("<b>Erga Agent</b>");
+  expect(view("opus", [{ id: "opus", label: "Opus 5.5", group: "embedded", key: "own" }])).toBe("<b>Erga Agent</b>");
   // No option in use: the server's own word ("off"), or none.
   expect(view(null, [], "off")).toBe("<b>Erga Agent</b> (off)");
   expect(view(null, [])).toBe("<b>Erga Agent</b>");
