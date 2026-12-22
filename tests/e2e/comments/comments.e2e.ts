@@ -179,7 +179,7 @@ journey("comments in the editor", () => {
     // A reply, in the thread's own box (a click on the box's edge gives its text the keys): the same.
     await tab.page.locator("erga-comment-box #box").click({ position: { x: 2, y: 12 } });
     await boxFocused(ed, "Reply");
-    await ed.type("Or July.");
+    await ed.type("Or [July](/logo.png).");
     seen = await frames(ed);
     await ed.press("Enter");
     await expect.poll(() => cards(ed)).toEqual([ASKED]);
@@ -196,7 +196,7 @@ journey("comments in the editor", () => {
     expect(t.quote).toBe("Lisbon in May");
     expect(t.comments.map((c) => [c.by, c.text])).toEqual([
       ["tester", "June is cheaper?"],
-      ["tester", "Or July."],
+      ["tester", "Or [July](/logo.png)."],
     ]);
   });
 
@@ -221,6 +221,13 @@ journey("comments in the editor", () => {
     // while its connection is up, and one that came back (a release, a sleep) kept the threads it had.
     const other = await secondPage(tab, ed, undefined, "editor", watchSockets);
     await expect.poll(() => cards(other)).toEqual([ASKED]);
+    // A link in the saved reply opens on the app origin and leaves the card at rest.
+    const opened = other.page.context().waitForEvent("page");
+    await other.clickIn("erga-comments", ".msg a");
+    const link = await opened;
+    await expect.poll(() => link.url()).toBe(s.root + "/logo.png");
+    await link.close();
+    expect(await theBox(other)).toBeNull();
     await goOffline(other);
     expect((await runTool(s.root, "comment", { document: id, action: "resolve", thread })).ok).toBe(true);
     await other.page.context().setOffline(false);
@@ -254,10 +261,11 @@ journey("comments in the editor", () => {
     const reply = (text: string, as: { cookie?: string; token?: string }) =>
       runTool(s.root, "comment", { document: id, action: "reply", thread, text }, as);
     expect((await reply("Me too.", { cookie: await signIn(s.root, cy) })).ok).toBe(true);
-    expect((await reply("Noted.", { token: (await newToken(s.root, { label: "Edit test" })).token })).ok).toBe(true);
+    expect((await reply("**Total** · **$36**", { token: (await newToken(s.root, { label: "Edit test" })).token })).ok).toBe(true);
     // An agent's comment shows the agent: its name, then whose it is; a shared agent's picture is its label's letter.
-    const others = `C ${cy} now Me too. E Edit test tester’s agent now Noted.`;
+    const others = `C ${cy} now Me too. E Edit test tester’s agent now Total · $36`;
     await expect.poll(() => cards(ed)).toEqual([`${ASKED} ${others}`]);
+    expect(await ed.comments(`[...C.querySelectorAll(".msg strong")].map(n => n.textContent)`)).toEqual(["Total", "$36"]);
     // Only the person's own two comments have a pencil.
     expect(await ed.comments<number>(`C.querySelectorAll("[data-act=edit]").length`)).toBe(2);
     const editBox = async () => {
@@ -287,7 +295,8 @@ journey("comments in the editor", () => {
 
     // Enter: the comment as edited, at once, with its pencil and the thread's box for a reply; its answer changes nothing.
     for (let i = 0; i < 16; i++) await ed.press("Backspace");
-    await ed.type("June, then.");
+    const source = "*June*, then.";
+    await ed.type(source);
     seen = await frames(ed);
     await ed.press("Enter");
     const edited = `T tester now · edited June, then. T tester now Or July. ${others}`;
@@ -296,7 +305,7 @@ journey("comments in the editor", () => {
     await edits.pass();
     await settle(tab.page);
     ({ card, box } = await seen.stop());
-    expect(held(box)).toEqual(["June, then."]);
+    expect(held(box)).toEqual([source]);
     expect(looks(card.slice(card.findIndex((f) => f.text.includes("June, then."))))).toEqual([
       { text: edited, acts: "edit resolve close edit", box: "Reply", top: card[0].top, height: card[0].height },
     ]);
@@ -305,30 +314,30 @@ journey("comments in the editor", () => {
     // edit's box is never empty.
     seen = await frames(ed);
     await ed.clickIn("erga-comments", "[data-act=edit]");
-    await expect.poll(editBox).toEqual("June, then.");
+    await expect.poll(editBox).toEqual(source);
     await boxFocused(ed, "Edit your comment");
     await expect.poll(boxUp).toBe(true);
     await ed.press("Escape");
     await expect.poll(() => cards(ed)).toEqual([edited]);
     expect(await editBox()).toBeNull();
     ({ card, box } = await seen.stop());
-    expect(held(box)[0]).toBe("June, then.");
+    expect(held(box)[0]).toBe(source);
     expect(held(box)).not.toContain("");
-    expect(looks(card).map((f) => f.box)).toEqual(["Reply", "June, then.", "Edit your comment"]);
+    expect(looks(card).map((f) => f.box)).toEqual(["Reply", source, "Edit your comment"]);
     // (The last frame is the first one's picture again.)
     expect(looks([card.at(-1)!])).toEqual(looks([card[0]]));
     expect(new Set(card.map((f) => `${f.top} ${f.height}`)).size).toBe(1);
 
     // Refused (Save and Cancel are the box's buttons): the box stays open with the text it sent, and the reason above it.
     await ed.clickIn("erga-comments", "[data-act=edit]");
-    await expect.poll(editBox).toEqual("June, then.");
+    await expect.poll(editBox).toEqual(source);
     await boxFocused(ed, "Edit your comment");
     await ed.type("!");
     await pressOn(tab.page, "erga-comment-box >> .save");
     // (The API's refusal as its body says it, with the status of an answer.)
     await edits.answer(200, { ok: false, error: "The server is busy." });
     await expect.poll(() => ed.comments<string | null>(`C.querySelector(".err")?.textContent ?? null`)).toEqual("The server is busy.");
-    expect(await editBox()).toBe("June, then.!");
+    expect(await editBox()).toBe(source + "!");
     // (Cancel, with other words than the comment's in the box, asks first.)
     await pressOn(tab.page, "erga-comment-box >> .cancel");
     await ed.clickIn("erga-comments", "[data-act=discard]");
@@ -337,7 +346,7 @@ journey("comments in the editor", () => {
 
     // In the table: the new text, and when it was edited.
     const [c] = (await threadsOf(s.root, id))[0].comments;
-    expect(c.text).toBe("June, then.");
+    expect(c.text).toBe(source);
     expect(c.edited_at).toBeTruthy();
   });
 

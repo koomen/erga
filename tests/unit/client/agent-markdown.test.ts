@@ -1,8 +1,8 @@
-// A reply's Markdown as the agent's panel draws it (client/agent/markdown.ts): each construct's elements, what stays
+// A reply's Markdown as the agent's panel draws it (shared/browser/markdown.ts): each construct's elements, what stays
 // as written, which addresses become links, that no text of a reply becomes HTML, and a reply that streams.
 
 import { expect, test } from "bun:test";
-import { address, markdown } from "../../../client/agent/markdown.ts";
+import { address, commentMarkdown, markdown } from "../../../shared/browser/markdown.ts";
 import { cpuRatio } from "../../helpers/cpu.ts";
 
 const md = (src: string, streaming = false) => markdown(src, streaming).join("");
@@ -260,4 +260,16 @@ test("marks and blocks nest only so deep, and a long line of marks is drawn in l
     md(ticks);
   });
   expect(cost.ratio, `${cost.cpuMs.toFixed(1)} ms vs base ${cost.baseMs.toFixed(1)} ms`).toBeLessThan(20);
+});
+
+test("comments mark mentions in prose, keeping code and link addresses literal", () => {
+  const src = "**@[ada]**\r\n- @agent see [notes](https://example.com/@agent)\n- `@[ada]` and [no](javascript:bad)\n\n```\n@agent <b>\n```";
+  expect(commentMarkdown(src)).toBe(
+    '<p><strong><span class="mention" title="Person">@ada</span></strong></p>' +
+      '<ul><li><span class="mention" title="Agent">@agent</span> see ' +
+      link("https://example.com/@agent", "notes") +
+      "</li><li><code>@[ada]</code> and no</li></ul><pre><code>@agent &lt;b&gt;</code></pre>"
+  );
+  expect(commentMarkdown("_@agent_")).toBe("<p><em>@agent</em></p>");
+  expect(commentMarkdown(">")).toBe("&gt;");
 });

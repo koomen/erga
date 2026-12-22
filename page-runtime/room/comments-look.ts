@@ -39,6 +39,23 @@ ${LOOK}
 .sp { flex: 1; }
 /* (As wide as an edit's box has room for its text, and its lines as high: the text stays where it is as the box opens.) */
 .msg { margin: 4px 6px 10px 30px; font-size: 13.5px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg :where(p, ul, ol, pre, blockquote, h1, h2, h3, h4, h5, h6) { margin: 0; font-size: inherit; }
+.msg > * + *, .msg blockquote > * + * { margin-top: 6px; }
+.msg a { color: var(--link); text-underline-offset: 2px; }
+.msg :is(ul, ol) { padding-left: 18px; }
+.msg li.task { list-style: none; }
+.msg li.task::before { content: "☐ "; margin-left: -16px; }
+.msg li.done::before { content: "☑ "; }
+.msg blockquote { padding-left: 8px; border-left: 2px solid var(--rule); }
+.msg :is(code, pre) { font: 12px/17px ui-monospace, monospace; background: color-mix(in srgb, var(--rule) 70%, transparent);
+  border-radius: 4px; padding: 1px 3px; }
+.msg pre { padding: 6px; white-space: pre; }
+.msg pre code { background: none; padding: 0; }
+.msg :is(pre, .table) { overflow-x: auto; scrollbar-width: thin; }
+.msg table { border-collapse: collapse; width: max-content; }
+.msg :is(th, td) { padding: 2px 4px; border: 1px solid var(--rule); max-width: 180px; text-align: left; }
+.msg .r { text-align: right; }
+.msg .c { text-align: center; }
 .mention { background: color-mix(in srgb, var(--caret) 14%, transparent); color: var(--link); border-radius: 5px; padding: 1px 4px; }
 .dim .msg:last-child { margin-bottom: 0; }
 /* A comment's pictures, small; one opens whole over the page (#whole). */

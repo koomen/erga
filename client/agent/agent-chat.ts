@@ -19,7 +19,7 @@ import type { FileRef } from "../../shared/attach";
 import { fileChip } from "./attach-ui";
 import { sendStep, type SendEvent, type SendState } from "./sends";
 import { esc } from "../../shared/html";
-import { markdown } from "./markdown";
+import { markdown } from "../../shared/browser/markdown";
 import {
   BOTTOM_PX,
   buildRows,

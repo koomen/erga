@@ -51,7 +51,7 @@ import {
   type Effect,
   type Thread,
 } from "./comments-state";
-import { messageHTML } from "../../shared/browser/mentions";
+import { commentMarkdown } from "../../shared/browser/markdown";
 import { KEPT } from "../../shared/browser/look";
 import type { Shows } from "../../shared/browser/zoom";
 import { ms } from "../../shared/browser/timescale";
@@ -776,11 +776,11 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       : "";
     return `${error ? `<p class="err${edit}" role="alert">${esc(error)}</p>` : ""}${ask}<div class="slot${edit}"><div class="reply${edit && `${edit} was`}" aria-hidden="true"><div class="draft"><div class="text" data-ph="${label}"${text == null ? "" : ` data-text="${esc(text)}"`}></div></div>${PRESSES[edit ? "edit" : "send"]}</div></div>${edit ? "" : hint()}`;
   };
-  /** The comment a card sent, on its way: as it will show, with its ✎ (and its thread's ✓, on a new comment). */
+  const message = (text: string, mark = "") => `<div class="msg"${mark}>${commentMarkdown(text)}</div>`;
+  /** A comment on its way, with its pencil and, for a new thread, Resolve. */
   const sentHTML = (card: string, resolve: boolean) =>
     card in state.sending
-      ? whoHTML(o.me, undefined, shortTime(new Date().toISOString()), resolve, { edit: "", close: resolve }) +
-        `<p class="msg">${messageHTML(state.sending[card])}</p>`
+      ? whoHTML(o.me, undefined, shortTime(new Date().toISOString()), resolve, { edit: "", close: resolve }) + message(state.sending[card])
       : "";
   /** One comment: as it is (an edit on its way: as edited), with ✎ on one's own (not an agent's); or its edit's box. */
   function commentHTML(c: Comment, first: boolean, on: boolean) {
@@ -795,7 +795,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     if (state.editing?.comment == c.id) return who(false) + slotHTML(key, "Edit your comment", c.text);
     const text = state.sending[key] ?? c.text;
     const mark = c.unread ? ` data-unread="${esc(c.id)}"` : "";
-    return who(true) + (text || !c.images?.length ? `<p class="msg"${mark}>${messageHTML(text)}</p>` : "") + pics.html(c.images, mark);
+    return who(true) + (text || !c.images?.length ? message(text, mark) : "") + pics.html(c.images, mark);
   }
   /**
    * The person's agent, asked by them in this thread: "Agent is typing…" while it works (whichever agent of theirs
@@ -831,9 +831,11 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
   // ------------------------------------------------------------ their events
 
   const threadOf = (el: Element) => (el.closest("[data-thread]") as HTMLElement | null)?.dataset.thread;
+  box.addEventListener("auxclick", (e) => win.__ergaReader?.follow(e));
   box.addEventListener("mousedown", (e) => e.preventDefault());
   box.addEventListener("click", (e) => {
     const target = e.target as Element;
+    if (target.closest("a")) return win.__ergaReader?.follow(e);
     if (target.closest("#undo")) return send({ type: "undo" });
     if (target.closest("#cbtn")) return compose();
     const id = threadOf(target);

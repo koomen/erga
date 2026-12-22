@@ -302,6 +302,7 @@ export default function reader(C: ReaderConfig): void {
   }
   window.__ergaReader = {
     config: C,
+    follow,
     keys: {
       held: keys,
       letGo: () => {

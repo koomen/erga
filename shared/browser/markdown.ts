@@ -1,4 +1,4 @@
-// A reply's Markdown, as the agent's panel draws it (agent-chat.ts): headings, rules, lists, tables, quotes, code,
+// Markdown in the agent's panel and in comments: headings, rules, lists, tables, quotes, code,
 // bold, italic, struck text and links. The reply's text never becomes HTML by itself: every character of it is
 // escaped, and this file writes a fixed set of elements around it, with no attribute from the reply but a link's
 // address and a file's tooltip. A link gets an address only when the address is a web one or a page of this Erga. A
@@ -15,7 +15,11 @@
 // Trap: a new element or attribute here is a new way for a reply's text into the page. Escape all of it (esc), and add
 // its case to tests/unit/client/agent-markdown.test.ts.
 
-import { esc } from "../../shared/html";
+import { esc } from "../html";
+import { MENTION_AT, messageHTML } from "./mentions";
+
+/** A link label can have marks and mentions but never another link. */
+type Prose = { comment: boolean; links: boolean };
 
 /** Marks and blocks nest this deep; a deeper one stays as written, so no reply makes the parser recurse without end. */
 const DEEP = 12;
@@ -95,9 +99,9 @@ interface Read {
 
 /**
  * A line's text with its marks: code, bold, italic, struck, links. `tail`: the text is the end of a reply that
- * streams. `links: false` inside a link's label.
+ * streams. Read a mention against its surrounding text: the underscores in _@agent_ are part of the tag check.
  */
-function inline(s: string, tail = false, links = true, depth = 0): string {
+function inline(s: string, tail: boolean, prose: Prose, depth = 0, source = s, offset = 0): string {
   let out = "";
   /** The marks with no end in `s`: a later one of them is plain text, and is not looked for again. */
   const none = new Set<string>();
@@ -123,26 +127,29 @@ function inline(s: string, tail = false, links = true, depth = 0): string {
         out += esc(s.slice(i, i + n));
         i += n;
       }
+    } else if (c == "@" && prose.comment && (m = at(MENTION_AT, source, offset + i))) {
+      out += messageHTML(m[0]);
+      i += m[0].length;
     } else if (c == "<" && (m = at(BR, s, i))) {
       out += "<br>";
       i += m[0].length;
-    } else if (links && c == "<" && (m = at(AUTO, s, i))) {
+    } else if (prose.links && c == "<" && (m = at(AUTO, s, i))) {
       out += anchor(m[1], esc(m[1]));
       i += m[0].length;
     } else if (
-      links &&
+      prose.links &&
       (c == "[" || (c == "!" && s[i + 1] == "[")) &&
       !none.has("[") &&
-      (r = readLink(s, c == "!" ? i + 1 : i, tail, none))
+      (r = readLink(s, c == "!" ? i + 1 : i, tail, none, prose))
     ) {
       out += r.html;
       i = r.end;
-    } else if (links && c == "h" && !/\w/.test(s[i - 1] ?? "") && (m = at(BARE, s, i))) {
+    } else if (prose.links && c == "h" && !/\w/.test(s[i - 1] ?? "") && (m = at(BARE, s, i))) {
       let url = m[0].replace(/[.,;:!?'"]+$/, "");
       while (url.endsWith(")") && url.split("(").length < url.split(")").length) url = url.slice(0, -1);
       out += anchor(url, esc(url));
       i += url.length;
-    } else if ((c == "*" || c == "_" || c == "~") && (r = readMark(s, i, tail, links, depth, none))) {
+    } else if ((c == "*" || c == "_" || c == "~") && (r = readMark(s, i, tail, prose, depth, none))) {
       out += r.html;
       i = r.end;
     } else {
@@ -154,7 +161,7 @@ function inline(s: string, tail = false, links = true, depth = 0): string {
 }
 
 /** Bold, italic or struck text that starts at `i`, or null. */
-function readMark(s: string, i: number, tail: boolean, links: boolean, depth: number, none: Set<string>): Read | null {
+function readMark(s: string, i: number, tail: boolean, prose: Prose, depth: number, none: Set<string>): Read | null {
   const c = s[i];
   // (Three marks: italic around bold.)
   const n = run(s, i) == 2 ? 2 : 1;
@@ -165,14 +172,14 @@ function readMark(s: string, i: number, tail: boolean, links: boolean, depth: nu
   if (depth >= DEEP || from >= s.length || /\s/.test(s[from]) || ((c == "_" || n == 1) && /\w/.test(s[i - 1] ?? ""))) return null;
   const tag = c == "~" ? "del" : n == 2 ? "strong" : "em";
   const end = none.has(mark) ? -1 : closer(s, from, mark);
-  if (end >= 0) return { html: `<${tag}>${inline(s.slice(from, end), false, links, depth + 1)}</${tag}>`, end: end + n };
+  if (end >= 0) return { html: `<${tag}>${inline(s.slice(from, end), false, prose, depth + 1, s, from)}</${tag}>`, end: end + n };
   none.add(mark);
   // Still open at the end of a reply that streams: drawn as closed.
-  return tail ? { html: `<${tag}>${inline(s.slice(from), true, links, depth + 1)}</${tag}>`, end: s.length } : null;
+  return tail ? { html: `<${tag}>${inline(s.slice(from), true, prose, depth + 1)}</${tag}>`, end: s.length } : null;
 }
 
 /** The link whose label starts at `i` ("["), or null: [label](address). */
-function readLink(s: string, i: number, tail: boolean, none: Set<string>): Read | null {
+function readLink(s: string, i: number, tail: boolean, none: Set<string>, prose: Prose): Read | null {
   let depth = 0,
     j = i;
   for (; j < s.length; j++) {
@@ -191,21 +198,21 @@ function readLink(s: string, i: number, tail: boolean, none: Set<string>): Read 
     else if (s[k] == ")" && --par == 0) break;
   }
   // The address is still on its way: the label, as the link it will be, with no address yet.
-  if (k >= s.length) return tail ? { html: link(label, s.slice(j + 2), true), end: s.length } : null;
+  if (k >= s.length) return tail ? { html: link(label, s.slice(j + 2), true, prose), end: s.length } : null;
   let url = s
     .slice(j + 2, k)
     .trim()
     .replace(/\s+("[^"]*"|'[^']*')$/, "");
   if (url.startsWith("<") && url.endsWith(">")) url = url.slice(1, -1);
-  return { html: link(label, url, false), end: k + 1 };
+  return { html: link(label, url, false, prose), end: k + 1 };
 }
-function link(label: string, url: string, partial: boolean) {
+function link(label: string, url: string, partial: boolean, prose: Prose) {
   const { kind, href } = address(url);
   if (kind == "file" && (!partial || /^file:/i.test(href))) {
     const title = partial ? "" : ` title="${esc(fileTitle(url.trim()))}"`;
     return `<code class="ref"${title}>${esc(label.replace(/`|\*\*/g, "") || url)}</code>`;
   }
-  const html = inline(label, false, false) || esc(url);
+  const html = inline(label, false, { ...prose, links: false }) || esc(url);
   if (partial) return /^(https?:|\/)/i.test(href) ? `<a>${html}</a>` : html;
   return kind == "web" || kind == "page" ? anchor(href, html) : html;
 }
@@ -266,7 +273,7 @@ const startsBlock = (lines: string[], j: number, tail: boolean) =>
   tableAt(lines, j, tail);
 
 /** The blocks of `lines`, each as one element's HTML. `tail`: the last line is the end of a reply that streams. */
-function parse(lines: string[], tail: boolean, depth: number): string[] {
+function parse(lines: string[], tail: boolean, depth: number, prose: Prose): string[] {
   const out: string[] = [];
   const last = lines.length - 1;
   for (let i = 0; i <= last; ) {
@@ -282,7 +289,7 @@ function parse(lines: string[], tail: boolean, depth: number): string[] {
       i = j + 1;
     } else if ((m = RE.heading.exec(line))) {
       const text = headingText(m[2] ?? "");
-      if (text) out.push(`<h${m[1].length}>${inline(text, tail && i == last)}</h${m[1].length}>`);
+      if (text) out.push(`<h${m[1].length}>${inline(text, tail && i == last, prose)}</h${m[1].length}>`);
       i++;
     } else if (RE.rule.test(line)) {
       out.push("<hr>");
@@ -294,7 +301,7 @@ function parse(lines: string[], tail: boolean, depth: number): string[] {
       const rows: string[][] = [];
       while (j <= last && lines[j].trim() && lines[j].includes("|")) rows.push(cells(lines[j++]));
       const row = (r: string[], tag: string, end: boolean) =>
-        `<tr>${head.map((_, k) => `<${tag}${align[k] ? ` class="${align[k]}"` : ""}>${inline(r[k] ?? "", end && k == r.length - 1)}</${tag}>`).join("")}</tr>`;
+        `<tr>${head.map((_, k) => `<${tag}${align[k] ? ` class="${align[k]}"` : ""}>${inline(r[k] ?? "", end && k == r.length - 1, prose)}</${tag}>`).join("")}</tr>`;
       const body = rows.map((r, k) => row(r, "td", tail && j > last && k == rows.length - 1)).join("");
       out.push(`<div class="table"><table><thead>${row(head, "th", tail && i == last)}</thead><tbody>${body}</tbody></table></div>`);
       i = j;
@@ -302,17 +309,17 @@ function parse(lines: string[], tail: boolean, depth: number): string[] {
       const inner: string[] = [];
       let j = i;
       while (j <= last && RE.quote.test(lines[j])) inner.push(lines[j++].replace(RE.quote, ""));
-      out.push(`<blockquote>${parse(inner, tail && j > last, depth + 1).join("")}</blockquote>`);
+      out.push(`<blockquote>${parse(inner, tail && j > last, depth + 1, prose).join("")}</blockquote>`);
       i = j;
     } else if (depth < DEEP && RE.item.test(line)) {
-      const l = list(lines, i, tail, depth);
+      const l = list(lines, i, tail, depth, prose);
       out.push(l.html);
       i = l.end;
     } else {
       let j = i + 1;
       while (j <= last && lines[j].trim() && !startsBlock(lines, j, tail)) j++;
       const text = lines.slice(i, j).map((l) => l.trim());
-      out.push(`<p>${inline(text.join("\n"), tail && j > last)}</p>`);
+      out.push(`<p>${inline(text.join("\n"), tail && j > last, prose)}</p>`);
       i = j;
     }
   }
@@ -320,7 +327,7 @@ function parse(lines: string[], tail: boolean, depth: number): string[] {
 }
 
 /** The list that starts at line `i`: its items, each with the lines indented under it (a list inside, a paragraph). */
-function list(lines: string[], i: number, tail: boolean, depth: number): Read {
+function list(lines: string[], i: number, tail: boolean, depth: number, prose: Prose): Read {
   const first = RE.item.exec(lines[i])!;
   const indent = indentOf(first[1]);
   const ordered = /\d/.test(first[2]);
@@ -351,7 +358,7 @@ function list(lines: string[], i: number, tail: boolean, depth: number): Read {
     }
     const task = /^\[([ xX])\][ \t]+(.*)$/.exec(content[0]);
     if (task) content[0] = task[2];
-    const inner = parse(content, tail && j > last, depth + 1)
+    const inner = parse(content, tail && j > last, depth + 1, prose)
       .join("")
       .replace(/^<p>([\s\S]*?)<\/p>/, "$1");
     html += `<li${task ? ` class="task${task[1] == " " ? "" : " done"}"` : ""}>${inner}</li>`;
@@ -374,12 +381,14 @@ function inCode(lines: string[], at: number) {
   return !!close;
 }
 
+const linesOf = (s: string) => s.replace(/\r\n?/g, "\n").split("\n");
+
 /**
  * A reply's Markdown as its blocks, in order: the HTML of one element each, safe in the page. `streaming`: the reply
  * is not whole yet. Then only the last blocks change as it grows.
  */
 export function markdown(src: string, streaming = false): string[] {
-  const lines = src.replace(/\r\n?/g, "\n").split("\n");
+  const lines = linesOf(src);
   if (streaming) {
     // What the end of the reply may still become is held back: the first characters of a code block's closing fence;
     // outside code, the first characters of a closing ** or ~~, and a mark with no text yet (#, -, 1., >, |).
@@ -393,5 +402,11 @@ export function markdown(src: string, streaming = false): string[] {
       if (RE.hold.test(lines[end])) lines.pop();
     }
   }
-  return parse(lines, streaming, 0);
+  return parse(lines, streaming, 0, { comment: false, links: true });
+}
+
+/** A posted comment or reply. Keep a lone marker visible if it would make the whole comment disappear. */
+export function commentMarkdown(text: string): string {
+  const html = parse(linesOf(text), false, 0, { comment: true, links: true }).join("");
+  return html.replace(/<[^>]*>/g, "").trim() ? html : esc(text);
 }

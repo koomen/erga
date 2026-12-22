@@ -2,7 +2,7 @@
 // Derived independently from HTML5, CSS, RFC 3986, RFC 9110, WHATWG URL, and SSRF security specs.
 
 import { Arbitrary, Schema } from "effect";
-import { address as mdAddress, markdown } from "../../../client/agent/markdown.ts";
+import { address as mdAddress, markdown } from "../../../shared/browser/markdown.ts";
 import { decodeFromPage, validNavPath } from "../../../contracts/page/messages.ts";
 import { checkHtml } from "../../../contracts/page/ops.ts";
 import { cleanPath, cleanRel, cleanTreePath, resolvePage } from "../../../document/model/pages.ts";
@@ -91,13 +91,13 @@ function xssStates(plan: XssScenario): Set<string> {
 
 defineOracle<XssScenario, XssScenario, Record<string, boolean>>({
   id: "security.sanitization.html-markdown-css-xss",
-  owns: ["contracts/page/ops.ts", "client/agent/markdown.ts", "contracts/page/messages.ts", "shared/html.ts", "server/security.ts"],
+  owns: ["contracts/page/ops.ts", "shared/browser/markdown.ts", "contracts/page/messages.ts", "shared/html.ts", "server/security.ts"],
   law: {
     id: "SECURITY.SANITIZATION.XSS_CSS_CSP",
     statement:
       "checkHtml rejects all script/on*/erga-* polyglots (including nested template, svg, noscript, slash/whitespace/quote-adjacent attrs); markdown never emits executable script, event handlers, or dangerous href schemes; decodeFromPage blocks CSS exfiltration/breakout and malformed/dangerous URL schemes; esc/jsonInScript neutralize HTML & script breakouts; withSecurity enforces CSP, frame-ancestors, nonces, and HSTS.",
     authority:
-      "HTML5 Spec; CSS Syntax Level 3; RFC 9110; contracts/page/ops.ts; client/agent/markdown.ts; contracts/page/messages.ts; shared/html.ts; server/security.ts",
+      "HTML5 Spec; CSS Syntax Level 3; RFC 9110; contracts/page/ops.ts; shared/browser/markdown.ts; contracts/page/messages.ts; shared/html.ts; server/security.ts",
   },
   arbitrary: Arbitrary.schema(XssScenarioSchema),
   histories: {

@@ -25,6 +25,8 @@ declare global {
     /** This script, for the editor and the page tools: its config, and what they tell it or take from it. */
     __ergaReader?: {
       config: ReaderConfig;
+      /** Follow a link inside a comment card, where the document listener cannot see it. */
+      follow(e: MouseEvent): void;
       /**
        * The keys pressed before the editor's script ran, on a page that loaded again with the focus in its text; and
        * the end of that hold: the editor takes the keys, or it stops.

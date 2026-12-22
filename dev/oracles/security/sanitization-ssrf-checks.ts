@@ -2,7 +2,7 @@
 // Pure helper module (no defineOracle), imported only by `dev/oracles/security/sanitization-ssrf-laws.ts`.
 
 import * as Y from "yjs";
-import { address as mdAddress, markdown } from "../../../client/agent/markdown.ts";
+import { address as mdAddress, markdown } from "../../../shared/browser/markdown.ts";
 import { authors, DocSet, dropFile, idAt, putText } from "../../../document/model/content.ts";
 import {
   baseName,
@@ -47,7 +47,7 @@ function throwsTree(fn: () => unknown): boolean {
   }
 }
 
-/** Exercises `shared/html.ts`, `server/security.ts`, and `client/agent/markdown.ts` boundaries for Oracle 1 (`html-markdown-css-xss`). */
+/** Exercises `shared/html.ts`, `server/security.ts`, and `shared/browser/markdown.ts` boundaries for Oracle 1 (`html-markdown-css-xss`). */
 export async function checkXssSanitizationBoundaries(failures: string[]): Promise<void> {
   // 1. shared/html.ts: esc, escapeHtmlText, escapeAttr, decodeEntities (named, case, decimal, hex, max 0x10ffff, overflow, prototype-safe!), escapeRe, jsonInScript, dateTag.
   const t0 = Date.UTC(2026, 9, 26, 12, 0, 0);
@@ -139,7 +139,7 @@ export async function checkXssSanitizationBoundaries(failures: string[]): Promis
     "server/security.ts withSecurity checks failed"
   );
 
-  // 3. client/agent/markdown.ts: address() all 4 kinds, inline marks/code/links/autolinks/bare/escapes/br/images, blocks (headings/hr/fences/tables/quotes/lists/tasks/DEEP), streaming hold & partial close.
+  // 3. shared/browser/markdown.ts: address() all 4 kinds, inline marks/code/links/autolinks/bare/escapes/br/images, blocks (headings/hr/fences/tables/quotes/lists/tasks/DEEP), streaming hold & partial close.
   const aWeb = mdAddress("https://example.com/a");
   const aMail = mdAddress("mailto:ada@example.com");
   const aPage = mdAddress("/ada/notes");
@@ -256,7 +256,7 @@ export async function checkXssSanitizationBoundaries(failures: string[]): Promis
       sTrailingMark[0] === "<p>hello</p>" &&
       deepQuote.includes("leaf") &&
       deepEm.includes("x"),
-    "client/agent/markdown.ts address/blocks/inline/streaming checks failed"
+    "shared/browser/markdown.ts address/blocks/inline/streaming checks failed"
   );
 }
 
