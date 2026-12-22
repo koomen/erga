@@ -7,8 +7,8 @@
 // (gate.ts, test-run.ts: `bun erga test <branch>`), on the tree that `bun erga merge` puts on main. Until 2026-12-01
 // each push ran it too, outside the gate's lock: the same code ran 4 or 5 times, each run one more chance of a flake.
 
-import { branchRefusal } from "../../deploy/cli/flow";
 import { sh } from "../../deploy/root";
+import { branchRefusal } from "./rules";
 
 /** Runs one step's command in the checkout: whether it passed, and all it printed. */
 export type Run = (cmd: string[]) => { ok: boolean; out: string };

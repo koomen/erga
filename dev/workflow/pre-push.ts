@@ -1,7 +1,7 @@
 // The pre-push hook (dev/workflow/hooks/pre-push): a push to main, verify or verify's lock (refs/erga/) stops,
 // unless `bun erga` makes it (ERGA_CLI_PUSH). git gives each ref of the push on stdin: <local ref> <local sha> <remote ref> <remote sha>.
 
-import { pushRefusal } from "../../deploy/cli/flow";
+import { pushRefusal } from "./rules";
 
 const lines = (await new Response(Bun.stdin.stream()).text()).split("\n").filter(Boolean);
 for (const line of lines) {

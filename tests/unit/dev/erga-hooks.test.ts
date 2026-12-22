@@ -30,8 +30,7 @@ test("after prepare, a plain git push to main stops and a feature branch goes th
     };
     const repo = join(tmp, "repo");
     mkdirSync(join(repo, "dev/workflow/hooks"), { recursive: true });
-    mkdirSync(join(repo, "deploy/cli"), { recursive: true });
-    for (const f of ["dev/workflow/hooks/pre-push", "dev/workflow/pre-push.ts", "deploy/cli/flow.ts", "dev/workflow/prepare.ts"])
+    for (const f of ["dev/workflow/hooks/pre-push", "dev/workflow/pre-push.ts", "dev/workflow/rules.ts", "dev/workflow/prepare.ts"])
       copyFileSync(join(ROOT, f), join(repo, f));
     chmodSync(join(repo, "dev/workflow/hooks/pre-push"), 0o755);
     run(tmp, "git", "init", "-q", "--bare", "remote.git");

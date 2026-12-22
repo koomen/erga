@@ -1,9 +1,6 @@
-// What `bun erga` decides: when a merge or a release must stop, the message of a squashed merge, the next
-// release's version and notes, a rollback's version, and `bun erga status`'s text. Pure: no network, no git, no files
-// (deploy/cli/observe.ts reads git and the instances; deploy/cli/main.ts acts).
-
-/** The branches that `bun erga` moves: main (merge) and verify (try). */
-export const PROTECTED = ["main", "verify"] as const;
+// What `bun erga` decides of releases: when one must stop, the next one's version and notes, and `bun erga status`'s
+// text. Pure: no network, no git, no files (deploy/cli/observe.ts reads git and the instances; deploy/cli/main.ts acts).
+// What it decides of branches is in dev/workflow/rules.ts.
 
 // A commit, a branch and an instance's answer, for `bun erga status`. git gives every field (observe.ts).
 
@@ -95,64 +92,6 @@ export interface Branch {
   author?: string;
 }
 
-/** A branch that `bun erga merge` takes, and the message of its commit on main (default: its first commit's subject). */
-export interface Merge {
-  branch: string;
-  message?: string;
-}
-
-/** `bun erga merge`'s arguments: each branch, with the `-m` text that follows it, or that comes before the first branch. */
-export function mergeArgs(args: string[]): Merge[] {
-  const out: Merge[] = [];
-  let first: string | undefined;
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] == "-m") {
-      const message = args[++i];
-      if (out.length) out[out.length - 1].message = message;
-      else first = message;
-    } else if (!args[i].startsWith("-")) out.push(first && !out.length ? { branch: args[i], message: first } : { branch: args[i] });
-  }
-  return out;
-}
-
-/** Why the arguments of `bun erga merge` don't go together, or null: a branch has one text, so a second -m for it would be lost. */
-export function mergeProblem(args: string[]): string | null {
-  let branches = 0,
-    texts = 0;
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] == "-m") {
-      i++;
-      // A text before the first branch is that branch's.
-      if (++texts > 1) return `-m is there 2 times for ${branches ? "one branch" : "the first branch"}: a branch has one text.`;
-    } else if (!args[i].startsWith("-")) {
-      texts = branches || !texts ? 0 : texts;
-      branches++;
-    }
-  }
-  return null;
-}
-
-/** Why `bun erga merge <branch>` must not go on, or null. */
-export function mergeRefusal(o: { branch: string; exists: boolean; ahead: number; conflicts: string[] }): string | null {
-  if (!o.branch) return "Name the branch: bun erga merge <branch>.";
-  if ((PROTECTED as readonly string[]).includes(o.branch))
-    return `${o.branch} is not a feature branch: bun erga merge puts a feature branch on main.`;
-  if (!o.exists) return `There is no branch ${o.branch} on GitHub. Push it first, from its checkout: bun erga push`;
-  if (o.ahead == 0) return `${o.branch} has no commits that main does not have. Nothing to merge.`;
-  if (o.conflicts.length)
-    return `${o.branch} conflicts with main in ${o.conflicts.join(", ")}. Rebase it on origin/main, fix the conflicts, push it, and merge again.`;
-  return null;
-}
-
-/** The message of the one commit a merge puts on main: `-m`, else the first commit's subject; the co-authors once, at the end. */
-export function squashMessage(commits: Commit[], given?: string): string {
-  const trailers = new Set<string>();
-  for (const c of commits) for (const l of (c.body ?? "").split("\n")) if (/^Co-Authored-By:/i.test(l.trim())) trailers.add(l.trim());
-  // Newest first: the oldest commit usually names the project.
-  const text = given?.trim() || (commits.at(-1)?.subject ?? "");
-  return trailers.size ? `${text}\n\n${[...trailers].join("\n")}` : text;
-}
-
 const SEMVER = /^v(\d+)\.(\d+)\.(\d+)$/;
 
 /** The newest release tag (vX.Y.Z) of `tags`, or null. */
@@ -204,10 +143,6 @@ export function releaseNotes(last: string | null, commits: Commit[]): string {
   return `${last ? `Changes since ${last}:` : "Changes:"}\n\n${lines.join("\n")}\n`;
 }
 
-/**
- * Where a server's deploy is: its run waits for a runner, runs (`job`: the job that runs now), or ended. `note`: what
- * GitHub still says when the server already runs the run's commit (GitHub's status can lag; the server's answer wins).
- */
 /** `bun erga status`'s picture: the clone as it is (no fetch), and each registered instance's answer. */
 export interface State {
   /** main's head, as the clone knows it. */
@@ -446,31 +381,4 @@ export function statusText(s: State, has: (sha: string) => boolean = () => true,
   out.push("", `main (latest release ${s.latestRelease ?? "none"}):`);
   for (const c of s.log.slice(0, 10)) out.push(`- ${c.sha.slice(0, 7)} ${c.tag ? `[${c.tag}] ` : ""}${c.subject}`);
   return out.join("\n");
-}
-
-/** Why a push to `ref` must stop (the pre-push hook), or null. `cli`: `bun erga` makes it. */
-export function pushRefusal(ref: string, cli: boolean): string | null {
-  if (cli) return null;
-  // verify's lock (try.ts): a push there by hand takes it from the try that holds it.
-  if (ref.startsWith("refs/erga/")) return "Don't push to refs/erga/ directly: bun erga try keeps verify's lock there.";
-  const name = ref.replace(/^refs\/heads\//, "");
-  if (!(PROTECTED as readonly string[]).includes(name)) return null;
-  if (name == "verify")
-    return "Don't push to verify directly. bun erga try <branch> puts a branch's merge with main there. bun erga skill tells the rest.";
-  return "Don't push to main directly. Push your branch (bun erga push), then: bun erga merge <branch>. bun erga skill tells the rest.";
-}
-
-/** Why `bun erga push` must stop before its first step, or null. `branch`: the checkout's branch, null when it has none. */
-export function branchRefusal(branch: string | null): string | null {
-  if (!branch) return "This checkout is on no branch. Start one: bun erga start <branch>.";
-  if ((PROTECTED as readonly string[]).includes(branch))
-    return `${branch} is not a feature branch: only bun erga moves it (merge, try). Start one: bun erga start <branch>.`;
-  return null;
-}
-
-/** The failed step's part of a test run's output (tests/e2e/run.ts: "== <step>" to the end), its last `max` lines. */
-export function failureOf(out: string, max = 80): string[] {
-  const lines = out.trimEnd().split("\n");
-  const failed = /^== (.+): FAILED/m.exec(out)?.[1];
-  return lines.slice(failed ? lines.lastIndexOf(`== ${failed}`) : 0).slice(-max);
 }

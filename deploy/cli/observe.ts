@@ -9,7 +9,6 @@ import {
   failedSteps,
   type Instance,
   latestTag,
-  PROTECTED,
   type ReleaseRun,
   type RunJob,
   runOfJobs,
@@ -20,6 +19,7 @@ import {
 import type { Ask } from "./running";
 import { releaseState } from "../deployer/registry";
 import { ROOT, sh } from "../root";
+import { PROTECTED } from "../../dev/workflow/rules";
 
 /** The GitHub repository of `origin` (owner/name), or null. */
 export const repoOf = (cwd = ROOT): string | null => {

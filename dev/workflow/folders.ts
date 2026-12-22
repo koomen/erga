@@ -6,8 +6,8 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, sep } from "node:path";
-import { PROTECTED } from "../../deploy/cli/flow";
 import { scratchRoot, sh } from "../../deploy/root";
+import { PROTECTED } from "./rules";
 
 /** Where a project's folder is: worktrees/<branch> in the main clone (git ignores /worktrees/). */
 export const folderOf = (clone: string, branch: string) => join(clone, "worktrees", branch);

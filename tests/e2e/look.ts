@@ -54,7 +54,7 @@ Steps, one argument each, in order:
   tap:<selector>       clicks a control of Erga's window around the page: tap:#btn-settings opens the settings
   bar:<selector>       clicks a control of the editor's own bar on the page (over a selection): bar:#type opens the type menu
   say:<text>           sends the text to the agent in its panel, and waits for the turn's end. The agent is the
-                       scripted test model (agents/models.ts): "@script [steps]" in the text plays the steps.
+                       scripted test model (agents/script-model.ts): "@script [steps]" in the text plays the steps.
                        (A server that --keep left running before a look with say: has no agent.)
   ask:<text>           sends the text to the agent, and does not wait: the screenshot shows the turn as it runs
                        (a script's last step with "delay": 20000 holds it). The look ends the turn afterwards (a new conversation).

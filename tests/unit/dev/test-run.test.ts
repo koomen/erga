@@ -5,7 +5,6 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { failureOf } from "../../../deploy/cli/flow";
 import { takeLock } from "../../../dev/workflow/jobs";
 import { mergeTree } from "../../../deploy/cli/observe";
 import {
@@ -21,6 +20,7 @@ import {
 import {
   canSkipBrowserTests,
   failedOf,
+  failureOf,
   NON_RUNTIME_PATH,
   readRuns,
   runPath,

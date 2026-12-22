@@ -15,9 +15,9 @@
 
 import { randomUUID } from "node:crypto";
 import { remoteHead } from "../../deploy/cli/deploy";
-import { mergeRefusal, squashMessage } from "../../deploy/cli/flow";
 import { commitsIn, mergeTree, repoOf } from "../../deploy/cli/observe";
 import { ROOT, sh } from "../../deploy/root";
+import { mergeRefusal, squashMessage } from "./rules";
 
 export const LOCK = "refs/erga/verify-lock";
 /** A lock is free this long after its commit's time. */

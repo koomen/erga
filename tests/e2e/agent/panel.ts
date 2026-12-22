@@ -25,7 +25,7 @@
 // pane does not go on when the service does. The admin's test of the connection says nothing, or not what this browser
 // got from the service.
 //
-// The agent runs on the scripted model (agents/models.ts): a message with `@script [steps]` plays the tool calls and
+// The agent runs on the scripted model (agents/script-model.ts): a message with `@script [steps]` plays the tool calls and
 // the answers that it lists. No model is in the loop.
 import type { Frame } from "playwright-core";
 import { expect, settle, until, type Page, type Server } from "../helpers/fixtures";

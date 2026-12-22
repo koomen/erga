@@ -116,8 +116,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { flagsOf, refusalOf } from "./flags";
-import { mergeArgs, mergeProblem, statusText } from "./flow";
+import { statusText } from "./flow";
 import { gateRefusal } from "../../dev/workflow/gate";
+import { mergeArgs, mergeProblem, PROTECTED } from "../../dev/workflow/rules";
 import { ghRun, headOf, readState, releasedAt, repoOf } from "./observe";
 import { isAutoMode } from "../deployer/tags";
 import { fail, fastGitEnv, pass, ROOT, say, sh } from "../root";
@@ -298,7 +299,6 @@ async function test(name: string | undefined, rerun = false) {
   const { ergaDir } = await import("./config");
   const { testRun, treeOf } = await import("../../dev/workflow/test-run");
   const { mergeTree } = await import("./observe");
-  const { PROTECTED } = await import("./flow");
   const dir = ergaDir();
   const clone = dirname(dir);
   const has = (ref: string) => sh(["git", "rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd: process.cwd() });

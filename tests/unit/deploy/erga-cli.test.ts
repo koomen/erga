@@ -1,4 +1,4 @@
-// `bun erga`'s decisions (deploy/cli/flow.ts): what merge and release refuse, the squashed commit's message,
+// `bun erga`'s decisions (deploy/cli/flow.ts, dev/workflow/rules.ts): what merge and release refuse, the squashed commit's message,
 // the next version and the notes, a rollback's version, the pre-push hook, and `bun erga status`'s text from the instances' answers.
 // And GitHub's one workflow (.github/workflows/release.yml), which publishes the release and deploys nothing.
 
@@ -6,20 +6,9 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  latestTag,
-  mergeArgs,
-  mergeRefusal,
-  nextVersion,
-  pushRefusal,
-  releaseNotes,
-  releaseRefusal,
-  runRefusal,
-  squashMessage,
-  stateOf,
-  statusText,
-} from "../../../deploy/cli/flow";
+import { latestTag, nextVersion, releaseNotes, releaseRefusal, runRefusal, stateOf, statusText } from "../../../deploy/cli/flow";
 import { previousVersion } from "../../../deploy/deployer/rollback";
+import { mergeArgs, mergeRefusal, pushRefusal, squashMessage } from "../../../dev/workflow/rules";
 
 /** The workflow's file, as far as these tests read it. */
 type Job = {

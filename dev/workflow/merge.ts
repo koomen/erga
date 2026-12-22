@@ -18,20 +18,11 @@ import { existsSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { isAncestor, pushTo, remoteHead } from "../../deploy/cli/deploy";
 import { gateHash } from "../../deploy/gate-hash";
-import {
-  type Answer,
-  type DeployRecord,
-  listOf,
-  type Merge,
-  mergeRefusal,
-  type ReleaseRun,
-  squashMessage,
-  stayText,
-  tookOf,
-} from "../../deploy/cli/flow";
+import { type Answer, type DeployRecord, listOf, type ReleaseRun, stayText, tookOf } from "../../deploy/cli/flow";
 import { testRun, type Suite } from "./test-run";
 import { gateRefusal } from "./gate";
 import { startJob, takeLock } from "./jobs";
+import { type Merge, mergeRefusal, squashMessage } from "./rules";
 import { recordTelemetry } from "./telemetry";
 import { commitsIn, fetchOrigin } from "../../deploy/cli/observe";
 import { ROOT, scratchRoot, sh } from "../../deploy/root";

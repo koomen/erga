@@ -46,7 +46,7 @@ type DeepRunScenario =
 
 defineOracle<DeepRunScenario>({
   id: "agents.run.lifecycle-and-faults",
-  owns: ["agents/run.ts", "agents/agent-tool.ts", "agents/model-turn.ts", "agents/models.ts"],
+  owns: ["agents/run.ts", "agents/agent-tool.ts", "agents/model-turn.ts", "agents/models.ts", "agents/script-model.ts"],
   law: {
     id: "AGENTS-RUN-02",
     statement:

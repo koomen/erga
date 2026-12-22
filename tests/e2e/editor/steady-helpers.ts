@@ -37,7 +37,7 @@ export const pageStill = async (ed: Editor) => {
 };
 
 /**
- * Has the person's agent play `steps` (the scripted model, agents/models.ts): a message typed in its box, sent with
+ * Has the person's agent play `steps` (the scripted model, agents/script-model.ts): a message typed in its box, sent with
  * Enter. The person presses in the box first, when the keys are elsewhere (ed.openAgent).
  */
 export async function agentPlays(ed: Editor, steps: object[]) {

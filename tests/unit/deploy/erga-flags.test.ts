@@ -6,11 +6,11 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { flagsOf, refusalOf, TAKES } from "../../../deploy/cli/flags";
-import { mergeProblem } from "../../../deploy/cli/flow";
 import { awsProblem, readOptions, wordsProblem } from "../../../deploy/own/cli";
 import { missing } from "../../../deploy/own/flow";
 import { ssoAnswers, ssoSetting, varsOf } from "../../../deploy/own/plan";
 import { commandOf } from "../../../deploy/verify/suite";
+import { mergeProblem } from "../../../dev/workflow/rules";
 
 const ROOT = new URL("../../..", import.meta.url).pathname;
 const MAIN = join(ROOT, "deploy/cli/main.ts");

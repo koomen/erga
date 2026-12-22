@@ -637,8 +637,7 @@ describe("the branches", () => {
     try {
       // origin with main and next at C1; the clone has the pre-push hook on, as bun install sets it.
       mkdirSync(join(clone, "dev/workflow/hooks"), { recursive: true });
-      mkdirSync(join(clone, "deploy/cli"), { recursive: true });
-      for (const f of ["dev/workflow/hooks/pre-push", "dev/workflow/pre-push.ts", "deploy/cli/flow.ts"])
+      for (const f of ["dev/workflow/hooks/pre-push", "dev/workflow/pre-push.ts", "dev/workflow/rules.ts"])
         copyFileSync(join(ROOT, f), join(clone, f));
       chmodSync(join(clone, "dev/workflow/hooks/pre-push"), 0o755);
       run("git", "init", "-q", "-b", "work");

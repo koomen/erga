@@ -15,7 +15,6 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync,
 import { tmpdir } from "node:os";
 import { loadavg } from "node:os";
 import { join } from "node:path";
-import { failureOf } from "../../deploy/cli/flow";
 import { machineActive, pauseHeavyJobs, type PauseGuard, waitUntilClear } from "../turn";
 import { failuresOf } from "./flakes";
 import { gateRefusal, type TestRun } from "./gate";
@@ -65,6 +64,13 @@ export function readRuns(dir: string, isAlive: (pid: number, start: unknown) => 
         return [];
       }
     });
+}
+
+/** The failed step's part of a test run's output (tests/e2e/run.ts: "== <step>" to the end), its last `max` lines. */
+export function failureOf(out: string, max = 80): string[] {
+  const lines = out.trimEnd().split("\n");
+  const failed = /^== (.+): FAILED/m.exec(out)?.[1];
+  return lines.slice(failed ? lines.lastIndexOf(`== ${failed}`) : 0).slice(-max);
 }
 
 /** The tree of a commit, or null: the clone has no such commit. */

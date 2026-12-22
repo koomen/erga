@@ -72,12 +72,12 @@ type ModelsScenario =
 
 defineOracle<ModelsScenario>({
   id: "agents.models.full-contracts",
-  owns: ["agents/models.ts"],
+  owns: ["agents/models.ts", "agents/script-model.ts"],
   law: {
     id: "AGENTS-MODELS-02",
     statement:
       "agentSettingsFrom, fitPictures, languageModel, pageModel, scriptModel, messagesFor, and modelError uphold all provider routing, key-fallback, image-eviction, and error-formatting contracts.",
-    authority: "agents/models.ts",
+    authority: "agents/models.ts, agents/script-model.ts",
   },
   histories: {
     enumerated: [
@@ -923,12 +923,12 @@ const DEEP_CASES: readonly FixedHistory<DeepCase>[] = [...MODELS_DEEP_CASES, ...
 
 defineOracle<DeepCase, DeepCase, { ok: true }>({
   id: "agents.models-pagellm-deep",
-  owns: ["agents/models.ts", "agents/page-llm.ts"],
+  owns: ["agents/models.ts", "agents/script-model.ts", "agents/page-llm.ts"],
   law: {
     id: "AGENTS-MODELS-PAGELLM-DEEP",
     statement:
-      "agents/models.ts enforces settings/fit/descriptionKey, exact provider payloads/headers/efforts, thinkingFrom/messagesFor cross-provider filtering and ID rewriting, fitPictures thresholds, passing/modelError/cutShort, and scriptModel; agents/page-llm.ts enforces visitor vs guest limits, config/status/origin/method errors, prompt forwarding, and SSE stream failure/usage accounting.",
-    authority: "agents/models.ts; agents/page-llm.ts",
+      "agents/models.ts enforces settings/fit/descriptionKey, exact provider payloads/headers/efforts, thinkingFrom/messagesFor cross-provider filtering and ID rewriting, fitPictures thresholds, and passing/modelError/cutShort; agents/script-model.ts enforces scriptModel; agents/page-llm.ts enforces visitor vs guest limits, config/status/origin/method errors, prompt forwarding, and SSE stream failure/usage accounting.",
+    authority: "agents/models.ts; agents/script-model.ts; agents/page-llm.ts",
   },
   histories: { fixed: DEEP_CASES },
   model: () => ({ ok: true as const }),
