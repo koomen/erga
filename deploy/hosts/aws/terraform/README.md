@@ -246,7 +246,28 @@ source. With an S3 backend's lock, add `-lock=false` (or give the role the lock'
   `deletion_protection = false` and apply. A key whose deletion is scheduled stays for `kms_deletion_window_in_days`
   (30 by default), and `kms:CancelKeyDeletion` brings it back in that time.
 - **Sign-in after a new client secret.** The four listener rules that sign people in take `oidc_client_secret` at
-  every apply: a new value there changes the rules in the same plan.
+  every apply: a new value there changes the rules in the same plan. Rotate it as the next section says.
+
+## Rotating the sign-in client's secret
+
+Keep the client and change only its secret. Erga accepts sign-ins from one client ID, the one it was deployed with. If
+you replace the client, everyone gets a 401 until you register and deploy Erga again.
+
+Your provider must accept the old and new secrets at the same time. Cognito allows
+[two secrets on one client](https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-settings-client-apps.html).
+Try these steps with a test instance and its own client first:
+
+1. Add a second secret to the client (Cognito: `aws cognito-idp add-user-pool-client-secret`). Cognito shows a secret
+   that it generates only in that answer. Save it straight to the secret store that supplies `oidc_client_secret`, and
+   keep it out of logs and chat. Keep the old secret in the store too, as an earlier version, until step 4.
+2. Plan and apply. The plan must change exactly the four listener rules. If it changes nothing, the new secret did not
+   reach Terraform: stop, because sign-in still uses the old one.
+3. Sign in from a private browser window. If that fails, supply the old secret again and apply.
+4. Delete the old secret, then sign in from a new private window. In Cognito it is the one with the earlier date in
+   `aws cognito-idp list-user-pool-client-secrets`; `delete-user-pool-client-secret` takes its ID.
+
+With Cognito, don't take `oidc_client_secret` from Terraform's `aws_cognito_user_pool_client.client_secret` after this.
+AWS returns only the client's first secret there, and nothing once that secret is deleted.
 
 ## Reviewing the generated inputs
 
