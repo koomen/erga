@@ -200,16 +200,20 @@ async function main(): Promise<void> {
 
 Usage:
   erga-bridge connect [doc-url] [--label <name>] [--new] [--agent <name>] [--acp "<cmd>"] [--cwd <dir>] [--resume <id>] [--model <id>] [--auto-approve]
-      Mounts the document and attaches this running agent session to its chat pane (pass --new to start a separate agent).
-      --agent codex-app-server runs Codex through its app server: a message sent during its turn steers that turn.
+      Mounts the document and connects this running agent session to its chat pane (pass --new to start a separate agent).
+      Codex: whole. The bridge joins Codex's own server beside the terminal: the pane shows every turn, takes
+        approvals, and a message sent during a turn goes into that turn. Not for a Codex started with --no-daemon.
+      Claude Code, Antigravity: limited. The pane shows the session's turns from its log, with no approvals. Claude
+        Code gets the pane's messages between its turns, with erga-bridge wait (connect says how).
+      --agent codex-app-server starts a Codex of the pane's own, also whole.
   erga-bridge open    [doc-url] [--connect] [--label <name>] [--new] [--agent <name>] [--create] [--title <t>] [--from <dir>]
       Mounts the document: a live copy of its files in ~/.erga/docs/<host>/<owner>/<slug>/. Prints the folder ("dir").
   erga-bridge disconnect [id|doc-url]
       Detaches an attached session (leaving its terminal alive) or disconnects a standalone agent.
   erga-bridge wait    [id] [--timeout <sec>]
-      Waits for the next pane message (fallback for sessions outside herdr-core).
+      Waits for the next pane message: how a connected Claude Code session gets them. It runs it in the background.
   erga-bridge reply   [id] <text>
-      Sends an explicit reply and ends the current pane turn (fallback if transcript mirroring is unavailable).
+      Sends an explicit reply and ends the current pane turn (if the pane does not show the session's own reply).
   erga-bridge unmount <doc-id>
       Ends the sync. After a last sync the folder moves to ~/.erga/trash/; what Erga does not hold stays, and is named.
   erga-bridge agents

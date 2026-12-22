@@ -141,20 +141,16 @@ defineOracle({
               writePinnedOrigin(origin, home);
               const bridgeSockets: VirtualWebSocket[] = [];
               const restarts: string[] = [];
-              const hcSent: string[] = [];
+              const agySent: string[] = [];
               const attachIO: AttachIO = {
-                async sendHc(_tid, text) {
-                  hcSent.push(text);
-                },
-                async sendAntigravity() {},
-                async sendCodex() {},
-                async probeHc() {
-                  return null;
+                async sendAntigravity(_target, text) {
+                  agySent.push(text);
                 },
                 async checkAntigravity() {
-                  return "idle";
+                  return "running";
                 },
                 isPidAlive: () => true,
+                pidStartedAt: () => "then",
               };
               await withFetchStub(
                 (input) => {
@@ -184,12 +180,13 @@ defineOracle({
                       });
                       try {
                         const attach: AttachTarget = {
-                          agent: "claude-code",
-                          delivery: "hc",
-                          hcTerminalId: "t1",
+                          agent: "antigravity",
+                          delivery: "antigravity",
+                          lsAddress: "127.0.0.1:9",
+                          csrfToken: "tok",
                           sessionId: "cs-1",
                           cwd: home,
-                          label: "Claude",
+                          label: "Antigravity",
                           transcriptPath: join(home, "t.jsonl"),
                         };
                         await daemon.connectAgent({ id: "att-1", origin, attach });
@@ -205,7 +202,7 @@ defineOracle({
                         );
                         await flushTurns(4);
                         const activeTurnsDuringTurn = daemon.status().activeTurns;
-                        const pathMatch = /Attached image: shot\.png \(saved at ([^)]+)\)/.exec(hcSent[0] ?? "");
+                        const pathMatch = /Attached image: shot\.png \(saved at ([^)]+)\)/.exec(agySent[0] ?? "");
                         const imgPath = pathMatch?.[1] ?? "";
                         const attachedImageDeliveredReadable = Boolean(
                           imgPath &&

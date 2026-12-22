@@ -1,6 +1,10 @@
-// The live check "attach-self" (checks.ts): a real Claude Code session, in a real hc (herdr-core) terminal, attaches
-// itself to a document's agent pane with this checkout's bridge, as ada; ada talks to it from the pane, and Detaches.
+// The live check "attach-self" (checks.ts): a real Claude Code session, in a real terminal, attaches itself to a
+// document's agent pane with this checkout's bridge, as ada; ada talks to it from the pane, and Detaches.
 // One line per step: PASS, FAIL, or one SKIP line on a machine with no hc or no claude.
+//
+// The terminal is the check's own: it starts it with hc (herdr-core), types into it and reads its screen. The bridge
+// asks no terminal app anything: Claude Code gets the pane's messages with a background `erga-bridge wait`, which the
+// connect command tells it to run.
 //
 // It costs one haiku session per run. What it makes it removes at its end, also after a failure: the terminal, the
 // bridge's token (ada's approval of its OAuth sign-in, in the headless browser: the rule-1 exception of AGENTS.md,
@@ -8,8 +12,8 @@
 // session's transcripts in ~/.claude/projects. The bridge runs with an ERGA_HOME of its own: Pete's ~/.erga is never
 // touched.
 //
-// Trap: what this process sends with `hc send` must carry no hc identity (HC_TERMINAL_ID and the rest), or hc tags it
-// `<hc from=...>`, the very tag the check says the pane's messages lack. And the terminal must not inherit this
+// Trap: what this process types with `hc send` must carry no hc identity (HC_TERMINAL_ID and the rest), or hc tags it
+// `<hc from=...>`, and the pane shows the tag in the turn it mirrors. And the terminal must not inherit this
 // process's Claude Code variables (CLAUDE_CODE_SESSION_ID...), or the bridge attaches the wrong session.
 
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -130,6 +134,8 @@ export function startAttachWarmup(): AttachWarmup {
   const id = Math.random().toString(36).slice(2, 8);
   const name = `live-attach-${id}`;
   const tmp = `${realpathSync(scratchRoot())}/erga-live-attach-${id}`;
+  // The pane's name for the session: its folder and its agent.
+  const label = `erga-live-attach-${id} (Claude Code)`;
   const home = `${tmp}-home`;
   const bin = `${tmp}-bin`;
   let terminal = "";
@@ -147,8 +153,7 @@ export function startAttachWarmup(): AttachWarmup {
       await hc("rm", terminal);
       if (await hcJson<HcTerminal>("get", terminal)) problems.push(`${terminal} is still there`);
     };
-    const stopBridge = () =>
-      existsSync(bin) ? runAsync([`${bin}/erga-bridge`, "stop"], { ...plainEnv(), ERGA_HOME: home }) : Promise.resolve();
+    const stopBridge = () => (existsSync(bin) ? runAsync([`${bin}/erga-bridge`, "stop"], plainEnv()) : Promise.resolve());
     await Promise.all([killTerminal(), stopBridge()]);
     // The session's transcripts: Claude Code keeps them under ~/.claude/projects, by the folder's path.
     for (const d of [tmp, home, bin, join(homedir(), ".claude", "projects", tmp.replace(/[^a-zA-Z0-9-]/g, "-"))])
@@ -160,7 +165,10 @@ export function startAttachWarmup(): AttachWarmup {
   const ready = (async () => {
     try {
       for (const d of [tmp, home, bin]) mkdirSync(d, { recursive: true });
-      writeFileSync(`${bin}/erga-bridge`, `#!/bin/sh\nexec "${process.execPath}" "${ROOT}/bridge/core/cli.ts" "$@"\n`, { mode: 0o755 });
+      // The run's bridge, with its ERGA_HOME in the command: the session runs it with no variable to set.
+      writeFileSync(`${bin}/erga-bridge`, `#!/bin/sh\nERGA_HOME="${home}" exec "${process.execPath}" "${ROOT}/bridge/core/cli.ts" "$@"\n`, {
+        mode: 0o755,
+      });
       step1Res = { ok: true, note: tmp };
     } catch (e) {
       step1Res = { ok: false, note: errNote(e) };
@@ -182,7 +190,11 @@ export function startAttachWarmup(): AttachWarmup {
         "claude",
         "--model",
         "claude-haiku-5-5",
-        "Reply to each message that starts with [erga-pane] with PONG and the message's word, and do nothing else."
+        "Reply to each message that starts with [erga-pane] with PONG and the message's word. Run a command only when a message tells you to.",
+        // Its own wait for the pane's messages needs no approval; nothing else is allowed. (After the prompt: the
+        // option takes every value that follows it.)
+        "--allowedTools",
+        `Bash(${bin}/erga-bridge wait:*)`
       );
       if (!started?.address) {
         step2Res = took({ ok: false, note: `hc run: ${(await hc("ls")).err || "no terminal"}` });
@@ -222,9 +234,24 @@ export function startAttachWarmup(): AttachWarmup {
         r.line(title(n, what), res);
         return res.ok === true;
       };
-      const bridge = (...args: string[]) => runAsync([`${bin}/erga-bridge`, ...args], { ...plainEnv(), ERGA_HOME: home });
+      const bridge = (...args: string[]) => runAsync([`${bin}/erga-bridge`, ...args], plainEnv());
 
       let sent = "";
+      // What the connect tells the session to do, with the run's own bridge in it.
+      let next = "";
+      /** The session's answer to the pane's message `w`, in the pane. */
+      const replied = async (w: string): Promise<Ok> => {
+        const reply = await r.until(async () => {
+          const all = await answers(r.page);
+          return all.map((a) => a.match(new RegExp(`PONG\\W+${w}`, "i"))?.[0]).find(Boolean) ?? null;
+        }, 90_000);
+        return reply
+          ? { ok: true, note: `"${reply}"` }
+          : {
+              ok: false,
+              note: `the pane shows ${JSON.stringify(await answers(r.page))}; the terminal: ${(await screen(terminal)).slice(-300)}`,
+            };
+      };
       const rest: [number, string, () => Promise<Ok>][] = [
         [
           3,
@@ -235,11 +262,7 @@ export function startAttachWarmup(): AttachWarmup {
             const turns = (await hcJson<HcTerminal>("get", terminal))?.turn ?? 1;
             // The connect, typed in the terminal as Claude Code's shell command; what it prints goes to a file too.
             const connect = async (n: number) => {
-              await hc(
-                "send",
-                terminal,
-                `! PATH="${bin}:$PATH" ERGA_HOME="${home}" erga-bridge connect ${url} > "${tmp}/connect-${n}.json" 2>&1`
-              );
+              await hc("send", terminal, `! "${bin}/erga-bridge" connect ${url} > "${tmp}/connect-${n}.json" 2>&1`);
               return r.until(() => {
                 try {
                   return JSON.parse(readFileSync(`${tmp}/connect-${n}.json`, "utf8")) as Record<string, string>;
@@ -269,7 +292,24 @@ export function startAttachWarmup(): AttachWarmup {
             if (!second?.ok || !second.id)
               return { ok: false, note: `the connect after the approval said ${JSON.stringify(second)?.slice(0, 200)}` };
             connection = second.id;
+            if (second.delivery != "waiter" || !second.next?.includes(`erga-bridge wait ${second.id}`))
+              return { ok: false, note: `the connect did not say how the session gets messages: ${JSON.stringify(second).slice(0, 300)}` };
+            next = second.next.replaceAll("erga-bridge wait", `${bin}/erga-bridge wait`);
             return { ok: true, note: `${second.id}, approved by ada (token ${tokenId})` };
+          },
+        ],
+        [
+          4,
+          "the session does what the connect told it: `erga-bridge wait`, in the background",
+          async () => {
+            await poll(() => idle(terminal, 1), 60_000);
+            await hc("send", terminal, next);
+            // The command itself, among this machine's processes: the session's screen may fold it away.
+            const running = () => runAsync(["pgrep", "-f", `cli.ts wait ${connection}`], plainEnv()).then((p) => p.ok);
+            const waiting = await poll(running, 90_000);
+            return waiting
+              ? { ok: true, note: next.slice(0, 80) }
+              : { ok: false, note: `the terminal after the instruction: ${(await screen(terminal)).slice(-300)}` };
           },
         ],
         [
@@ -278,7 +318,6 @@ export function startAttachWarmup(): AttachWarmup {
           async () => {
             const page = r.page;
             await page.goto(r.origin + doc!.address);
-            const label = `${name} (Claude Code)`;
             const open = await r.until(async () => {
               if (!(await page.evaluate(`document.body.classList.contains("agent-open")`))) await page.click("#agent-fab");
               return (await page.textContent("#agent-model")) == label;
@@ -297,32 +336,17 @@ export function startAttachWarmup(): AttachWarmup {
             return { ok: true, note: `"${w}" to ${label}` };
           },
         ],
+        [5, "the session's wait collects it, and its reply shows in the pane", () => replied(sent)],
         [
           5,
-          "the terminal reads it as [erga-pane] with no <hc from=...> tag",
+          "a second message arrives too: the session ran its wait again",
           async () => {
-            const seen = await poll(async () => {
-              const s = await screen(terminal);
-              return s.includes(`[erga-pane] ${sent}`) ? s : null;
-            }, 30_000);
-            if (!seen) return { ok: false, note: `the terminal shows no "[erga-pane] ${sent}": ${(await screen(terminal)).slice(-300)}` };
-            const at = seen.lastIndexOf(`[erga-pane] ${sent}`);
-            return /<hc from=/.test(seen.slice(Math.max(0, at - 200), at + 200))
-              ? { ok: false, note: `it came with an <hc from> tag: ${seen.slice(Math.max(0, at - 120), at + 60)}` }
-              : { ok: true, note: `"[erga-pane] ${sent}"` };
-          },
-        ],
-        [
-          5,
-          "the session's reply shows in the pane",
-          async () => {
-            const reply = await r.until(async () => {
-              const all = await answers(r.page);
-              return all.map((a) => a.match(new RegExp(`PONG\\W+${sent}`, "i"))?.[0]).find(Boolean) ?? null;
-            }, 60_000);
-            return reply
-              ? { ok: true, note: `"${reply}"` }
-              : { ok: false, note: `the pane shows ${JSON.stringify(await answers(r.page))}` };
+            await poll(() => idle(terminal, 1), 60_000);
+            const w = word();
+            await r.page.focus("#agent-input");
+            await r.page.keyboard.insertText(w);
+            await r.page.keyboard.press("Enter");
+            return replied(w);
           },
         ],
         [
@@ -359,7 +383,7 @@ export function startAttachWarmup(): AttachWarmup {
             if (!mine) return { ok: false, note: `ada's menu has no row of ${connection}${others}` };
             const dc = r.page.locator(`#agent-menu .row[data-id="${mine}"] .dc`);
             const said = await dc.getAttribute("aria-label");
-            if (said != `Detach ${name} (Claude Code)`) return { ok: false, note: `the menu's button says "${said}"${others}` };
+            if (said != `Detach ${label}`) return { ok: false, note: `the menu's button says "${said}"${others}` };
             await dc.click();
             const gone = await poll(async () => !(await bridge("status")).out.includes(connection), 15_000);
             if (!gone) return { ok: false, note: `the bridge still has ${connection}${others}` };

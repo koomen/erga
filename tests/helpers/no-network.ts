@@ -17,6 +17,21 @@ globalThis.fetch = Object.assign((input: string | URL | Request, init?: RequestI
   return Promise.reject(new TypeError(`no network in a unit test: ${url.origin}`));
 }, real) as typeof fetch;
 
+// Nor a program of this machine's that the test didn't start: a socket file (`ws+unix:`) outside the temp folders.
+// Trap: a daemon in a test that attaches a Codex and gives no `codexPort` joins the desk's real Codex app server
+// (bridge/attach/codex-join.ts). On 2026-12-21 one did, and asked it for a conversation.
+const RealSocket = globalThis.WebSocket;
+globalThis.WebSocket = class extends RealSocket {
+  constructor(url: string | URL, protocols?: string | string[]) {
+    const path = /^ws\+unix:\/\/(.*)$/.exec(String(url))?.[1];
+    if (path !== undefined && !/^(\/private)?(\/tmp|\/var\/folders)\//.test(path)) {
+      asked.push(String(url));
+      throw new TypeError(`no socket of this machine's programs in a unit test: ${path}`);
+    }
+    super(url, protocols);
+  }
+};
+
 afterEach(() => {
   const outside = asked;
   asked = [];

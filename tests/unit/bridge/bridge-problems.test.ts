@@ -128,14 +128,12 @@ test("bridge: broken script writes .erga-problems.json, pushes to attached sessi
   const sentToSession: string[] = [];
 
   const attachIO: AttachIO = {
-    sendHc: async (_id, text) => {
+    sendAntigravity: async (_target, text) => {
       sentToSession.push(text);
     },
-    sendAntigravity: async () => {},
-    sendCodex: async () => {},
-    probeHc: async () => ({ address: "term-1", state: "live", statusState: "running" }),
     checkAntigravity: async () => "running",
     isPidAlive: () => true,
+    pidStartedAt: () => "then",
   };
 
   const prevHome = process.env.ERGA_HOME;
@@ -163,10 +161,9 @@ test("bridge: broken script writes .erga-problems.json, pushes to attached sessi
       document: "/d/doc-prob",
       connect: true,
       attach: {
-        agent: "claude-code",
-        delivery: "hc",
-        label: "Claude Code (test)",
-        hcTerminalId: "term-1",
+        agent: "antigravity",
+        delivery: "antigravity",
+        label: "Antigravity (test)",
         sessionId: "sess-1",
         cwd: home,
         transcriptPath: null,
@@ -226,6 +223,24 @@ test("bridge: broken script writes .erga-problems.json, pushes to attached sessi
     // 4. Fixing save clears both syntax and runtime problems from `.erga-problems.json`.
     writeFileSync(join(opened.dir, "auth.js"), "export const ok = true;\n");
     await waitFor(() => readProblems().problems.length == 0, 8_000, "fixing save clears problems");
+
+    // 5. A Claude Code session that opens and connects in one command is told how it gets the pane's messages.
+    const cc = await daemon.openDocument({
+      origin: srv.origin,
+      document: "/d/doc-prob",
+      connect: true,
+      attach: {
+        agent: "claude-code",
+        delivery: "waiter",
+        sessionId: "cc-1",
+        cwd: home,
+        label: "Claude Code",
+        pid: 1,
+        pidStartedAt: "then",
+      },
+    });
+    const told = cc.ok ? cc.connection : undefined;
+    expect(told?.next).toContain(`Run \`erga-bridge wait ${told?.id}\` in the background now.`);
   } finally {
     await daemon.stop();
     srv.stop();
@@ -519,22 +534,19 @@ test("LiveAttachedHandle.notify delivers raw [erga] message without [erga-pane] 
   const delivered: string[] = [];
   const handle = createAttachedHandle(
     {
-      agent: "claude-code",
-      delivery: "hc",
-      label: "Claude Code",
-      hcTerminalId: "t-42",
+      agent: "antigravity",
+      delivery: "antigravity",
+      label: "Antigravity",
       sessionId: "sess-42",
       cwd: "/tmp",
       transcriptPath: null,
     },
     {
       io: {
-        sendHc: async (_id, text) => void delivered.push(text),
-        sendAntigravity: async () => {},
-        sendCodex: async () => {},
-        probeHc: async () => ({ address: "t-42", live: true }),
+        sendAntigravity: async (_target, text) => void delivered.push(text),
         checkAntigravity: async () => "running",
         isPidAlive: () => true,
+        pidStartedAt: () => "then",
       },
     }
   );

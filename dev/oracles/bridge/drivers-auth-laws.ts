@@ -396,16 +396,12 @@ defineOracle({
         let deliveryChecks: Record<string, unknown> = {};
         await withTempDir("erga-wait-", async (dir) => {
           const io: AttachIO = {
-            async sendHc() {},
             async sendAntigravity() {},
-            async sendCodex() {},
-            async probeHc() {
-              return null;
-            },
             async checkAntigravity() {
               return "idle";
             },
             isPidAlive: () => true,
+            pidStartedAt: () => "then",
           };
           const handle = createAttachedHandle(
             { agent: "claude-code", delivery: "waiter", sessionId: "s1", cwd: dir, label: "C", transcriptPath: join(dir, "t.jsonl") },
@@ -422,36 +418,20 @@ defineOracle({
             await handle.close();
           }
 
-          // 6. Delivery modes (hc, antigravity, codex), formatPanePrompt attachments, explicitReply, closed prompt error & post-close waitNext
+          // 6. Delivery modes (waiter, antigravity), formatPanePrompt attachments, explicitReply, closed prompt error & post-close waitNext
           const sentCalls: string[] = [];
           const deliveryIo: AttachIO = {
-            async sendHc(tid, text) {
-              sentCalls.push(`hc:${tid}:${text}`);
-            },
             async sendAntigravity(t, text) {
               sentCalls.push(`agy:${t.sessionId}:${text}`);
-            },
-            async sendCodex(t, text) {
-              sentCalls.push(`codex:${t.sessionId}:${text}`);
-            },
-            async probeHc() {
-              return null;
             },
             async checkAntigravity() {
               return "idle";
             },
             isPidAlive: () => true,
+            pidStartedAt: () => "then",
           };
-          const hHc = createAttachedHandle(
-            {
-              agent: "claude-code",
-              delivery: "hc",
-              sessionId: "s-hc",
-              hcTerminalId: "t-1",
-              cwd: dir,
-              label: "H",
-              transcriptPath: join(dir, "h.jsonl"),
-            },
+          const hWaiter = createAttachedHandle(
+            { agent: "claude-code", delivery: "waiter", sessionId: "s-cc", cwd: dir, label: "H", transcriptPath: join(dir, "h.jsonl") },
             { io: deliveryIo, pollMs: 60_000, livenessMs: 0, watch: createVirtualWatcher().watch }
           );
           const hAgy = createAttachedHandle(
@@ -465,26 +445,21 @@ defineOracle({
             },
             { io: deliveryIo, pollMs: 60_000, livenessMs: 0, watch: createVirtualWatcher().watch }
           );
-          const hCodex = createAttachedHandle(
-            { agent: "codex", delivery: "codex", sessionId: "s-cdx", cwd: dir, label: "X", transcriptPath: join(dir, "x.jsonl") },
-            { io: deliveryIo, pollMs: 60_000, livenessMs: 0, watch: createVirtualWatcher().watch }
-          );
           const evs: string[] = [];
-          hHc.onEvent((e) => evs.push(e.t === "text" ? `text:${e.delta}` : e.t));
-          await hHc.prompt({ text: "hi hc" });
-          hHc.explicitReply("explicit answer");
+          hWaiter.onEvent((e) => evs.push(e.t === "text" ? `text:${e.delta}` : e.t));
+          await hWaiter.prompt({ text: "hi cc" });
+          const collected = await hWaiter.waitNext({ timeoutMs: 50 });
+          hWaiter.explicitReply("explicit answer");
           await hAgy.prompt({ text: "hi agy" });
-          await hCodex.prompt({ text: "hi codex" });
-          await hHc.close();
+          await hWaiter.close();
           await hAgy.close();
-          await hCodex.close();
           let closedPromptThrew = false;
           try {
-            await hHc.prompt({ text: "after close" });
+            await hWaiter.prompt({ text: "after close" });
           } catch {
             closedPromptThrew = true;
           }
-          const detachedWait = await hHc.waitNext({ timeoutMs: 50 });
+          const detachedWait = await hWaiter.waitNext({ timeoutMs: 50 });
           const formatted = formatPanePrompt({
             rawText: "  hello  ",
             attachments: [
@@ -499,10 +474,10 @@ defineOracle({
           });
           deliveryChecks = {
             sentCount:
-              sentCalls.length === 3 &&
-              sentCalls[0]!.startsWith("hc:t-1:[erga-pane] hi hc") &&
-              sentCalls[1]!.startsWith("agy:s-agy:") &&
-              sentCalls[2]!.startsWith("codex:s-cdx:"),
+              collected.kind === "prompt" &&
+              collected.text === "[erga-pane] hi cc" &&
+              sentCalls.length === 1 &&
+              sentCalls[0] === "agy:s-agy:[erga-pane] hi agy",
             explicitEmitted: evs.includes("text:explicit answer") && evs.includes("turn_done"),
             closedPromptThrew,
             detachedWaitKind: detachedWait.kind === "detached",
@@ -618,7 +593,7 @@ defineOracle({
         });
 
         const sanitized = dAgy.kind === "attach" ? sanitizeAttachForDisk(dAgy.target) : null;
-        const label = formatAttachLabel("claude-code", { hcName: "pane-1", cwd: "/work/repo" });
+        const label = formatAttachLabel("claude-code", { cwd: "/work/repo" });
         const labelExplicit = formatAttachLabel("claude-code", { label: "My Custom", cwd: "/work/repo" });
         const labelNoQual = formatAttachLabel("codex", { cwd: "" });
         const id1 = dDual.kind === "attach" ? attachConnectionId(dDual.target) : "";
@@ -630,7 +605,7 @@ defineOracle({
           flags: {},
         });
         const idCwdFallback = attachConnectionId({ agent: "codex", sessionId: "", cwd: "/work/a" });
-        const idHcFallback = attachConnectionId({ agent: "claude-code", sessionId: "", hcTerminalId: "hc-9", cwd: "/work/a" });
+        const idOtherAgent = attachConnectionId({ agent: "claude-code", sessionId: "", cwd: "/work/a" });
         const noCsrfSanitized = sanitizeAttachForDisk({ agent: "codex", delivery: "codex", sessionId: "s1", cwd: "/w", label: "X" });
 
         observe("reach", "detect-all-cases");
@@ -646,23 +621,29 @@ defineOracle({
           agyNotRestorable: sanitized !== null && !canRestoreAttachedTarget(sanitized),
           restoreChecks: {
             nullFalse: !canRestoreAttachedTarget(undefined),
-            hcTrue: canRestoreAttachedTarget({
+            waiterTrue: canRestoreAttachedTarget({
               agent: "claude-code",
-              delivery: "hc",
+              delivery: "waiter",
               sessionId: "s",
-              hcTerminalId: "t1",
+              pid: 7,
+              pidStartedAt: "then",
               cwd: "/w",
               label: "C",
             }),
-            hcNoTermFalse: !canRestoreAttachedTarget({ agent: "claude-code", delivery: "hc", sessionId: "s", cwd: "/w", label: "C" }),
             codexTrue: canRestoreAttachedTarget({ agent: "codex", delivery: "codex", sessionId: "s", cwd: "/w", label: "X" }),
             codexNoSessFalse: !canRestoreAttachedTarget({ agent: "codex", delivery: "codex", sessionId: "", cwd: "/w", label: "X" }),
-            waiterFalse: !canRestoreAttachedTarget({ agent: "claude-code", delivery: "waiter", sessionId: "s", cwd: "/w", label: "C" }),
+            waiterNoProcessFalse: !canRestoreAttachedTarget({
+              agent: "claude-code",
+              delivery: "waiter",
+              sessionId: "s",
+              cwd: "/w",
+              label: "C",
+            }),
           },
           label,
           labelExplicit,
           labelNoQual,
-          stableId: id1.startsWith("attach-claude-code-") && id1 === id2 && idCwdFallback !== idHcFallback,
+          stableId: id1.startsWith("attach-claude-code-") && id1 === id2 && idCwdFallback !== idOtherAgent,
         });
       },
     },
@@ -679,13 +660,12 @@ defineOracle({
     agyNotRestorable: true,
     restoreChecks: {
       nullFalse: true,
-      hcTrue: true,
-      hcNoTermFalse: true,
+      waiterTrue: true,
       codexTrue: true,
       codexNoSessFalse: true,
-      waiterFalse: true,
+      waiterNoProcessFalse: true,
     },
-    label: "Claude Code (pane-1)",
+    label: "Claude Code (repo)",
     labelExplicit: "My Custom",
     labelNoQual: "Codex",
     stableId: true,
@@ -1054,7 +1034,7 @@ defineOracle({
   law: {
     id: "bridge.attach.deep_contracts",
     statement:
-      "Attach transcript mirroring (Claude/Antigravity/Codex + tailer), caller detection/transcript path lookup, and live attached handle delivery/liveness/waiter lifecycles enforce every documented contract.",
+      "Attach transcript mirroring (Claude/Antigravity + tailer), caller detection/transcript path lookup, and live attached handle delivery/liveness/waiter lifecycles enforce every documented contract.",
     authority: "bridge/attach/transcript.ts; bridge/attach/driver.ts; bridge/attach/detect.ts",
   },
   states: ["attach-deep"],

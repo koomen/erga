@@ -1,5 +1,5 @@
 // Deep checks for ErgaDaemon (`bridge/core/daemon.ts`): lock/ownsHome, start/healthyTimer, startSocket RPC routes + 404/500/rollback,
-// openDocument/create/fromDir/connect, connectAgent (ACP + attached waiter & hc), wireHandle (busy/held/turn_done flush/onClose),
+// openDocument/create/fromDir/connect, connectAgent (ACP + attached waiter & Antigravity), wireHandle (busy/held/turn_done flush/onClose),
 // handleBridgeMessage (all message types), deliverProblemNotice & syncProblem (delete_refused + mount_lost + doc isolation),
 // findAttached/wait/reply, disconnectByFilter/disconnectAgent, and idempotent stop.
 
@@ -672,7 +672,7 @@ export async function runDaemonCoreChecks(): Promise<void> {
                 handleHasNotify = true;
                 handleHasSetModel = true;
 
-                // Attached waiter and hc sessions use different delivery paths.
+                // Attached waiter and Antigravity sessions use different delivery paths.
                 const waiterTarget: AttachTarget = {
                   agent: "claude-code",
                   delivery: "waiter",
@@ -751,19 +751,20 @@ export async function runDaemonCoreChecks(): Promise<void> {
                   "plain attached chat excludes page context"
                 );
 
-                // Second attached session (hc delivery -> NO waitCommand!) makes implicit wait/reply ambiguous!
-                const hcTarget: AttachTarget = {
-                  agent: "claude-code",
-                  delivery: "hc",
-                  sessionId: "hc-sess-2",
+                // Second attached session (Antigravity -> NO waitCommand!) makes implicit wait/reply ambiguous!
+                const agyTarget: AttachTarget = {
+                  agent: "antigravity",
+                  delivery: "antigravity",
+                  sessionId: "agy-sess-2",
                   cwd: customCwd,
-                  label: "HC Claude",
-                  hcTerminalId: "t99",
+                  label: "Agy 2",
+                  lsAddress: "127.0.0.1:9",
+                  csrfToken: "tok",
                 };
-                const hcRes = await daemon.connectAgent({ id: "hc-att-2", document: "/d/doc-1", attach: hcTarget });
+                const agyRes = await daemon.connectAgent({ id: "agy-att-2", document: "/d/doc-1", attach: agyTarget });
                 assert(
-                  hcRes.ok === true && !("waitCommand" in hcRes) && hcRes.label === "HC Claude",
-                  "hc attach omits waitCommand & uses attach.label"
+                  agyRes.ok === true && !("waitCommand" in agyRes) && agyRes.label === "Agy 2",
+                  "Antigravity attach omits waitCommand & uses attach.label"
                 );
                 const ambigWaitR = await settleTurns(daemon.waitAttachedPrompt(undefined, { timeoutMs: 100 }), "ambigWait", 200);
                 const ambigRep = daemon.replyAttached(undefined, "nope");
@@ -779,7 +780,7 @@ export async function runDaemonCoreChecks(): Promise<void> {
                     badIdReply.error === "No matching attached session found. Run `erga-bridge status`.",
                   "ambiguous & unknown attached id return exact error message"
                 );
-                await daemon.disconnectAgent("hc-att-2");
+                await daemon.disconnectAgent("agy-att-2");
 
                 // Attached reset rotates threadId; re-attaching same id unbinds previous!
                 wsAtt.serverSendText(JSON.stringify({ type: "reset", doc: "doc-1", threadId: "att-th-2" }));

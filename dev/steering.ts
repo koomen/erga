@@ -1,9 +1,9 @@
-// bun dev/steering.ts claude-code|pi|opencode|antigravity|hc|agy [runs] on macOS.
+// bun dev/steering.ts claude-code|pi|opencode|antigravity|agy [runs] on macOS.
 // Put the binaries on PATH, including claude-agent-acp (0.117.1) and pi-acp (0.0.36 with Pi 1.10.0).
 // Each trial runs a new profile. The local model stops before requesting a file read. Only the next
 // request, with both the tool result and exactly one copy of this trial's correction, earns "Short draft".
 // A queued correction would arrive after "Wrong draft". A second turn or a duplicate echo also fails.
-import { chmodSync, existsSync, mkdtempSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import assert from "node:assert/strict";
@@ -12,16 +12,9 @@ import { resolveAgentPreset } from "../bridge/drivers/presets.ts";
 import type { AgentHandle } from "../bridge/drivers/stdio.ts";
 import { createAttachedHandle } from "../bridge/attach/driver.ts";
 import { decideConnectCaller, type AttachTarget } from "../bridge/attach/detect.ts";
-import { withoutHcTerminalIdentity } from "../bridge/core/daemon-io.ts";
 
 function quote(arg: string) {
   return "'" + arg.replaceAll("'", "'\\''") + "'";
-}
-
-function hc(...args: string[]) {
-  const r = Bun.spawnSync(["hc", ...args], { env: withoutHcTerminalIdentity(process.env) });
-  if (r.exitCode) throw Error(r.stderr.toString() || r.stdout.toString());
-  return r.stdout.toString();
 }
 
 function anthropic(model: string, name: string, input: object, text: string) {
@@ -175,12 +168,11 @@ async function one(agent: string, home: string) {
     },
   });
   let handle: AgentHandle | undefined;
-  let terminal = "";
   let agy: ReturnType<typeof Bun.spawn> | undefined;
   const timeout = AbortSignal.timeout(45000);
   const failed = new Promise<never>((_, reject) => timeout.addEventListener("abort", () => reject(new Error("timeout"))));
   try {
-    let ended = Promise.withResolvers<void>();
+    const ended = Promise.withResolvers<void>();
     const busy = Promise.withResolvers<void>();
     if (agent === "agy") {
       agy = Bun.spawn(["/usr/bin/env", ...isolated, Bun.which("agy")!, "--no-server", "-p", start], {
@@ -199,30 +191,6 @@ async function one(agent: string, home: string) {
       assert(/^(127\.0\.0\.1|localhost|\[::1\]):\d+$/.test(target.lsAddress ?? ""));
       assert(!target.appDataDir || target.appDataDir.startsWith(home + "/"));
       handle = createAttachedHandle({ ...target, agyBin: Bun.which("agy")! });
-    } else if (agent === "hc") {
-      const sessionId = crypto.randomUUID();
-      await write(".claude.json", {
-        hasCompletedOnboarding: true,
-        theme: "dark",
-        customApiKeyResponses: { approved: ["local-only"] },
-        projects: { [cwd]: { hasTrustDialogAccepted: true } },
-      });
-      const wrapper = join(home, "claude");
-      await Bun.write(wrapper, "#!/bin/sh\nexec /usr/bin/env " + [...isolated, Bun.which("claude")!].map(quote).join(" ") + ' "$@"\n');
-      chmodSync(wrapper, 0o700);
-      const run = JSON.parse(
-        hc("run", "--bg", "--json", "--no-parent", "--no-notify", "--rm", "--cwd", cwd, "--", wrapper, "--session-id", sessionId)
-      );
-      terminal = run.address;
-      handle = createAttachedHandle({
-        agent: "claude-code",
-        delivery: "hc",
-        hcTerminalId: terminal,
-        cwd,
-        label: "Test",
-        sessionId,
-        claudeHome: join(home, ".claude"),
-      });
     } else {
       const cfg = resolveAgentPreset({ agent });
       assert(!cfg.command.endsWith("bunx"), "install the ACP adapter on PATH");
@@ -246,16 +214,7 @@ async function one(agent: string, home: string) {
       }
     });
 
-    if (terminal) {
-      // Establish an interactive session and see its first idle transition.
-      await handle.prompt({ text: "Say hello" });
-      await Promise.race([ended.promise, failed]);
-      output = "";
-      turns = 0;
-      ended = Promise.withResolvers<void>();
-      await handle.prompt({ text: start });
-    }
-    const done = terminal || agy ? ended.promise : handle.prompt({ text: start });
+    const done = agy ? ended.promise : handle.prompt({ text: start });
     await Promise.race([
       received.promise,
       failed,
@@ -263,7 +222,7 @@ async function one(agent: string, home: string) {
         if (!count) throw Error("no model request");
       }),
     ]);
-    if (terminal || agy) await Promise.race([busy.promise, failed]);
+    if (agy) await Promise.race([busy.promise, failed]);
     const answer = handle.steer!({ text: change, id: change });
     // Antigravity answers the original ACP request on receipt and the second at the end.
     await Promise.race([answer, failed, done]);
@@ -285,19 +244,15 @@ async function one(agent: string, home: string) {
     }
   }
 }
-// Start the driver itself inside the boundary. This covers probes, agentapi, hc and cleanup too.
+// Start the driver itself inside the boundary. This covers probes, agentapi and cleanup too.
 // Pass a clean environment at exec, since changing process.env does not cover every native spawn.
 async function trial(agent: string) {
   const home = mkdtempSync("/private/tmp/steering-");
-  const socket = join(home, "hc.sock");
   const env = {
     PATH: process.env.PATH!,
     HOME: home,
     TMPDIR: home,
     ERGA_STEERING_HOME: home,
-    HC_SESSION: home.split("/").at(-1)!,
-    HC_SOCKET: socket,
-    HC_TERMINAL_SOCKET: socket,
     XDG_STATE_HOME: join(home, "state"),
     XDG_CONFIG_HOME: join(home, ".config"),
     XDG_CACHE_HOME: join(home, ".cache"),
@@ -316,11 +271,7 @@ async function trial(agent: string) {
   try {
     assert.equal(await run(process.execPath, "--no-env-file", import.meta.path, "trial", agent), 0);
   } finally {
-    try {
-      if (agent === "hc" && existsSync(socket)) assert.equal(await run(Bun.which("hc")!, "server", "stop"), 0);
-    } finally {
-      await rm(home, { recursive: true, force: true, maxRetries: 5 });
-    }
+    await rm(home, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 assert.equal(process.platform, "darwin", "requires the macOS loopback sandbox");
@@ -329,7 +280,7 @@ const home = process.env.ERGA_STEERING_HOME;
 if (agent === "trial" || agent === "attach") {
   assert(home && /^\/private\/tmp\/steering-[a-zA-Z0-9]+$/.test(home) && process.env.HOME === home);
   if (agent === "trial") {
-    assert(process.cwd() === home && process.env.HC_SOCKET === join(home, "hc.sock"));
+    assert(process.cwd() === home);
     await one(runs, home);
   } else {
     assert(process.cwd() === join(home, "project") && process.env.GEMINI_API_KEY === "local-only");
@@ -338,7 +289,7 @@ if (agent === "trial" || agent === "attach") {
     await fetch("http://localhost/", { unix: join(home, "test.sock"), method: "POST", body: JSON.stringify(result.target) });
   }
 } else {
-  assert(["claude-code", "pi", "opencode", "antigravity", "hc", "agy"].includes(agent), "choose a steering path");
+  assert(["claude-code", "pi", "opencode", "antigravity", "agy"].includes(agent), "choose a steering path");
   assert(Number.isInteger(Number(runs)) && Number(runs) > 0);
   for (let i = 1; i <= Number(runs); i++) {
     await trial(agent);

@@ -106,12 +106,10 @@ export async function withFakeUnixServe<T>(
 
 export function makeMockAttachIO(overrides: Partial<AttachIO> = {}): AttachIO {
   return {
-    sendHc: async () => {},
     sendAntigravity: async () => {},
-    sendCodex: async () => {},
-    probeHc: async () => null,
     checkAntigravity: async () => "idle",
     isPidAlive: () => true,
+    pidStartedAt: () => "then",
     ...overrides,
   };
 }

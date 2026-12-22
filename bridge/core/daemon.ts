@@ -22,7 +22,8 @@ import { basename, dirname, join, resolve } from "node:path";
 import type { ToBridge } from "../../contracts/bridge/protocol.ts";
 import { formatProblemNotice } from "../../shared/problem-hold.ts";
 import { attachConnectionId, canRestoreAttachedTarget, sanitizeAttachForDisk } from "../attach/detect.ts";
-import { createAttachedHandle, defaultAttachIO, type AttachedHandle } from "../attach/driver.ts";
+import { joinCodex } from "../attach/codex-join.ts";
+import { attachedAlive, createAttachedHandle, defaultAttachIO, waiterNext, type AttachedHandle } from "../attach/driver.ts";
 import { createAcpDriver } from "../drivers/acp.ts";
 import { CODEX_APP_ID, createCodexAppDriver } from "../drivers/codex-app.ts";
 import { detectAgents, resolveAgentPreset } from "../drivers/presets.ts";
@@ -471,7 +472,7 @@ export class ErgaDaemon {
     }
     this.persistBindings();
 
-    let connection: { id: string; agent: string; label: string; sessionId: string; threadId: string } | undefined;
+    let connection: Extract<OpenDocumentResult, { ok: true }>["connection"];
     if (req.connect) {
       const bound = await this.connectAgent({
         origin,
@@ -486,7 +487,8 @@ export class ErgaDaemon {
         nonBlockingAuth: req.nonBlockingAuth,
       });
       if (!bound.ok) return bound;
-      connection = { id: bound.id, agent: bound.agent, label: bound.label, sessionId: bound.sessionId, threadId: bound.threadId };
+      const { id, agent, label, sessionId, threadId, waitCommand, next } = bound;
+      connection = { id, agent, label, sessionId, threadId, waitCommand, next };
     }
 
     return {
@@ -531,14 +533,17 @@ export class ErgaDaemon {
       if (this.connections.has(id)) await this.disconnectAgent(id);
       agentId = attach.agent;
       label = req.label || attach.label;
-      handle = createAttachedHandle(attach, {
-        io: this.opts.attachIO,
-        pollMs: this.opts.attachPollMs,
-        livenessMs: this.opts.attachLivenessMs,
-        connectionId: id,
-        log: this.log,
-        watch: this.opts.watch,
-      });
+      handle =
+        attach.delivery == "codex"
+          ? await joinCodex(attach, { port: this.opts.codexPort, log: this.log })
+          : createAttachedHandle(attach, {
+              io: this.opts.attachIO,
+              pollMs: this.opts.attachPollMs,
+              livenessMs: this.opts.attachLivenessMs,
+              connectionId: id,
+              log: this.log,
+              watch: this.opts.watch,
+            });
     } else {
       driver =
         this.opts.driverFactory?.(req) ??
@@ -631,6 +636,8 @@ export class ErgaDaemon {
           { reconnect: req.reconnect }
         );
       }
+      // (A turn that ran at the join.)
+      if (conn.busy) client.sendEvent(docId, { t: "busy", busy: true });
       if (this.stopped) throw new Error("Daemon stopped");
     } catch (e) {
       this.connections.delete(id);
@@ -657,7 +664,7 @@ export class ErgaDaemon {
         ? {
             attached: true,
             delivery: attach.delivery,
-            ...(attach.delivery == "waiter" ? { waitCommand: `erga-bridge wait ${id}` } : {}),
+            ...(attach.delivery == "waiter" ? waiterNext(id) : {}),
           }
         : {}),
       ...(mount ? { url: urlOf(mount), dir: mount.dir, note: copyNote(mount), merged: mount.sync.merged, kept: mount.sync.kept } : {}),
@@ -849,6 +856,8 @@ export class ErgaDaemon {
     const found = this.findAttached(id);
     if (!found) return { ok: false as const, error: "No matching attached session found. Run `erga-bridge status`." };
     const res = await found.handle.waitNext(opts);
+    // The daemon stops, to update itself: the session is not detached, and its wait asks the next daemon.
+    if (res.kind == "detached" && this.stopped) return { ok: true as const, kind: "restarting" as const, id: found.conn.id };
     return { ...res, id: found.conn.id };
   }
 
@@ -1010,14 +1019,10 @@ export class ErgaDaemon {
     const attachIO = this.opts.attachIO ?? defaultAttachIO;
     for (const c of connections) {
       if (this.stopped) return;
-      // Attached live sessions NEVER respawn as ACP duplicates on daemon restart.
+      // Attached live sessions NEVER respawn as ACP duplicates on daemon restart. One that is alive comes back:
+      // Claude Code by its own process, Codex by joining its server again (which refuses a conversation it lost).
       if (!c.attached || !canRestoreAttachedTarget(c.attach)) continue;
-      const alive = c.attach.hcTerminalId
-        ? await attachIO
-            .probeHc(c.attach.hcTerminalId, c.attach.hcSocket)
-            .then((i) => Boolean(i && i.state == "live" && i.exitCode == null))
-        : !c.attach.pid || attachIO.isPidAlive(c.attach.pid);
-      if (!alive) continue;
+      if (c.attach.delivery != "codex" && !attachedAlive(c.attach, attachIO)) continue;
       await this.connectAgent({
         id: c.id,
         origin: c.origin,

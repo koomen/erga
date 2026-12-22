@@ -3,6 +3,7 @@
 
 import type { watch } from "node:fs";
 import type { AttachDelivery, AttachTarget } from "../attach/detect.ts";
+import type { JoinCodexOptions } from "../attach/codex-join.ts";
 import type { AttachedHandle, AttachIO } from "../attach/driver.ts";
 import type { AgentDriver, AgentHandle } from "../drivers/stdio.ts";
 import type { ErgaBridgeClient } from "./bridge-client.ts";
@@ -105,7 +106,8 @@ export type OpenDocumentResult =
       title: string;
       files: string[];
       copiedFrom?: string;
-      connection?: { id: string; agent: string; label: string; sessionId: string; threadId: string };
+      /** `waitCommand`, `next`: as connect's own (a session that collects the pane's messages itself). */
+      connection?: { id: string; agent: string; label: string; sessionId: string; threadId: string; waitCommand?: string; next?: string };
     }
   | NeedsAuthResult;
 
@@ -123,6 +125,8 @@ export type ConnectAgentResult =
       attached?: boolean;
       delivery?: AttachDelivery;
       waitCommand?: string;
+      /** What a session that got `waitCommand` does with it: the agent that ran the command reads it. */
+      next?: string;
       url?: string;
       dir?: string;
       /** What `dir` is, and how to use it: the agent that ran the command reads it. */
@@ -155,6 +159,8 @@ export interface DaemonOptions {
   selfCmd?: { command: string; prefix: readonly string[] };
   driverFactory?: (req: ConnectAgentRequest) => AgentDriver;
   attachIO?: AttachIO;
+  /** The Codex app server that an attached Codex is joined on (tests give a scripted one). */
+  codexPort?: JoinCodexOptions["port"];
   attachPollMs?: number;
   attachLivenessMs?: number;
   watch?: typeof watch;

@@ -3,7 +3,7 @@
 //   - bridge/drivers/acp.ts: ./drivers-auth-laws.ts (the deep law of the drivers)
 //   - bridge/core/bridge-client.ts: error+close initial failure no zombie reconnect, stale socket close isolation, PING/PONG, updateSession, stop
 //   - bridge/core/mcp-server.ts: non-object JSON -32600, EOF trailing line, initialize/ping/tools/list/erga_api/skill/unknown method/error paths
-//   - bridge/attach/transcript.ts: multi-byte UTF-8 split across chunks, truncation reset, late file creation, Claude/Codex/Antigravity mirror transitions
+//   - bridge/attach/transcript.ts: multi-byte UTF-8 split across chunks, truncation reset, late file creation, Claude/Antigravity mirror transitions
 //   - bridge/core/auth.ts: concurrent saveToken tmp uniqueness, corrupt null token entries, discoverAuth/oauthRefresh/oauthRemote/ergaFetch/login
 
 import { closeSync, openSync, writeFileSync, writeSync } from "node:fs";
@@ -273,7 +273,7 @@ defineOracle<string>({
   law: {
     id: "bridge.transcript.utf8_and_mirror",
     statement:
-      "TranscriptTailer decodes multi-byte UTF-8 split across read ticks losslessly, resets cleanly on truncation, and tails files created after start; mirrorStep handles Claude, Codex, and Antigravity streaming, tools, errors, and compaction.",
+      "TranscriptTailer decodes multi-byte UTF-8 split across read ticks losslessly, resets cleanly on truncation, and tails files created after start; mirrorStep handles Claude and Antigravity streaming, tools, errors, and compaction.",
     authority: "bridge/attach/transcript.ts",
   },
   states: ["tailer-utf8-and-truncate", "mirror-all-agents"],
@@ -318,7 +318,7 @@ defineOracle<string>({
         });
         observe("reach", "tailer-utf8-and-truncate");
 
-        // Exercise mirrorStep across Claude, Codex, Antigravity
+        // Exercise mirrorStep across Claude, Antigravity
         let cs = INITIAL_MIRROR_STATE;
         const c1 = mirrorStep(cs, {
           on: "line",
@@ -351,47 +351,6 @@ defineOracle<string>({
         });
         cs = c3.state;
 
-        let xs = INITIAL_MIRROR_STATE;
-        const x1 = mirrorStep(xs, {
-          on: "line",
-          agent: "codex",
-          raw: JSON.stringify({
-            type: "response_item",
-            payload: { type: "message", role: "user", content: [{ type: "input_text", text: "hi codex" }] },
-          }),
-        });
-        xs = x1.state;
-        const x2 = mirrorStep(xs, {
-          on: "line",
-          agent: "codex",
-          raw: JSON.stringify({
-            type: "response_item",
-            payload: { type: "function_call", call_id: "fc1", name: "shell", arguments: JSON.stringify({ command: "ls" }) },
-          }),
-        });
-        xs = x2.state;
-        const x3 = mirrorStep(xs, {
-          on: "line",
-          agent: "codex",
-          raw: JSON.stringify({ type: "response_item", payload: { type: "function_call_output", call_id: "fc1", output: "ok" } }),
-        });
-        xs = x3.state;
-        const x4 = mirrorStep(xs, {
-          on: "line",
-          agent: "codex",
-          raw: JSON.stringify({
-            type: "response_item",
-            payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "codex reply" }] },
-          }),
-        });
-        xs = x4.state;
-        const x5 = mirrorStep(xs, {
-          on: "line",
-          agent: "codex",
-          raw: JSON.stringify({ type: "event_msg", payload: { type: "task_complete" } }),
-        });
-        xs = x5.state;
-
         let as = INITIAL_MIRROR_STATE;
         const a1 = mirrorStep(as, {
           on: "line",
@@ -416,7 +375,6 @@ defineOracle<string>({
         observe("result", {
           tailLines: lines,
           claudeToolErr: c3.events.some((e) => e.t === "tool" && e.id === "tu1" && e.status === "error"),
-          codexTurnEnded: x5.events.some((e) => e.t === "turn_done") && x4.events.some((e) => e.t === "text" && e.delta === "codex reply"),
           agyUserAndReply: a1.events.some((e) => e.t === "user") && a2.events.some((e) => e.t === "text" && e.delta === "agy reply"),
         });
       },
@@ -425,7 +383,6 @@ defineOracle<string>({
   model: () => ({
     tailLines: ['{"text":"hello 🚀 world"}', '{"after":"trunc"}'],
     claudeToolErr: true,
-    codexTurnEnded: true,
     agyUserAndReply: true,
   }),
   check: (_h, trace, expected) => {

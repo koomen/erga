@@ -1,22 +1,24 @@
 // Live attached-session driver (`createAttachedHandle`): implements `AgentHandle`
-// against an ALREADY-RUNNING terminal agent (Claude Code, Antigravity, or Codex)
-// without spawning an ACP subprocess.
+// against a Claude Code or Antigravity session that ALREADY RUNS in a terminal,
+// without spawning an ACP subprocess. Neither offers a way for a second program
+// to join its session, so this path is limited (Codex's is whole: codex-join.ts).
 //
-// - Inbound delivery: `hc send` (Claude Code in hc), `agy agentapi send-message`
-//   (Antigravity), `codex queue --thread` (Codex), or `erga-bridge wait` fallback
-//   (Claude Code outside hc). A busy Codex steer goes only to its owning local app server.
+// - Inbound delivery: `agy agentapi send-message` (Antigravity), or the pane's
+//   messages wait for Claude Code's background `erga-bridge wait` to collect them.
 // - Outbound mirror: live O(new-bytes) JSONL transcript tailer (`transcript.ts`)
 //   mirroring BOTH pane-originated turns and terminal-typed turns, plus explicit
 //   `erga-bridge reply` fallback.
+// - Alive: the agent says so itself. Antigravity's local server answers; Claude
+//   Code's own process runs (`attachedAlive`, the one test for a running
+//   connection and for one that comes back after a restart). No terminal app is asked.
 // - Detach (`close()`): stops tailer + liveness poller + wakes any waiter with
 //   `detached`, NEVER kills the running terminal process.
 
 import type { watch } from "node:fs";
-import { isPidAlive, withoutHcTerminalIdentity } from "../core/daemon-io.ts";
+import { isPidAlive, pidStartedAt, withoutHcTerminalIdentity } from "../core/daemon-io.ts";
 import { attachmentNote, DriverEvents, type AgentHandle, type LocalAttachment } from "../drivers/stdio.ts";
-import { probeHcTerminal, resolveTranscriptPath, type AttachTarget, type HcTerminalInfo } from "./detect.ts";
-import { steerCodex } from "./codex-steer.ts";
-import { INITIAL_MIRROR_STATE, mirrorStep, TranscriptTailer, type MirrorState } from "./transcript.ts";
+import { resolveTranscriptPath, type AttachTarget } from "./detect.ts";
+import { INITIAL_MIRROR_STATE, mirrorStep, PANE_TAG, TranscriptTailer, type MirrorState } from "./transcript.ts";
 
 // ---------------------------------------------------------------- pure waiter state machine
 
@@ -66,14 +68,25 @@ export function waiterStep(state: WaiterState, ev: WaiterEvent): { readonly stat
 export type WaitResult =
   | { readonly ok: true; readonly kind: "prompt"; readonly text: string; readonly rawText: string }
   | { readonly ok: true; readonly kind: "detached" }
-  | { readonly ok: true; readonly kind: "timeout" };
+  | { readonly ok: true; readonly kind: "timeout" }
+  /** A newer wait took this one's place: it ends here, and is not run again. */
+  | { readonly ok: true; readonly kind: "replaced" };
+
+/** What `connect` tells a session that collects the pane's messages itself: the command, and when to run it. */
+export function waiterNext(id: string): { waitCommand: string; next: string } {
+  const waitCommand = `erga-bridge wait ${id}`;
+  return {
+    waitCommand,
+    next: `Run \`${waitCommand}\` in the background now. It ends when the page's chat sends this session a message: answer that message here, then run the command again. Stop when it says "detached".`,
+  };
+}
 
 // ---------------------------------------------------------------- prompt formatting
 
 /** Formats a pane message concisely for delivery into a live interactive terminal session. */
 export function formatPanePrompt(input: { rawText: string; attachments?: readonly LocalAttachment[] }): string {
   const body = input.rawText.trim();
-  const parts: string[] = [body ? `[erga-pane] ${body}` : "[erga-pane]"];
+  const parts: string[] = [body ? `${PANE_TAG} ${body}` : PANE_TAG];
   if (input.attachments?.length) {
     for (const att of input.attachments) {
       parts.push(attachmentNote(att));
@@ -85,17 +98,20 @@ export function formatPanePrompt(input: { rawText: string; attachments?: readonl
 // ---------------------------------------------------------------- injectable IO
 
 export interface AttachIO {
-  sendHc(terminalId: string, text: string, hcSocket?: string, working?: boolean): Promise<void>;
   sendAntigravity(target: AttachTarget, text: string): Promise<void>;
-  sendCodex(target: AttachTarget, text: string): Promise<void>;
-  probeHc(terminalId: string, hcSocket?: string): Promise<HcTerminalInfo | null>;
   checkAntigravity(target: AttachTarget): Promise<"running" | "idle" | "gone">;
   isPidAlive(pid: number): boolean;
+  /** When process `pid` started, or null if none runs. */
+  pidStartedAt(pid: number): string | null;
 }
 
-/** Environment for `hc send`: strips inherited terminal identity so `hc` never labels pane messages `<hc from="...">`. */
-export function hcSendEnv(baseEnv: Readonly<Record<string, string | undefined>> = process.env, hcSocket?: string): Record<string, string> {
-  return withoutHcTerminalIdentity(baseEnv, hcSocket ? { HC_TERMINAL_SOCKET: hcSocket } : undefined);
+/**
+ * Whether a saved session's own process still runs: its id, started when the saved one did (an id is used again).
+ * A running connection asks only `isPidAlive`: no id is given out again within one of its checks.
+ */
+export function attachedAlive(target: AttachTarget, io: Pick<AttachIO, "isPidAlive" | "pidStartedAt">): boolean {
+  if (!target.pid || !target.pidStartedAt) return false;
+  return io.isPidAlive(target.pid) && io.pidStartedAt(target.pid) == target.pidStartedAt;
 }
 
 async function runCliSend(cmd: string[], cwd: string, env: Record<string, string>): Promise<void> {
@@ -111,19 +127,6 @@ async function runCliSend(cmd: string[], cwd: string, env: Record<string, string
     const detail = (stderr || stdout).trim().slice(0, 260);
     throw new Error(detail || `${cmd[0]} exited with code ${code}`);
   }
-}
-
-// hc send can fail after pasting. Only an explicit refusal proves nothing reached Claude.
-function hcFailure(err: unknown): "starting" | "refused" | "unknown" {
-  if (!(err instanceof Error)) return "unknown";
-  try {
-    const { error } = JSON.parse(err.message);
-    if (error.kind === "status_mismatch" || error.kind === "blocked") return "refused";
-    if (error.hint?.startsWith("nothing was typed")) return error.message?.includes("still starting") ? "starting" : "refused";
-  } catch {
-    /* No structured receipt. */
-  }
-  return "unknown";
 }
 
 /** Checks whether a live Antigravity CLI session is running, idle, or gone via its local language server. */
@@ -152,13 +155,6 @@ export async function checkLiveAntigravityState(
 }
 
 export const defaultAttachIO: AttachIO = {
-  async sendHc(terminalId, text, hcSocket, working) {
-    await runCliSend(
-      ["hc", "send", ...(working ? ["--if", "working"] : []), terminalId, text],
-      process.cwd(),
-      hcSendEnv(process.env, hcSocket)
-    );
-  },
   async sendAntigravity(target, text) {
     const bin = target.agyBin || process.env.AGY_BIN || "agy";
     if (!target.lsAddress || !target.csrfToken) throw new Error("Missing Antigravity LS address or CSRF token.");
@@ -171,17 +167,9 @@ export const defaultAttachIO: AttachIO = {
       })
     );
   },
-  async sendCodex(target, text) {
-    const bin = process.env.CODEX_BIN || "codex";
-    await runCliSend(
-      [bin, "queue", "--thread", target.sessionId, "--message", text],
-      target.cwd,
-      withoutHcTerminalIdentity(process.env, target.codexHome ? { CODEX_HOME: target.codexHome } : undefined)
-    );
-  },
-  probeHc: (terminalId, hcSocket) => probeHcTerminal(terminalId, { hcSocket }),
   checkAntigravity: (target) => checkLiveAntigravityState(target),
   isPidAlive,
+  pidStartedAt,
 };
 
 // ---------------------------------------------------------------- AttachedHandle
@@ -189,7 +177,7 @@ export const defaultAttachIO: AttachIO = {
 export interface AttachedHandle extends AgentHandle {
   readonly attached: true;
   readonly target: AttachTarget;
-  /** Long-polls for the next pane prompt (for `erga-bridge wait` fallback mode). */
+  /** Long-polls for the next pane prompt (for `erga-bridge wait`). */
   waitNext(opts?: { signal?: AbortSignal; timeoutMs?: number }): Promise<WaitResult>;
   /** Fallback outbound reply (`erga-bridge reply`) when transcript mirroring is unavailable or drifts. */
   explicitReply(text: string): void;
@@ -222,7 +210,6 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
   private waiterWarnTimer: ReturnType<typeof setTimeout> | null = null;
   private livenessTimer: ReturnType<typeof setInterval> | null = null;
   private closeListeners = new Set<() => void>();
-  private sawBlocked = false;
   private idleChecks = 0;
 
   constructor(
@@ -238,10 +225,7 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
       watch: opts.watch,
     });
     this.tailer.start();
-    if (
-      (target.agent == "claude-code" && target.delivery == "hc" && target.hcTerminalId) ||
-      (target.agent == "antigravity" && target.delivery == "antigravity")
-    ) {
+    if (target.delivery == "antigravity") {
       this.steer = async ({ text, attachments }) => {
         if (!text.trim() && !attachments?.length) return { ok: false, reason: "say something" };
         const turn = this.mirror.finished;
@@ -250,64 +234,15 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
           return !this.closed && this.mirror.busy && turn === this.mirror.finished;
         };
         const idle = { ok: false, reason: "no turn is running" } as const;
-        if (!running()) return idle;
-        const hc = target.delivery === "hc" ? target.hcTerminalId : undefined;
-        const probe = () => (hc ? this.io.probeHc(hc, target.hcSocket) : null);
-        const before = await probe();
-        if (hc ? before?.statusState !== "working" : (await this.io.checkAntigravity(target)) !== "running") return idle;
-        if (!running()) return idle;
+        if (!running() || (await this.io.checkAntigravity(target)) !== "running" || !running()) return idle;
         const pending = { text: formatPanePrompt({ rawText: text, attachments }) };
         this.mirror = { ...this.mirror, steers: [...this.mirror.steers, pending] };
         try {
-          if (hc) {
-            const send = () => this.io.sendHc(hc, pending.text, target.hcSocket, true);
-            try {
-              await send();
-            } catch (e) {
-              // hc refuses an animating terminal during startup. Retry only its explicit no-input verdict,
-              // and only if both hc and the transcript still name the same running turn.
-              if (hcFailure(e) !== "starting") throw e;
-              const now = await probe();
-              if (
-                before?.turn == null ||
-                before.pid == null ||
-                now?.turn !== before.turn ||
-                now.pid !== before.pid ||
-                now.statusState !== "working" ||
-                !running()
-              )
-                throw e;
-              await send();
-            }
-          } else await this.io.sendAntigravity(target, pending.text);
+          await this.io.sendAntigravity(target, pending.text);
           return { ok: true };
         } catch (err) {
-          const reason = err instanceof Error ? err.message : String(err);
-          if (!hc || hcFailure(err) === "unknown") return { ok: false, unconfirmed: true, reason };
-          this.mirror = { ...this.mirror, steers: this.mirror.steers.filter((s) => s !== pending) };
-          return { ok: false, reason: "the terminal declined the message" };
+          return { ok: false, unconfirmed: true, reason: err instanceof Error ? err.message : String(err) };
         }
-      };
-    }
-    if (target.agent == "codex" && target.delivery == "codex") {
-      this.steer = async ({ id, text, attachments }) => {
-        const turn = this.mirror.codexTurn;
-        if (this.closed || !turn) return { ok: false, reason: "no attached Codex turn to steer. Try again when the turn ends" };
-        if (!text.trim() && !attachments?.length) return { ok: false, reason: "say something" };
-        const delivered = formatPanePrompt({ rawText: text, attachments });
-        // Register before sending so an immediate echo is hidden. A refusal releases only its own entry.
-        const pending = { text: delivered };
-        const result = await steerCodex(target, turn.id, id, delivered, () => {
-          const active = this.mirror.codexTurn;
-          if (this.closed || active?.id != turn.id) return false;
-          this.mirror = { ...this.mirror, codexTurn: { ...active, steers: [...active.steers, pending] } };
-          return true;
-        });
-        const current = this.mirror.codexTurn;
-        if (!result.ok && !result.unconfirmed && current?.id == turn.id) {
-          this.mirror = { ...this.mirror, codexTurn: { ...current, steers: current.steers.filter((s) => s !== pending) } };
-        }
-        return result;
       };
     }
     const livenessMs = opts.livenessMs ?? 3_000;
@@ -323,7 +258,7 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
   private handleTranscriptLine(raw: string): void {
     if (this.closed) return;
     this.idleChecks = 0;
-    const res = mirrorStep(this.mirror, { on: "line", agent: this.target.agent, raw });
+    const res = mirrorStep(this.mirror, { on: "line", agent: this.target.agent == "antigravity" ? "antigravity" : "claude-code", raw });
     this.mirror = res.state;
     for (const ev of res.events) this.emit(ev);
   }
@@ -371,14 +306,7 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
     }
 
     try {
-      if (this.target.delivery == "hc") {
-        if (!this.target.hcTerminalId) throw new Error("Missing hc terminal id.");
-        await this.io.sendHc(this.target.hcTerminalId, deliveredText, this.target.hcSocket);
-      } else if (this.target.delivery == "antigravity") {
-        await this.io.sendAntigravity(this.target, deliveredText);
-      } else if (this.target.delivery == "codex") {
-        await this.io.sendCodex(this.target, deliveredText);
-      }
+      await this.io.sendAntigravity(this.target, deliveredText);
     } catch (e) {
       const detail = e instanceof Error ? e.message : String(e);
       this.opts.log?.(`attach prompt delivery failed (${this.target.delivery}): ${detail}`);
@@ -386,7 +314,7 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
       const done = mirrorStep(this.mirror, { on: "idle_check" });
       this.mirror = done.state;
       for (const ev of done.events) this.emit(ev);
-      // Verify whether the terminal actually exited so the pane flips to the disconnected banner promptly.
+      // Verify whether the session actually ended so the pane flips to the disconnected banner promptly.
       await this.checkAlive();
     }
   }
@@ -395,9 +323,10 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
     if (this.closed) return Promise.resolve({ ok: true, kind: "detached" });
     if (opts.signal?.aborted) return Promise.resolve({ ok: true, kind: "timeout" });
     this.clearWaiterWarn();
-    // Replace any stale previous waiter so only one active waiter listens at a time.
+    // Only one waiter listens at a time: the older one ends, and its command with it. ("timeout" would have that
+    // command ask again, and the two would replace each other without end.)
     if (this.waiterResolve) {
-      this.resolveWaiter({ ok: true, kind: "timeout" });
+      this.resolveWaiter({ ok: true, kind: "replaced" });
     }
     const step = waiterStep(this.waiter, { on: "wait_start" });
     this.waiter = step.state;
@@ -488,22 +417,6 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
 
   private async checkAlive(): Promise<void> {
     if (this.closed) return;
-    if (this.target.hcTerminalId) {
-      const info = await this.io.probeHc(this.target.hcTerminalId, this.target.hcSocket);
-      if (this.closed) return;
-      if (!info || info.state != "live" || info.exitCode != null) {
-        await this.close();
-        return;
-      }
-      if (info.statusState == "blocked") {
-        if (!this.sawBlocked) {
-          this.sawBlocked = true;
-          this.emit({ t: "thinking", delta: "Waiting for approval in terminal…" });
-        }
-      } else {
-        this.sawBlocked = false;
-      }
-    }
 
     if (this.target.delivery == "antigravity") {
       const st = await this.io.checkAntigravity(this.target);

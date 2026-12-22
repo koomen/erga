@@ -4,17 +4,24 @@
 //
 // Decision logic (`decideConnectCaller`, `formatAttachLabel`, `attachConnectionId`,
 // `sanitizeAttachForDisk`) does zero IO so it unit-tests cleanly. Thin helpers at
-// the bottom probe `hc get --json` and locate live JSONL transcripts on disk.
+// the bottom locate live JSONL transcripts on disk.
+//
+// A connection is its agent and that agent's own conversation: never a terminal. No terminal app (Herdr or any
+// other) is read or asked here: the environment of a command can name a terminal that is not the agent's.
 
 import { ATTACHED_AGENT_LABELS } from "../../shared/attribution.ts";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { withoutHcTerminalIdentity } from "../core/daemon-io.ts";
 
 export type AttachedAgentKind = keyof typeof ATTACHED_AGENT_LABELS;
-export type AttachDelivery = "hc" | "antigravity" | "codex" | "waiter";
+/**
+ * How a pane message reaches the session. `codex`: the bridge joins Codex's own app server, which carries everything
+ * (attach/codex-join.ts). The other two are limited: `antigravity` sends through its local server, and `waiter` is
+ * collected by a background `erga-bridge wait` that Claude Code runs between its turns.
+ */
+export type AttachDelivery = "antigravity" | "codex" | "waiter";
 
 const AGENT_ALIASES: Readonly<Record<string, string>> = {
   agy: "antigravity",
@@ -25,17 +32,6 @@ const AGENT_ALIASES: Readonly<Record<string, string>> = {
   codex: "codex",
 };
 
-/** Metadata returned by `hc get --json <terminal>`. */
-export interface HcTerminalInfo {
-  readonly address: string;
-  readonly name?: string | null;
-  readonly state?: string | null;
-  readonly exitCode?: number | null;
-  readonly pid?: number | null;
-  readonly statusState?: string | null;
-  readonly turn?: number;
-}
-
 /** Everything the daemon needs to attach to an already-running terminal session. */
 export interface AttachTarget {
   readonly agent: AttachedAgentKind;
@@ -44,13 +40,11 @@ export interface AttachTarget {
   readonly cwd: string;
   readonly label: string;
   readonly transcriptPath?: string | null;
-  readonly hcTerminalId?: string;
-  readonly hcSocket?: string;
-  readonly hcName?: string;
   readonly lsAddress?: string;
   readonly csrfToken?: string;
   readonly agyBin?: string;
   readonly pid?: number;
+  readonly pidStartedAt?: string;
   readonly claudeHome?: string;
   readonly codexHome?: string;
   readonly appDataDir?: string;
@@ -75,7 +69,8 @@ function truthy(v: string | undefined): boolean {
   return Boolean(t && t != "0" && t.toLowerCase() != "false");
 }
 
-function parsePid(v: string | undefined): number | undefined {
+/** A process id from the environment, or undefined. */
+export function parsePid(v: string | undefined): number | undefined {
   if (!v) return undefined;
   const n = Number(v);
   return Number.isInteger(n) && n > 0 ? n : undefined;
@@ -86,27 +81,18 @@ function normalizeAgentFlag(raw: string): string {
   return AGENT_ALIASES[lower] ?? lower;
 }
 
-/**
- * Formats the truthful pane label for an attached session:
- * - Explicit `--label` always wins.
- * - Otherwise `<Agent> (<hc terminal name or folder basename>)`.
- */
-export function formatAttachLabel(
-  agent: AttachedAgentKind,
-  opts: { label?: string; hcName?: string | null; hcTerminalId?: string; cwd: string }
-): string {
+/** The truthful pane label for an attached session: an explicit `--label`, or `<Agent> (<folder>)`. */
+export function formatAttachLabel(agent: AttachedAgentKind, opts: { label?: string; cwd: string }): string {
   const explicit = opts.label?.trim();
   if (explicit) return explicit;
   const base = ATTACHED_AGENT_LABELS[agent];
-  const hcName = opts.hcName?.trim();
   const folder = basename(opts.cwd.replace(/[\\/]+$/, ""));
-  const qualifier = hcName || folder || opts.hcTerminalId?.trim() || "";
-  return qualifier ? `${base} (${qualifier})` : base;
+  return folder ? `${base} (${folder})` : base;
 }
 
 /** Stable connection id for one running agent session so re-attaching reuses the same pane slot. */
-export function attachConnectionId(target: Pick<AttachTarget, "agent" | "sessionId" | "hcTerminalId" | "cwd">): string {
-  const seed = `${target.agent}:${target.sessionId || target.hcTerminalId || target.cwd}`;
+export function attachConnectionId(target: Pick<AttachTarget, "agent" | "sessionId" | "cwd">): string {
+  const seed = `${target.agent}:${target.sessionId || target.cwd}`;
   const hash = createHash("sha256").update(seed).digest("hex").slice(0, 10);
   return `attach-${target.agent}-${hash}`;
 }
@@ -122,14 +108,14 @@ export function sanitizeAttachForDisk(target: AttachTarget): AttachTarget {
 }
 
 /**
- * Whether a persisted attached target can safely re-attach after a daemon restart/update.
- * Never allows falling back to spawning an ACP duplicate: Antigravity (unpersisted CSRF token)
- * and waiter-mode sessions stay detached cleanly on daemon restart.
+ * Whether a saved attached target may come back after a daemon restart or update, if it is still alive
+ * (attach/driver.ts, attachedAlive; Codex: its server still holds the conversation). Never by starting an agent in
+ * its place. Antigravity stays detached: its token is never saved.
  */
 export function canRestoreAttachedTarget(target: AttachTarget | undefined): target is AttachTarget {
   if (!target) return false;
-  if (target.delivery == "hc") return Boolean(target.hcTerminalId);
   if (target.delivery == "codex") return Boolean(target.sessionId);
+  if (target.delivery == "waiter") return Boolean(target.pid && target.pidStartedAt);
   return false;
 }
 
@@ -140,22 +126,19 @@ export function canRestoreAttachedTarget(target: AttachTarget | undefined): targ
  * - Running inside Claude Code, Antigravity, or Codex attaches THIS session by default;
  *   never silently spawns a duplicate (refuses with a clear error when attaching is not possible
  *   or when `--agent` names a different agent without `--new`).
+ * `startedAt`: when a process started. Claude Code's own (CLAUDE_PID) says when it is gone, and a later process
+ * with the same id is another one.
  */
 export function decideConnectCaller(opts: {
   env: Readonly<Record<string, string | undefined>>;
   cwd: string;
   flags: ConnectFlags;
-  hcInfo?: HcTerminalInfo | null;
+  startedAt?: (pid: number) => string | null;
 }): CallerDecision {
-  const { env, flags, hcInfo } = opts;
+  const { env, flags } = opts;
   const cwd = flags.cwd ? resolve(flags.cwd) : opts.cwd;
 
   if (flags.new || flags.acp || flags.resume) return { kind: "spawn" };
-
-  const hcTerminalId = env.HC_TERMINAL_ID?.trim() || undefined;
-  const hcSocket = env.HC_TERMINAL_SOCKET?.trim() || undefined;
-  const hcName = hcInfo?.name?.trim() || undefined;
-  const hcPid = hcInfo?.pid ?? undefined;
 
   const isAgy = truthy(env.ANTIGRAVITY_AGENT) || Boolean(env.ANTIGRAVITY_CONVERSATION_ID?.trim());
   const isClaude = truthy(env.CLAUDECODE) || Boolean(env.CLAUDE_CODE_SESSION_ID?.trim()) || Boolean(env.CLAUDE_CODE_ENTRYPOINT?.trim());
@@ -180,7 +163,7 @@ export function decideConnectCaller(opts: {
     };
   }
 
-  const label = formatAttachLabel(detected, { label: flags.label, hcName, hcTerminalId, cwd });
+  const label = formatAttachLabel(detected, { label: flags.label, cwd });
 
   if (detected == "antigravity") {
     const conversationId = env.ANTIGRAVITY_CONVERSATION_ID?.trim();
@@ -206,10 +189,6 @@ export function decideConnectCaller(opts: {
         csrfToken,
         ...(env.ANTIGRAVITY_AGENTAPI_EXE?.trim() ? { agyBin: env.ANTIGRAVITY_AGENTAPI_EXE.trim() } : {}),
         ...(env.ANTIGRAVITY_APP_DATA_DIR?.trim() ? { appDataDir: env.ANTIGRAVITY_APP_DATA_DIR.trim() } : {}),
-        ...(hcTerminalId ? { hcTerminalId } : {}),
-        ...(hcSocket ? { hcSocket } : {}),
-        ...(hcName ? { hcName } : {}),
-        ...(hcPid ? { pid: hcPid } : {}),
       },
     };
   }
@@ -233,83 +212,39 @@ export function decideConnectCaller(opts: {
         cwd,
         label,
         ...(env.CODEX_HOME?.trim() ? { codexHome: env.CODEX_HOME.trim() } : {}),
-        ...(hcTerminalId ? { hcTerminalId } : {}),
-        ...(hcSocket ? { hcSocket } : {}),
-        ...(hcName ? { hcName } : {}),
-        ...(hcPid ? { pid: hcPid } : {}),
       },
     };
   }
 
-  // Claude Code: primary delivery via `hc send` when running inside herdr-core;
-  // outside `hc`, falls back to the waking background waiter (`erga-bridge wait`).
+  // Claude Code offers no way for a second program to join its session: it collects the pane's messages itself,
+  // with a background `erga-bridge wait`.
   const sessionId = env.CLAUDE_CODE_SESSION_ID?.trim() || "";
-  const claudePid = parsePid(env.CLAUDE_PID) ?? hcPid;
-  const delivery: AttachDelivery = hcTerminalId ? "hc" : "waiter";
-  if (!sessionId && !hcTerminalId && !claudePid) {
+  const claudePid = parsePid(env.CLAUDE_PID);
+  const claudeStartedAt = claudePid ? opts.startedAt?.(claudePid) : null;
+  if (!sessionId && !claudePid) {
     return {
       kind: "refuse",
       agent: detected,
       error:
-        "Running inside Claude Code, but CLAUDE_CODE_SESSION_ID and HC_TERMINAL_ID are missing, so this session cannot attach itself. Refusing to spawn a duplicate agent — pass `--new` to start a separate agent or use `erga-bridge open` for files-only sync.",
+        "Running inside Claude Code, but CLAUDE_CODE_SESSION_ID and CLAUDE_PID are missing, so this session cannot attach itself. Refusing to spawn a duplicate agent — pass `--new` to start a separate agent or use `erga-bridge open` for files-only sync.",
     };
   }
   return {
     kind: "attach",
     target: {
       agent: "claude-code",
-      delivery,
-      sessionId: sessionId || `hc-${hcTerminalId || claudePid}`,
+      delivery: "waiter",
+      sessionId: sessionId || `pid-${claudePid}`,
       cwd,
       label,
       ...(env.CLAUDE_CONFIG_DIR?.trim() ? { claudeHome: env.CLAUDE_CONFIG_DIR.trim() } : {}),
-      ...(hcTerminalId ? { hcTerminalId } : {}),
-      ...(hcSocket ? { hcSocket } : {}),
-      ...(hcName ? { hcName } : {}),
       ...(claudePid ? { pid: claudePid } : {}),
+      ...(claudeStartedAt ? { pidStartedAt: claudeStartedAt } : {}),
     },
   };
 }
 
-// ---------------------------------------------------------------- thin IO: hc probe & transcript paths
-
-/** Queries `hc get --json <terminalId>` for terminal name, liveness, pid, and OSC 7501 status; null on failure. */
-export async function probeHcTerminal(
-  terminalId: string,
-  opts: { hcSocket?: string; hcBin?: string } = {}
-): Promise<HcTerminalInfo | null> {
-  const bin = opts.hcBin || "hc";
-  try {
-    const proc = Bun.spawn([bin, "get", "--json", terminalId], {
-      env: withoutHcTerminalIdentity(process.env, opts.hcSocket ? { HC_TERMINAL_SOCKET: opts.hcSocket } : undefined),
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "ignore",
-    });
-    const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
-    if (code != 0 || !out.trim()) return null;
-    const raw = JSON.parse(out) as {
-      address?: string;
-      name?: string | null;
-      state?: string | null;
-      exit_code?: number | null;
-      pid?: number | null;
-      status?: { state?: string | null } | null;
-      turn?: number;
-    };
-    return {
-      address: raw.address || terminalId,
-      name: raw.name ?? null,
-      state: raw.state ?? null,
-      exitCode: raw.exit_code ?? null,
-      pid: typeof raw.pid == "number" ? raw.pid : null,
-      statusState: raw.status?.state ?? null,
-      turn: raw.turn,
-    };
-  } catch {
-    return null;
-  }
-}
+// ---------------------------------------------------------------- thin IO: transcript paths
 
 /** Encodes a working directory into Claude Code's ~/.claude/projects/<dir>/ folder name. */
 export function encodeClaudeProjectDir(cwd: string): string {
@@ -330,7 +265,7 @@ export function findClaudeTranscript(sessionId: string, cwd: string, claudeHome 
   };
   if (cwd) addCwd(cwd);
 
-  const hasRealSessionId = Boolean(sessionId && !sessionId.startsWith("hc-"));
+  const hasRealSessionId = Boolean(sessionId && !sessionId.startsWith("pid-"));
   if (hasRealSessionId) {
     for (const dir of candidates) {
       const p = join(dir, `${sessionId}.jsonl`);
@@ -383,39 +318,10 @@ export function findAntigravityTranscript(
   return existsSync(compact) ? compact : full;
 }
 
-/** Codex's home when the attached session names none (no CODEX_HOME). */
-export const defaultCodexHome = (): string => join(homedir(), ".codex");
-
-/** Locates a Codex thread's rollout JSONL under ~/.codex/sessions/YYYY/MM/DD/ (newest days first). */
-export function findCodexTranscript(threadId: string, codexHome = defaultCodexHome()): string | null {
-  if (!threadId) return null;
-  const sessionsRoot = join(codexHome, "sessions");
-  if (!existsSync(sessionsRoot)) return null;
-  const suffix = `${threadId}.jsonl`;
-  const walk = (dir: string, depth: number): string | null => {
-    let entries;
-    try {
-      entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => b.name.localeCompare(a.name));
-    } catch {
-      return null;
-    }
-    for (const ent of entries) {
-      const p = join(dir, ent.name);
-      if (ent.isFile() && ent.name.endsWith(suffix)) return p;
-      if (ent.isDirectory() && depth < 4) {
-        const hit = walk(p, depth + 1);
-        if (hit) return hit;
-      }
-    }
-    return null;
-  };
-  return walk(sessionsRoot, 0);
-}
-
-/** Resolves the transcript JSONL path for any AttachTarget (null if not created yet). */
+/** The transcript JSONL of a Claude Code or Antigravity target (null if not created yet). Codex has none to read. */
 export function resolveTranscriptPath(target: AttachTarget): string | null {
   if (target.transcriptPath) return target.transcriptPath;
   if (target.agent == "claude-code") return findClaudeTranscript(target.sessionId, target.cwd, target.claudeHome);
   if (target.agent == "antigravity") return findAntigravityTranscript(target.sessionId, target.appDataDir);
-  return findCodexTranscript(target.sessionId, target.codexHome);
+  return null;
 }

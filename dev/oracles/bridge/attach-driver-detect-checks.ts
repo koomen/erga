@@ -1,11 +1,11 @@
 // Deep checks for bridge/attach/detect.ts and bridge/attach/driver.ts:
 //   - detect.ts: formatAttachLabel, attachConnectionId, sanitizeAttachForDisk, canRestoreAttachedTarget,
 //     decideConnectCaller (all agents, aliases, truthy/parsePid edge cases, refusals, optional target fields),
-//     probeHcTerminal, encodeClaudeProjectDir, findClaudeTranscript, findAntigravityTranscript,
-//     findCodexTranscript (newest-first + depth<=4), resolveTranscriptPath.
-//   - driver.ts: formatPanePrompt, hcSendEnv, checkLiveAntigravityState, defaultAttachIO (sendHc/sendAntigravity/sendCodex/runCliSend errors),
-//     createAttachedHandle (hc/antigravity/codex/waiter delivery, delivery errors, waiterWarnMs, waitNext abort/timeout/replace/detached,
-//     checkAlive for hc blocked/exited, antigravity gone/2-idle-checks, dead pid, close/onClose).
+//     encodeClaudeProjectDir, findClaudeTranscript, findAntigravityTranscript, resolveTranscriptPath.
+//   - driver.ts: formatPanePrompt, checkLiveAntigravityState, defaultAttachIO (sendAntigravity/runCliSend errors), attachedAlive,
+//     createAttachedHandle (antigravity/waiter delivery, delivery errors, waiterWarnMs, waitNext abort/timeout/replace/detached,
+//     checkAlive for antigravity gone/2-idle-checks, dead pid, close/onClose).
+// Codex is joined on its own server (bridge/attach/codex-join.ts): tests/unit/bridge/bridge-codex-join.test.ts.
 
 import { mkdirSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -17,19 +17,17 @@ import {
   encodeClaudeProjectDir,
   findAntigravityTranscript,
   findClaudeTranscript,
-  findCodexTranscript,
   formatAttachLabel,
-  probeHcTerminal,
   resolveTranscriptPath,
   sanitizeAttachForDisk,
 } from "../../../bridge/attach/detect.ts";
 import {
   type AttachIO,
+  attachedAlive,
   checkLiveAntigravityState,
   createAttachedHandle,
   defaultAttachIO,
   formatPanePrompt,
-  hcSendEnv,
   INITIAL_WAITER_STATE,
   waiterStep,
 } from "../../../bridge/attach/driver.ts";
@@ -109,26 +107,31 @@ async function withIntervals<T>(
 export async function runAttachDriverDetectChecks(): Promise<void> {
   // ================================================================ 1. detect.ts pure helpers
   assert(
-    formatAttachLabel("claude-code", { label: "  My Pane  ", hcName: "hc", cwd: "/a/b" }) === "My Pane" &&
-      formatAttachLabel("claude-code", { hcName: "  t-main  ", cwd: "/a/b" }) === "Claude Code (t-main)" &&
+    formatAttachLabel("claude-code", { label: "  My Pane  ", cwd: "/a/b" }) === "My Pane" &&
       formatAttachLabel("codex", { cwd: "/a/my-repo///" }) === "Codex (my-repo)" &&
-      formatAttachLabel("antigravity", { cwd: "/", hcTerminalId: " t9 " }) === "Antigravity (t9)" &&
       formatAttachLabel("antigravity", { cwd: "/" }) === "Antigravity",
-    "formatAttachLabel precedence (explicit > hcName > folder > hcTerminalId > bare)"
+    "formatAttachLabel precedence (explicit > folder > bare)"
   );
 
   const idA = attachConnectionId({ agent: "codex", sessionId: "s1", cwd: "/a" });
-  const idB = attachConnectionId({ agent: "codex", sessionId: "", hcTerminalId: "h1", cwd: "/a" });
   const idC = attachConnectionId({ agent: "codex", sessionId: "", cwd: "/a" });
   assert(
     /^attach-codex-[0-9a-f]{10}$/.test(idA) &&
       idA === attachConnectionId({ agent: "codex", sessionId: "s1", cwd: "/other" }) &&
-      idA !== idB &&
-      idB !== idC,
-    "attachConnectionId deterministic & follows sessionId > hcTerminalId > cwd"
+      idA !== idC &&
+      idC !== attachConnectionId({ agent: "codex", sessionId: "", cwd: "/b" }),
+    "attachConnectionId deterministic & follows sessionId > cwd"
   );
 
-  const plainT: AttachTarget = { agent: "claude-code", delivery: "hc", sessionId: "s", cwd: "/w", label: "L", hcTerminalId: "t1" };
+  const plainT: AttachTarget = {
+    agent: "claude-code",
+    delivery: "waiter",
+    sessionId: "s",
+    cwd: "/w",
+    label: "L",
+    pid: 7,
+    pidStartedAt: "then",
+  };
   const secretT: AttachTarget = { ...plainT, agent: "antigravity", delivery: "antigravity", csrfToken: "sec" };
   assert(
     sanitizeAttachForDisk(plainT) === plainT &&
@@ -141,12 +144,23 @@ export async function runAttachDriverDetectChecks(): Promise<void> {
   assert(
     isRestorable(undefined) === false &&
       isRestorable(plainT) === true &&
-      isRestorable({ ...plainT, hcTerminalId: undefined }) === false &&
+      isRestorable({ ...plainT, pid: undefined }) === false &&
+      isRestorable({ ...plainT, pidStartedAt: undefined }) === false &&
       isRestorable({ ...plainT, agent: "codex", delivery: "codex", sessionId: "cx1" }) === true &&
       isRestorable({ ...plainT, agent: "codex", delivery: "codex", sessionId: "" }) === false &&
-      isRestorable(secretT) === false &&
-      isRestorable({ ...plainT, delivery: "waiter" }) === false,
-    "canRestoreAttachedTarget allows only hc+terminalId and codex+sessionId"
+      isRestorable(secretT) === false,
+    "canRestoreAttachedTarget allows only waiter+its process and codex+sessionId"
+  );
+  const alive = (t: AttachTarget, isPidAlive: boolean, startedAt: string | null) =>
+    attachedAlive(t, { isPidAlive: () => isPidAlive, pidStartedAt: () => startedAt });
+  assert(
+    alive(plainT, true, "then") === true &&
+      alive(plainT, false, "then") === false &&
+      alive(plainT, true, "later") === false &&
+      alive(plainT, true, null) === false &&
+      alive({ ...plainT, pid: undefined }, true, "then") === false &&
+      alive({ ...plainT, pidStartedAt: undefined }, true, null) === false,
+    "attachedAlive: the saved process runs, started when the saved one did"
   );
 
   // ================================================================ 2. decideConnectCaller matrix
@@ -168,10 +182,11 @@ export async function runAttachDriverDetectChecks(): Promise<void> {
       CODEX_HOME: " /cx ",
       HC_TERMINAL_ID: "hc-cx",
       HC_TERMINAL_SOCKET: "/cx.sock",
+      CLAUDE_PID: "77",
     },
     cwd: "/w",
     flags: { agent: "CODEX", cwd: "/alt" },
-    hcInfo: { address: "hc-cx", name: "term", pid: 77 },
+    startedAt: () => "then",
   });
   assert(
     dualCodex.kind === "attach" &&
@@ -179,10 +194,8 @@ export async function runAttachDriverDetectChecks(): Promise<void> {
       dualCodex.target.delivery === "codex" &&
       dualCodex.target.cwd === resolve("/alt") &&
       dualCodex.target.codexHome === "/cx" &&
-      dualCodex.target.hcTerminalId === "hc-cx" &&
-      dualCodex.target.hcSocket === "/cx.sock" &&
-      dualCodex.target.hcName === "term" &&
-      dualCodex.target.pid === 77,
+      dualCodex.target.label === "Codex (alt)" &&
+      Object.keys(dualCodex.target).sort().join() === "agent,codexHome,cwd,delivery,label,sessionId",
     `dual env picks requested codex: ${JSON.stringify(dualCodex)}`
   );
   const mismatch = decideConnectCaller({
@@ -195,7 +208,7 @@ export async function runAttachDriverDetectChecks(): Promise<void> {
     "mismatch refuses with custom agent name"
   );
 
-  // Antigravity: missing ONLY csrfToken or ONLY lsAddress refuses with exact message; complete with & without HC fields!
+  // Antigravity: missing ONLY csrfToken or ONLY lsAddress refuses with exact message; complete with & without optional fields!
   const agyMissLs = decideConnectCaller({
     env: { ANTIGRAVITY_CONVERSATION_ID: "c1", ANTIGRAVITY_CSRF_TOKEN: "tok" },
     cwd: "/w",
@@ -221,11 +234,10 @@ export async function runAttachDriverDetectChecks(): Promise<void> {
   assert(
     agyMinimal.kind === "attach" &&
       agyMinimal.target.agent === "antigravity" &&
-      !("hcTerminalId" in agyMinimal.target) &&
-      !("hcSocket" in agyMinimal.target) &&
-      !("hcName" in agyMinimal.target) &&
+      !("agyBin" in agyMinimal.target) &&
+      !("appDataDir" in agyMinimal.target) &&
       !("pid" in agyMinimal.target),
-    "minimal agy attach omits optional hc fields"
+    "minimal agy attach omits optional fields"
   );
   const agyOk = decideConnectCaller({
     env: {
@@ -239,7 +251,6 @@ export async function runAttachDriverDetectChecks(): Promise<void> {
     },
     cwd: "/w",
     flags: {},
-    hcInfo: { address: "h1", name: "n1", pid: 88 },
   });
   assert(
     agyOk.kind === "attach" &&
@@ -247,14 +258,12 @@ export async function runAttachDriverDetectChecks(): Promise<void> {
       agyOk.target.delivery === "antigravity" &&
       agyOk.target.agyBin === "/bin/agy" &&
       agyOk.target.appDataDir === "/app" &&
-      agyOk.target.hcTerminalId === "h1" &&
-      agyOk.target.hcSocket === "/s.sock" &&
-      agyOk.target.hcName === "n1" &&
-      agyOk.target.pid === 88,
+      agyOk.target.label === "Antigravity (w)" &&
+      !("pid" in agyOk.target),
     "complete agy env attaches with optional fields"
   );
 
-  // Codex: CODEX_SANDBOX without thread id -> refuse; CODEX_SESSION_ID fallback -> attach without optional hc fields
+  // Codex: CODEX_SANDBOX without thread id -> refuse; CODEX_SESSION_ID fallback -> attach without optional fields
   const cxMiss = decideConnectCaller({ env: { CODEX_SANDBOX: "1" }, cwd: "/w", flags: {} });
   const cxSess = decideConnectCaller({ env: { CODEX_SESSION_ID: "s-cx" }, cwd: "/w", flags: {} });
   assert(
@@ -263,22 +272,20 @@ export async function runAttachDriverDetectChecks(): Promise<void> {
       cxMiss.error.includes("CODEX_THREAD_ID") &&
       cxSess.kind === "attach" &&
       cxSess.target.sessionId === "s-cx" &&
-      !("hcTerminalId" in cxSess.target) &&
-      !("hcSocket" in cxSess.target) &&
-      !("hcName" in cxSess.target) &&
+      !("codexHome" in cxSess.target) &&
       !("pid" in cxSess.target),
     "codex refusal & minimal CODEX_SESSION_ID fallback"
   );
 
-  // Claude Code: missing id/hc/pid (including 0, -5, 1.5!) -> refuse; full hc fields vs minimal waiter without hc fields!
+  // Claude Code: missing id/pid (including 0, -5, 1.5!) -> refuse; always the waiter, with its process when known!
   const clMiss0 = decideConnectCaller({ env: { CLAUDE_CODE_ENTRYPOINT: "cli", CLAUDE_PID: "0" }, cwd: "/w", flags: {} });
   const clMissNeg = decideConnectCaller({ env: { CLAUDECODE: "1", CLAUDE_PID: "-5" }, cwd: "/w", flags: {} });
   const clMissFloat = decideConnectCaller({ env: { CLAUDECODE: "1", CLAUDE_PID: "1.5" }, cwd: "/w", flags: {} });
-  const clHc = decideConnectCaller({
-    env: { CLAUDECODE: "1", HC_TERMINAL_ID: "h2", HC_TERMINAL_SOCKET: "/h2.sock", CLAUDE_PID: "not-a-pid", CLAUDE_CONFIG_DIR: "/cl" },
+  const clProc = decideConnectCaller({
+    env: { CLAUDECODE: "1", HC_TERMINAL_ID: "h2", HC_TERMINAL_SOCKET: "/h2.sock", CLAUDE_PID: "99", CLAUDE_CONFIG_DIR: "/cl" },
     cwd: "/w",
     flags: {},
-    hcInfo: { address: "h2", name: "h2-name", pid: 99 },
+    startedAt: () => "then",
   });
   const clWait = decideConnectCaller({
     env: { CLAUDECODE: "1", CLAUDE_CODE_SESSION_ID: "cs-only", CLAUDE_PID: "0" },
@@ -289,92 +296,31 @@ export async function runAttachDriverDetectChecks(): Promise<void> {
     env: { CLAUDECODE: "1", CLAUDE_CODE_SESSION_ID: "cs-pid", CLAUDE_PID: "4321" },
     cwd: "/w",
     flags: {},
-    hcInfo: { address: "h2", name: "h2-name", pid: 99 },
   });
   assert(
     clMiss0.kind === "refuse" &&
       clMiss0.error.includes("CLAUDE_CODE_SESSION_ID") &&
       clMissNeg.kind === "refuse" &&
       clMissFloat.kind === "refuse" &&
-      clHc.kind === "attach" &&
-      clHc.target.delivery === "hc" &&
-      clHc.target.sessionId === "hc-h2" &&
-      clHc.target.hcTerminalId === "h2" &&
-      clHc.target.hcSocket === "/h2.sock" &&
-      clHc.target.hcName === "h2-name" &&
-      clHc.target.pid === 99 &&
-      clHc.target.claudeHome === "/cl" &&
+      clProc.kind === "attach" &&
+      clProc.target.delivery === "waiter" &&
+      clProc.target.sessionId === "pid-99" &&
+      clProc.target.pid === 99 &&
+      clProc.target.pidStartedAt === "then" &&
+      clProc.target.claudeHome === "/cl" &&
+      Object.keys(clProc.target).sort().join() === "agent,claudeHome,cwd,delivery,label,pid,pidStartedAt,sessionId" &&
       clEnvPid.kind === "attach" &&
       clEnvPid.target.pid === 4321 &&
+      !("pidStartedAt" in clEnvPid.target) &&
       clWait.kind === "attach" &&
       clWait.target.delivery === "waiter" &&
       clWait.target.sessionId === "cs-only" &&
-      !("hcTerminalId" in clWait.target) &&
-      !("hcSocket" in clWait.target) &&
-      !("hcName" in clWait.target) &&
+      !("claudeHome" in clWait.target) &&
       !("pid" in clWait.target),
-    "claude-code refusal (pid 0/-5/1.5), CLAUDE_PID precedence over hcPid, full hc fields, and minimal waiter"
+    "claude-code refusal (pid 0/-5/1.5), its process by CLAUDE_PID, no terminal's fields, and minimal waiter"
   );
 
-  // ================================================================ 3. probeHcTerminal & transcript path discovery
-  const probed: { cmd: string[]; opts: { env: Record<string, string>; stdin?: string; stdout?: string; stderr?: string } }[] = [];
-  let probeMode: "ok" | "minimal" | "exit1-json" | "empty" | "badjson" | "throw" = "ok";
-  await withEnv({ HC_TERMINAL_ID: "strip-me", HC_TERMINAL_SOCKET: undefined }, async () => {
-    await withSpawnStub(
-      ((cmd: string[], opts: { env: Record<string, string>; stdin?: string; stdout?: string; stderr?: string }) => {
-        probed.push({ cmd: [...cmd], opts });
-        if (probeMode === "throw") throw new Error("no-hc");
-        const body =
-          probeMode === "ok" || probeMode === "exit1-json"
-            ? JSON.stringify({ address: "a1", name: "N", state: "live", exit_code: 42, pid: 55, status: { state: "blocked" } })
-            : probeMode === "minimal"
-              ? JSON.stringify({ pid: "bad" })
-              : probeMode === "empty"
-                ? "   "
-                : "{bad";
-        return {
-          stdout: new Blob([body]).stream(),
-          exited: Promise.resolve(probeMode === "exit1-json" ? 1 : 0),
-        };
-      }) as unknown as typeof Bun.spawn,
-      async () => {
-        const pOk = await probeHcTerminal("t1", { hcSocket: "/tmp/hc.sock", hcBin: "/bin/hc" });
-        assert(
-          pOk?.address === "a1" &&
-            pOk.name === "N" &&
-            pOk.state === "live" &&
-            pOk.exitCode === 42 &&
-            pOk.pid === 55 &&
-            pOk.statusState === "blocked" &&
-            JSON.stringify(probed[0]!.cmd) === JSON.stringify(["/bin/hc", "get", "--json", "t1"]) &&
-            probed[0]!.opts.stdin === "ignore" &&
-            probed[0]!.opts.stdout === "pipe" &&
-            probed[0]!.opts.stderr === "ignore" &&
-            probed[0]!.opts.env.HC_TERMINAL_SOCKET === "/tmp/hc.sock" &&
-            !("HC_TERMINAL_ID" in probed[0]!.opts.env),
-          `probeHcTerminal ok: ${JSON.stringify(pOk)}`
-        );
-        probeMode = "minimal";
-        const pMin = await probeHcTerminal("t2");
-        assert(
-          pMin?.address === "t2" &&
-            pMin.name === null &&
-            pMin.state === null &&
-            pMin.exitCode === null &&
-            pMin.pid === null &&
-            pMin.statusState === null &&
-            probed[1]!.cmd[0] === "hc" &&
-            !("HC_TERMINAL_SOCKET" in probed[1]!.opts.env),
-          "probeHcTerminal defaults omit HC_TERMINAL_SOCKET"
-        );
-        for (const m of ["exit1-json", "empty", "badjson", "throw"] as const) {
-          probeMode = m;
-          assert((await probeHcTerminal("t3")) === null, `probeHcTerminal ${m} -> null`);
-        }
-      }
-    );
-  });
-
+  // ================================================================ 3. transcript path discovery
   await withTempDir("erga-detect-paths-", async (home) => {
     assert(encodeClaudeProjectDir("/a/b_c.d-e") === "-a-b-c-d-e", "encodeClaudeProjectDir");
     const clHome = join(home, "cl");
@@ -401,10 +347,10 @@ export async function runAttachDriverDetectChecks(): Promise<void> {
         findClaudeTranscript("s-in-other", cwdDir, clHome) === pOther &&
         findClaudeTranscript("s-future", cwdDir, clHome) === join(projCwd, "s-future.jsonl") &&
         findClaudeTranscript("s-future", "", clHome) === null &&
-        findClaudeTranscript("hc-1", join(home, "no-such-cwd"), clHome) === null,
-      "findClaudeTranscript real sessionId paths & missing hc dir -> null"
+        findClaudeTranscript("pid-1", join(home, "no-such-cwd"), clHome) === null,
+      "findClaudeTranscript real sessionId paths & missing project dir -> null"
     );
-    // hc-* fallback picks newest .jsonl by mtime; use actual readdirSync order so first two tie (kills > -> >=) and last is older (kills if(true)!)
+    // pid-* fallback picks newest .jsonl by mtime; use actual readdirSync order so first two tie (kills > -> >=) and last is older (kills if(true)!)
     writeFileSync(join(projCwd, "a-new.jsonl"), "");
     writeFileSync(join(projCwd, "z-old.jsonl"), "");
     writeFileSync(join(projCwd, "ignore.txt"), "");
@@ -412,7 +358,7 @@ export async function runAttachDriverDetectChecks(): Promise<void> {
     utimesSync(join(projCwd, jsonls[0]!), 200, 200);
     utimesSync(join(projCwd, jsonls[1]!), 200, 200);
     utimesSync(join(projCwd, jsonls[2]!), 100, 100);
-    assert(findClaudeTranscript("hc-1", cwdDir, clHome) === join(projCwd, jsonls[0]!), "hc-* picks first max-mtime jsonl");
+    assert(findClaudeTranscript("pid-1", cwdDir, clHome) === join(projCwd, jsonls[0]!), "pid-* picks first max-mtime jsonl");
 
     // findAntigravityTranscript: empty -> null, compact fallback, full preferred, future full path
     const agyApp = join(home, "agy");
@@ -425,37 +371,13 @@ export async function runAttachDriverDetectChecks(): Promise<void> {
     writeFileSync(join(agyLogs, "transcript_full.jsonl"), "");
     assert(findAntigravityTranscript("c1", agyApp) === join(agyLogs, "transcript_full.jsonl"), "full preferred over compact");
 
-    // findCodexTranscript: empty/missing -> null, only scans sessions/ (not root!), newest day first, depth<=4 guard!
-    const cxHome = join(home, "cx");
-    mkdirSync(cxHome, { recursive: true });
-    writeFileSync(join(cxHome, "rollout-th1.jsonl"), "");
-    assert(findCodexTranscript("", cxHome) === null && findCodexTranscript("th1", cxHome) === null, "missing sessions/ ignores root file");
-    const dOld = join(cxHome, "sessions", "2025", "01", "01");
-    const dNew = join(cxHome, "sessions", "2026", "12", "09");
-    const dEmpty = join(cxHome, "sessions", "2027", "01", "01");
-    const dTooDeep = join(cxHome, "sessions", "1", "2", "3", "4", "5");
-    mkdirSync(dOld, { recursive: true });
-    mkdirSync(dNew, { recursive: true });
-    mkdirSync(dEmpty, { recursive: true });
-    mkdirSync(dTooDeep, { recursive: true });
-    writeFileSync(join(dOld, "rollout-th1.jsonl"), "");
-    writeFileSync(join(dNew, "rollout-th1.jsonl"), "");
-    writeFileSync(join(dTooDeep, "rollout-deep.jsonl"), "");
-    assert(
-      findCodexTranscript("", cxHome) === null &&
-        findCodexTranscript("th1", cxHome) === join(dNew, "rollout-th1.jsonl") &&
-        findCodexTranscript("deep", cxHome) === null,
-      "findCodexTranscript rejects empty id even when sessions exist, picks newest match, caps depth at 4"
-    );
-
-    // resolveTranscriptPath: explicit override + all 3 agents
+    // resolveTranscriptPath: explicit override + the two agents with a transcript; Codex has none
     assert(
       resolveTranscriptPath({ ...plainT, transcriptPath: "/explicit.jsonl" }) === "/explicit.jsonl" &&
         resolveTranscriptPath({ ...plainT, sessionId: "s-in-cwd", cwd: cwdDir, claudeHome: clHome }) === pCwd &&
         resolveTranscriptPath({ ...secretT, sessionId: "c1", appDataDir: agyApp }) === join(agyLogs, "transcript_full.jsonl") &&
-        resolveTranscriptPath({ ...plainT, agent: "codex", delivery: "codex", sessionId: "th1", codexHome: cxHome }) ===
-          join(dNew, "rollout-th1.jsonl"),
-      "resolveTranscriptPath dispatches explicit + all 3 agents"
+        resolveTranscriptPath({ ...plainT, agent: "codex", delivery: "codex", sessionId: "th1", codexHome: home }) === null,
+      "resolveTranscriptPath dispatches explicit + Claude Code + Antigravity, and none for Codex"
     );
   });
 
@@ -488,13 +410,6 @@ export async function runAttachDriverDetectChecks(): Promise<void> {
         attachments: [{ name: "a.txt", type: "text/plain", kind: "text", data: "x" }],
       }) === "[erga-pane] look\n\nAttached file a.txt:\nx",
     "formatPanePrompt trims body, handles blank, appends attachment notes"
-  );
-
-  const hcE1 = hcSendEnv({ KEEP: "1", HC_TERMINAL_ID: "t1", HC_SCOPE: "s", OSC7577_TOKEN: "x" });
-  const hcE2 = hcSendEnv({ KEEP: "1", HC_TERMINAL_ID: "t1" }, "/hc.sock");
-  assert(
-    hcE1.KEEP === "1" && !("HC_TERMINAL_ID" in hcE1) && !("HC_TERMINAL_SOCKET" in hcE1) && hcE2.HC_TERMINAL_SOCKET === "/hc.sock",
-    "hcSendEnv strips identity vars and optionally sets HC_TERMINAL_SOCKET"
   );
 
   // checkLiveAntigravityState (missing either lsAddress or csrfToken returns gone WITHOUT fetching!)
@@ -537,13 +452,13 @@ export async function runAttachDriverDetectChecks(): Promise<void> {
     }
   );
 
-  // defaultAttachIO sendHc, sendAntigravity, sendCodex & runCliSend error priority (stderr > stdout > exit code)
+  // defaultAttachIO sendAntigravity & runCliSend error priority (stderr > stdout > exit code)
   const cliCalls: {
     cmd: string[];
     opts: { cwd: string; env: Record<string, string>; stdin?: string; stdout?: string; stderr?: string };
   }[] = [];
   let cliRes = { code: 0, stdout: "", stderr: "" };
-  await withEnv({ AGY_BIN: "/env/agy", CODEX_BIN: "/env/codex", HC_TERMINAL_ID: "strip" }, async () => {
+  await withEnv({ AGY_BIN: "/env/agy", HC_TERMINAL_ID: "strip" }, async () => {
     await withSpawnStub(
       ((cmd: string[], opts: { cwd: string; env: Record<string, string>; stdin?: string; stdout?: string; stderr?: string }) => {
         cliCalls.push({ cmd: [...cmd], opts });
@@ -554,22 +469,19 @@ export async function runAttachDriverDetectChecks(): Promise<void> {
         };
       }) as unknown as typeof Bun.spawn,
       async () => {
-        await defaultAttachIO.sendHc("t1", "hi", "/s");
+        const agyT = { ...secretT, lsAddress: "127.0.0.1:7", csrfToken: "tok" };
+        await defaultAttachIO.sendAntigravity({ ...agyT, agyBin: "/custom/agy" }, "yo");
         assert(
-          JSON.stringify(cliCalls[0]!.cmd) === JSON.stringify(["hc", "send", "t1", "hi"]) &&
+          JSON.stringify(cliCalls[0]!.cmd) ===
+            JSON.stringify(["/custom/agy", "agentapi", "send-message", "--title", "Erga pane", "s", "yo"]) &&
             cliCalls[0]!.opts.stdin === "ignore" &&
             cliCalls[0]!.opts.stdout === "pipe" &&
             cliCalls[0]!.opts.stderr === "pipe" &&
-            cliCalls[0]!.opts.env.HC_TERMINAL_SOCKET === "/s",
-          "sendHc exact stdio & env"
-        );
-        await defaultAttachIO.sendAntigravity({ ...secretT, lsAddress: "127.0.0.1:7", csrfToken: "tok", agyBin: "/custom/agy" }, "yo");
-        assert(
-          JSON.stringify(cliCalls[1]!.cmd) ===
-            JSON.stringify(["/custom/agy", "agentapi", "send-message", "--title", "Erga pane", "s", "yo"]) &&
-            cliCalls[1]!.opts.env.ANTIGRAVITY_LS_ADDRESS === "127.0.0.1:7" &&
-            cliCalls[1]!.opts.env.ANTIGRAVITY_CSRF_TOKEN === "tok",
-          "sendAntigravity custom bin & env"
+            cliCalls[0]!.opts.cwd === "/w" &&
+            cliCalls[0]!.opts.env.ANTIGRAVITY_LS_ADDRESS === "127.0.0.1:7" &&
+            cliCalls[0]!.opts.env.ANTIGRAVITY_CSRF_TOKEN === "tok" &&
+            !("HC_TERMINAL_ID" in cliCalls[0]!.opts.env),
+          "sendAntigravity custom bin, exact stdio & env"
         );
         let missAgyErr = "";
         try {
@@ -577,37 +489,22 @@ export async function runAttachDriverDetectChecks(): Promise<void> {
         } catch (e) {
           missAgyErr = e instanceof Error ? e.message : String(e);
         }
-        assert(missAgyErr === "Missing Antigravity LS address or CSRF token.", "sendAntigravity missing creds");
-        await defaultAttachIO.sendCodex({ ...plainT, agent: "codex", delivery: "codex", sessionId: "cx1", codexHome: "/cx" }, "hi");
-        assert(
-          JSON.stringify(cliCalls[2]!.cmd) === JSON.stringify(["/env/codex", "queue", "--thread", "cx1", "--message", "hi"]) &&
-            cliCalls[2]!.opts.env.CODEX_HOME === "/cx",
-          "sendCodex bin & CODEX_HOME"
-        );
-        // Without hcSocket / codexHome, env omits HC_TERMINAL_SOCKET / CODEX_HOME (kills L97 & L158!)
-        await withEnv({ HC_TERMINAL_SOCKET: undefined, CODEX_HOME: undefined }, async () => {
-          await defaultAttachIO.sendHc("t1", "no-sock");
-          await defaultAttachIO.sendCodex({ ...plainT, agent: "codex", delivery: "codex", sessionId: "cx2" }, "no-home");
-          assert(
-            !("HC_TERMINAL_SOCKET" in cliCalls[3]!.opts.env) && !("CODEX_HOME" in cliCalls[4]!.opts.env),
-            "sendHc/sendCodex without optional socket/home omit env vars"
-          );
-        });
+        assert(missAgyErr === "Missing Antigravity LS address or CSRF token." && cliCalls.length === 1, "sendAntigravity missing creds");
         // runCliSend non-zero exit: stderr > stdout > exit code fallback
         const catchSend = async () => {
           try {
-            await defaultAttachIO.sendHc("t1", "x");
+            await defaultAttachIO.sendAntigravity(agyT, "x");
             return "";
           } catch (e) {
             return e instanceof Error ? e.message : String(e);
           }
         };
         cliRes = { code: 2, stdout: "out", stderr: "err-detail" };
-        assert((await catchSend()) === "err-detail", "runCliSend prefers stderr");
+        assert((await catchSend()) === "err-detail" && cliCalls.at(-1)!.cmd[0] === "/env/agy", "runCliSend prefers stderr");
         cliRes = { code: 2, stdout: "out-detail", stderr: "" };
         assert((await catchSend()) === "out-detail", "runCliSend falls back to stdout");
         cliRes = { code: 7, stdout: "", stderr: "" };
-        assert((await catchSend()) === "hc exited with code 7", "runCliSend falls back to exit code");
+        assert((await catchSend()) === "/env/agy exited with code 7", "runCliSend falls back to exit code");
       }
     );
   });
@@ -619,23 +516,16 @@ export async function runAttachDriverDetectChecks(): Promise<void> {
         const vw = createVirtualWatcher();
         const sent: string[] = [];
         let failDelivery = false;
-        let hcProbe: Awaited<ReturnType<AttachIO["probeHc"]>> = { address: "t1", state: "live", exitCode: null, statusState: "blocked" };
         let agyCheck: "running" | "idle" | "gone" = "idle";
         let pidAlive = true;
         const io: AttachIO = {
-          sendHc: async (tid, text) => {
-            if (failDelivery) throw new Error("hc-down");
-            sent.push(`hc:${tid}:${text}`);
-          },
           sendAntigravity: async (t, text) => {
+            if (failDelivery) throw new Error("agy-down");
             sent.push(`agy:${t.sessionId}:${text}`);
           },
-          sendCodex: async (t, text) => {
-            sent.push(`codex:${t.sessionId}:${text}`);
-          },
-          probeHc: async () => hcProbe,
           checkAntigravity: async () => agyCheck,
           isPidAlive: () => pidAlive,
+          pidStartedAt: () => "then",
         };
 
         const mkHandle = (
@@ -716,12 +606,12 @@ export async function runAttachDriverDetectChecks(): Promise<void> {
         preAc.abort();
         const preRes = await hWait.waitNext({ signal: preAc.signal });
         assert(preRes.ok === true && preRes.kind === "timeout", "pre-aborted waitNext returns ok:true timeout");
-        // Replacing stale waiter resolves first with ok:true timeout, mid-wait abort resolves second with ok:true timeout
+        // Replacing stale waiter resolves first with ok:true replaced, mid-wait abort resolves second with ok:true timeout
         const pStale = hWait.waitNext({ timeoutMs: 500 });
         const midAc = new AbortController();
         const pMid = hWait.waitNext({ signal: midAc.signal });
         const rStale = await settleFast(pStale, "stale waiter");
-        assert(rStale.ok && rStale.value.ok === true && rStale.value.kind === "timeout", "new waiter replaces stale waiter with timeout");
+        assert(rStale.ok && rStale.value.ok === true && rStale.value.kind === "replaced", "new waiter ends the stale waiter as replaced");
         midAc.abort();
         const rMid = await settleFast(pMid, "mid-wait abort");
         assert(rMid.ok && rMid.value.ok === true && rMid.value.kind === "timeout", "mid-wait abort resolves with timeout");
@@ -779,66 +669,41 @@ export async function runAttachDriverDetectChecks(): Promise<void> {
         );
         await hWaitNoId.close();
 
-        // (b) hc delivery + missing hcTerminalId error + hc blocked status dedup + hc exited auto-close!
-        const hcLogs: string[] = [];
-        const hHcNoId = mkHandle({ delivery: "hc", sessionId: "hc-noid", label: "NoId" }, { log: (l) => hcLogs.push(l) });
-        const noIdEvs: DriverEvent[] = [];
-        hHcNoId.onEvent((e) => noIdEvs.push(e));
-        await hHcNoId.prompt({ text: "hi" });
-        assert(
-          noIdEvs.some((e) => e.t === "error" && e.text.includes("Missing hc terminal id.")) &&
-            noIdEvs.some((e) => e.t === "turn_done") &&
-            hcLogs.some((l) => l.includes("attach prompt delivery failed (hc)")),
-          "missing hcTerminalId logs, emits error, and finishes turn"
+        // (b) A delivery that fails: logged, an error in the pane, the turn finished; then the agent is asked whether it lives!
+        const agyLogs: string[] = [];
+        const hFail = mkHandle(
+          { agent: "antigravity", delivery: "antigravity", sessionId: "af", label: "AF" },
+          { log: (l) => agyLogs.push(l) }
         );
-        await hHcNoId.close();
-
-        const hHc = mkHandle({ delivery: "hc", sessionId: "hc1", label: "HC", hcTerminalId: "t1" });
-        const hcEvs: DriverEvent[] = [];
-        hHc.onEvent((e) => hcEvs.push(e));
-        await hHc.notify!("[erga] notice");
-        assert(sent.includes("hc:t1:[erga] notice"), "notify delivers raw text without pane tag");
-        // Delivery error triggers checkAlive -> blocked emitted ONCE on first fail, NOT duplicated on second fail, resets when unblocked, closes on exit!
+        const failEvs: DriverEvent[] = [];
+        hFail.onEvent((e) => failEvs.push(e));
+        await hFail.notify!("[erga] notice");
+        assert(sent.includes("agy:af:[erga] notice"), "notify delivers raw text without pane tag");
         failDelivery = true;
-        await hHc.prompt({ text: "f1" });
-        await hHc.prompt({ text: "f2" });
+        await hFail.prompt({ text: "f1" });
         assert(
-          hcEvs.filter((e) => e.t === "thinking" && e.delta.includes("Waiting for approval")).length === 1,
-          "blocked hint deduplicated"
+          failEvs.some((e) => e.t === "error" && e.text === "Could not deliver message to AF: agy-down") &&
+            failEvs.some((e) => e.t === "turn_done") &&
+            agyLogs.some((l) => l.includes("attach prompt delivery failed (antigravity)")) &&
+            hFail.closed === false,
+          "a failed delivery logs, emits error, and finishes turn"
         );
-        hcProbe = { address: "t1", state: "live", exitCode: null, statusState: "running" };
-        await hHc.prompt({ text: "f3" });
-        hcProbe = { address: "t1", state: "live", exitCode: null, statusState: "blocked" };
-        await hHc.prompt({ text: "f4" });
-        assert(
-          hcEvs.filter((e) => e.t === "thinking" && e.delta.includes("Waiting for approval")).length === 2,
-          "blocked hint resets after unblock"
-        );
-        hcProbe = { address: "t1", state: "exited", exitCode: null };
-        await hHc.prompt({ text: "f5" });
-        assert(hHc.closed === true, "hc state!=live (with null exitCode) closes handle");
+        agyCheck = "gone";
+        await hFail.prompt({ text: "f2" });
+        assert((hFail as { closed: boolean }).closed === true, "a failed delivery to an Antigravity that is gone closes handle");
+        agyCheck = "idle";
         const sentBeforeClosedNotify = sent.length;
         failDelivery = false;
-        await hHc.notify!("must-not-send");
-        assert(sent.length === sentBeforeClosedNotify, "notify on closed hc handle does not call sendHc");
+        await hFail.notify!("must-not-send");
+        assert(sent.length === sentBeforeClosedNotify, "notify on closed handle does not send");
 
-        // Also check hc probe null AND live+non-null exitCode both close handle (kills L402 logic-swaps!)
-        for (const badProbe of [null, { address: "t1", state: "live", exitCode: 1 }]) {
-          const hBad = mkHandle({ delivery: "hc", sessionId: "hc-bad", label: "HC", hcTerminalId: "t1" });
-          failDelivery = true;
-          hcProbe = badProbe;
-          await hBad.prompt({ text: "trigger-check" });
-          assert(hBad.closed === true, `bad hcProbe closes handle: ${JSON.stringify(badProbe)}`);
-        }
-        failDelivery = false;
-
-        // Delivery non-Error rejection formats String(e), Error formats e.message (without "Error: "); unknown delivery does not call sendCodex!
+        // Delivery non-Error rejection formats String(e), Error formats e.message (without "Error: ")
         const hNonErr = mkHandle(
-          { delivery: "hc", sessionId: "hc-ne", label: "NE", hcTerminalId: "t1" },
+          { agent: "antigravity", delivery: "antigravity", sessionId: "ne", label: "NE" },
           {
             io: {
               ...io,
-              sendHc: async () => {
+              sendAntigravity: async () => {
                 throw "raw-string-boom";
               },
             },
@@ -852,11 +717,6 @@ export async function runAttachDriverDetectChecks(): Promise<void> {
           `non-Error rejection uses String(e): ${JSON.stringify(neEvs)}`
         );
         await hNonErr.close();
-        const hUnkDeliv = mkHandle({ delivery: "unknown" as unknown as AttachTarget["delivery"], sessionId: "unk", label: "U" });
-        const sentBeforeUnk = sent.length;
-        await hUnkDeliv.prompt({ text: "hi" });
-        assert(sent.length === sentBeforeUnk, "unknown delivery does not fall through to sendCodex");
-        await hUnkDeliv.close();
 
         // (c) Antigravity delivery + checkAlive 2 consecutive idle checks (plus race where tailer.poke() already finished turn!) + in-flight close guards!
         const hAgy = mkHandle({ agent: "antigravity", delivery: "antigravity", sessionId: "a1", label: "Agy" });
@@ -866,7 +726,7 @@ export async function runAttachDriverDetectChecks(): Promise<void> {
         assert(sent.includes("agy:a1:[erga-pane] hi-agy"), "antigravity delivery called");
         await hAgy.close();
 
-        // Test checkAlive interval on Antigravity (running resets idleChecks; 2 consecutive idle finishes turn; poke-completes-first skips duplicate turn_done; gone closes; in-flight & post-close guards!) AND Codex dead pid!
+        // Test checkAlive interval on Antigravity (running resets idleChecks; 2 consecutive idle finishes turn; poke-completes-first skips duplicate turn_done; gone closes; in-flight & post-close guards!) AND Claude Code's dead pid!
         const a2Path = join(dir, "a2.jsonl");
         writeFileSync(a2Path, "");
         const hAgyLive = mkHandle(
@@ -906,31 +766,16 @@ export async function runAttachDriverDetectChecks(): Promise<void> {
         await flushTurns(3);
         assert(isClosed(hAgyLive) === true, "antigravity gone closes handle");
 
-        // Post-close & in-flight checkAlive guards (kills L398/L401/L418!)
-        let probeCalls = 0;
-        let resolveSlowHc!: (v: Awaited<ReturnType<AttachIO["probeHc"]>>) => void;
-        const hMidHc = mkHandle(
-          { delivery: "hc", sessionId: "mh", label: "MH", hcTerminalId: "t1" },
-          {
-            io: {
-              ...io,
-              probeHc: () => {
-                probeCalls++;
-                return new Promise((r) => (resolveSlowHc = r));
-              },
-            },
-            livenessMs: 91,
-          }
+        // Post-close & in-flight checkAlive guards
+        let pidChecks = 0;
+        const hMidPid = mkHandle(
+          { delivery: "waiter", sessionId: "mp", label: "MP", pid: 4444 },
+          { io: { ...io, isPidAlive: () => (pidChecks++, false) }, livenessMs: 91 }
         );
-        const mhEvs: DriverEvent[] = [];
-        hMidHc.onEvent((e) => mhEvs.push(e));
-        const hcCb = iv.grab(91)!;
-        hcCb();
-        await hMidHc.close();
-        hcCb(); // already closed -> must NOT invoke probeHc again!
-        resolveSlowHc({ address: "t1", state: "live", exitCode: null, statusState: "blocked" });
-        await flushTurns(2);
-        assert(probeCalls === 1 && mhEvs.length === 0, "closed & in-flight close guard probeHc");
+        const pidCb = iv.grab(91)!;
+        await hMidPid.close();
+        pidCb(); // already closed -> must NOT ask about the process!
+        assert(pidChecks === 0, "a closed handle asks about no process");
 
         let resolveSlowAgy!: (v: "running" | "idle" | "gone") => void;
         let slowPhase = 0;
@@ -956,18 +801,18 @@ export async function runAttachDriverDetectChecks(): Promise<void> {
         await flushTurns(2);
         assert(maEvs.length === 0, "close during 2nd in-flight checkAntigravity suppresses idle_check turn_done");
 
-        // Codex delivery + dead pid closes handle!
+        // Claude Code: its own process gone closes the handle; one with no process on record is never closed by the check!
         pidAlive = true;
-        const hCx = mkHandle({ agent: "codex", delivery: "codex", sessionId: "cx1", label: "Cx", pid: 4444 }, { livenessMs: 88 });
-        await hCx.prompt({ text: "hi-cx" });
-        assert(sent.includes("codex:cx1:[erga-pane] hi-cx"), "codex delivery called");
+        const hCc = mkHandle({ delivery: "waiter", sessionId: "cc1", label: "Cc", pid: 4444 }, { livenessMs: 88 });
+        const hNoPid = mkHandle({ delivery: "waiter", sessionId: "cc2", label: "Cc2" }, { livenessMs: 88 });
         iv.fire(88);
         await flushTurns(2);
-        assert(!isClosed(hCx), "live pid keeps handle open");
+        assert(!isClosed(hCc), "live pid keeps handle open");
         pidAlive = false;
         iv.fire(88);
         await flushTurns(2);
-        assert(isClosed(hCx) === true, "dead pid closes handle");
+        assert(isClosed(hCc) === true && !isClosed(hNoPid), "dead pid closes handle");
+        await hNoPid.close();
       });
     });
   });

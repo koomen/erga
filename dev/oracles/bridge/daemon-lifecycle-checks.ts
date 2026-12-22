@@ -11,6 +11,7 @@ import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { acquireDaemonLock, daemonLockPath } from "../../../bridge/core/daemon-io.ts";
 import { bridgeDir, writePinnedOrigin } from "../../../bridge/core/updater.ts";
 import { managedBaseDir, managedDocDir } from "../../../bridge/core/doc-paths.ts";
+import type { CodexPort } from "../../../bridge/drivers/codex-app.ts";
 import type { AgentDriver, AgentHandle } from "../../../bridge/drivers/stdio.ts";
 import {
   makeBridgeRouter,
@@ -35,6 +36,24 @@ import {
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(msg);
+}
+
+/** A Codex app server that holds the conversations `held`, for a daemon that joins one (bridge/attach/codex-join.ts). */
+function codexServer(held: readonly string[]): CodexPort {
+  let deliver: (msg: Record<string, unknown>) => void = () => {};
+  return {
+    send(msg) {
+      if (msg.id === undefined) return;
+      const threadId = String((msg.params as { threadId?: string } | undefined)?.threadId);
+      const result = { thread: { id: threadId, status: { type: "idle" } } };
+      const ok = msg.method === "initialize" || held.includes(threadId);
+      queueMicrotask(() => deliver(ok ? { id: msg.id, result } : { id: msg.id, error: { code: -32600, message: "thread not loaded" } }));
+    },
+    listen(onMessage) {
+      deliver = onMessage;
+    },
+    close() {},
+  };
 }
 
 export async function runDaemonLifecycleChecks(): Promise<void> {
@@ -425,8 +444,9 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
               assert((await dCorrupt.start()) === true && dCorrupt.status().mounts.length === 0, "corrupt bindings.json ignored");
               await dCorrupt.stop();
 
-              // (h) Full restoreBindings matrix: a missing (404) mount forgotten, probeHc null / exited / live+exitCode:1 (all skipped!)
-              //     vs live+exitCode:null (restored!), dead pid skipped, unbound waiter (docId:null) restored, unbound ACP
+              // (h) Full restoreBindings matrix: a missing (404) mount forgotten, Claude Code with no process on record / a dead one /
+              //     its id used again (all skipped!) vs its own process running (restored!), a Codex whose server lost the
+              //     conversation skipped, one whose server holds it (docId:null) restored, unbound ACP
               //     (docId:null) + doc-bound ACP restored with reconnect:true & resumeId, plus idle update immediately restarts!
               writeFileSync(
                 bindPath,
@@ -448,10 +468,10 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                       attached: true,
                     },
                     {
-                      id: "att-hc-null",
+                      id: "att-cc-noproc",
                       origin,
                       agent: "claude-code",
-                      label: "Null HC",
+                      label: "No process",
                       docId: "doc-r",
                       cwd: home,
                       sessionId: "s1",
@@ -459,18 +479,17 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                       attached: true,
                       attach: {
                         agent: "claude-code",
-                        delivery: "hc",
+                        delivery: "waiter",
                         sessionId: "s1",
                         cwd: home,
-                        label: "Null HC",
-                        hcTerminalId: "t-null",
+                        label: "No process",
                       },
                     },
                     {
-                      id: "att-hc-exit",
+                      id: "att-cc-dead",
                       origin,
                       agent: "claude-code",
-                      label: "Exit HC",
+                      label: "Dead",
                       docId: "doc-r",
                       cwd: home,
                       sessionId: "s2",
@@ -478,18 +497,19 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                       attached: true,
                       attach: {
                         agent: "claude-code",
-                        delivery: "hc",
+                        delivery: "waiter",
                         sessionId: "s2",
                         cwd: home,
-                        label: "Exit HC",
-                        hcTerminalId: "t-exit",
+                        label: "Dead",
+                        pid: 4444,
+                        pidStartedAt: "then",
                       },
                     },
                     {
-                      id: "att-hc-code1",
+                      id: "att-cc-reused",
                       origin,
                       agent: "claude-code",
-                      label: "Code1 HC",
+                      label: "Reused id",
                       docId: "doc-r",
                       cwd: home,
                       sessionId: "s3",
@@ -497,18 +517,19 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                       attached: true,
                       attach: {
                         agent: "claude-code",
-                        delivery: "hc",
+                        delivery: "waiter",
                         sessionId: "s3",
                         cwd: home,
-                        label: "Code1 HC",
-                        hcTerminalId: "t-code1",
+                        label: "Reused id",
+                        pid: 5555,
+                        pidStartedAt: "then",
                       },
                     },
                     {
-                      id: "att-hc-live",
+                      id: "att-cc-live",
                       origin,
                       agent: "claude-code",
-                      label: "Live HC",
+                      label: "Live",
                       docId: "doc-r",
                       cwd: home,
                       sessionId: "s4",
@@ -516,24 +537,25 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                       attached: true,
                       attach: {
                         agent: "claude-code",
-                        delivery: "hc",
+                        delivery: "waiter",
                         sessionId: "s4",
                         cwd: home,
-                        label: "Live HC",
-                        hcTerminalId: "t-live",
+                        label: "Live",
+                        pid: 6666,
+                        pidStartedAt: "then",
                       },
                     },
                     {
-                      id: "att-pid-dead",
+                      id: "att-codex-lost",
                       origin,
                       agent: "codex",
-                      label: "Dead PID",
+                      label: "Lost Codex",
                       docId: null,
                       cwd: home,
                       sessionId: "s5",
                       threadId: "t5",
                       attached: true,
-                      attach: { agent: "codex", delivery: "codex", sessionId: "s5", cwd: home, label: "Dead PID", pid: 4444 },
+                      attach: { agent: "codex", delivery: "codex", sessionId: "s5", cwd: home, label: "Lost Codex" },
                     },
                     {
                       id: "att-codex-unbound",
@@ -545,7 +567,7 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                       sessionId: "s6",
                       threadId: "t6",
                       attached: true,
-                      attach: { agent: "codex", delivery: "codex", sessionId: "s6", cwd: home, label: "Live Codex", pid: process.pid },
+                      attach: { agent: "codex", delivery: "codex", sessionId: "s6", cwd: home, label: "Live Codex" },
                     },
                     {
                       id: "acp-bound",
@@ -581,14 +603,10 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                 defaultOrigin: origin,
                 driverFactory: () => stubR.driver,
                 attachIO: makeMockAttachIO({
-                  probeHc: async (tid) => {
-                    if (tid === "t-null") return null;
-                    if (tid === "t-exit") return { address: tid, state: "exited", exitCode: null };
-                    if (tid === "t-code1") return { address: tid, state: "live", exitCode: 1 };
-                    return { address: tid, state: "live", exitCode: null };
-                  },
                   isPidAlive: (pid) => pid !== 4444,
+                  pidStartedAt: (pid) => (pid === 5555 ? "later" : "then"),
                 }),
+                codexPort: () => codexServer(["s6"]),
                 attachPollMs: 10_000,
                 attachLivenessMs: 10_000,
                 watch: createVirtualWatcher().watch,
@@ -608,7 +626,7 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                     // for a moment; only the same answer a minute on forgets it (bridge-mount-retry.test.ts).
                     JSON.stringify(st.failing.map((f) => [f.docId, f.tries])) === JSON.stringify([["doc-missing", 1]]) &&
                     readFileSync(join(home, "state", "bindings.json"), "utf8").includes("doc-missing") &&
-                    JSON.stringify(ids) === JSON.stringify(["acp-bound", "acp-unbound", "att-codex-unbound", "att-hc-live"]) &&
+                    JSON.stringify(ids) === JSON.stringify(["acp-bound", "acp-unbound", "att-cc-live", "att-codex-unbound"]) &&
                     st.connections.find((c) => c.id === "att-codex-unbound")!.docId === null &&
                     st.connections.find((c) => c.id === "acp-unbound")!.docId === null &&
                     st.connections.find((c) => c.id === "acp-bound")!.docId === "doc-r" &&
@@ -632,7 +650,7 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                 await dRestore.stop();
               }
 
-              // (i) stopped mid-restoreBindings: (i1) mount loop stops before 2nd mount; (i2) connection loop stops before 2nd probeHc!
+              // (i) stopped mid-restoreBindings: (i1) mount loop stops before 2nd mount; (i2) connection loop stops before the 2nd session is joined!
               writeFileSync(
                 bindPath,
                 JSON.stringify({
@@ -653,7 +671,7 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                       sessionId: "sh1",
                       threadId: "th1",
                       attached: true,
-                      attach: { agent: "claude-code", delivery: "hc", sessionId: "sh1", cwd: home, label: "HC1", hcTerminalId: "st-1" },
+                      attach: { agent: "claude-code", delivery: "waiter", sessionId: "sh1", cwd: home, label: "HC1" },
                     },
                     {
                       id: "stop-hc-2",
@@ -665,7 +683,7 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                       sessionId: "sh2",
                       threadId: "th2",
                       attached: true,
-                      attach: { agent: "claude-code", delivery: "hc", sessionId: "sh2", cwd: home, label: "HC2", hcTerminalId: "st-2" },
+                      attach: { agent: "claude-code", delivery: "waiter", sessionId: "sh2", cwd: home, label: "HC2" },
                     },
                   ],
                 })
@@ -696,7 +714,7 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                 `stopped mid-restoreBindings starts no mount after its first three: docKFetches=${docKFetches - docKBefore}`
               );
 
-              // Now pause during connection loop (mounts: []) so 1st probeHc runs and 2nd MUST NOT run!
+              // Now pause during connection loop (mounts: []) so the 1st session's join runs and the 2nd MUST NOT run!
               writeFileSync(
                 bindPath,
                 JSON.stringify({
@@ -712,7 +730,7 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                       sessionId: "sh1",
                       threadId: "th1",
                       attached: true,
-                      attach: { agent: "claude-code", delivery: "hc", sessionId: "sh1", cwd: home, label: "HC1", hcTerminalId: "st-1" },
+                      attach: { agent: "codex", delivery: "codex", sessionId: "sh1", cwd: home, label: "HC1" },
                     },
                     {
                       id: "stop-hc-2",
@@ -724,39 +742,34 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                       sessionId: "sh2",
                       threadId: "th2",
                       attached: true,
-                      attach: { agent: "claude-code", delivery: "hc", sessionId: "sh2", cwd: home, label: "HC2", hcTerminalId: "st-2" },
+                      attach: { agent: "codex", delivery: "codex", sessionId: "sh2", cwd: home, label: "HC2" },
                     },
                   ],
                 })
               );
-              let probeCalls = 0;
-              let releaseProbe!: () => void;
+              let joins = 0;
+              let endJoin: (() => void) | null = null;
               const dStopRest = new ErgaDaemon({
                 home,
                 version: "1.0.0",
                 defaultOrigin: origin,
                 driverFactory: () => createStubDriver("stub", "Stub").driver,
-                attachIO: makeMockAttachIO({
-                  probeHc: async () => {
-                    probeCalls++;
-                    if (probeCalls === 1) {
-                      await new Promise<void>((r) => {
-                        releaseProbe = r;
-                      });
-                    }
-                    return null;
-                  },
-                }),
+                attachIO: makeMockAttachIO(),
+                // A Codex server that answers nothing, until it goes away.
+                codexPort: () => {
+                  joins++;
+                  return { send() {}, listen: (_onMessage, onEnd) => void (endJoin = onEnd), close() {} };
+                },
                 watch: createVirtualWatcher().watch,
                 log: () => {},
               });
               const pStartR = dStopRest.start();
-              await waitUntil(() => probeCalls === 1 && typeof releaseProbe === "function", "restoreBindings paused in probeHc");
+              await waitUntil(() => joins === 1 && endJoin !== null, "restoreBindings paused in the 1st session's join");
               const pStopR = dStopRest.stop();
-              releaseProbe();
+              endJoin!();
               await pStartR;
               await pStopR;
-              assert(probeCalls === 1, `stopped mid-restoreBindings conn loop stops early: probeCalls=${probeCalls}`);
+              assert(joins === 1, `stopped mid-restoreBindings conn loop stops early: joins=${joins}`);
             }
           );
         }

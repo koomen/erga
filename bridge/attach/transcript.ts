@@ -1,6 +1,7 @@
-// Pure JSONL transcript mirror state machine (`mirrorStep`) for Claude Code,
-// Antigravity, and Codex, plus an O(new-bytes) incremental file tailer
-// (`TranscriptTailer`).
+// Pure JSONL transcript mirror state machine (`mirrorStep`) for Claude Code and
+// Antigravity sessions that began in a terminal, plus an O(new-bytes) incremental
+// file tailer (`TranscriptTailer`). (Codex needs none: the bridge joins its app
+// server, which tells it every turn: attach/codex-join.ts.)
 //
 // Mirrors BOTH turns started from Erga's browser pane (deduplicating the user
 // bubble that Erga already displayed) AND turns typed directly in the terminal
@@ -17,8 +18,6 @@ export interface TrackedTool {
 }
 
 export interface MirrorState {
-  /** A turn seen on the attached Codex rollout, with the pane's tagged steers still awaiting an echo. */
-  readonly codexTurn?: { readonly id: string; readonly steers: readonly { readonly text: string }[] };
   /** Only a full tagged echo of a steer in this turn belongs to the pane. */
   readonly steers: readonly { readonly text: string }[];
   readonly finished: number;
@@ -28,7 +27,7 @@ export interface MirrorState {
   readonly busy: boolean;
   /** Active tool calls keyed by id so tool_result records preserve the tool's name and path. */
   readonly tools: Readonly<Record<string, TrackedTool>>;
-  /** True once assistant text has been emitted in the current turn (prevents Codex task_complete duplication). */
+  /** True once assistant text has been emitted in the current turn (a later text starts a new paragraph). */
   readonly emittedText: boolean;
   /** True right after a Claude Code compact_boundary so its synthetic summary prompt isn't mirrored. */
   readonly afterCompact: boolean;
@@ -52,7 +51,7 @@ export const INITIAL_MIRROR_STATE: MirrorState = {
 
 export type MirrorInput =
   | { readonly on: "pane_prompt"; readonly deliveredText: string; readonly rawText: string }
-  | { readonly on: "line"; readonly agent: AttachedAgentKind; readonly raw: string }
+  | { readonly on: "line"; readonly agent: Exclude<AttachedAgentKind, "codex">; readonly raw: string }
   | { readonly on: "explicit_reply"; readonly text: string }
   | { readonly on: "idle_check" };
 
@@ -61,7 +60,8 @@ export interface MirrorStepResult {
   readonly events: readonly DriverEvent[];
 }
 
-const PANE_TAG = "[erga-pane]";
+/** What marks a message as the pane's, in the agent's own conversation. */
+export const PANE_TAG = "[erga-pane]";
 
 const CLAUDE_TOOL_NAMES: Readonly<Record<string, string>> = {
   Read: "read",
@@ -76,22 +76,8 @@ const CLAUDE_TOOL_NAMES: Readonly<Record<string, string>> = {
   WebSearch: "search_web",
 };
 
-const CODEX_TOOL_NAMES: Readonly<Record<string, string>> = {
-  exec: "run_command",
-  exec_command: "run_command",
-  shell: "run_command",
-  shell_command: "run_command",
-  apply_patch: "edit",
-  read_file: "read_file",
-  write_file: "write_file",
-  list_dir: "list_dir",
-  grep_files: "grep",
-};
-
 function normalizeToolName(agent: AttachedAgentKind, raw: string): string {
-  if (agent == "claude-code") return CLAUDE_TOOL_NAMES[raw] ?? raw;
-  if (agent == "codex") return CODEX_TOOL_NAMES[raw] ?? raw;
-  return raw;
+  return agent == "claude-code" ? (CLAUDE_TOOL_NAMES[raw] ?? raw) : raw;
 }
 
 /** Normalizes prompt text for pane-echo matching (strips [erga-pane] prefix and collapses whitespace). */
@@ -152,43 +138,12 @@ function unwrapAgyArgs(args: Record<string, unknown> | undefined): Record<string
   return out;
 }
 
-/** Extracts a concise path/command from Codex custom_tool_call `input` or JSON `arguments`. */
-function codexToolPath(name: string, payload: Record<string, unknown>): string | null {
-  if (typeof payload.arguments == "string" && payload.arguments.trim()) {
-    try {
-      const parsed = JSON.parse(payload.arguments) as Record<string, unknown>;
-      const found = extractToolPath(name, parsed);
-      if (found) return found;
-    } catch {
-      /* fall through */
-    }
-  }
-  if (typeof payload.input == "string" && payload.input.trim()) {
-    const raw = payload.input.trim();
-    const cmd = /\b(?:cmd|command|path|file_path)\s*:\s*["']([^"']{1,120})["']/.exec(raw);
-    if (cmd) return cmd[1].trim();
-    const patch = /^\*\*\* (?:Update|Add|Delete) File:\s*(.+)$/m.exec(raw);
-    if (patch) return patch[1].trim().slice(0, 140);
-    return raw.split("\n")[0].slice(0, 100);
-  }
-  return null;
-}
-
 /** True for synthetic Claude Code local-command / compaction meta messages that should not be mirrored as user chat. */
 function isSyntheticClaudeUser(text: string): boolean {
   const t = text.trim();
   if (!t) return true;
   if (t.startsWith("This session is being continued from a previous conversation")) return true;
   if (/^<(?:local-command-caveat|command-name|local-command-stdout|system-reminder|task-notification)\b/i.test(t)) return true;
-  return false;
-}
-
-/** True for Codex bootstrap instruction / environment-context user messages that should not be mirrored. */
-function isSyntheticCodexUser(text: string): boolean {
-  const t = text.trim();
-  if (!t) return true;
-  if (t.startsWith("# AGENTS.md instructions") || t.includes("<INSTRUCTIONS>")) return true;
-  if (/^<environment_context>[\s\S]*<\/environment_context>$/.test(t)) return true;
   return false;
 }
 
@@ -230,7 +185,6 @@ function finishTurn(state: MirrorState, events: DriverEvent[]): MirrorStepResult
       emittedText: false,
       tools: {},
       agyPendingTools: [],
-      codexTurn: undefined,
     },
     events,
   };
@@ -444,116 +398,6 @@ function stepAntigravityLine(state: MirrorState, obj: Record<string, unknown>): 
   return { state: { ...state, agyLastStep }, events: [] };
 }
 
-function stepCodexLine(state: MirrorState, obj: Record<string, unknown>): MirrorStepResult {
-  const type = obj.type;
-  const payload = obj.payload && typeof obj.payload == "object" ? (obj.payload as Record<string, unknown>) : null;
-  if (!payload) return { state, events: [] };
-
-  if (type == "event_msg") {
-    const pt = payload.type;
-    if (pt == "task_started") {
-      const id = payload.turn_id;
-      state = { ...state, codexTurn: typeof id == "string" && id ? { id, steers: [] } : undefined };
-      if (state.busy) return { state, events: [] };
-      return { state: { ...state, busy: true, emittedText: false }, events: [{ t: "busy", busy: true }] };
-    }
-    if (pt == "agent_reasoning" && typeof payload.text == "string" && payload.text.trim()) {
-      const events: DriverEvent[] = state.busy ? [] : [{ t: "busy", busy: true }];
-      events.push({ t: "thinking", delta: payload.text.trim() });
-      return { state: { ...state, busy: true }, events };
-    }
-    if (pt == "task_complete") {
-      const events: DriverEvent[] = [];
-      if (!state.emittedText && typeof payload.last_agent_message == "string" && payload.last_agent_message.trim()) {
-        if (!state.busy) events.push({ t: "busy", busy: true });
-        events.push({ t: "text", delta: payload.last_agent_message.trim() });
-        return finishTurn({ ...state, busy: true, emittedText: true }, events);
-      }
-      return finishTurn(state, events);
-    }
-    if (pt == "turn_aborted" || pt == "error") {
-      const events: DriverEvent[] = [];
-      const msg = typeof payload.message == "string" ? payload.message.trim() : "";
-      if (msg) events.push({ t: "error", text: msg });
-      return finishTurn(state, events);
-    }
-    return { state, events: [] };
-  }
-
-  if (type == "response_item") {
-    const pt = payload.type;
-    if (pt == "message") {
-      const role = payload.role;
-      const content = Array.isArray(payload.content) ? (payload.content as Array<Record<string, unknown>>) : [];
-      if (role == "user") {
-        const texts = content
-          .filter((b) => (b.type == "input_text" || b.type == "text") && typeof b.text == "string")
-          .map((b) => String(b.text))
-          .filter((t) => !isSyntheticCodexUser(t));
-        if (!texts.length) return { state, events: [] };
-        const text = texts.join("\n");
-        const turn = state.codexTurn;
-        const echo = turn?.steers.find((s) => s.text == text);
-        if (turn && echo) {
-          // Only the full tagged pane text matches. An identical untagged terminal message still belongs in the log.
-          const steers = turn.steers.filter((s) => s !== echo);
-          return { state: { ...state, codexTurn: { ...turn, steers } }, events: [] };
-        }
-        return handleUserPrompt(state, text);
-      }
-      if (role == "assistant") {
-        const texts = content
-          .filter((b) => (b.type == "output_text" || b.type == "text") && typeof b.text == "string")
-          .map((b) => String(b.text).trim())
-          .filter(Boolean);
-        if (!texts.length) return { state, events: [] };
-        const events: DriverEvent[] = state.busy ? [] : [{ t: "busy", busy: true }];
-        const prefix = state.emittedText ? "\n\n" : "";
-        events.push({ t: "text", delta: `${prefix}${texts.join("\n\n")}` });
-        return { state: { ...state, busy: true, emittedText: true }, events };
-      }
-      return { state, events: [] };
-    }
-
-    if (pt == "reasoning" && Array.isArray(payload.summary)) {
-      const texts = (payload.summary as Array<Record<string, unknown>>)
-        .map((s) => (typeof s.text == "string" ? s.text.trim() : ""))
-        .filter(Boolean);
-      if (!texts.length) return { state, events: [] };
-      const events: DriverEvent[] = state.busy ? [] : [{ t: "busy", busy: true }];
-      events.push({ t: "thinking", delta: texts.join("\n") });
-      return { state: { ...state, busy: true }, events };
-    }
-
-    if (pt == "function_call" || pt == "custom_tool_call") {
-      const id = String(payload.call_id || payload.id || `codex-${Date.now()}`);
-      const rawName = typeof payload.name == "string" ? payload.name : "tool";
-      const name = normalizeToolName("codex", rawName);
-      const path = codexToolPath(name, payload);
-      const events: DriverEvent[] = state.busy ? [] : [{ t: "busy", busy: true }];
-      events.push({ t: "tool", id, name, path, status: "running" });
-      return {
-        state: { ...state, busy: true, tools: { ...state.tools, [id]: { name, path } } },
-        events,
-      };
-    }
-
-    if (pt == "function_call_output" || pt == "custom_tool_call_output") {
-      const id = String(payload.call_id || payload.id || "");
-      const tracked = state.tools[id];
-      if (!tracked) return { state, events: [] };
-      const tools = { ...state.tools };
-      delete tools[id];
-      return {
-        state: { ...state, tools },
-        events: [{ t: "tool", id, name: tracked.name, path: tracked.path, status: "done" }],
-      };
-    }
-  }
-
-  return { state, events: [] };
-}
-
 /** Pure state transition for the attached-session JSONL transcript mirror. */
 export function mirrorStep(state: MirrorState, input: MirrorInput): MirrorStepResult {
   if (input.on == "pane_prompt") {
@@ -588,9 +432,7 @@ export function mirrorStep(state: MirrorState, input: MirrorInput): MirrorStepRe
   }
   if (!obj || typeof obj != "object") return { state, events: [] };
 
-  if (input.agent == "claude-code") return stepClaudeLine(state, obj);
-  if (input.agent == "antigravity") return stepAntigravityLine(state, obj);
-  return stepCodexLine(state, obj);
+  return input.agent == "claude-code" ? stepClaudeLine(state, obj) : stepAntigravityLine(state, obj);
 }
 
 // ---------------------------------------------------------------- thin IO: O(new-bytes) JSONL tailer
