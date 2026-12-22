@@ -51,6 +51,7 @@ import {
   rawKey,
   sign,
   touch,
+  wheelOnTools,
 } from "./templates";
 
 const s = await servers.main();
@@ -139,10 +140,24 @@ journey("the Canvas Slides template: a talk of five stops", () => {
     await clickOn(page, ".next");
     await atStep(page, 1, 5);
     await expect.poll(() => rests(1)).toBe(true);
+    await expect.poll(() => inPage(page, `document.querySelector(".canvas").style.willChange`)).toBe("");
+    // The list above the presentation bar keeps its own scroll.
+    await clickOn(page, ".toggle");
+    const list = page.frameLocator("#frame").locator("erga-steps ol");
+    await list.hover();
+    const top = () => list.evaluate((el) => el.scrollTop);
+    const start = await top();
+    await page.mouse.wheel(0, start ? -50 : 50);
+    await expect.poll(top).not.toBe(start);
+    await clickOn(page, ".toggle");
+    await wheelOnTools(page, "talk-tools .bar button");
     // (The page's style has the flight's time: the path's line and the stop's words move with it.)
     expect(await inPage<string>(page, `document.querySelector(".stage").style.getPropertyValue("--flight")`)).toMatch(/^\d+ms$/);
     // (From here with reduced motion, where a short fade stands for each flight.)
     await page.emulateMedia({ reducedMotion: "reduce" });
+    // Even with the camera back in place, the hand left it there. Back first returns to the same stop.
+    await clickOn(page, ".back");
+    await atStep(page, 1, 5);
     // The talk's keys pressed in the viewer go to the page: Shift+Space is back (with the focus on nothing of the
     // viewer's: a button would take the Space); End, with the focus on a button. (The address names a stop by its id.)
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
@@ -590,6 +605,14 @@ journey("the Canvas Slides template: a talk of five stops", () => {
       await goto(page, `${address}?edit#s3`);
       await editorReady(page);
       await expect.poll(async () => (await rests(2)) && (await talk())!.chips.length).toBe(7);
+      // The strip has more stops than fit. A horizontal wheel there scrolls it alone.
+      const strip = page.frameLocator("#frame").locator("talk-tools .strip .row");
+      const left = () => strip.evaluate((r) => r.scrollLeft);
+      const startLeft = await left();
+      await strip.hover();
+      await page.mouse.wheel(startLeft ? -40 : 40, 0);
+      await expect.poll(left).not.toBe(startLeft);
+      expect(await rests(2)).toBe(true);
       // ‹ moves stop 3 a place earlier, and undo takes that back: the talk stays on the stop (the caret that undo
       // brings is in stop 1), and the caret comes to it: the next key types where the camera is.
       const order = await titles();

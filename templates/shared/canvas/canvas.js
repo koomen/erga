@@ -304,6 +304,8 @@ async function start() {
 
   /** A press, a scroll or a key that is not the canvas's: Erga's own controls on the page, a field, a label being typed. */
   C.foreign = (e) => {
+    // At the window a wheel over any part of our tools targets their host. Erga's bars have their own hosts.
+    if (e.type == "wheel" && e.target == host) return false;
     const path = e.composedPath?.() ?? [];
     const t = path[0];
     if (!(t instanceof Element)) return false;

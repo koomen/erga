@@ -136,6 +136,16 @@ let inset = { top: 0, right: 0, bottom: 0, left: 0 },
 /** A press or a scroll that is not the canvas's: Erga's controls and the talk's, a link or a control in a stop, and in the editor a mouse's press on a stop's text (the caret's). */
 function ignore(e) {
   const t = e.target instanceof Element ? e.target : null;
+  if (e.type == "wheel" && t) {
+    if (t == pill) return false;
+    const part = e.composedPath()[0];
+    if (t.matches("erga-steps")) return !part.closest(".bar");
+    if (t.matches("talk-tools")) {
+      // A long strip of stops scrolls under the pointer. A pinch still zooms the canvas.
+      const row = part.closest(".row");
+      return !e.ctrlKey && !e.metaKey && row && row.scrollWidth > row.clientWidth;
+    }
+  }
   if (!t || !stageEl.contains(t)) return true;
   if (e.type != "pointerdown") return false;
   if (t.closest("a[href], button, input, select, textarea, summary, label, audio, video")) return true;

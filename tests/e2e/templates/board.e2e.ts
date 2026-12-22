@@ -1,15 +1,5 @@
-// The Design Board template: UI mocks in frames (phone, tablet, laptop, a free size), in rows that the page lays out
-// itself. A person types in a mock as in any page; the + at a row's end adds a frame, and the frames after a resized
-// one make room, with the same gaps and none over another. A frame is an object too: a click on its ground selects it
-// (an outline, handles, its bar under it), and then the keys are the board's: a copy, a move, a Delete that a note
-// undoes. A frame's name, its mock and the titles are parts: Enter in a name goes on to the mock, and a drag selects
-// no words of two frames. A mock that is longer than its frame is cut: the board says so, scrolls nothing, and fits
-// the frame to it. An agent gives a frame a whole mock, built from the page's kit, a note under its mock, which a
-// person types in, and arrows that the page draws from a button to the frame it names; it reads what a frame cuts. A
-// frame's id in the address opens the board on that frame. Shift+1 and Shift+2 show the whole board and the selected
-// frame, a double click fits a frame, and the names stay readable from far. A
-// row's menu moves it. Loaded again on a phone, the words are there, the board opens on its first frame, and a drag
-// moves the camera. Present shows the frames one at a time over all of the screen, with Erga's steps.
+// Design Board: type in the mocks, add and arrange frames, resize them, follow arrows, present and edit on a phone.
+// The wheel pans and pinches alike over a mock and the row menu button.
 //
 // T8, budget 8 s (tests/e2e/budget.ts). The risk it covers: A design board's mocks overlap, or keep no even gaps after
 // a frame is added or resized; words typed in a mock are lost at a reload; the board does not get Erga's text editor
@@ -47,6 +37,7 @@ import {
   newDoc,
   openTab,
   sign,
+  wheelOnTools,
 } from "./templates";
 
 const s = await servers.main();
@@ -151,6 +142,7 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
       })
       .toBe(true);
     const all = await screens();
+    await wheelOnTools(page, "board-tools .rowmore");
     // A phone's mock is 390 by 844 at any zoom; a laptop's 1440 by 900.
     expect(Math.round((all[0][0].h / all[0][0].w) * 390)).toBe(844);
     expect(Math.round((all[1][0].w / all[0][0].w) * 390)).toBe(1440);
@@ -612,8 +604,14 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
     // stood on each frame's bar: a second press deleted a second frame.)
     await clickTextEnd(page, "#f3 h1", 1);
     await expect.poll(chosen).toBe("f3");
-    await clickInPage(page, tools().locator('.bar [data-act="more"]'));
+    const more = tools().locator('.bar [data-act="more"]');
+    await clickInPage(page, more);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Escape");
+    expect(await more.evaluate((b) => b.matches(":focus-visible"))).toBe(true);
+    await page.keyboard.press("Enter");
     const del = tools().locator('.erga-menu [data-act="del"]');
+    expect(await del.evaluate((b) => b.matches(":focus-visible"))).toBe(true);
     expect(await del.textContent()).toBe("Delete “Your trip”");
     await clickInPage(page, del);
     await expect.poll(source).not.toContain('id="f3"');
@@ -773,6 +771,14 @@ journey("the Design Board template: mocks to type in, laid out by the page", () 
       true,
       true,
     ]);
+    // The presentation bar keeps the camera under the pointer.
+    const steps = page.frameLocator("#frame").locator("erga-steps");
+    const y = async () => Math.round((await screens())[0][0].y);
+    await steps.locator(".next").hover();
+    await expect.poll(rest).toBe(true);
+    const start = await y();
+    await page.mouse.wheel(0, 24);
+    await expect.poll(y).toBe(start - 24);
     // The arrow keys step, back to f1; a press on its button that names f2 goes to f2.
     await page.keyboard.press("ArrowLeft");
     await expect.poll(shown).toEqual(step(ids[ids.indexOf("f2") - 1]));

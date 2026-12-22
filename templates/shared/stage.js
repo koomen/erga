@@ -3,7 +3,7 @@
 // Import it from a module script:
 //
 //   import { createStage } from "/erga/stage.js";
-//   const stage = createStage([canvas], { ignore: (e) => e.target.closest("button") });
+//   const stage = createStage([canvas], { ignore: (e) => e.type == "pointerdown" && e.target.closest("button") });
 //
 // Every Erga server gives this file out at that address. A plain server does too, if it holds this folder as "erga".
 // The address always gives the newest version. A page that needs to change this file, or to keep one version of it,
@@ -16,7 +16,7 @@
 // surface with rotate: r shows level. turn(x, y, degrees) turns a point as CSS rotate() does.
 //
 //   createStage(layers, { ignore, least, most, address, whole })
-//     ignore(event)    a press or a scroll that is not the surface's (a control, a field)
+//     ignore(event)    a press or a scroll that is not the surface's. A tool takes a press but usually leaves the wheel here.
 //     least, most      the limits of the zoom (0.1 and 8)
 //     address: false   the page keeps location.hash itself. Else the view rests there as "#@x,y,zoom" (the surface's
 //                      point in the middle of the view, and the zoom): a reload and a link open at the same place.
@@ -310,7 +310,10 @@ export function createStage(layers, o = {}) {
   addEventListener(
     "wheel",
     (e) => {
-      if (e.ctrlKey || e.metaKey || o.ignore?.(e)) return;
+      if (e.ctrlKey || e.metaKey || e.defaultPrevented || o.ignore?.(e)) return;
+      // A field with its own scroll keeps it. A checkbox in a mock has none.
+      const field = e.composedPath()[0]?.closest?.("input, select, textarea");
+      if (field && (field.scrollHeight > field.clientHeight || field.scrollWidth > field.clientWidth)) return;
       e.preventDefault();
       // (Shift and the wheel moves sideways. macOS gives it so, as deltaX; Windows and Linux give deltaY, with the key.)
       const side = e.shiftKey && !e.deltaX;

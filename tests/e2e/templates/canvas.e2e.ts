@@ -25,6 +25,7 @@ import {
   pictures,
   servedAsItIs,
   sign,
+  wheelOnTools,
 } from "./templates";
 
 const s = await servers.main();
@@ -98,6 +99,7 @@ journey("the Canvas template: a diagram by hand, a dropped image, an agent's edi
     // The page has an editor of its own, and says so (ergaEditor.register): Erga loads room sync, never its text editor.
     expect(await ergaScripts(page)).toEqual({ room: true, text: false, inline: 1 });
     await expect.poll(() => inPage<number>(page, `${UI}?.querySelectorAll(".ed:not([hidden]) .tools button").length`)).toBe(7);
+    await wheelOnTools(page, ".canvas-ui .tools button");
     // Erga's pencil is the canvas's: it draws none of its own.
     expect(await inPage<boolean>(page, `!${UI}.querySelector(".own")`)).toBe(true);
     await clickAway(page, 900, 600);

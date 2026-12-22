@@ -9,6 +9,7 @@ import { SIGN } from "../helpers/drops";
 import { ROOT } from "../helpers/env";
 import { agentClosed, expect, goto, journey, settle, test, until, type Server, type Tab } from "../helpers/fixtures";
 import { idOf, runTool } from "../helpers/tools";
+import { play } from "../viewer/frames";
 import { hold } from "../helpers/hold";
 import { clickInPage, pointerOnPage, pressOn } from "../helpers/press";
 
@@ -161,6 +162,38 @@ export const frameAt = (page: Page) =>
     const r = document.getElementById("frame")!.getBoundingClientRect();
     return { x: r.left, y: r.top };
   });
+
+/** The same trackpad burst on the surface and its tools. Undo each move so the journey keeps its view. */
+export async function wheelOnTools(page: Page, selector: string) {
+  const frame = await frameAt(page);
+  const camera = () =>
+    inPage<number[]>(page, `(({a,e,f}) => [a,e,f])(new DOMMatrix(getComputedStyle(document.querySelector(".board, .canvas")).transform))`);
+  const [scale, left, top] = await camera();
+  const button = await page.frameLocator("#frame").locator(selector).first().boundingBox();
+  expect(button).toBeTruthy();
+  for (const at of [
+    { x: 700, y: 420 },
+    { x: Math.round(button!.x + button!.width / 2), y: Math.round(button!.y + button!.height / 2) },
+  ]) {
+    await pointerOnPage(page, at.x, at.y);
+    await play(page, [{ swipe: { x: 8, y: 12 }, at }]);
+    await expect.poll(async () => near((await camera()).slice(1), [left - 8, top - 12])).toBe(true);
+    await page.mouse.wheel(-8, -12);
+    await expect.poll(async () => near((await camera()).slice(1), [left, top])).toBe(true);
+    const k = Math.exp(12 * 0.008),
+      x = at.x - frame.x,
+      y = at.y - frame.y;
+    await play(page, [{ pinch: -4, steps: 3, at }]);
+    const [z, l, t] = await camera();
+    expect(z / scale).toBeCloseTo(k, 4);
+    expect(near([l, t], [x + (left - x) * k, y + (top - y) * k])).toBe(true);
+    await play(page, [{ pinch: 12, steps: 1, at }]);
+    await settle(page);
+    const back = await camera();
+    expect(back[0]).toBeCloseTo(scale, 4);
+    expect(near(back.slice(1), [left, top])).toBe(true);
+  }
+}
 
 /** Where one of the step controls is in the tab (the middle of it), for the mouse. */
 export async function controlAt(page: Page, selector: string) {

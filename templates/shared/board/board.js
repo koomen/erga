@@ -107,21 +107,36 @@ root.innerHTML = `<link rel="stylesheet" href="${new URL("../erga.css", import.m
   @media print { :host { display: none !important; } }
   .all { position: absolute; left: 0; top: 0; width: 1px; height: 1px; transform-origin: 0 0; }
   .t { position: absolute; pointer-events: auto; scale: var(--inv); }
-  .pop { background: var(--erga-pop-bg); border: 1px solid var(--erga-pop-border); box-shadow: var(--erga-pop-shadow); }
-  .bar { position: absolute; left: 0; top: 0; padding: 3px; border-radius: 12px; pointer-events: auto; }
+  .pop { background: var(--erga-pop-bg); border: 1px solid var(--erga-pop-border); }
+  .pop, .erga-menu { box-shadow: 0 2px 5px #0000000a, 0 1px 2px #0000000a; border-radius: 10px; }
+  :host button:focus-visible { outline: 2px solid var(--erga-caret); outline-offset: -2px; }
+  .bar { position: absolute; left: 0; top: 0; padding: 2px; pointer-events: auto; }
+  .bar .erga-btn { color: var(--erga-ink); padding: 0 7px; }
+  .bar .wide span { padding: 0 2px 0 5px; }
+  .erga-btn .chev { display: none; }
+  .bar [data-act=more] { min-width: 36px; }
+  .bar .erga-sep { margin: 0 1px; height: 16px; }
+  @media (pointer: fine) {
+    .bar .erga-btn::after { content: ""; position: absolute; inset: -2px; }
+    .bar [data-act=more]::after { inset: -2px -4px; }
+  }
   .bar[hidden], .toast[hidden] { display: none; }
   .bar > div { display: flex; align-items: center; gap: 2px; }
   .bar .cutline { justify-content: center; gap: 6px; padding: 0 0 3px 8px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .fit { color: var(--erga-link); }
+  .bar .fit, .cut .fit { color: var(--erga-link); }
   :host(.phone) :is(.bar, .toast) .erga-btn { min-width: 44px; height: 44px; justify-content: center; }
   :host(.phone) .bar .wide span { display: none; }
-  .t.pop { font: inherit; color: inherit; cursor: pointer; }
-  .t.pop:hover { background: color-mix(in srgb, var(--erga-chrome) 12%, var(--erga-pop-bg)); }
-  .add { transform-origin: 0 0; width: 44px; height: 44px; padding: 0; border-radius: 22px; font-size: 24px; font-weight: 400; }
-  .row { transform-origin: 0 0; height: 36px; white-space: nowrap; padding: 0 14px; border-radius: 18px; }
-  .rowmore { transform-origin: 0 50%; translate: 0 -50%; display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border-radius: 18px; }
-  .rowmore svg { width: 19px; height: 19px; }
-  @media (pointer: coarse) { .rowmore { width: 44px; height: 44px; border-radius: 22px; } .erga-handle::after { inset: -16px; } }
+  button.t { transform-origin: 0 0; height: 36px; padding: 0; border-radius: 10px; }
+  button.t svg { width: 20px; height: 20px; stroke-width: 2; }
+  button.add { width: 44px; height: 44px; background: var(--erga-hover); border: 1px solid var(--erga-line); border-radius: 12px; }
+  button.row { padding: 0 14px; }
+  button.rowmore { transform-origin: 0 50%; translate: 0 -50%; width: 36px; }
+  button.rowmore svg { width: 22px; height: 22px; }
+  button.t.erga-btn:is(:hover, :focus-visible, [aria-expanded=true]) {
+    background: color-mix(in srgb, var(--erga-chrome) 23%, transparent); color: var(--erga-ink-strong); }
+  :host(.phone) :is(button.t, .cut button, .erga-mi) { min-width: 44px; min-height: 44px; }
+  :host(.phone) .cut { height: auto; }
+  @media (pointer: coarse) { .erga-handle::after { inset: -16px; } }
   .cut { transform-origin: 50% 100%; translate: -50% calc(-100% - 10px); display: flex; align-items: center; gap: 2px; height: 28px;
     padding: 0 3px 0 11px; border-radius: 14px; white-space: nowrap; font-variant-numeric: tabular-nums; cursor: default; }
   .cut button { font: inherit; height: 22px; border: 0; border-radius: 11px; background: none; padding: 0 8px; cursor: pointer; }
@@ -133,7 +148,7 @@ root.innerHTML = `<link rel="stylesheet" href="${new URL("../erga.css", import.m
     background: var(--erga-caret); pointer-events: none; }
   .tip { transform-origin: 0 0; translate: calc(12px * var(--inv)) calc(12px * var(--inv)); padding: 5px 8px; border-radius: 7px;
     white-space: nowrap; font-variant-numeric: tabular-nums; pointer-events: none; }
-  .erga-menu { pointer-events: auto; }
+  .erga-menu { pointer-events: auto; max-height: calc(100vh - 16px); box-sizing: border-box; overflow: auto; overscroll-behavior: contain; }
   :host(.far) .grips { display: none; }
   .corner { position: absolute; right: calc(var(--right, 0px) + 12px); bottom: calc(var(--end, 0px) + 10px); display: flex; gap: 8px; }
   .corner button { min-width: 32px; height: 32px; padding: 0 12px; border-radius: 16px; font: inherit; color: inherit; white-space: nowrap;
@@ -163,11 +178,16 @@ const layer = root.querySelector(".all"),
 // (The tools take the focus while a frame is an object: the text has none, and the keys are the board's.)
 tools.tabIndex = -1;
 html.append(tools);
-/** A press or a scroll that is not the board's: the tools, a control, and in the editor a mouse's press on text. */
+/** Tools take presses, but the board keeps the wheel across the tools. Leave Erga's overlays alone. */
 function ignore(e) {
   const t = e.target instanceof Element ? e.target : null;
-  if (!t || t == tools || tools.contains(t)) return true;
-  if (e.type != "pointerdown") return false;
+  if (!t) return true;
+  if (e.type == "wheel") {
+    if (t == tools) return !e.ctrlKey && !e.metaKey && e.composedPath().includes(menu) && menu.scrollHeight > menu.clientHeight;
+    if (t.matches("erga-steps")) return !e.composedPath()[0].closest(".bar");
+    return t != html && !document.body.contains(t);
+  }
+  if (t == tools || tools.contains(t)) return true;
   if (t.closest("a[href], button, input, select, textarea, summary, label, audio, video")) return true;
   // (A drag with the middle button moves the board also over text.)
   return e.button == 0 && e.pointerType != "touch" && words(t);
@@ -342,11 +362,10 @@ function paint() {
     }
     if (title) {
       const tb = box(title);
-      const more = el("button", "t rowmore pop", { innerHTML: icons.more, title: "Move, copy or delete this row" });
+      const more = button({ cls: "t rowmore", icon: icons.more, name: "Move, copy or delete this row", menu: true }).el;
       // (The title keeps a size on the screen while the camera is far, from its start and its end: find.js.)
       more.style.left = `calc(${tb.x + 16}px + ${tb.w}px * var(--titles, 1))`;
       more.style.top = `calc(${tb.y + tb.h}px - ${tb.h / 2}px * var(--titles, 1))`;
-      more.setAttribute("aria-label", more.title);
       more.dataset.rowmenu = row.id;
       more.onclick = () => rowMenu(row, more);
       out.push(more);
@@ -355,7 +374,7 @@ function paint() {
     const lb = fs.length ? box(screenOf(fs.at(-1))) : null,
       rb = box(row);
     const add = at(
-      el("button", "t add pop", { textContent: "+", title: "Add a frame to this row" }),
+      button({ cls: "t add", icon: icons.plus, name: "Add a frame to this row" }).el,
       lb ? lb.x + lb.w + 32 : rb.x,
       lb ? lb.y : rb.y + parseFloat(getComputedStyle(row).paddingTop)
     );
@@ -364,8 +383,11 @@ function paint() {
     out.push(add);
   }
   if (on) {
-    const add = at(el("button", "t row pop", { textContent: "+ Row", title: "Add a row" }), 0, board().offsetHeight + 96);
-    add.dataset.act = "row";
+    const add = at(
+      button({ cls: "t row", icon: icons.plus, label: "Row", name: "Add a row", act: "row" }).el,
+      0,
+      board().offsetHeight + 96
+    );
     add.onclick = () => void edit("add_row", {});
     out.push(add);
   }
@@ -522,7 +544,7 @@ function clearDock() {
 
 /** The one menu, open at a button; its items say what they do by data-act (and data-row). */
 function open(anchor, items) {
-  openMenu(menu, anchor, items, { left: 0, top: 0, width: innerWidth, height: innerHeight }, false);
+  openMenu(menu, anchor, items, { left: 0, top: 0, width: innerWidth, height: innerHeight }, anchor.matches(":focus-visible"));
   menu.anchor = anchor;
 }
 function shut() {
@@ -805,7 +827,12 @@ addEventListener(
     // (Not while a handle or a frame is dragged: Escape is the drag's.)
     if (dragging || e.isComposing) return;
     // An open menu: Escape shuts it; its arrows.
-    if (!menu.hidden && e.key == "Escape") return take(shut);
+    if (!menu.hidden && e.key == "Escape")
+      return take(() => {
+        const focused = menu.contains(root.activeElement);
+        shut();
+        if (focused) menu.anchor.focus({ preventScroll: true });
+      });
     if (field) return;
     if (!menu.hidden && menuKey(menu, e)) return take();
     const f = sel(),
