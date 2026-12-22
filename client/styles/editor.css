@@ -13,7 +13,7 @@
 }
 body { overflow: hidden; }
 /* The page's frame is where the viewer has it (--frame-t, server/pages/viewer.ts's BAND_STYLE): from the top of the window,
-   behind the bars, for a scrolling page; below the band for one that fills the window. */
+   behind the bars, for a scrolling page; below the band for a fixed page. */
 #frame { position: fixed; top: var(--frame-t); left: 0; width: 100%; height: calc(100% - var(--frame-t) - var(--kb, 0px)); border: 0; background: transparent; }
 /* The page's gradient or image, painted out from the frame's box over the band and beside the page: it has the frame's box. */
 .erga-canvas { top: var(--frame-t); height: calc(100% - var(--frame-t) - var(--kb, 0px)); }

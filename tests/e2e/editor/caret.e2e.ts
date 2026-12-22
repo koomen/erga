@@ -322,6 +322,7 @@ journey("the caret and a selection on a board that pans", () => {
   }) => {
     await tab.page.setViewportSize({ width: 1200, height: 760 });
     ed = await openEditor(tab, s, "pan");
+    expect(await ed.frame<number>("innerHeight")).toBe(760 - 56);
     const sel = () =>
       ed.frame<{ text: string; node: string; offset: number; collapsed: boolean; active: string }>(`(() => {
         const s = ${F}.getSelection();

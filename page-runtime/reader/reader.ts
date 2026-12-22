@@ -362,7 +362,7 @@ export default function reader(C: ReaderConfig): void {
   // The room for the bars at the top of a scrolling page (shared/browser/top-room.ts), measured again when the page's
   // styles may have changed (its head, its root's attributes), as it loads, the window's size, or the room the viewer asks for (its
   // band's height at its zoom); and the page's seat, for the viewer, which places its frame by it: below the bars for a
-  // page that fills the window, over the whole window for one that keeps clear of the bars itself (window.ergaInset,
+  // fixed page, over the whole window for one that keeps clear of the bars itself (window.ergaInset,
   // which gets what they cover, and again as it changes).
   // (The load's key, which goes back to the viewer with erga-placed: it shows the page of its last load only.)
   const keep = (/[?&]erga-keep=([^&]*)/.exec(location.search) || [])[1];
@@ -994,7 +994,7 @@ export default function reader(C: ReaderConfig): void {
       band = seatSaid = zoomsSaid = hash = null;
       header.again();
       // (The seat is said with the room, which is measured only when it may have changed: so it is measured again. Was
-      // a bug: a page that fills its window, up before the viewer, was asked and did not say its seat. Its frame stayed
+      // a bug: a fixed page, up before the viewer, was asked and did not say its seat. Its frame stayed
       // under the bars, and they covered its first line.)
       roomDirty = true;
       canvasSaid = "";

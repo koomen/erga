@@ -826,10 +826,9 @@ journey("a deck in the editor", () => {
     expect(await ed.eval<string>(`location.hash`)).toBe("#3");
   });
 
-  test("a slides page fills the window: its frame stays below the bars, with no room added", async ({ tab }) => {
+  test("a slide stays below the bars with no room added", async ({ tab }) => {
     const slides = await openEditor(tab, s, "slides");
     await soon(() => slides.eval<boolean>(`document.documentElement.classList.contains("erga-fills")`)).toBe(true);
-    // (The frame moves below the bars as the page says that it fills the window.)
     await soon(async () => {
       const b = await bars(tab.page);
       return { below: b.frame >= b.bottom, toTheEnd: b.height == (await slides.eval<number>(`innerHeight`)) - b.frame };

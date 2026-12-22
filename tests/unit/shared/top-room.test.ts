@@ -9,7 +9,7 @@ test("bottom editing room reserves roughly a couple hundred pixels", () => {
   expect(BOTTOM_ROOM).toBeLessThanOrEqual(300);
 });
 
-test("a page that takes the inset itself has the whole window; one that fills the window is below the band; a scrolling page is under the bars", () => {
+test("a page that takes the inset itself has the whole window; a fixed page is below the band; a scrolling page is under the bars", () => {
   expect(seatOf(false, false)).toBe("under");
   expect(seatOf(true, false)).toBe("below");
   expect(seatOf(true, true)).toBe("whole");

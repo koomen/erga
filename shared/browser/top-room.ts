@@ -2,7 +2,7 @@
 // "under": a scrolling page's frame starts at the top of the window, behind the bars (client/inline/viewer-band.css),
 // and the page gets a style rule of the editor's own (data-erga: never in its HTML, and the editor's checks pass it by)
 // that adds the bars' height to the padding its own <html> has: its first line starts below the bars, and scrolls under
-// them. "below": a page that fills the window and doesn't scroll (slides) gets none: its frame stays below the bars.
+// them. "below": a presentation or a page that disables vertical scrolling gets none: its frame stays below the bars.
 // "whole": a page that keeps clear of the bars itself (a canvas, whose camera centres on the clear part: it defines
 // window.ergaInset) has the whole window, under the bars and the agent's panel, and gets the covered part (`Inset`):
 // as its function's argument, and as --erga-inset-top, -right, -bottom and -left on its <html>, for its styles. Every
@@ -12,7 +12,7 @@
 /** Where the viewer seats the page's frame: under the bars, below their band, or over the whole window. */
 export type Seat = "under" | "below" | "whole";
 
-/** The seat of a page that fills its window (`fills`) or keeps clear of the bars itself (`insets`: window.ergaInset). */
+/** The seat of a fixed page (`fills`) or one that keeps clear of the bars itself (`insets`: window.ergaInset). */
 export const seatOf = (fills: boolean, insets: boolean): Seat => (insets ? "whole" : fills ? "below" : "under");
 
 /** How much of each edge of the page's window Erga's bars and the agent's panel cover, in the page's pixels. */
@@ -35,25 +35,15 @@ export const TOP_ROOM = 56;
 /** Empty space kept below a scrolling page while editing, so the last line stays clear of the window's bottom edge. */
 export const BOTTOM_ROOM = 240;
 
-/**
- * Whether the page fills its window and doesn't scroll: nothing overflows the window, and the window hides what would,
- * or the body is as tall as the window (a page laid out to the window, as a deck is, rather than a column of text).
- */
-export function fillsWindow(d: Document): boolean {
+// Use the page's scrolling policy. Measuring against the frame's height feeds the decision back into itself:
+// text that just fits moves below the bars, overflows the shorter frame and moves back on every resize.
+export function disablesScrolling(d: Document): boolean {
   const w = d.defaultView!,
-    root = d.documentElement,
+    own = w.getComputedStyle(d.documentElement).overflowY,
     body = d.body;
-  // Erga's own layers on the page (the editor's caret, the others' carets, a drop's marks: position absolute, under
-  // <html>) are not the page's: one below the window's bottom would count as the page's overflow.
-  const layers = [...d.querySelectorAll<HTMLElement>("erga-caret, erga-peers, erga-drop-caret, erga-drop-image")];
-  for (const l of layers) l.style.display = "none";
-  const tall = root.scrollHeight > w.innerHeight + 1;
-  for (const l of layers) l.style.display = "";
-  if (tall) return false;
-  const own = w.getComputedStyle(root).overflowY;
   // (The body's overflow is the window's when the root's is visible.)
   const y = own == "visible" && body ? w.getComputedStyle(body).overflowY : own;
-  return y == "hidden" || y == "clip" || (!!body && body.getBoundingClientRect().height >= w.innerHeight - 1);
+  return y == "hidden" || y == "clip";
 }
 
 /**
@@ -88,7 +78,10 @@ export function topRoom(
         w = d.defaultView!,
         y = had ? w.scrollY : 0;
       if (had) style.disabled = true;
-      const seat = seatOf(fillsWindow(d), false);
+      // A menu can lock a scrolling page. Only check for existing overflow while the page still has
+      // its full frame. A shorter frame below the bars must never move back because it now overflows.
+      const fixed = disablesScrolling(d) && !(had && (y > 0 || d.documentElement.scrollHeight > w.innerHeight));
+      const seat = seatOf(!!w.ergaSteps || fixed, false);
       let text = "";
       if (seat == "under") {
         const cs = w.getComputedStyle(d.documentElement),

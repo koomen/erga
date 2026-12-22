@@ -6,6 +6,7 @@
 // keys still come to the editor: `gapLive` says when they are the gap's.
 
 import type { Text } from "@codemirror/state";
+import { disablesScrolling } from "../../../../shared/browser/top-room";
 import * as M from "../../../../shared/manuscript";
 import { TEXT_ATTR } from "../../../../shared/page-html";
 import { clickBelow, documentEnd } from "../api/blocks";
@@ -57,9 +58,7 @@ export function belowEnd(ts: TextState, e: MouseEvent): (ReturnType<typeof click
   if (!emptyFlowSpace(ts, t)) return null;
   // Full-window non-scrolling pages (canvas, slides, pan boards) have no document bottom to append a paragraph to.
   if (typeof (win as Window & { ergaInset?: unknown }).ergaInset == "function") return null;
-  const rootY = win.getComputedStyle(doc.documentElement).overflowY;
-  const bodyY = rootY == "visible" && doc.body ? win.getComputedStyle(doc.body).overflowY : rootY;
-  if (bodyY == "hidden" || bodyY == "clip") return null;
+  if (disablesScrolling(doc)) return null;
   const canEnter = (node: M.ElementNode): boolean => {
     const dom = h.nodeOf(node);
     if (!dom) return false;

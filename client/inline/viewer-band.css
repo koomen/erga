@@ -1,6 +1,6 @@
 /* The band at the top of a document's page (server/pages/viewer.ts, BAND_STYLE), where the controls are, and the
    frame and canvas. A scrolling page's frame starts at the top of the window, behind the controls, and the page keeps
-   room for them at its top (shared/browser/top-room.ts); a page that fills the window (erga-fills, as the page says:
+   room for them at its top (shared/browser/top-room.ts); a fixed page (erga-fills, as the page says:
    client/viewer/band.ts) has its frame below the band (--frame-t). A page that keeps clear of the controls
    itself (erga-whole: a canvas, which gets what they cover: shared/browser/top-room.ts) has the whole window: the
    controls and the agent's panel float over the page, with no band and no room beside it. */

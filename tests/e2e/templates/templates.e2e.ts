@@ -1,7 +1,6 @@
 // New documents from the templates: New's dialog on the documents page makes each one, and a copy of a document the
-// person made a template. An admin's list of standard templates (Admin › Documents) is the dialog's top for everyone. A deck of slides steps by its buttons, the arrow keys and its list, viewing and editing; it goes full screen
-// and comes back at the same step. A presentation keeps working served as it is,
-// with no viewer. (The canvas template: canvas.e2e.ts. A Typst paper: typst.e2e.ts.)
+// person made a template. Admins choose the standard templates. Slides step by button, arrow and list, keep their
+// place across full screen and work without the viewer. Canvas and Typst have their own journeys.
 //
 // T1, budget 12.5 s (tests/e2e/budget.ts). The risk it covers: A template makes a broken document; a new Document is not
 // empty with the caret in its title, or has another look on a plain server; a deck does not step or leaves full screen
@@ -563,6 +562,7 @@ journey("a page with steps: its controls, viewing and editing, and full screen",
     const { address } = await s.fixture("steps");
     await openTab(tab, address);
     await expect.poll(async () => (await bar(page)).shown).toBe(true);
+    expect(await inPage<number>(page, "document.documentElement.scrollHeight - innerHeight")).toBe(0);
     const b = await bar(page);
     expect([b.at, b.back, b.next]).toEqual(["1 / 4", true, false]);
     await clickOn(page, ".next");

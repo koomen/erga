@@ -119,16 +119,52 @@ journey("the band over a page whose text starts at its top edge", () => {
     tab.strict = true;
     await band("gradient", "dark");
     // Was a bug (a release run on GitHub): a viewer whose script comes up after the page asks the page for its state
-    // again. The page said its colour again and not its seat: its frame stayed under the controls, which covered its
-    // first line. (As that viewer: no seat yet, and its ask once the page has measured itself in its frame as it is.)
-    await page.evaluate(() => document.documentElement.classList.remove("erga-fills"));
+    // again. The page said its colour again and not its seat. Start with the wrong seat for this page: even with
+    // min-height: 100vh it allows scrolling, so its frame should reach the top.
+    await page.evaluate(() => document.documentElement.classList.add("erga-fills"));
     await inDoc(page, `new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(1))))`);
     await page.evaluate(() => (window as unknown as { ergaFrames: { send(m: unknown): void } }).ergaFrames.send({ type: "erga-sync" }));
-    await until(async () => layoutOk(await layout(page), "dark"), 5000, "the page says its seat again");
+    await soon(() => page.locator("#frame").evaluate((el) => el.getBoundingClientRect().top)).toBe(0);
   });
 
   test("a light page, viewing: no control covers the text; the band is the page's colour; the controls are dark", async () => {
     await band("light", "light");
+  });
+
+  // At the height of the text, the frame moved below the bars, found the text too tall and moved back, every frame.
+  test("resizing through the height of the text leaves its first line still", async () => {
+    const frame = docFrame(page)!;
+    const fit = await frame.evaluate(() => document.body.offsetHeight);
+    const { width, height } = page.viewportSize()!;
+    async function still(h: number, scroll: number) {
+      const positions = await frame.evaluate(async () => {
+        const first = document.querySelector(".top")!;
+        const seen = [];
+        for (let i = 0; i < 4; i++) {
+          await new Promise(requestAnimationFrame);
+          seen.push([innerHeight, first.getBoundingClientRect().top, scrollY]);
+        }
+        return seen;
+      });
+      expect(positions).toEqual(Array(4).fill([h, 56 - scroll, scroll]));
+    }
+    for (const h of [fit + 1, fit, fit - 1, fit, fit - 80]) {
+      await page.setViewportSize({ width, height: h });
+      await frame.waitForFunction((height) => innerHeight == height, h);
+      await still(h, 0);
+    }
+    // A page that locks scrolling while a menu is open keeps the reader's place.
+    for (const scroll of [0, 32]) {
+      if (scroll) {
+        await pointerOnPage(page, width / 2, fit / 2);
+        await page.mouse.wheel(0, scroll);
+        await frame.waitForFunction((y) => scrollY == y, scroll);
+      }
+      await frame.evaluate(() => (document.body.style.overflow = "hidden"));
+      await still(fit - 80, scroll);
+      await frame.evaluate(() => (document.body.style.overflow = ""));
+    }
+    await page.setViewportSize({ width, height });
   });
 
   test("a page at rest checks nothing; a change of its colour, its styles or its hash reaches the viewer", async () => {
