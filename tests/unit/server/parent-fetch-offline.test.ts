@@ -1,4 +1,4 @@
-// Regression tests for parent-fetch offline caching (viewer-frames.ts + shared/browser/offline.ts + offline-sw.ts):
+// Regression tests for parent-fetch offline caching (frame-files.ts + shared/browser/offline.ts + offline-sw.ts):
 // proves that the document's first page (prefetched at boot before the app SW takes control) always lands in
 // OFFLINE_CACHE by construction without duplicating network fetches on warm visits.
 

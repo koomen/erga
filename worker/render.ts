@@ -734,7 +734,7 @@ const AGENT_CLOSED = `if (window.top == window) try { localStorage.setItem("erga
 const FRAME_RECT = `(() => { const r = document.getElementById("frame").getBoundingClientRect(); return { x: r.x, y: r.y, height: r.height }; })()`;
 
 /**
- * The viewer's prefetch of the frame's page (client/inline/viewer-frames.ts): a fetch of the viewer's own page (`theirs`),
+ * The viewer's prefetch of the frame's page (client/common/frame-files.ts): a fetch of the viewer's own page (`theirs`),
  * not a navigation (`goes`), with all three of its headers. It is for a service worker, which this browser has none of:
  * the frame asks for its page itself, so the render refuses it. (The headers are the page's to write: they only drop a request.)
  */

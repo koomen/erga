@@ -5,7 +5,7 @@
 /**
  * What the page asks the viewer for, by a number: the worker asks the page again each 2.5 s while a file of the page's
  * waits for a port (client/inline/parent-fetch-sw.ts), and the viewer answers an ask one time, however often it hears
- * it (client/inline/viewer-frames.ts). A new ask: once a port came, and when a new worker took over.
+ * it (client/common/frame-files.ts). A new ask: once a port came, and when a new worker took over.
  */
 let asking = Math.floor(Math.random() * 1e12);
 

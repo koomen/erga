@@ -1,5 +1,5 @@
-// Protocol oracle for client/inline/viewer-frames.ts:
-//   - serveParentFetch: method/path/docId validation (405/400/403/404), /_erga/ & /erga/ cache modes, bare prefix redirect,
+// Protocol oracle for client/inline/viewer-frames.ts, and client/common/frame-files.ts, which it hands the files to:
+//   - serveParentFetch (frame-files.ts): method/path/docId validation (405/400/403/404), /_erga/ & /erga/ cache modes, bare prefix redirect,
 //     user query forwarding, x-erga-redirect, content-encoding stripping content-length, x-erga-frame-csp -> CSP mapping,
 //     HEAD/204/304 null body, Range no-store & pfFetched skip, toBuf view slicing, multi-chunk merge, prefetch abort on mismatch,
 //     notePf dedup & 200-item cap, >256KiB streaming with STREAM_CREDITS=4 backpressure, erga-pf-pull, erga-pf-cancel,
@@ -12,7 +12,7 @@
 //     the document's files (what unlocks it, what it answers, what goes into it, what clears it); loads, swaps, focus.
 // Imported by dev/oracles/client/parent-fetch-offline-laws.ts. The fake tab is viewer-frames-harness.ts.
 //
-// Survivors: 661 of the 729 faults that gaps.ts plants in viewer-frames.ts are caught, and 1 more hangs the run.
+// Survivors: 661 of the 729 faults that gaps.ts plants in the two files (when they were one) are caught, and 1 more hangs the run.
 //   - Text joined with `+` (15: the meta's selector, `?user=`, the prefix's "/", src, the reload's key and address,
 //     "px", ergaWithEdit): the tool plants a fault only where two numbers are added.
 //   - `typeof … "undefined"` as "" (5: indexedDB, caches three times, navigator): a browser has them all.
@@ -57,12 +57,12 @@ const LAW = "client.viewer-frames-protocol.law";
 
 defineOracle<{ scenario: ViewerFramesScenario }, { scenario: ViewerFramesScenario }, Facts | null>({
   id: "client.viewer-frames-protocol",
-  owns: ["client/inline/viewer-frames.ts"],
+  owns: ["client/inline/viewer-frames.ts", "client/common/frame-files.ts"],
   law: {
     id: "client.viewer-frames-protocol.law",
     statement:
       "viewerFrames enforces parent-fetch method/path/origin security, header sanitization & CSP mapping, Range/HEAD/204/304 & multi-chunk/slice handling, prefetch matching/abort, >256KiB streaming with backpressure/cancel/error, idle-first 4-port eviction & pagehide teardown, one port for a loader's ask however often it is repeated, frame-swap mount/show/abort/retry/deep-replace, focus-crossing loop guards, keeps the last page that came whole and ok for its path (served), and a copy of the document's files that only a live page answer's version unlocks, for one person, and that a refusal, a new version or a sign-out clears.",
-    authority: "client/inline/viewer-frames.ts",
+    authority: "client/inline/viewer-frames.ts, client/common/frame-files.ts",
   },
   histories: {
     fixed: [

@@ -1,4 +1,4 @@
-// Deep boundary checks for shared/offline.ts and client/inline/viewer-frames.ts,
+// Deep boundary checks for shared/offline.ts, client/common/frame-files.ts and client/inline/viewer-frames.ts,
 // imported by dev/oracles/client/doc-files-cache-laws.ts.
 
 import viewerFrames from "../../../client/inline/viewer-frames.ts";
@@ -76,7 +76,7 @@ export function checkOfflineSharedBoundaries(): string | null {
   return null;
 }
 
-/** Covers viewer-frames.ts: edit helpers, src/scale/from/send, serveParentFetch routes/headers/streaming/cancel/prefetch/ports, frame swap & focus. */
+/** Covers viewer-frames.ts and frame-files.ts: edit helpers, src/scale/from/send, serveParentFetch routes/headers/streaming/cancel/prefetch/ports, frame swap & focus. */
 export async function checkViewerFramesBoundaries(): Promise<string | null> {
   const keys = [
     "window",

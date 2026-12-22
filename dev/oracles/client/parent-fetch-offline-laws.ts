@@ -1,4 +1,4 @@
-// Erga Oracle for Parent-Fetch Offline Caching (client/inline/viewer-frames.ts + shared/browser/offline.ts + offline-sw.ts):
+// Erga Oracle for Parent-Fetch Offline Caching (client/common/frame-files.ts + shared/browser/offline.ts + offline-sw.ts):
 // For any interleaving of browser boot/prefetch, keepOffline registration, app SW claim (controller activation),
 // window.load, and pages-origin SW fetches (first page, subresources, extra page, live reload), every page and asset
 // a person saw online (200 OK) must land in OFFLINE_CACHE by construction — and warm controlled browsers must not
@@ -266,7 +266,7 @@ async function driveReal(plan: ResolvedPlan, observe: (cp: string, v: unknown) =
 
   Object.defineProperty(globalThis, "fetch", {
     value: async (input: string | Request, init?: RequestInit) => {
-      // Service worker calls fetch(Request); window scripts (viewer-frames.ts) call fetch(string, init).
+      // Service worker calls fetch(Request); window scripts (frame-files.ts) call fetch(string, init).
       if (input instanceof Request || !controller) return networkFetch(input, init);
       const req = new Request(input, init);
       const swRes = dispatchSwFetch(req);
@@ -511,12 +511,12 @@ const obsOf = (trace: readonly Observation[], cp: string) => trace.find((o) => o
 
 defineOracle<OfflineInterleaving, ResolvedPlan, OfflineOutcome>({
   id: "client.parent-fetch-offline",
-  owns: ["client/inline/viewer-frames.ts", "shared/browser/offline.ts"],
+  owns: ["client/common/frame-files.ts", "client/inline/viewer-frames.ts", "shared/browser/offline.ts"],
   law: {
     id: "client.parent-fetch-offline.law",
     statement:
       "For any ordering of boot/prefetch, keepOffline registration, app SW controller claim, window.load, and pages-origin SW fetches, every online 200 page and subresource lands in OFFLINE_CACHE by construction, and warm controlled visits never duplicate the initial page network fetch.",
-    authority: "client/inline/viewer-frames.ts, shared/browser/offline.ts, client/inline/offline-sw.ts",
+    authority: "client/common/frame-files.ts, client/inline/viewer-frames.ts, shared/browser/offline.ts, client/inline/offline-sw.ts",
   },
   arbitrary: Arbitrary.schema(OfflineInterleavingSchema),
   resolve: resolveInterleaving,

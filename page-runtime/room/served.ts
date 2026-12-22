@@ -1,4 +1,4 @@
-// The page as the shell served it (client/inline/viewer-frames.ts keeps the last one): the text it was made from. An
+// The page as the shell served it (client/common/frame-files.ts keeps the last one): the text it was made from. An
 // edit can reach the room while the page loads, so the room's text is newer than the page's (reader.src). The editor
 // starts from the page's own text, then takes the room's in place (frame.ts, edit): no page made again in a new frame.
 

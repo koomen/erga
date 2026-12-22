@@ -1,6 +1,6 @@
 // Erga Oracle for Q1 (Per-Person Version-Keyed Document Subresource Cache on App Origin):
 //   - shared/offline.ts (DOC_FILES_CACHE, docFileCacheKey, docFileCachePrefix)
-//   - client/inline/viewer-frames.ts (live page X-Erga-Ver unlock, per-person reuse, pruning, 401/403/SIGNED_OUT clearing)
+//   - client/common/frame-files.ts (live page X-Erga-Ver unlock, per-person reuse, pruning, 401/403/SIGNED_OUT clearing)
 //   - client/shell/shell-room.ts (4403/4404 awaits clearDocCache before reload)
 //
 // Law: A person's cached copy of document subresources is NEVER created or served for signed-out/view-link/agent
@@ -596,12 +596,12 @@ const obsOf = (trace: readonly Observation[], cp: string) => trace.find((o) => o
 
 defineOracle<Q1History, Q1History, null>({
   id: "client.doc-files-cache",
-  owns: ["shared/offline.ts", "client/inline/viewer-frames.ts", "client/shell/shell-room.ts"],
+  owns: ["shared/offline.ts", "client/common/frame-files.ts", "client/inline/viewer-frames.ts", "client/shell/shell-room.ts"],
   law: {
     id: "client.doc-files-cache.law",
     statement:
       "A person's version-keyed document subresource copy is never stored or served without erga-person, never unlocked by an offline copy, never mixed across document versions or ineligible requests (HEAD/Range/query/bypass/no-store/non-200/KEPT_AT), never kept if sign-out or version change races a write, never served across users on a shared browser, and cleared immediately on sign-out, 401/403, version drift, or room 4403/4404 eviction.",
-    authority: "shared/offline.ts, client/inline/viewer-frames.ts, client/shell/shell-room.ts",
+    authority: "shared/offline.ts, client/common/frame-files.ts, client/inline/viewer-frames.ts, client/shell/shell-room.ts",
   },
   arbitrary: Arbitrary.schema(Q1HistorySchema),
   histories: {
