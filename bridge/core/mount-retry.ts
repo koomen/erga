@@ -1,5 +1,5 @@
 // A saved mount that did not come back after a restart (the room's state took over 15 s, the server was down): its
-// state, and what each event does to it. Pure: the daemon (daemon.ts, `retryMount`) keeps one per failing mount, and
+// state, and what each event does to it. Pure: the daemon (daemon-folders.ts, `retry`) keeps one per failing mount, and
 // does the effects. Before, a failed mount was dropped from bindings.json and its folder stopped syncing without a
 // word (2026-12-11).
 //

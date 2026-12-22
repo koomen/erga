@@ -53,7 +53,7 @@ test("connect during a silent Codex turn: the bridge reports busy and steers tha
     if (method == "thread/turns/list") {
       expect(params).toEqual({ threadId: "mine", limit: 1, itemsView: "notLoaded" });
       if (snapshot == "missing") return refuse();
-      if (snapshot == "detach") void daemon.disconnectAgent("cx");
+      if (snapshot == "detach") void daemon.agents.disconnect("cx");
       if (snapshot == "ending")
         appendFileSync(transcriptPath, '{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"Done"}}\n');
       reply({ data: [{ id: "running", status: snapshot == "ending" ? "inProgress" : snapshot }] });
@@ -104,7 +104,7 @@ test("connect during a silent Codex turn: the bridge reports busy and steers tha
       transcriptPath,
       hcTerminalId: "stale",
     } as const;
-    const connect = () => daemon.connectAgent({ id: "cx", restored: { docId: "doc", addDirs: [] }, attach });
+    const connect = () => daemon.agents.connect({ id: "cx", restored: { docId: "doc", addDirs: [] }, attach });
     snapshot = "detach";
     await expect(connect()).rejects.toThrow("Agent closed while connecting");
     snapshot = "inProgress";

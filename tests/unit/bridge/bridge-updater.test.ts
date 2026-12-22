@@ -688,7 +688,7 @@ setInterval(() => {}, 10_000);
     const daemon = new ErgaDaemon({ home, defaultOrigin: "http://127.0.0.1:1" });
     try {
       expect(await daemon.start()).toBe(true);
-      const pendingConnect = daemon.connectAgent({ origin: "http://127.0.0.1:1", acp: `${process.execPath} ${hangingAcp}` }).then(
+      const pendingConnect = daemon.agents.connect({ origin: "http://127.0.0.1:1", acp: `${process.execPath} ${hangingAcp}` }).then(
         () => "resolved",
         (e: unknown) => (e instanceof Error ? e.message : String(e))
       );

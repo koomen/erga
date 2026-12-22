@@ -69,7 +69,7 @@ const repliesToAgent = (thread: Thread, by: string) => thread.comments.some((c) 
 /**
  * The agent's task, from `asked`, the comment of `by` in `thread` that asks their agent: the message, as their panel
  * shows it, and its note, that says where the thread is and what to do. The message alone names the thread and the
- * tool that answers in it: an agent attached from a terminal gets no note (bridge/core/daemon.ts).
+ * tool that answers in it: an agent attached from a terminal gets no note (bridge/core/daemon-agents.ts).
  */
 export function agentTask(doc: Pick<DocRow, "id" | "owner" | "slug" | "title">, thread: Thread, asked: Comment, service = false) {
   // (A comment on an empty line has no text of the page: its thread names the line.)

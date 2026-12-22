@@ -1,7 +1,7 @@
-// Deep checks for ErgaDaemon (`bridge/core/daemon.ts`): lock/ownsHome, start/healthyTimer, startSocket RPC routes + 404/500/rollback,
-// openDocument/create/fromDir/connect, connectAgent (ACP + attached waiter & hc), wireHandle (busy/held/turn_done flush/onClose),
-// handleBridgeMessage (all message types), deliverProblemNotice & syncProblem (delete_refused + mount_lost + doc isolation),
-// findAttached/wait/reply, disconnectByFilter/disconnectAgent, and idempotent stop.
+// Deep checks for ErgaDaemon (`bridge/core/daemon.ts`) and its parts (`daemon-*.ts` beside it): lock/ownsHome, start/healthyTimer, startSocket RPC routes + 404/500/rollback,
+// openDocument/create/fromDir/connect, agents.connect (ACP + attached waiter & hc), wire (busy/held/turn_done flush/onClose),
+// hear (all message types), agents.notice & folders.problem (delete_refused + mount_lost + doc isolation),
+// findAttached/wait/reply, disconnectByFilter/disconnect, and idempotent stop.
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -379,7 +379,7 @@ export async function runDaemonCoreChecks(): Promise<void> {
                     h0.openOpts.systemPrompt.includes(openRes.dir) &&
                     h0.openOpts.mcpServers?.[0]?.name === "erga" &&
                     JSON.stringify(h0.openOpts.mcpServers[0].args) === JSON.stringify(["pre", "mcp", "--server", origin]),
-                  "connectAgent passes addDirs, autoApprove, mounted systemPrompt & exact mcpServers"
+                  "agents.connect passes addDirs, autoApprove, mounted systemPrompt & exact mcpServers"
                 );
                 const connId1 = openRes.connection!.id;
                 const wsBridge1 = router.bridgeSockets.at(-1)!;
@@ -423,7 +423,7 @@ export async function runDaemonCoreChecks(): Promise<void> {
                 assert(openAgain.ok === true && startRequestsForDoc1 === startsBeforeCache, "cached mount skips /api/start");
 
                 // Connect plain ACP to doc-1 (no req.cwd -> uses mount.dir, label without basename, addDirs=[], returns mount url/dir/note, explicit threadId!)
-                const plainDocConn = await daemon.connectAgent({ id: "plain-doc", document: "/d/doc-1", threadId: "th-explicit" });
+                const plainDocConn = await daemon.agents.connect({ id: "plain-doc", document: "/d/doc-1", threadId: "th-explicit" });
                 assert(
                   plainDocConn.ok === true &&
                     plainDocConn.cwd === openRes.dir &&
@@ -441,9 +441,9 @@ export async function runDaemonCoreChecks(): Promise<void> {
                   !("acp" in bPlain) && !("addDirs" in bPlain) && !("autoApprove" in bPlain) && !("model" in bPlain),
                   "optional fields omitted when absent"
                 );
-                await daemon.disconnectAgent("plain-doc");
+                await daemon.agents.disconnect("plain-doc");
 
-                // wireHandle: busy, held (logged, not sent), turn_done (flushes mount disk file BEFORE/BY turn_done & logs turn_end!)
+                // agents.wire: busy, held (logged, not sent), turn_done (flushes mount disk file BEFORE/BY turn_done & logs turn_end!)
                 h0.emit({ t: "busy", busy: true });
                 h0.emit({ t: "busy", busy: true });
                 assert(daemon.status().activeTurns === 1, "activeTurns incremented once");
@@ -463,7 +463,7 @@ export async function runDaemonCoreChecks(): Promise<void> {
                   "turn_done flushes mount sync, clears busy, and logs turn_end"
                 );
 
-                // handleBridgeMessage: prompt, answer, model (true/false), problem + problems_clear (clears .erga-problems.json!), ACP reset (checks mcpServers & systemPrompt & ignores stale h0 close!)
+                // agents.hear: prompt, answer, model (true/false), problem + problems_clear (clears .erga-problems.json!), ACP reset (checks mcpServers & systemPrompt & ignores stale h0 close!)
                 h0.emit({ t: "busy", busy: true });
                 wsBridge1Live.serverSendText(
                   JSON.stringify({
@@ -515,7 +515,7 @@ export async function runDaemonCoreChecks(): Promise<void> {
                 // written, and on a loaded machine before a look sees the file: set after that look, it came too late,
                 // and the notice went through with no error to catch (the gate, 2026-12-10).
                 notifyThrows = true;
-                const doc2Unrelated = await daemon.connectAgent({ id: "doc2-agent", document: "/d/doc-2" });
+                const doc2Unrelated = await daemon.agents.connect({ id: "doc2-agent", document: "/d/doc-2" });
                 assert(doc2Unrelated.ok === true, "doc-2 agent connected for isolation check");
                 wsBridge1Live.serverSendText(
                   JSON.stringify({
@@ -532,11 +532,11 @@ export async function runDaemonCoreChecks(): Promise<void> {
                 timers.fireAll();
                 await waitUntil(
                   () => logs.some((l) => l.includes("could not deliver problem notice") && l.includes("notify-boom")),
-                  "deliverProblemNotice catches error"
+                  "agents.notice catches error"
                 );
                 assert(
                   !logs.some((l) => l.includes("could not deliver problem notice to doc2-agent")),
-                  "deliverProblemNotice filters by docId (does not deliver doc-1 notice to doc-2 agent)"
+                  "agents.notice filters by docId (does not deliver doc-1 notice to doc-2 agent)"
                 );
                 notifyThrows = false;
                 wsBridge1Live.serverSendText(JSON.stringify({ type: "problems_clear", doc: "doc-1", paths: ["index.html"] }));
@@ -547,9 +547,9 @@ export async function runDaemonCoreChecks(): Promise<void> {
                   "problems_clear removes cleared runtime problem"
                 );
 
-                // Also test deliverProblemNotice prompt fallback (handle without notify!) on mounted doc-1
+                // Also test agents.notice prompt fallback (handle without notify!) on mounted doc-1
                 handleHasNotify = false;
-                const noNotifyDoc1 = await daemon.connectAgent({ id: "no-notify-doc1", document: "/d/doc-1" });
+                const noNotifyDoc1 = await daemon.agents.connect({ id: "no-notify-doc1", document: "/d/doc-1" });
                 assert(noNotifyDoc1.ok === true, "no-notify doc1 agent connected");
                 const hNoNotif = customHandles.at(-1)!;
                 wsBridge1Live.serverSendText(
@@ -567,9 +567,9 @@ export async function runDaemonCoreChecks(): Promise<void> {
                 timers.fireAll();
                 await waitUntil(
                   () => hNoNotif.prompts.some((p) => p.text.includes("prompt-fallback-mounted")),
-                  "deliverProblemNotice falls back to prompt()"
+                  "agents.notice falls back to prompt()"
                 );
-                await daemon.disconnectAgent("no-notify-doc1");
+                await daemon.agents.disconnect("no-notify-doc1");
                 handleHasNotify = true;
 
                 // ACP reset: closes h0, opens fresh hFresh with exact mcpServers & systemPrompt; stale h0.close() ignored (kills L785, L875-877!)
@@ -593,7 +593,7 @@ export async function runDaemonCoreChecks(): Promise<void> {
 
                 // Unbound global agents: cwd === process.cwd(), NO bind frame, NO unbind on disconnect, problem notify vs prompt fallback, model no-op, WS disconnect & onClose!
                 const bindsBeforeUnbound = router.bridgeSent.filter((m) => m.type === "bind").length;
-                const unbound1 = await daemon.connectAgent({ id: "unbound-notify" });
+                const unbound1 = await daemon.agents.connect({ id: "unbound-notify" });
                 assert(
                   unbound1.ok === true &&
                     unbound1.cwd === process.cwd() &&
@@ -618,7 +618,7 @@ export async function runDaemonCoreChecks(): Promise<void> {
 
                 handleHasNotify = false;
                 handleHasSetModel = false;
-                const unbound2 = await daemon.connectAgent({ id: "unbound-prompt" });
+                const unbound2 = await daemon.agents.connect({ id: "unbound-prompt" });
                 assert(unbound2.ok === true, "unbound prompt connected");
                 const hUn2 = customHandles.at(-1)!;
                 const wsUn2 = router.bridgeSockets.at(-1)!;
@@ -735,16 +735,16 @@ export async function runDaemonCoreChecks(): Promise<void> {
                 );
 
                 // A single attached agent needs no id.
-                const impRep = daemon.replyAttached(undefined, "implicit reply");
-                assert(impRep.ok === true && impRep.id === attRes.id, "implicit replyAttached picks single attached");
+                const impRep = daemon.agents.reply(undefined, "implicit reply");
+                assert(impRep.ok === true && impRep.id === attRes.id, "implicit agents.reply picks single attached");
                 wsAtt.serverSendText(
                   JSON.stringify({ type: "prompt", doc: "doc-1", text: "implicit wait", context: "Selected paragraph on page 2" })
                 );
                 await flushTurns(4);
-                const impWaitR = await settleTurns(daemon.waitAttachedPrompt(undefined, { timeoutMs: 200 }), "impWait", 250);
+                const impWaitR = await settleTurns(daemon.agents.wait(undefined, { timeoutMs: 200 }), "impWait", 250);
                 assert(
                   "value" in impWaitR && impWaitR.value.ok && impWaitR.value.id === attRes.id,
-                  "implicit waitAttachedPrompt picks single attached"
+                  "implicit agents.wait picks single attached"
                 );
                 assert(
                   impWaitR.value.kind === "prompt" && impWaitR.value.text === "[erga-pane] implicit wait",
@@ -760,15 +760,15 @@ export async function runDaemonCoreChecks(): Promise<void> {
                   label: "HC Claude",
                   hcTerminalId: "t99",
                 };
-                const hcRes = await daemon.connectAgent({ id: "hc-att-2", document: "/d/doc-1", attach: hcTarget });
+                const hcRes = await daemon.agents.connect({ id: "hc-att-2", document: "/d/doc-1", attach: hcTarget });
                 assert(
                   hcRes.ok === true && !("waitCommand" in hcRes) && hcRes.label === "HC Claude",
                   "hc attach omits waitCommand & uses attach.label"
                 );
-                const ambigWaitR = await settleTurns(daemon.waitAttachedPrompt(undefined, { timeoutMs: 100 }), "ambigWait", 200);
-                const ambigRep = daemon.replyAttached(undefined, "nope");
-                const badIdWait = await daemon.waitAttachedPrompt("missing-att");
-                const badIdReply = daemon.replyAttached("missing-att", "hi");
+                const ambigWaitR = await settleTurns(daemon.agents.wait(undefined, { timeoutMs: 100 }), "ambigWait", 200);
+                const ambigRep = daemon.agents.reply(undefined, "nope");
+                const badIdWait = await daemon.agents.wait("missing-att");
+                const badIdReply = daemon.agents.reply("missing-att", "hi");
                 assert(
                   "value" in ambigWaitR &&
                     !ambigWaitR.value.ok &&
@@ -779,7 +779,7 @@ export async function runDaemonCoreChecks(): Promise<void> {
                     badIdReply.error === "No matching attached session found. Run `erga-bridge status`.",
                   "ambiguous & unknown attached id return exact error message"
                 );
-                await daemon.disconnectAgent("hc-att-2");
+                await daemon.agents.disconnect("hc-att-2");
 
                 // Attached reset rotates threadId; re-attaching same id unbinds previous!
                 wsAtt.serverSendText(JSON.stringify({ type: "reset", doc: "doc-1", threadId: "att-th-2" }));
@@ -789,7 +789,7 @@ export async function runDaemonCoreChecks(): Promise<void> {
                   "attached reset rotates threadId"
                 );
                 const unbindsBeforeReatt = router.bridgeSent.filter((m) => m.type === "unbind").length;
-                const attRe = await daemon.connectAgent({ id: attRes.id, document: "/d/doc-1", attach: waiterTarget });
+                const attRe = await daemon.agents.connect({ id: attRes.id, document: "/d/doc-1", attach: waiterTarget });
                 assert(
                   attRe.ok === true &&
                     daemon.status().connections.filter((c) => c.id === attRes.id).length === 1 &&
@@ -804,31 +804,31 @@ export async function runDaemonCoreChecks(): Promise<void> {
                   "implicit disconnect picks single attached"
                 );
                 // Now 2 ACP connections exist (connId1 on doc-1, doc2-agent on doc-2) -> implicit disconnect is ambiguous!
-                const discAmbig = await daemon.disconnectByFilter({});
+                const discAmbig = await daemon.agents.disconnectByFilter({});
                 assert(
                   !discAmbig.ok && discAmbig.error === "No matching connection found. Run `erga-bridge status` to list connections.",
                   "ambiguous implicit disconnect returns exact error"
                 );
-                const discByDPath = await daemon.disconnectByFilter({ doc: "doc-2" });
+                const discByDPath = await daemon.agents.disconnectByFilter({ doc: "doc-2" });
                 assert(discByDPath.ok === true && discByDPath.id === "doc2-agent", "disconnectByFilter matches bare docId");
                 // Re-attach doc2-agent, test origin mismatch & explicit id, then owner/slug, then implicit single ACP!
-                await daemon.connectAgent({ id: "by-id-test", document: "/d/doc-2" });
-                const discWrongOrig = await daemon.disconnectByFilter({ id: "by-id-test", origin: otherOrigin });
-                const discWrongSlug = await daemon.disconnectByFilter({ doc: "ada/created", origin: otherOrigin });
+                await daemon.agents.connect({ id: "by-id-test", document: "/d/doc-2" });
+                const discWrongOrig = await daemon.agents.disconnectByFilter({ id: "by-id-test", origin: otherOrigin });
+                const discWrongSlug = await daemon.agents.disconnectByFilter({ doc: "ada/created", origin: otherOrigin });
                 assert(!discWrongOrig.ok && !discWrongSlug.ok, "disconnectByFilter respects origin filter");
-                const discById = await daemon.disconnectByFilter({ id: "by-id-test" });
+                const discById = await daemon.agents.disconnectByFilter({ id: "by-id-test" });
                 assert(discById.ok === true && discById.id === "by-id-test", "disconnectByFilter matches explicit id");
                 // Only connId1 remains -> test owner/slug!
-                const discBySlug = await daemon.disconnectByFilter({ doc: "ada/created" });
+                const discBySlug = await daemon.agents.disconnectByFilter({ doc: "ada/created" });
                 assert(
                   discBySlug.ok === true && discBySlug.id === connId1 && discBySlug.detached === false,
                   "disconnectByFilter matches owner/slug"
                 );
                 // Reconnect single ACP and disconnect implicitly (0 attached, 1 pool!)
-                await daemon.connectAgent({ id: "solo-acp" });
-                const discSolo = await daemon.disconnectByFilter({});
+                await daemon.agents.connect({ id: "solo-acp" });
+                const discSolo = await daemon.agents.disconnectByFilter({});
                 assert(discSolo.ok === true && discSolo.id === "solo-acp", "implicit disconnect removes solo ACP agent");
-                assert((await daemon.disconnectAgent("nope")) === false, "disconnectAgent unknown id returns false");
+                assert((await daemon.agents.disconnect("nope")) === false, "agents.disconnect unknown id returns false");
 
                 // POST /auth/start: omitted origin uses defaultOrigin; explicit body.origin overrides defaultOrigin!
                 await withEnv({ SSH_TTY: "/dev/pts/0" }, async () => {
@@ -849,7 +849,7 @@ export async function runDaemonCoreChecks(): Promise<void> {
                 const handlesBeforeFail = customHandles.length;
                 let wsFailErr = "";
                 try {
-                  await daemon.connectAgent({ id: "ws-fail-agent" });
+                  await daemon.agents.connect({ id: "ws-fail-agent" });
                 } catch (e) {
                   wsFailErr = e instanceof Error ? e.message : String(e);
                 }

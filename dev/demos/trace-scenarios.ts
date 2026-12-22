@@ -345,7 +345,7 @@ async function runConnectScenario(): Promise<TraceEvent[]> {
         pollEveryMs: 40,
         log: () => {},
       });
-      await holder.daemon.connectAgent({ origin, document: "/ada/launch-notes" });
+      await holder.daemon.agents.connect({ origin, document: "/ada/launch-notes" });
       await waitBridgeReady(person, origin);
       emit({ from: "sbridge", to: "sclone", proto: "fs", op: "yjs.mount", milestone: true });
     });
@@ -395,10 +395,7 @@ async function runStreamScenario(): Promise<TraceEvent[]> {
             const idxPath = join(connectedDir, "index.html");
             activeEmit({ from: "sagent", to: "sclone", proto: "fs", op: "fs.write", milestone: true });
             writeFileSync(idxPath, readFileSync(idxPath, "utf8") + "<p>Verified security item.</p>");
-            await (daemon as unknown as { mounts: Map<string, { sync: { flush: () => Promise<void> } }> }).mounts
-              .values()
-              .next()
-              .value!.sync.flush();
+            await daemon!.folders.find(() => true)!.sync.flush();
 
             await fetch(`${origin}/mcp`, {
               method: "POST",
@@ -432,7 +429,7 @@ async function runStreamScenario(): Promise<TraceEvent[]> {
       },
     };
     daemon = new ErgaDaemon({ home, version: "v8a3f1c2", driverFactory: () => driver, watch: noopWatch, pollEveryMs: 40, log: () => {} });
-    const connected = await daemon.connectAgent({ origin, document: "/ada/launch-notes" });
+    const connected = await daemon.agents.connect({ origin, document: "/ada/launch-notes" });
     if (!connected.ok) throw new Error("connect failed");
     connectedDir = connected.dir!;
     await waitBridgeReady(person, origin);
@@ -484,7 +481,7 @@ async function runPermissionScenario(): Promise<TraceEvent[]> {
       },
     };
     daemon = new ErgaDaemon({ home, version: "v8a3f1c2", driverFactory: () => driver, watch: noopWatch, pollEveryMs: 40, log: () => {} });
-    await daemon.connectAgent({ origin, document: "/ada/launch-notes" });
+    await daemon.agents.connect({ origin, document: "/ada/launch-notes" });
     await waitBridgeReady(person, origin);
 
     const { events } = await withTrace(async (emit) => {
@@ -562,7 +559,7 @@ async function runUpdateScenario(): Promise<TraceEvent[]> {
     });
     // (Started, as the CLI starts it: only a daemon that holds its home's lock writes bindings.json, which the restart reads.)
     await daemon.start();
-    await daemon.connectAgent({ origin, document: "/ada/launch-notes" });
+    await daemon.agents.connect({ origin, document: "/ada/launch-notes" });
     await waitBridgeReady(person, origin);
 
     const { events } = await withTrace(async (emit) => {
@@ -571,7 +568,7 @@ async function runUpdateScenario(): Promise<TraceEvent[]> {
       await person.agentPrompt("ada", origin, "Polish intro", null, undefined, "doc1", "Ada");
       for (let i = 0; i < 60 && !daemon!.status().activeTurns; i++) await new Promise((r) => setTimeout(r, 10));
 
-      const upd = await daemon!.checkForUpdate(false);
+      const upd = await daemon!.updates.check(false);
       if (!upd.pendingRestart) throw new Error("Expected update to defer into pending_restart during active turn");
 
       activeHandle!.releaseTurn();

@@ -479,7 +479,7 @@ test("ErgaDaemon attaches live sessions, mirrors pane & terminal-typed turns, su
       transcriptPath: ccTranscript,
       hcTerminalId: "t1",
     };
-    const res = await daemon.connectAgent({ origin, document: "/d/doc1", attach: hcTarget });
+    const res = await daemon.agents.connect({ origin, document: "/d/doc1", attach: hcTarget });
     expect(res.ok && [res.attached, res.delivery, res.label, res.agent]).toEqual([true, "hc", "Claude Code (manager)", "claude-code"]);
     expect(acpSpawned).toBe(0);
     await until(() => fromBridge.some((m) => m.type == "bind" && m.doc == "doc1" && m.attached === true));
@@ -564,13 +564,13 @@ test("ErgaDaemon attaches live sessions, mirrors pane & terminal-typed turns, su
       label: "Claude Code (shell)",
       transcriptPath: join(root, "nonexistent.jsonl"),
     };
-    const wRes = await daemon.connectAgent({ origin, document: "/d/doc1", attach: waiterTarget });
+    const wRes = await daemon.agents.connect({ origin, document: "/d/doc1", attach: waiterTarget });
     expect(wRes.ok && [wRes.delivery, Boolean(wRes.waitCommand?.startsWith("erga-bridge wait "))]).toEqual(["waiter", true]);
     const wId = wRes.ok ? wRes.id : "";
     await until(() => bridges.length >= 2);
     const wWs = bridges.at(-1)!;
 
-    const waiting = daemon.waitAttachedPrompt(wId, { timeoutMs: 5_000 });
+    const waiting = daemon.agents.wait(wId, { timeoutMs: 5_000 });
     wWs.send(JSON.stringify({ type: "prompt", doc: "doc1", text: "Ping waiter", context: null }));
     expect(await waiting).toEqual({
       ok: true,
@@ -581,7 +581,7 @@ test("ErgaDaemon attaches live sessions, mirrors pane & terminal-typed turns, su
     });
 
     const beforeReply = fromBridge.length;
-    expect(daemon.replyAttached(wId, "Explicit fallback reply")).toEqual({ ok: true, id: wId });
+    expect(daemon.agents.reply(wId, "Explicit fallback reply")).toEqual({ ok: true, id: wId });
     await until(() => fromBridge.slice(beforeReply).some((m) => m.type == "turn_done"));
     expect(
       fromBridge
@@ -590,8 +590,8 @@ test("ErgaDaemon attaches live sessions, mirrors pane & terminal-typed turns, su
     ).toBe(true);
 
     // Detach while waiter is waiting -> resolves waiter with `detached`.
-    const waiting2 = daemon.waitAttachedPrompt(wId, { timeoutMs: 5_000 });
-    const disc = await daemon.disconnectByFilter({ id: wId });
+    const waiting2 = daemon.agents.wait(wId, { timeoutMs: 5_000 });
+    const disc = await daemon.agents.disconnectByFilter({ id: wId });
     expect(disc).toEqual({ ok: true, id: wId, detached: true });
     expect(await waiting2).toEqual({ ok: true, kind: "detached", id: wId });
 
@@ -607,7 +607,7 @@ test("ErgaDaemon attaches live sessions, mirrors pane & terminal-typed turns, su
       lsAddress: "localhost:60033",
       csrfToken: "SUPER_SECRET_CSRF",
     };
-    await daemon.connectAgent({ origin, document: "/d/doc1", attach: agyTarget });
+    await daemon.agents.connect({ origin, document: "/d/doc1", attach: agyTarget });
     const sent: string[] = [];
     let running = false;
     const agy = createAttachedHandle(
@@ -921,7 +921,7 @@ test("attached images reach a bridge-connected terminal agent as readable local 
 
   try {
     await daemon.start();
-    const conn = await daemon.connectAgent({
+    const conn = await daemon.agents.connect({
       origin,
       attach: {
         agent: "claude-code",

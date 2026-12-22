@@ -1,5 +1,5 @@
-// The bridge's copy of a document while it is not mounted (bridge/core/yjs-sync.ts adoptDisk, daemon.ts
-// unmountDocument): what changed in the folder meanwhile is merged at the next mount, what can't be merged is kept
+// The bridge's copy of a document while it is not mounted (bridge/core/yjs-sync.ts adoptDisk, daemon-folders.ts
+// `unmount`): what changed in the folder meanwhile is merged at the next mount, what can't be merged is kept
 // beside its file, and only an unmount removes the folder: to the trash, after a last sync, and never a folder in use.
 
 import { expect, test } from "bun:test";
@@ -77,7 +77,7 @@ test("what changed in the folder while the bridge was down is merged at the next
 
     // An unmount moves to the trash what Erga holds, after a last sync. What Erga does not hold stays in the folder, and is named.
     writeFileSync(at("notes.md"), "one\ntwo\n");
-    const gone = await last.unmountDocument("doc1");
+    const gone = await last.folders.unmount("doc1");
     if (!gone.ok || !gone.trash) throw new Error("no trash");
     expect(erga.text("notes.md")).toBe("one\ntwo\n");
     expect([gone.kept, gone.why]).toEqual([
@@ -106,7 +106,7 @@ test("an unmount leaves a folder that a process works in, and a folder whose fil
     if (!opened.ok) throw new Error("not mounted");
     // A process that works in the folder (a shell, an agent that the bridge did not start).
     worker = Bun.spawn(["sleep", "30"], { cwd: opened.dir });
-    const busy = await daemon.unmountDocument("doc1");
+    const busy = await daemon.folders.unmount("doc1");
     expect(busy).toEqual({
       ok: true,
       dir: opened.dir,
@@ -128,7 +128,7 @@ test("an unmount leaves a folder that a process works in, and a folder whose fil
     globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
       String(input).endsWith("/api/start") ? Promise.reject(new Error("offline")) : realFetch(input, init)) as typeof fetch;
     try {
-      const unsure = await daemon.unmountDocument("doc1");
+      const unsure = await daemon.folders.unmount("doc1");
       expect(unsure).toEqual({
         ok: true,
         dir: opened.dir,

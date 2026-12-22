@@ -43,7 +43,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   const daemon = new ErgaDaemon({ home, defaultOrigin: origin, watch: noopWatch, pollEveryMs: 40, log: () => {} });
   try {
     await daemon.start();
-    const res = await daemon.connectAgent({ origin, agent: "codex-app-server" });
+    const res = await daemon.agents.connect({ origin, agent: "codex-app-server" });
     if (!res.ok) throw new Error(`connect failed: ${JSON.stringify(res)}`);
     await until(() => fromBridge.some((m) => m.type == "hello"), 5_000);
 
@@ -60,7 +60,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       .map((l) => JSON.parse(l) as { argv?: string[]; method?: string });
     expect(lines[0]).toEqual({ argv: ["app-server"] });
     expect(lines.slice(1).map((l) => l.method)).toEqual(["initialize", "initialized", "thread/start"]);
-    await daemon.disconnectAgent(res.id);
+    await daemon.agents.disconnect(res.id);
   } finally {
     await daemon.stop().catch(() => {});
     if (prevCodex === undefined) delete process.env.CODEX_BIN;

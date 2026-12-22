@@ -27,7 +27,15 @@ export default defineDemo({
       title: "Bridge Daemon",
       zone: "local",
       bindsTo: {
-        files: ["bridge/core/daemon.ts", "bridge/core/auth.ts", "bridge/core/bridge-client.ts", "bridge/core/updater.ts"],
+        files: [
+          "bridge/core/daemon.ts",
+          "bridge/core/daemon-agents.ts",
+          "bridge/core/daemon-folders.ts",
+          "bridge/core/daemon-updates.ts",
+          "bridge/core/auth.ts",
+          "bridge/core/bridge-client.ts",
+          "bridge/core/updater.ts",
+        ],
         machines: ["updateStep"],
       },
       lifecycle: { states: ["absent", "installed"], initial: "absent", canEmit: ["installed"], canReceive: ["installed"] },
@@ -642,7 +650,7 @@ export default defineDemo({
       ],
     },
 
-    // Scene 5: Turn-safe auto-update: checkForUpdate() during busy turn -> pending_restart -> turn_done -> restart -> restoreBindings()
+    // Scene 5: Turn-safe auto-update: updates.check() during busy turn -> pending_restart -> turn_done -> restart -> restoreBindings()
     {
       id: "update",
       label: "Auto-update",

@@ -1,5 +1,5 @@
-// Shared daemon test harness helpers + deep unmount/removeFolder and auto-update lifecycle checks
-// for ErgaDaemon (`bridge/core/daemon.ts`).
+// Shared daemon test harness helpers + deep unmount/removeMountedFolder and auto-update lifecycle checks
+// for ErgaDaemon's folders and updates (`bridge/core/daemon-folders.ts`, `daemon-updates.ts`).
 
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -168,7 +168,7 @@ export async function runDaemonUnmountUpdateChecks(): Promise<void> {
   const origin = "https://erga.example.com";
   const otherOrigin = "https://other.example.com";
 
-  // 1. Unmount & removeFolder: unknown/wrong-origin, unsynced=null, ended=false skips retry timers, unrelated agent
+  // 1. Unmount & removeMountedFolder: unknown/wrong-origin, unsynced=null, ended=false skips retry timers, unrelated agent
   //    untouched, ended=true multi-pid [200,800] retries + early break, kept partial trash, chdir from inside mount.dir
   //    vs outside dir, .erga-problems.json cleanup, mount.base removal, POST /unmount RPC, and unmount events.
   const suiteCwd = process.cwd();
@@ -228,7 +228,7 @@ export async function runDaemonUnmountUpdateChecks(): Promise<void> {
                         log: () => {},
                       });
                       const fastUnmount = async (docId: string, rawOrigin?: string) => {
-                        const r = await settleTurns(daemon.unmountDocument(docId, rawOrigin), `unmount ${docId}`, 250);
+                        const r = await settleTurns(daemon.folders.unmount(docId, rawOrigin), `unmount ${docId}`, 250);
                         if ("error" in r) throw r.error;
                         return r.value;
                       };
@@ -300,7 +300,7 @@ export async function runDaemonUnmountUpdateChecks(): Promise<void> {
                         const real2 = realpathSync(m2a.dir);
                         lsofOut = `p4242\nn${real2}\np4243\nn${real2}/sub\n`;
                         lsofCalls = 0;
-                        const pRetry = daemon.unmountDocument("doc-2", origin);
+                        const pRetry = daemon.folders.unmount("doc-2", origin);
                         await waitUntil(() => lsofCalls === 1 && timers.delays().includes(200), "200ms cwdUsers retry scheduled");
                         assert(!timers.delays().includes(800), "800ms not scheduled yet");
                         timers.fireAll();
@@ -327,7 +327,7 @@ export async function runDaemonUnmountUpdateChecks(): Promise<void> {
                         writeFileSync(join(m2b.dir, keptName), "kept offline copy");
                         lsofCalls = 0;
                         lsofOut = `p4242\nn${real2}\n`;
-                        const pPartial = daemon.unmountDocument("doc-2", origin);
+                        const pPartial = daemon.folders.unmount("doc-2", origin);
                         await waitUntil(() => lsofCalls === 1 && timers.delays().includes(200), "partial trash 200ms retry");
                         lsofOut = "";
                         timers.fireAll();
@@ -393,7 +393,7 @@ export async function runDaemonUnmountUpdateChecks(): Promise<void> {
                           process.chdir(suiteCwd);
                         }
 
-                        // (h) syncProblem: delete_refused + mount_lost, verifying doc-1 agent is NOT touched when doc-2 fails!
+                        // (h) folders.problem: delete_refused + mount_lost, verifying doc-1 agent is NOT touched when doc-2 fails!
                         const d1Guard = await daemon.openDocument({ document: "/d/doc-1", connect: true });
                         const open2 = await daemon.openDocument({ document: "/d/doc-2", connect: true });
                         assert(
@@ -451,7 +451,7 @@ export async function runDaemonUnmountUpdateChecks(): Promise<void> {
   }
 
   // 2. Auto-update lifecycle: unpinned no-op, checkOnly, up-to-date, manifest 500, bundle 500, activeTurns===2
-  //    pending_restart (duplicate checkForUpdate & applyUpdateOffer ignored, WS update event logged, 1st turn_done does
+  //    pending_restart (duplicate updates.check & updates.apply ignored, WS update event logged, 1st turn_done does
   //    NOT restart, 2nd turn_done DOES restart!).
   await withTempDir("erga-daemon-update-", async (home) => {
     await withEnv({ ERGA_HOME: home, SSH_TTY: "/dev/pts/1" }, async () => {
@@ -494,7 +494,7 @@ export async function runDaemonUnmountUpdateChecks(): Promise<void> {
               });
               try {
                 assert((await daemon.start()) === true && daemon.startSocket() === true, "update daemon started");
-                // Unpinned: both POST /update & applyUpdateOffer are no-ops
+                // Unpinned: both POST /update & updates.apply are no-ops
                 const unpinRpc = await settleTurns(
                   Promise.resolve(
                     srv.getFetch()!(new Request("http://localhost/update", { method: "POST", body: JSON.stringify({ checkOnly: false }) }))
@@ -503,7 +503,7 @@ export async function runDaemonUnmountUpdateChecks(): Promise<void> {
                 );
                 assert("value" in unpinRpc, "POST /update settled");
                 const unpin1 = (await unpinRpc.value.json()) as { ok: boolean; updated?: boolean; version?: string };
-                const unpin2 = await daemon.applyUpdateOffer({ version: "2.0.0", sha256: shaV2 });
+                const unpin2 = await daemon.updates.apply({ version: "2.0.0", sha256: shaV2 });
                 assert(
                   unpin1.ok === true &&
                     unpin1.updated === false &&
@@ -512,7 +512,7 @@ export async function runDaemonUnmountUpdateChecks(): Promise<void> {
                     unpin2.updated === false &&
                     manifestFetches === 0 &&
                     bundleFetches === 0,
-                  "unpinned POST /update & applyUpdateOffer do nothing"
+                  "unpinned POST /update & updates.apply do nothing"
                 );
 
                 writePinnedOrigin(origin, home);
@@ -530,7 +530,7 @@ export async function runDaemonUnmountUpdateChecks(): Promise<void> {
                   `checkOnly returns latest without downloading: ${JSON.stringify(chkOnly)}`
                 );
                 latestMode = "same-1";
-                const upToDate = await daemon.checkForUpdate(false);
+                const upToDate = await daemon.updates.check(false);
                 assert(
                   upToDate.ok === true && upToDate.updated === false && upToDate.latest === "1.0.0" && bundleFetches === 0,
                   "same version returns up-to-date without downloading"
@@ -538,26 +538,26 @@ export async function runDaemonUnmountUpdateChecks(): Promise<void> {
 
                 // Manifest 500 error & bundle 500 error (both transition to failed so subsequent check succeeds!)
                 latestMode = "fail-manifest";
-                const mFail = await daemon.checkForUpdate(false);
+                const mFail = await daemon.updates.check(false);
                 assert(mFail.ok === false && mFail.version === "1.0.0" && Boolean(mFail.error), "manifest 500 returns ok:false");
                 latestMode = "fail-bundle";
-                const bFail = await daemon.applyUpdateOffer({ version: "2.0.0", sha256: shaV2 });
+                const bFail = await daemon.updates.apply({ version: "2.0.0", sha256: shaV2 });
                 assert(bFail.ok === false && bFail.version === "1.0.0" && Boolean(bFail.error), "bundle 500 returns ok:false");
                 latestMode = "ok-2";
 
                 // Connect 2 ACP agents and make BOTH busy (activeTurns === 2)
-                const c1 = await daemon.connectAgent({ id: "upd-1" });
-                const c2 = await daemon.connectAgent({ id: "upd-2" });
+                const c1 = await daemon.agents.connect({ id: "upd-1" });
+                const c2 = await daemon.agents.connect({ id: "upd-2" });
                 assert(c1.ok === true && c2.ok === true, "connected 2 agents for busy update test");
                 stub.handles[0]!.emit({ t: "busy", busy: true });
                 stub.handles[1]!.emit({ t: "busy", busy: true });
                 assert(daemon.status().activeTurns === 2, "activeTurns === 2");
 
-                // Direct applyUpdateOffer while busy -> pendingRestart: true, persists bindings, no restart yet!
+                // Direct updates.apply while busy -> pendingRestart: true, persists bindings, no restart yet!
                 const beforeBind = existsSync(join(home, "state", "bindings.json"))
                   ? readFileSync(join(home, "state", "bindings.json"), "utf8")
                   : "";
-                const busyUpd = await daemon.applyUpdateOffer({ version: "2.0.0", sha256: shaV2 });
+                const busyUpd = await daemon.updates.apply({ version: "2.0.0", sha256: shaV2 });
                 assert(
                   busyUpd.ok === true &&
                     busyUpd.updated === true &&
@@ -566,14 +566,14 @@ export async function runDaemonUnmountUpdateChecks(): Promise<void> {
                     busyUpd.latest === "2.0.0" &&
                     restarts.length === 0 &&
                     beforeBind.includes("upd-1"),
-                  `busy applyUpdateOffer sets pendingRestart: ${JSON.stringify(busyUpd)}`
+                  `busy updates.apply sets pendingRestart: ${JSON.stringify(busyUpd)}`
                 );
 
-                // Duplicate checkForUpdate & applyUpdateOffer while pending_restart -> updated:false, pendingRestart:true, no fetch!
+                // Duplicate updates.check & updates.apply while pending_restart -> updated:false, pendingRestart:true, no fetch!
                 const mfBefore = manifestFetches;
                 const bfBefore = bundleFetches;
-                const dupCheck = await daemon.checkForUpdate(false);
-                const dupOffer = await daemon.applyUpdateOffer({ version: "2.0.0", sha256: shaV2 });
+                const dupCheck = await daemon.updates.check(false);
+                const dupOffer = await daemon.updates.apply({ version: "2.0.0", sha256: shaV2 });
                 assert(
                   dupCheck.ok === true &&
                     dupCheck.updated === false &&

@@ -96,7 +96,7 @@ export function* startParts(
 
 /**
  * A start answer of another version than this code's: the server runs a newer Erga, and a client of before it (an old
- * bridge) can't read its room. The bridge checks for a newer bridge then (bridge/core/daemon.ts, onOutdated).
+ * bridge) can't read its room. The bridge checks for a newer bridge then (bridge/core/daemon-updates.ts, `outdated`).
  */
 export class OtherVersion extends Error {
   constructor() {

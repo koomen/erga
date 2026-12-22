@@ -21,14 +21,12 @@ import { existsSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { resolveConnectAttach, runAttachCommand } from "../attach/cli-ops.ts";
 import { detectAgents } from "../drivers/presets.ts";
-import { defaultOrigin, ergaHome, login, LoginCancelledError, normalizeOrigin } from "./auth.ts";
+import { CLIENT_NAME, defaultOrigin, ergaHome, login, LoginCancelledError, normalizeOrigin } from "./auth.ts";
 import { ErgaDaemon } from "./daemon.ts";
 import type { UpdateResult } from "./daemon-types.ts";
 import { daemonRpc, daemonSocketPath, isPidAlive, parseDocumentRef, readDaemonLock, withoutHcTerminalIdentity } from "./daemon-io.ts";
 import { runMcpServer } from "./mcp-server.ts";
 import { BRIDGE_VERSION, bridgeDir, downloadAndSwap, fetchUpdateManifest, readPinnedOrigin } from "./updater.ts";
-
-const CLIENT_NAME = "Erga Bridge";
 
 interface DaemonStatus {
   ok?: boolean;
@@ -339,7 +337,7 @@ A file you delete there is deleted for everyone. What changes while the bridge i
       }
       process.on("exit", () => daemon.cleanupOwnedFiles());
       await daemon.start();
-      const res = cmd == "connect" ? await daemon.connectAgent(connecting) : await daemon.openDocument(opening);
+      const res = cmd == "connect" ? await daemon.agents.connect(connecting) : await daemon.openDocument(opening);
       print(res);
       if (!res.ok) {
         await daemon.stop({ exiting: true });

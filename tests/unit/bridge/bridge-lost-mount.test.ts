@@ -1,5 +1,5 @@
-// The bridge never reads a missing folder as a delete (bridge/core/yjs-sync.ts `rooted`, `deleteRemote`; daemon.ts
-// `syncProblem`), with real files:
+// The bridge never reads a missing folder as a delete (bridge/core/yjs-sync.ts `rooted`, `deleteRemote`;
+// daemon-folders.ts `problem`), with real files:
 // - a mount whose folder is gone, replaced or unreadable is a lost mount: the sync stops, says so, and removes nothing;
 // - a delete of more than half of a document's files in one pass is refused; a delete of one file syncs;
 // - a daemon whose home moved away writes nothing at the old place, so a new daemon there keeps its bindings.
@@ -145,7 +145,7 @@ test("a document's folder is removed while the daemon runs: the mount is lost, t
   const daemon = new ErgaDaemon({ home, defaultOrigin: origin, driverFactory, watch: noopWatch, pollEveryMs: 40, log: () => {} });
   try {
     await daemon.start();
-    const agent = await daemon.connectAgent({ origin, document: "/d/doc1", agent: "antigravity" });
+    const agent = await daemon.agents.connect({ origin, document: "/d/doc1", agent: "antigravity" });
     if (!agent.ok || !agent.dir) throw new Error("not mounted");
     await until(() => e.fromBridge.some((m) => m.type == "bind"));
 
@@ -192,8 +192,8 @@ test("the daemon's home is moved away while it runs: it deletes nothing, writes 
   const fresh = new ErgaDaemon({ home, defaultOrigin: origin, driverFactory, watch: noopWatch, pollEveryMs: 40, log: () => {} });
   try {
     await old.start();
-    const agent = await old.connectAgent({ origin, document: "/d/doc1", agent: "antigravity" });
-    const free = await old.connectAgent({ origin, agent: "antigravity" });
+    const agent = await old.agents.connect({ origin, document: "/d/doc1", agent: "antigravity" });
+    const free = await old.agents.connect({ origin, agent: "antigravity" });
     if (!agent.ok || !free.ok) throw new Error("not connected");
 
     // What the manager did on 2026-11-30: the daemon runs, and its home becomes a backup folder.
@@ -210,7 +210,7 @@ test("the daemon's home is moved away while it runs: it deletes nothing, writes 
     await fresh.openDocument({ origin, document: "/d/doc1" });
     const theirs = bindings(home);
     expect(JSON.parse(theirs).mounts).toEqual([{ origin, docId: "doc1" }]);
-    await old.disconnectAgent(free.id);
+    await old.agents.disconnect(free.id);
     expect(bindings(home)).toBe(theirs);
     expect(readFileSync(eventLogPath(home), "utf8")).not.toContain('"ev":"disconnect"');
     expect([fresh.status().mounts.length, e.paths()]).toEqual([1, ALL]);

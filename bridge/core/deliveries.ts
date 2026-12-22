@@ -1,4 +1,4 @@
-// How the daemon (bridge/core/daemon.ts) gives the pane's message (`prompt`, protocol.ts) to its agent, and the ids
+// How the daemon (bridge/core/daemon-agents.ts) gives the pane's message (`prompt`, protocol.ts) to its agent, and the ids
 // that one connection delivered (`Deliveries`): one id reaches the agent once. A retry of an id on its way, or taken,
 // gets that delivery's own answer and sends nothing. Keep uncertain receipts too. An id
 // that was refused, or failed, is forgotten, so the person's Try again sends it. A steer goes into the turn that runs

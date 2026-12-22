@@ -41,7 +41,7 @@ export function shortHostname(raw = hostname()): string {
 export function grantLabelFor(clientName: string, opts: { host?: string; grantName?: string } = {}): string {
   const explicit = opts.grantName?.trim();
   if (explicit) return explicit.slice(0, 80);
-  const base = clientName.trim() || "Erga Bridge";
+  const base = clientName.trim() || CLIENT_NAME;
   if (base.includes("·")) return base.slice(0, 80);
   return `${base} · ${shortHostname(opts.host)}`.slice(0, 80);
 }
@@ -49,6 +49,9 @@ export function grantLabelFor(clientName: string, opts: { host?: string; grantNa
 interface AuthFile {
   tokens: Record<string, StoredToken>;
 }
+
+/** The bridge's name where a person approves its sign-in. */
+export const CLIENT_NAME = "Erga Bridge";
 
 export const DEFAULT_ERGA_DIR = join(homedir(), ".erga");
 

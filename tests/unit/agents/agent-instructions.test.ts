@@ -414,7 +414,7 @@ test("bridge ACP delivers first-turn-only notes (and re-delivers on reset for no
   try {
     await daemon.start();
     // 1. Claude Code on Slides: turn 1 prepends Text-editor (with data-copy) + Slides; turn 2 is clean; after reset, next turn re-prepends notes.
-    const cc = await daemon.connectAgent({ origin, document: "/d/doc-slides", agent: "claude-code" });
+    const cc = await daemon.agents.connect({ origin, document: "/d/doc-slides", agent: "claude-code" });
     if (!cc.ok) throw new Error("failed to connect claude-code");
     expect(cc.dir).toBe(deckDir);
     expect(existsSync(join(home, "docs", "CLAUDE.md"))).toBe(false);
@@ -447,7 +447,7 @@ test("bridge ACP delivers first-turn-only notes (and re-delivers on reset for no
     expect(promptsByDriver.get("claude-code")![2]).toEndWith("\n\nAfter reset");
 
     // 2. Antigravity connected via alias "agy" keeps clean turns even after reset (systemPrompt handles it).
-    const agy = await daemon.connectAgent({ origin, document: "/d/doc-sheet", agent: "agy" });
+    const agy = await daemon.agents.connect({ origin, document: "/d/doc-sheet", agent: "agy" });
     if (!agy.ok) throw new Error("failed to connect agy");
     expect(readFileSync(join(agy.dir!, "AGENTS.md"), "utf8")).toContain("# Template: Spreadsheet (`spreadsheet`)");
     expect(readFileSync(join(agy.dir!, "AGENTS.md"), "utf8")).not.toContain("# Erga text editor");

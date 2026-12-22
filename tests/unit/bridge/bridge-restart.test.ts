@@ -87,7 +87,7 @@ test("a restarted daemon re-attaches its agent before its slow document loads, l
     await until(() => daemon.status().mounts.length == DOCS.length - 1 && daemon.status().failing.length == 1, 5_000);
     // bindings.json written again now (another agent connects) names the one still loading and the one that failed: a
     // restart then loses no mount.
-    await daemon.connectAgent({
+    await daemon.agents.connect({
       origin,
       attach: { agent: "codex", delivery: "codex", sessionId: "cx-1", codexHome: root, cwd: root, label: "Codex" },
     });

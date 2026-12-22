@@ -1,6 +1,6 @@
 // A person's change in the document and an agent's change of the same file in its folder that cross
 // (bridge/core/yjs-sync.ts): the bridge has two passes, the document's changes to the folder (writeRemoteTexts, 250 ms
-// after the change, and at each flush: the end of an agent's turn, daemon.ts) and the folder's changes to the
+// after the change, and at each flush: the end of an agent's turn, daemon-agents.ts) and the folder's changes to the
 // document (applyDiskChanges, 80 ms after the watcher's word, or by the poll each second). Before, the first pass
 // wrote the document's text over the file with no look at it: when it came first, the agent's change was gone from
 // the folder and never reached the document. Each case here runs the real YjsDiskSync on a real folder, with a room

@@ -1,5 +1,5 @@
 // Erga Oracle for the Bridge Daemon and its IO:
-//   - bridge/core/daemon.ts (global bridge doc routing [F1], reconnect bind [F2], reset sync [F3], attached pane activeTurns [F4],
+//   - bridge/core/daemon.ts and its parts, daemon-agents.ts, daemon-folders.ts, daemon-updates.ts and daemon-socket.ts (global bridge doc routing [F1], reconnect bind [F2], reset sync [F3], attached pane activeTurns [F4],
 //     model frame forwarding [F5], disconnectByFilter origin [F6])
 //   - bridge/core/daemon-io.ts (parseDocumentRef, moveToTrash collision [D4], resolveDocument /d/<id> fallback [D5], withoutHcTerminalIdentity)
 //   - bridge/core/bridge-client.ts, bridge/core/mcp-server.ts and bridge/core/cli.ts: the deep law here; the client's and the
@@ -47,12 +47,12 @@ type DaemonScenario =
 
 defineOracle({
   id: "bridge-daemon-routing-and-control",
-  owns: ["bridge/core/daemon.ts", "bridge/core/bridge-client.ts"],
+  owns: ["bridge/core/daemon.ts", "bridge/core/daemon-agents.ts", "bridge/core/bridge-client.ts"],
   law: {
     id: "bridge.daemon.routing_and_control",
     statement:
       "ErgaDaemon routes unbound global prompt events/turn_done with the prompt's doc, sends bind with reconnect:true on restore, syncs rotated sessionId/threadId across WS reconnect, tracks attached pane turns in activeTurns to defer updates, forwards model frames to handle.setModel, and filters disconnectByFilter by origin.",
-    authority: "bridge/core/daemon.ts",
+    authority: "bridge/core/daemon-agents.ts",
   },
   states: [
     "global-doc-routing",
@@ -94,7 +94,7 @@ defineOracle({
                 async () => {
                   const daemon = new ErgaDaemon({ home, defaultOrigin: origin, driverFactory: () => stub.driver, log: () => {} });
                   try {
-                    await daemon.connectAgent({ id: "global-1", origin, agent: "stub" });
+                    await daemon.agents.connect({ id: "global-1", origin, agent: "stub" });
                     const ws = bridgeSockets[0]!;
                     ws.serverSendText(JSON.stringify({ type: "prompt", doc: "doc-1", text: "hi", context: null }));
                     await flushTurns(6);
@@ -123,7 +123,7 @@ defineOracle({
                 async () => {
                   const daemon = new ErgaDaemon({ home, defaultOrigin: origin, driverFactory: () => stub.driver, log: () => {} });
                   try {
-                    await daemon.connectAgent({ id: "c1", origin, agent: "stub" });
+                    await daemon.agents.connect({ id: "c1", origin, agent: "stub" });
                     bridgeSockets[0]!.serverSendText(JSON.stringify({ type: "model", doc: null, model: "m2" }));
                     await flushTurns(4);
                     observe("result", { setModelCalls: [...stub.handles[0]!.setModels] });
@@ -192,7 +192,7 @@ defineOracle({
                           label: "Claude",
                           transcriptPath: join(home, "t.jsonl"),
                         };
-                        await daemon.connectAgent({ id: "att-1", origin, attach });
+                        await daemon.agents.connect({ id: "att-1", origin, attach });
                         const imgB64 = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64");
                         bridgeSockets[0]!.serverSendText(
                           JSON.stringify({
@@ -213,7 +213,7 @@ defineOracle({
                             existsSync(imgPath) &&
                             Buffer.from(readFileSync(imgPath)).toString("base64") === imgB64
                         );
-                        await daemon.applyUpdateOffer({ version: "v2", sha256: sha });
+                        await daemon.updates.apply({ version: "v2", sha256: sha });
                         observe("result", {
                           activeTurnsDuringTurn,
                           restartedMidTurn: restarts.length > 0,
@@ -269,13 +269,13 @@ defineOracle({
                       });
                       try {
                         if (scenario === "reconnect-bind-flag") {
-                          await daemon.connectAgent({ id: "c1", document: `${origin}/ada/notes`, agent: "stub", reconnect: true });
+                          await daemon.agents.connect({ id: "c1", document: `${origin}/ada/notes`, agent: "stub", reconnect: true });
                           const sent = bridgeSockets[0]!.sentText.map((s) => JSON.parse(s) as Record<string, unknown>);
                           const hello = sent.find((f) => f.type === "hello");
                           const bind = sent.find((f) => f.type === "bind");
                           observe("result", { helloReconnect: Boolean(hello?.reconnect), bindReconnect: Boolean(bind?.reconnect) });
                         } else if (scenario === "reset-reconnect-session") {
-                          await daemon.connectAgent({ id: "c1", document: `${origin}/ada/notes`, agent: "stub" });
+                          await daemon.agents.connect({ id: "c1", document: `${origin}/ada/notes`, agent: "stub" });
                           const ws1 = bridgeSockets[0]!;
                           ws1.serverSendText(JSON.stringify({ type: "reset", doc: "doc-1", threadId: "srv-t2" }));
                           await flushTurns(6);
@@ -294,8 +294,8 @@ defineOracle({
                             replayedBindThreadId: bind2?.threadId ?? null,
                           });
                         } else {
-                          await daemon.connectAgent({ id: "c1", document: `${origin}/ada/notes`, agent: "stub" });
-                          const res = await daemon.disconnectByFilter({ doc: "doc-1", origin: "https://other.example.com" });
+                          await daemon.agents.connect({ id: "c1", document: `${origin}/ada/notes`, agent: "stub" });
+                          const res = await daemon.agents.disconnectByFilter({ doc: "doc-1", origin: "https://other.example.com" });
                           observe("result", { disconnectedOk: res.ok, stillConnected: daemon.status().connections.length });
                         }
                       } finally {
@@ -514,7 +514,15 @@ defineOracle({
 
 defineOracle<"io" | "core", "io" | "core", { ok: boolean }>({
   id: "bridge-daemon-deep",
-  owns: ["bridge/core/daemon.ts", "bridge/core/daemon-io.ts", "bridge/core/cli.ts"],
+  owns: [
+    "bridge/core/daemon.ts",
+    "bridge/core/daemon-agents.ts",
+    "bridge/core/daemon-folders.ts",
+    "bridge/core/daemon-updates.ts",
+    "bridge/core/daemon-socket.ts",
+    "bridge/core/daemon-io.ts",
+    "bridge/core/cli.ts",
+  ],
   law: {
     id: "bridge.daemon.deep_contracts",
     statement:

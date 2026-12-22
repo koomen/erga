@@ -59,6 +59,10 @@ export default defineDemo({
         files: [
           "bridge/core/cli.ts",
           "bridge/core/daemon.ts",
+          "bridge/core/daemon-agents.ts",
+          "bridge/core/daemon-folders.ts",
+          "bridge/core/daemon-updates.ts",
+          "bridge/core/daemon-socket.ts",
           "bridge/core/auth.ts",
           "bridge/core/bridge-client.ts",
           "bridge/core/mcp-server.ts",

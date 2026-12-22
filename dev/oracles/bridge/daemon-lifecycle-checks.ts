@@ -1,6 +1,6 @@
-// Deep lifecycle checks for ErgaDaemon (`bridge/core/daemon.ts`): delegates unmount/update checks, then exercises
-// concurrency & stopped races (openingMounts dedup, stopped mid-mount/driver.open/client.start/restoreBindings),
-// ownsHome/stolen lock suppression, mount_offline (merged-only & kept-only), local loopback beginNonBlockingAuth,
+// Deep lifecycle checks for ErgaDaemon (`bridge/core/daemon.ts`) and its parts: delegates unmount/update checks, then exercises
+// concurrency & stopped races (folders.mount dedup, stopped mid-mount/driver.open/client.start/restoreBindings),
+// ownsHome/stolen lock suppression, mount_offline (merged-only & kept-only), local loopback signIn,
 // openDocument connect+nonBlockingAuth propagation, bindings.json optional fields, and full restoreBindings matrix.
 
 import { createHash } from "node:crypto";
@@ -43,14 +43,14 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
   const origin = "https://erga.example.com";
 
   // Concurrency, stopped races, stolen lock (!ownsHome), mount_offline (merged-only & kept-only),
-  // openDocument(connect+nonBlockingAuth), bindings.json optional fields, local loopback beginNonBlockingAuth,
+  // openDocument(connect+nonBlockingAuth), bindings.json optional fields, local loopback signIn,
   // and full restoreBindings matrix (including stopped mid-restore).
   await withTempDir("erga-daemon-races-", async (home) => {
     const roomR = new VirtualYjsRoom("doc-r");
     roomR.setText("r.md", "line1\nline2-remote\n");
     const roomK = new VirtualYjsRoom("doc-k");
     roomK.setAsset("pic.bin", new Uint8Array([0, 1, 2, 3, 255]));
-    // (doc-r2, doc-r3: with doc-r, the mounts that a restore starts at once: MOUNTS_AT_ONCE, daemon.ts.)
+    // (doc-r2, doc-r3: with doc-r, the mounts that a restore starts at once: MOUNTS_AT_ONCE, daemon-folders.ts.)
     const rooms = new Map([
       ["doc-r", roomR],
       ["doc-r2", new VirtualYjsRoom("doc-r2")],
@@ -136,11 +136,11 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
               onSend: router.onSend,
             },
             async () => {
-              // (a) Local (non-SSH) beginNonBlockingAuth starts loopback server once, caches pendingAuth, stop() closes it!
+              // (a) Local (non-SSH) signIn starts loopback server once, caches pendingAuth, stop() closes it!
               const dLoop = new ErgaDaemon({ home, version: "1.0.0", defaultOrigin: origin, log: () => {} });
               try {
                 const nb1R = await settleTurns(dLoop.openDocument({ document: "/d/doc-r", nonBlockingAuth: true }), "nb1 open", 300);
-                const nb2R = await settleTurns(dLoop.connectAgent({ document: "/d/doc-r", nonBlockingAuth: true }), "nb2 conn", 300);
+                const nb2R = await settleTurns(dLoop.agents.connect({ document: "/d/doc-r", nonBlockingAuth: true }), "nb2 conn", 300);
                 assert("value" in nb1R && "value" in nb2R, "nonBlockingAuth calls settle promptly (never block interactively)");
                 const nb1 = nb1R.value;
                 const nb2 = nb2R.value;
@@ -153,13 +153,13 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                     nb2.needsAuth &&
                     nb2.verificationUri === nb1.verificationUri &&
                     registerCalls === 1,
-                  `local beginNonBlockingAuth caches loopback pendingAuth: reg=${registerCalls} nb1=${JSON.stringify(nb1)}`
+                  `local signIn caches loopback pendingAuth: reg=${registerCalls} nb1=${JSON.stringify(nb1)}`
                 );
               } finally {
                 await dLoop.stop();
               }
 
-              // (b) SSH remote beginNonBlockingAuth returns remote login hint
+              // (b) SSH remote signIn returns remote login hint
               await withEnv({ SSH_TTY: "/dev/pts/1" }, async () => {
                 const dRemote = new ErgaDaemon({ home, version: "1.0.0", defaultOrigin: origin, log: () => {} });
                 const rOpenR = await settleTurns(dRemote.openDocument({ document: "/d/doc-r", nonBlockingAuth: true }), "remote open", 300);
@@ -167,12 +167,12 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                 const rOpen = rOpenR.value;
                 assert(
                   !rOpen.ok && rOpen.needsAuth && rOpen.verificationUri === origin && rOpen.message.includes("erga-bridge login"),
-                  "remote beginNonBlockingAuth returns remote login hint"
+                  "remote signIn returns remote login hint"
                 );
                 await dRemote.stop();
               });
 
-              // (c) Stolen lock (!ownsHome): suppresses healthyTimer .healthy, event(), persistBindings(); acquireLock() re-acquires after release!
+              // (c) Stolen lock (!ownsHome): suppresses healthyTimer .healthy, event(), save(); acquireLock() re-acquires after release!
               saveToken({ origin, clientName: "Erga Bridge", clientId: "c1", accessToken: "tok-race", expiresAt: Date.now() + 3_600_000 });
               mkdirSync(join(bridgeDir(home), "current"), { recursive: true });
               await withControlledTimers(async (timers) => {
@@ -204,7 +204,7 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                   "acquireLock re-acquires after stale lock cleared"
                 );
                 await dOwner.openDocument({ document: "/d/doc-r" });
-                assert(existsSync(join(home, "state", "bindings.json")), "re-acquired lock restores persistBindings");
+                assert(existsSync(join(home, "state", "bindings.json")), "re-acquired lock restores save");
                 await dOwner.stop();
                 rmSync(join(home, "state", "bindings.json"), { force: true });
               });
@@ -219,7 +219,7 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
               });
               rmSync(join(bridgeDir(home), "current"), { recursive: true, force: true });
 
-              // (e) Concurrent openingMounts dedup + mount_offline (merged-only AND kept-only) + openDocument connect+nonBlockingAuth propagation + cwd label + bindings.json optional fields
+              // (e) Concurrent folders.mount dedup + mount_offline (merged-only AND kept-only) + openDocument connect+nonBlockingAuth propagation + cwd label + bindings.json optional fields
               const dirR = managedDocDir(home, origin, "ada", "rest");
               const baseR = managedBaseDir(home, origin, "ada", "rest");
               mkdirSync(dirR, { recursive: true });
@@ -258,7 +258,7 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                     rA.merged.includes("r.md") &&
                     rA.kept.length === 0 &&
                     readJsonl(home).some((e) => e.ev === "mount_offline" && e.doc === "doc-r" && e.merged === 1 && e.kept === 0),
-                  `concurrent openingMounts dedup + merged-only mount_offline: opens=${roomWsOpens} rA=${JSON.stringify(rA)}`
+                  `concurrent folders.mount dedup + merged-only mount_offline: opens=${roomWsOpens} rA=${JSON.stringify(rA)}`
                 );
 
                 // Kept-only mount_offline (merged === 0, kept === 1)
@@ -271,10 +271,10 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                   `kept-only mount_offline: ${JSON.stringify(rK)}`
                 );
 
-                // connectAgent with mount + explicit cwd (no label) -> label includes basename(cwd); bindings.json includes acp/addDirs/autoApprove/model
+                // agents.connect with mount + explicit cwd (no label) -> label includes basename(cwd); bindings.json includes acp/addDirs/autoApprove/model
                 const extraDir = join(home, "proj-alpha");
                 mkdirSync(extraDir, { recursive: true });
-                const cFull = await dConc.connectAgent({
+                const cFull = await dConc.agents.connect({
                   id: "full-opt",
                   document: "/d/doc-r",
                   cwd: extraDir,
@@ -282,7 +282,7 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                   autoApprove: true,
                   model: "m-custom",
                 });
-                const cMinimal = await dConc.connectAgent({ id: "min-opt" });
+                const cMinimal = await dConc.agents.connect({ id: "min-opt" });
                 assert(cFull.ok === true && cMinimal.ok === true, "connected full & minimal ACP agents");
                 const stMin = dConc.status().connections.find((c) => c.id === "min-opt")!;
                 assert(!("attached" in stMin) && !("delivery" in stMin), "ACP status omits attached/delivery");
@@ -310,7 +310,7 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                   "unbound agent skips bind; ACP bind omits attached"
                 );
 
-                // openDocument({ document: "/d/doc-r", connect: true, nonBlockingAuth: true }) propagates !bound.ok when token vanishes before connectAgent!
+                // openDocument({ document: "/d/doc-r", connect: true, nonBlockingAuth: true }) propagates !bound.ok when token vanishes before agents.connect!
                 await withEnv({ SSH_TTY: "/dev/pts/1" }, async () => {
                   dropTokenOnNextDocFetch = true;
                   const prop = await dConc.openDocument({ document: "/d/doc-r", connect: true, nonBlockingAuth: true });
@@ -323,7 +323,7 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                 await dConc.stop();
               }
 
-              // (f) stopped races: mid-ensureMount, mid-driver.open, mid-client.start
+              // (f) stopped races: mid-folders.mount, mid-driver.open, mid-client.start
               saveToken({ origin, clientName: "Erga Bridge", clientId: "c1", accessToken: "tok-stop", expiresAt: Date.now() + 3_600_000 });
               const dStopMount = new ErgaDaemon({
                 home,
@@ -340,11 +340,11 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
               const relSm = holdRoomOpen;
               holdRoomOpen = null;
               relSm();
-              const smRes = await settleTurns(pSm, "stopped mid-ensureMount");
+              const smRes = await settleTurns(pSm, "stopped mid-folders.mount");
               await stopSmP;
               assert(
                 "error" in smRes && String(smRes.error).includes("Daemon stopped") && dStopMount.status().mounts.length === 0,
-                `stopped mid-ensureMount aborts cleanly: ${JSON.stringify(smRes)}`
+                `stopped mid-folders.mount aborts cleanly: ${JSON.stringify(smRes)}`
               );
 
               let releaseOpen!: () => void;
@@ -380,7 +380,7 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                 driverFactory: () => slowDriver,
                 log: () => {},
               });
-              const pSo = dStopOpen.connectAgent({ id: "slow-1" });
+              const pSo = dStopOpen.agents.connect({ id: "slow-1" });
               await waitUntil(() => typeof releaseOpen === "function", "driver.open entered");
               const stopSoP = dStopOpen.stop();
               releaseOpen();
@@ -403,7 +403,7 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                 log: () => {},
               });
               holdBridgeOpen = () => {};
-              const pSc = dStopCs.connectAgent({ id: "cs-1" });
+              const pSc = dStopCs.agents.connect({ id: "cs-1" });
               await waitUntil(() => stubCs.handles.length === 1, "driver.open finished before bridge WS open");
               await flushTurns(3);
               const stopScP = dStopCs.stop();
@@ -633,9 +633,9 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                   `restoreBindings matrix: ids=${JSON.stringify(ids)}`
                 );
 
-                // Idle checkForUpdate swaps & triggers onRestart("3.0.0") immediately
+                // Idle updates.check swaps & triggers onRestart("3.0.0") immediately
                 writePinnedOrigin(origin, home);
-                const idleUpd = await dRestore.checkForUpdate(false);
+                const idleUpd = await dRestore.updates.check(false);
                 assert(
                   idleUpd.ok === true &&
                     idleUpd.updated === true &&

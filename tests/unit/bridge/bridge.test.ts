@@ -3,7 +3,7 @@
 // - PersonAgents chat-native streaming, permission answers, thread tagging, update push, and edit access on turn_done
 // - Yjs room `via` attribution on agent WebSockets
 // - YjsDiskSync bidirectional CRDT <-> filesystem sync & copyIntoManaged
-// - ErgaDaemon end-to-end: connectAgent (fake ACP driver), openDocument, bindings.json restore, turn-safe update deferral, device-code auth
+// - ErgaDaemon end-to-end: agents.connect (fake ACP driver), openDocument, bindings.json restore, turn-safe update deferral, device-code auth
 
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -779,7 +779,7 @@ test("ErgaDaemon connects ACP agents, defers updates during active turns, and re
 
   try {
     await daemon.start();
-    const connected = await daemon.connectAgent({ origin, document: "/d/doc1", agent: "antigravity" });
+    const connected = await daemon.agents.connect({ origin, document: "/d/doc1", agent: "antigravity" });
     expect(connected.ok).toBe(true);
     expect(openedHandles[0].opts.mcpServers?.[0]?.name).toBe("erga");
     // The document's copy on disk: what `connect` prints and the agent's system prompt name its folder and document notes.

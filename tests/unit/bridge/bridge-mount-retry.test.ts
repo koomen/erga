@@ -224,7 +224,7 @@ test("an unmount takes a failing mount off: no try again, not saved, and its age
     async (t) => {
       await t.daemon.start();
       expect(t.daemon.status().failing.map((f) => f.docId)).toEqual(["big"]);
-      expect(await t.daemon.unmountDocument("big")).toMatchObject({ ok: true, kept: [] });
+      expect(await t.daemon.folders.unmount("big")).toMatchObject({ ok: true, kept: [] });
       expect(t.daemon.status().failing).toEqual([]);
       expect(t.saved()).toEqual([]);
       expect(t.daemon.status().connections.map((c) => c.id)).toEqual(["cc-other"]);
@@ -239,7 +239,7 @@ test("an unmount takes a failing mount with no agent on it off bindings.json too
     async (t) => {
       await t.daemon.start();
       expect(t.daemon.status().failing.map((f) => f.docId)).toEqual(["big"]);
-      expect(await t.daemon.unmountDocument("big")).toMatchObject({ ok: true, kept: [] });
+      expect(await t.daemon.folders.unmount("big")).toMatchObject({ ok: true, kept: [] });
       expect(t.saved()).toEqual([]);
     },
     false
