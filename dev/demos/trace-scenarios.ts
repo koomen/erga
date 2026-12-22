@@ -11,6 +11,7 @@ import { join } from "node:path";
 import * as Y from "yjs";
 import type { ChatSql } from "../../agents/chat-store.ts";
 import { PersonAgents } from "../../agents/person/sessions.ts";
+import { TestAgents } from "../../tests/helpers/person-agents.ts";
 import { discoverAuth, saveToken, startOAuthLoopback } from "../../bridge/core/auth.ts";
 import { ErgaDaemon } from "../../bridge/core/daemon.ts";
 import { sha256Hex, writePinnedOrigin } from "../../bridge/core/updater.ts";
@@ -108,7 +109,7 @@ function makeYjsDocBytes(): Uint8Array {
 }
 
 function makeFakeServer(opts: {
-  person: PersonAgents;
+  person: TestAgents;
   bundleBytes: Uint8Array;
   bundleVersion: string;
   onTurnDone: () => void;
@@ -117,7 +118,7 @@ function makeFakeServer(opts: {
   const emit: Emit = (ev) => opts.getEmit()(ev);
   const bundleSha = sha256Hex(opts.bundleBytes);
   const startBytes = makeYjsDocBytes();
-  const bridgeSockMap = new Map<unknown, ReturnType<PersonAgents["joinBridge"]>>();
+  const bridgeSockMap = new Map<unknown, ReturnType<TestAgents["joinBridge"]>>();
 
   const server = Bun.serve<{ kind: "yjs" | "bridge"; login?: string }>({
     hostname: "127.0.0.1",
@@ -256,7 +257,7 @@ function makeFakeServer(opts: {
   return server;
 }
 
-function makePersonAgents(origin: string, getEmit: () => Emit): PersonAgents {
+function makePersonAgents(origin: string, getEmit: () => Emit): TestAgents {
   const platform = {
     agentSettings: async () => ({ missing: "no API keys configured" }),
     directory: {
@@ -270,7 +271,7 @@ function makePersonAgents(origin: string, getEmit: () => Emit): PersonAgents {
       fetch: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
     },
   } as unknown as ConstructorParameters<typeof PersonAgents>[0]["platform"];
-  const agents = new PersonAgents({ platform, sql: sqliteChat() });
+  const agents = new TestAgents({ platform, sql: sqliteChat() });
   agents.join(new Request(`${origin}/api/agent/events?doc=doc1`, { headers: { "x-erga-login": "ada" } }), (text) => {
     try {
       const msg = JSON.parse(text) as { type?: string; ev?: { status?: string } };

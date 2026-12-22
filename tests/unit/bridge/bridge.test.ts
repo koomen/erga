@@ -12,18 +12,8 @@ import { join } from "node:path";
 import * as Effect from "effect/Effect";
 import * as Scope from "effect/Scope";
 import * as Y from "yjs";
-import {
-  activeBridge,
-  bridgeStep,
-  disconnectedBridge,
-  EMPTY_BRIDGES,
-  isLocalSelected,
-  localScopeOf,
-  panelOptions,
-  selectedThreadKey,
-  threadKeyFor,
-} from "../../../agents/person/bridge.ts";
-import { PersonAgents } from "../../../agents/person/sessions.ts";
+import { bridgeStep, EMPTY_BRIDGES, localScopeOf, panelOptions, selected } from "../../../agents/person/bridge.ts";
+import { TestAgents } from "../../helpers/person-agents.ts";
 import { cachedToken } from "../../../bridge/core/auth.ts";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { appendEvent, copyIntoManaged, eventLogPath } from "../../../bridge/core/daemon-io.ts";
@@ -121,19 +111,19 @@ test("a bridge that comes back with no document in its hello keeps each document
   let st = bridgeStep(EMPTY_BRIDGES, { on: "connect", fallbackThreadId: "conn-1", bridge: { ...hello, connectedAt: 1 } }).state;
   st = bridgeStep(st, { on: "bind", id: "agy-local", doc: "doc1", sessionId: "conv-1", fallbackThreadId: "fb-1" }).state;
   st = bridgeStep(st, { on: "disconnect", id: "agy-local", now: 2 }).state;
-  expect(selectedThreadKey(st, "doc1")).toBe("local:agy-local:conv-1");
+  expect(selected(st, "doc1").thread).toBe("local:agy-local:conv-1");
   st = bridgeStep(st, { on: "connect", fallbackThreadId: "conn-2", reconnect: true, bridge: { ...hello, connectedAt: 3 } }).state;
-  expect(disconnectedBridge(st, "doc1")).toBeNull();
-  expect(threadKeyFor(activeBridge(st, "doc1"), "doc1")).toBe("local:agy-local:conv-1");
+  expect(selected(st, "doc1").on).not.toBe("away");
+  expect(selected(st, "doc1").thread).toBe("local:agy-local:conv-1");
   // Its bind names the same session: the same thread.
   st = bridgeStep(st, { on: "bind", id: "agy-local", doc: "doc1", sessionId: "conv-1", fallbackThreadId: "fb-2", reconnect: true }).state;
-  expect(threadKeyFor(activeBridge(st, "doc1"), "doc1")).toBe("local:agy-local:conv-1");
+  expect(selected(st, "doc1").thread).toBe("local:agy-local:conv-1");
 });
 
 test("bridgeStep isolates per-session and per-doc threads, handles embedded fallback, and preserves threadId on reconnect", () => {
   const embedded = [{ id: "sonnet", label: "Claude Sonnet", key: "server" as const }];
   let st = EMPTY_BRIDGES;
-  expect(activeBridge(st, "doc1")).toBeNull();
+  expect(selected(st, "doc1").on).not.toBe("connected");
   expect(panelOptions(st, "doc1", embedded)).toEqual([{ id: "sonnet", label: "Claude Sonnet", key: "server", group: "embedded" }]);
 
   const c1 = bridgeStep(st, {
@@ -153,47 +143,44 @@ test("bridgeStep isolates per-session and per-doc threads, handles embedded fall
   });
   st = c1.state;
   expect(c1.notify).toEqual(["*"]);
-  expect(activeBridge(st, "doc1")?.id).toBe("agy-local");
+  expect(selected(st, "doc1")).toMatchObject({ on: "connected", id: "agy-local" });
   expect(panelOptions(st, "doc1", embedded)).toEqual([
     { id: "local:agy-local", label: "Antigravity", group: "local", agent: "antigravity" },
     { id: "sonnet", label: "Claude Sonnet", key: "server", group: "embedded" },
   ]);
 
   st = bridgeStep(st, { on: "select", doc: "doc1", choice: "sonnet" }).state;
-  expect(activeBridge(st, "doc1")).toBeNull();
-  expect(activeBridge(st, "doc2")?.id).toBe("agy-local");
+  expect(selected(st, "doc1").on).not.toBe("connected");
+  expect(selected(st, "doc2")).toMatchObject({ on: "connected", id: "agy-local" });
 
   st = bridgeStep(st, { on: "bind", id: "agy-local", doc: "doc1", sessionId: "conv-1", fallbackThreadId: "fb-1" }).state;
   st = bridgeStep(st, { on: "bind", id: "agy-local", doc: "doc2", sessionId: "conv-2", fallbackThreadId: "fb-2" }).state;
-  expect(threadKeyFor(activeBridge(st, "doc1"), "doc1")).toBe("local:agy-local:conv-1");
-  expect(threadKeyFor(activeBridge(st, "doc2"), "doc2")).toBe("local:agy-local:conv-2");
+  expect(selected(st, "doc1").thread).toBe("local:agy-local:conv-1");
+  expect(selected(st, "doc2").thread).toBe("local:agy-local:conv-2");
 
   // Reconnect with same session keeps doc1's thread.
   st = bridgeStep(st, { on: "bind", id: "agy-local", doc: "doc1", sessionId: "conv-1", fallbackThreadId: "fb-3", reconnect: true }).state;
-  expect(threadKeyFor(activeBridge(st, "doc1"), "doc1")).toBe("local:agy-local:conv-1");
+  expect(selected(st, "doc1").thread).toBe("local:agy-local:conv-1");
 
   // New local session binding doc1 gets a fresh thread without affecting doc2.
   st = bridgeStep(st, { on: "bind", id: "agy-local", doc: "doc1", sessionId: "conv-3", fallbackThreadId: "fb-4" }).state;
-  expect(threadKeyFor(activeBridge(st, "doc1"), "doc1")).toBe("local:agy-local:conv-3");
-  expect(threadKeyFor(activeBridge(st, "doc2"), "doc2")).toBe("local:agy-local:conv-2");
+  expect(selected(st, "doc1").thread).toBe("local:agy-local:conv-3");
+  expect(selected(st, "doc2").thread).toBe("local:agy-local:conv-2");
 
   // Reset rotates only doc1's thread.
   st = bridgeStep(st, { on: "reset", id: "agy-local", doc: "doc1", nextThreadId: "reset-1" }).state;
-  expect(threadKeyFor(activeBridge(st, "doc1"), "doc1")).toBe("local:agy-local:reset-1");
-  expect(threadKeyFor(activeBridge(st, "doc2"), "doc2")).toBe("local:agy-local:conv-2");
+  expect(selected(st, "doc1").thread).toBe("local:agy-local:reset-1");
+  expect(selected(st, "doc2").thread).toBe("local:agy-local:conv-2");
 
   // Disconnect keeps doc1 and doc2 pinned on the disconnected local agent (never auto-switching).
   st = bridgeStep(st, { on: "disconnect", id: "agy-local", now: 500 }).state;
-  expect(activeBridge(st, "doc1")).toBeNull();
-  expect(disconnectedBridge(st, "doc1")).toEqual({
-    id: "agy-local",
-    agent: "antigravity",
-    label: "Antigravity",
-    threadId: "reset-1",
-    disconnectedAt: 500,
+  const kept = { id: "agy-local", label: "Antigravity", threadId: "reset-1" };
+  expect(selected(st, "doc1")).toEqual({
+    on: "away",
+    bridge: { ...kept, agent: "antigravity", disconnectedAt: 500 },
+    ...kept,
+    thread: "local:agy-local:reset-1",
   });
-  expect(isLocalSelected(st, "doc1")).toBe(true);
-  expect(selectedThreadKey(st, "doc1")).toBe("local:agy-local:reset-1");
   expect(panelOptions(st, "doc1", embedded)).toEqual([
     { id: "local:agy-local", label: "Antigravity", group: "local", agent: "antigravity", disconnected: true },
     { id: "sonnet", label: "Claude Sonnet", key: "server", group: "embedded" },
@@ -217,17 +204,13 @@ test("bridgeStep isolates per-session and per-doc threads, handles embedded fall
       connectedAt: 600,
     },
   }).state;
-  expect(disconnectedBridge(st, "doc1")).toBeNull();
-  expect(threadKeyFor(activeBridge(st, "doc1"), "doc1")).toBe("local:agy-local:reset-1");
+  expect(selected(st, "doc1")).toMatchObject({ on: "connected", thread: "local:agy-local:reset-1" });
 
   // Unbind keeps doc1 pinned as disconnected until user manually switches to an embedded model.
   st = bridgeStep(st, { on: "unbind", id: "agy-local", doc: "doc1", now: 700 }).state;
-  expect(activeBridge(st, "doc1")).toBeNull();
-  expect(disconnectedBridge(st, "doc1")?.threadId).toBe("reset-1");
+  expect(selected(st, "doc1")).toMatchObject({ on: "away", threadId: "reset-1" });
   st = bridgeStep(st, { on: "select", doc: "doc1", choice: "sonnet" }).state;
-  expect(disconnectedBridge(st, "doc1")).toBeNull();
-  expect(isLocalSelected(st, "doc1")).toBe(false);
-  expect(selectedThreadKey(st, "doc1")).toBe("embedded");
+  expect(selected(st, "doc1")).toEqual({ on: "embedded", thread: "embedded" });
 });
 
 test("bridge enforces document-scoped grant onlyDoc", () => {
@@ -246,8 +229,8 @@ test("bridge enforces document-scoped grant onlyDoc", () => {
       connectedAt: 10,
     },
   }).state;
-  expect(activeBridge(st, "docA")?.id).toBe("scoped");
-  expect(activeBridge(st, "docB")).toBeNull();
+  expect(selected(st, "docA")).toMatchObject({ on: "connected", id: "scoped" });
+  expect(selected(st, "docB").on).not.toBe("connected");
   const badBind = bridgeStep(st, { on: "bind", id: "scoped", doc: "docB", fallbackThreadId: "t2" });
   expect(badBind.ok).toBe(false);
 });
@@ -282,7 +265,7 @@ test("bridgeStep and PersonAgents preserve attached flag in panelOptions", async
     agentSettings: async () => ({ missing: "no API keys configured" }),
     directory: { route: async (id: string) => ({ id, owner: "ada", test: false }), users: { isAdmin: async () => false } },
   });
-  const agents = new PersonAgents({ sql: sqliteChat(), platform });
+  const agents = new TestAgents({ sql: sqliteChat(), platform });
   const b = agents.joinBridge(
     { login: "ada", grantId: "g1", label: "Erga Bridge", onlyDoc: null, origin: "http://localhost:4400" },
     () => {},
@@ -316,23 +299,19 @@ test("a bridge that the person disconnects from the page leaves each thread, and
   });
   let st = bridgeStep(EMPTY_BRIDGES, { on: "connect", fallbackThreadId: "t1", bridge: bridge("one", 1) }).state;
   st = bridgeStep(st, { on: "connect", fallbackThreadId: "t2", bridge: bridge("two", 2) }).state;
-  expect(activeBridge(st, "doc1")?.id).toBe("two");
+  expect(selected(st, "doc1")).toMatchObject({ on: "connected", id: "two" });
 
   // Another agent than the one in view: it leaves the list, and the thread stays where it is.
   let res = bridgeStep(st, { on: "dismiss", id: "one" });
   expect([res.ok, res.notify]).toEqual([true, ["*"]]);
   expect(panelOptions(res.state, "doc1", []).map((o) => o.id)).toEqual(["local:two"]);
-  expect(activeBridge(res.state, "doc1")?.id).toBe("two");
+  expect(selected(res.state, "doc1")).toMatchObject({ on: "connected", id: "two" });
 
   // The agent in view: the thread goes to the next connected agent; with none, to the built-in one, with no notice.
   res = bridgeStep(st, { on: "dismiss", id: "two" });
-  expect(activeBridge(res.state, "doc1")?.id).toBe("one");
+  expect(selected(res.state, "doc1")).toMatchObject({ on: "connected", id: "one" });
   res = bridgeStep(res.state, { on: "dismiss", id: "one" });
-  expect([activeBridge(res.state, "doc1"), disconnectedBridge(res.state, "doc1"), selectedThreadKey(res.state, "doc1")]).toEqual([
-    null,
-    null,
-    "embedded",
-  ]);
+  expect(selected(res.state, "doc1").on).toBe("embedded");
   expect(res.state.dismissed).toEqual(["two", "one"]);
   expect(bridgeStep(res.state, { on: "dismiss", id: "one" }).ok).toBe(false);
 
@@ -343,7 +322,8 @@ test("a bridge that the person disconnects from the page leaves each thread, and
     ok: false,
   });
   const again = bridgeStep(res.state, { on: "connect", fallbackThreadId: "t3", bridge: bridge("one", 3) });
-  expect([again.ok, again.state.dismissed, activeBridge(again.state, "doc1")?.id]).toEqual([true, ["two"], "one"]);
+  expect([again.ok, again.state.dismissed]).toEqual([true, ["two"]]);
+  expect(selected(again.state, "doc1")).toMatchObject({ on: "connected", id: "one" });
 
   // One that dropped by itself, kept on its thread (amber): removed, the thread moves on, and it stays out.
   st = bridgeStep(bridgeStep(EMPTY_BRIDGES, { on: "connect", fallbackThreadId: "t1", bridge: bridge("one", 1) }).state, {
@@ -351,9 +331,9 @@ test("a bridge that the person disconnects from the page leaves each thread, and
     id: "one",
     now: 5,
   }).state;
-  expect(disconnectedBridge(st, "doc1")?.id).toBe("one");
+  expect(selected(st, "doc1")).toMatchObject({ on: "away", id: "one" });
   res = bridgeStep(st, { on: "dismiss", id: "one" });
-  expect([res.ok, disconnectedBridge(res.state, "doc1"), res.state.picks, res.state.dismissed]).toEqual([true, null, {}, ["one"]]);
+  expect([res.ok, selected(res.state, "doc1").on, res.state.picks, res.state.dismissed]).toEqual([true, "embedded", {}, ["one"]]);
 });
 
 // ---------------------------------------------------------------- 2. PersonAgents chat-native streaming, thread isolation & update push
@@ -376,7 +356,7 @@ test("PersonAgents streams native chat events, isolates local threads, relays pe
     },
   });
 
-  const agents = new PersonAgents({ sql: sqliteChat(), platform });
+  const agents = new TestAgents({ sql: sqliteChat(), platform });
   const tabMsgs: Record<string, unknown>[] = [];
   const leave = agents.join(
     new Request("http://localhost:4400/api/agent/events?doc=doc1", { headers: { "x-erga-login": "ada" } }),
@@ -460,7 +440,7 @@ test("PersonAgents disconnects an agent from the page: its bridge is told, the t
     directory: { route: async (id: string) => ({ id, owner: "ada", test: false }), users: { isAdmin: async () => false } },
   });
   const sql = sqliteChat();
-  const agents = new PersonAgents({ sql, platform });
+  const agents = new TestAgents({ sql, platform });
   const at = "http://localhost:4400";
   const info = { login: "ada", grantId: "g1", label: "Erga Bridge", onlyDoc: null, origin: at };
   const join = (id: string, label: string, extra: object = {}) => {
@@ -511,7 +491,7 @@ test("PersonAgents disconnects an agent from the page: its bridge is told, the t
   expect(await options()).toBe("off");
 
   // Its bridge comes back by itself, also after this object restarted: told to stop, and not in the list.
-  const later = new PersonAgents({ sql, platform, sockets: { panels: () => [], bridges: () => [] } });
+  const later = new TestAgents({ sql, platform });
   const back: Record<string, unknown>[] = [];
   let closed = false;
   later
@@ -540,7 +520,7 @@ test("PersonAgents persists streaming bridge events incrementally instead of rew
     },
     transaction: <T>(f: () => T): T => baseSql.transaction(f),
   };
-  const agents = new PersonAgents({ sql, platform });
+  const agents = new TestAgents({ sql, platform });
   const b = agents.joinBridge(
     { login: "ada", grantId: "g1", label: "Bridge", onlyDoc: null, origin: "http://localhost:4400" },
     () => {},

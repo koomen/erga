@@ -5,17 +5,14 @@ import { systemPrompt } from "./prompt.ts";
 import { createSessionGuides } from "./session-guides.ts";
 import { startAgent, type AgentSession } from "./agent.ts";
 import {
-  activeBridge,
   agentRows,
-  bridgeLabelFor,
   bridgeStep,
   bridgeThreadId,
-  disconnectedBridge,
   EMPTY_BRIDGES,
-  isLocalSelected,
+  isActive,
   localScopeOf,
   panelOptions,
-  selectedThreadKey,
+  selected,
   type BridgeState,
 } from "./bridge.ts";
 import { ChatTables, tableStore, wakeRuns, type ChatSql } from "../chat-store.ts";
@@ -68,7 +65,7 @@ export interface PersonAgentsDeps {
   platform: Platform;
   watch?: () => void;
   blobs?: BlobStore;
-  sockets?: AgentSockets;
+  sockets: AgentSockets;
   /** How long a steer waits for its bridge's answer before it is unconfirmed (tests; agents/person/steers.ts's default). */
   steerWaitMs?: number;
 }
@@ -93,26 +90,9 @@ export const docOf = (url: URL): string | null => {
 
 const scopeOf = (login: string, doc: string | null) => (doc ? `thread:${doc}:${login}` : `you:${login}`);
 
-interface Listener {
-  login: string;
-  doc: string | null;
-  scope: string;
-  origin?: string;
-}
-
-const listener = (request: Request): PanelSocketAttachment => {
-  const url = new URL(request.url);
-  const login = request.headers.get("x-erga-login") ?? "";
-  const doc = docOf(url);
-  return { kind: "panel", login, doc, scope: scopeOf(login, doc), origin: url.origin };
-};
-
-interface BridgeSocket {
-  id: string;
-  sockId: string;
-  send(text: string): void;
-  close(code?: number, reason?: string): void;
-  info: BridgeInfo;
+interface BridgeSocket extends BridgeSocketEntry {
+  /** The bridge's id, as its hello gave it. */
+  readonly id: string;
 }
 
 const bridgeKey = (login: string, id: string) => `${login}\n${id}`;
@@ -125,7 +105,6 @@ interface Thread {
 }
 
 export class PersonAgents {
-  private sockets = new Map<(text: string) => void, Listener>();
   private agents = new Map<string, Thread>();
   private bridgeStates = new Map<string, BridgeState>();
   private bridgeSockets = new Map<string, BridgeSocket>();
@@ -236,7 +215,7 @@ export class PersonAgents {
       stored: this.chats.load(scope),
       meta: { origin, name: state.name },
       modelChanged: () => {
-        if (!isLocalSelected(this.bridgesOf(login), doc)) {
+        if (selected(this.bridgesOf(login), doc).on == "embedded") {
           const models = panelOptions(this.bridgesOf(login), doc, modelState(agent).models);
           this.event({ type: "model", enabled: true, thread: EMBEDDED_THREAD, ...modelState(agent), steer: true, models }, login, scope);
         }
@@ -255,7 +234,7 @@ export class PersonAgents {
       state.turn = null;
     });
     agent.subscribe((ev) => {
-      if (!isLocalSelected(this.bridgesOf(login), doc)) this.event({ type: "agent", thread: EMBEDDED_THREAD, ev }, login, scope);
+      if (selected(this.bridgesOf(login), doc).on == "embedded") this.event({ type: "agent", thread: EMBEDDED_THREAD, ev }, login, scope);
     });
     s = Object.assign(state, { agent, resetGuides: guides.reset });
     this.agents.set(scope, s);
@@ -266,12 +245,11 @@ export class PersonAgents {
   private ensureBridges(): void {
     if (this.bridgesHydrated) return;
     this.bridgesHydrated = true;
-    if (!this.deps.sockets) return this.steers.restore(this.bridgeSockets);
     const live = new Map<string, BridgeSocketEntry>();
     for (const s of this.deps.sockets.bridges()) live.set(s.sockId, s);
     const kept = loadBridges(this.deps.sql, live);
     for (const { login, id, entry } of kept.socks) {
-      this.bridgeSockets.set(bridgeKey(login, id), { id, sockId: entry.sockId, send: entry.send, close: entry.close, info: entry.info });
+      this.bridgeSockets.set(bridgeKey(login, id), { ...entry, id });
       this.sockToBridge.set(entry.sockId, { login, id });
     }
     this.steers.restore(this.bridgeSockets);
@@ -290,21 +268,12 @@ export class PersonAgents {
   private originOf(login: string): string {
     const known = this.origins.get(login);
     if (known) return known;
-    if (this.deps.sockets) {
-      for (const p of this.deps.sockets.panels()) {
-        if (p.login == login && p.origin) {
-          this.origins.set(login, p.origin);
-          return p.origin;
-        }
-      }
-      for (const b of this.deps.sockets.bridges()) {
-        if (b.info.login == login && b.info.origin) {
-          this.origins.set(login, b.info.origin);
-          return b.info.origin;
-        }
-      }
-    }
-    return "http://localhost";
+    const { panels, bridges } = this.deps.sockets;
+    const origin =
+      [...panels()].find((p) => p.login == login && p.origin)?.origin ??
+      [...bridges()].find((b) => b.info.login == login && b.info.origin)?.info.origin;
+    if (origin) this.origins.set(login, origin);
+    return origin ?? "http://localhost";
   }
 
   private bridgesOf(login: string): BridgeState {
@@ -400,32 +369,16 @@ export class PersonAgents {
     const embeddedModels = embedded ? modelState(embedded.agent).models : [];
     const bState = this.bridgesOf(login);
     const models: PanelOption[] = panelOptions(bState, doc, embeddedModels);
-    const active = activeBridge(bState, doc);
-    if (active) {
-      const tid = bridgeThreadId(active, doc);
-      const log = this.localLogOf(login, doc, active.id, tid);
+    const now = selected(bState, doc);
+    if (now.on != "embedded") {
       return {
         enabled: true as const,
-        model: bridgeLabelFor(active, doc),
-        choice: localChoice(active.id),
-        thread: localThreadKey(active.id, tid),
-        ...(active.steer ? { steer: true } : {}),
+        model: now.label,
+        choice: localChoice(now.id),
+        thread: now.thread,
+        ...(now.on == "away" ? { disconnected: true as const, updating: now.bridge.updating } : now.bridge.steer ? { steer: true } : {}),
         models,
-        log,
-      };
-    }
-    const disc = disconnectedBridge(bState, doc);
-    if (disc) {
-      const log = this.localLogOf(login, doc, disc.id, disc.threadId);
-      return {
-        enabled: true as const,
-        model: disc.label,
-        choice: localChoice(disc.id),
-        thread: localThreadKey(disc.id, disc.threadId),
-        disconnected: true as const,
-        updating: disc.updating,
-        models,
-        log,
+        log: this.localLogOf(login, doc, now.id, now.threadId),
       };
     }
     if (embedded) {
@@ -446,12 +399,7 @@ export class PersonAgents {
   private notifyPanels(login: string, targets: readonly (string | "*")[]): Promise<void> {
     const all = targets.includes("*");
     const wanted = new Set<string | null>();
-    const collect = (who: Listener) => {
-      if (who.login != login) return;
-      if (all || targets.includes(who.doc ?? "")) wanted.add(who.doc);
-    };
-    for (const who of this.sockets.values()) collect(who);
-    if (this.deps.sockets) for (const who of this.deps.sockets.panels()) collect(who);
+    for (const who of this.deps.sockets.panels()) if (who.login == login && (all || targets.includes(who.doc ?? ""))) wanted.add(who.doc);
     const origin = this.originOf(login);
     const sends: Promise<void>[] = [];
     for (const doc of wanted) {
@@ -510,14 +458,14 @@ export class PersonAgents {
     const changed = { ok: false, reason: "the agent is busy or the conversation changed" };
     if (retry && (steer || !id)) return changed;
     if (steer && !id) return { ok: false, reason: "a steer needs the message's id" };
-    const active = activeBridge(this.bridgesOf(login), targetDoc);
-    if (active) {
-      const tid = bridgeThreadId(active, targetDoc);
-      const thread = localThreadKey(active.id, tid);
-      const log = this.localLogOf(login, targetDoc, active.id, tid);
+    const at = selected(this.bridgesOf(login), targetDoc);
+    if (at.on == "away") return { ok: false, reason: `${at.label} is disconnected` };
+    if (at.on == "connected") {
+      const { bridge, thread, threadId: tid } = at;
+      const log = this.localLogOf(login, targetDoc, bridge.id, tid);
       if (id && log.items.some((i) => i.kind == "user" && i.id == id)) return { ok: true };
-      if (retry && (log.busy || !sameConversation(retry, thread, localChoice(active.id), log))) return changed;
-      if (steer && !active.steer) return { ok: false, reason: `${bridgeLabelFor(active, targetDoc)} can't take a message during its turn` };
+      if (retry && (log.busy || !sameConversation(retry, thread, localChoice(bridge.id), log))) return changed;
+      if (steer && !bridge.steer) return { ok: false, reason: `${at.label} can't take a message during its turn` };
       if (steer && !log.busy) return { ok: false, reason: "no turn is running" };
       const files = checkAttachments(attached);
       if (typeof files == "string") return { ok: false, reason: files };
@@ -528,12 +476,12 @@ export class PersonAgents {
       const message = (): PaneMessage => ({
         login,
         doc: targetDoc,
-        bridge: active.id,
+        bridge: bridge.id,
         tid,
         user: { t: "user", text: trimmed, at: Date.now(), ...(refs.length ? { files: refs } : {}), ...(id ? { id } : {}) },
       });
       const turn = this.ended.get(log);
-      const key = bridgeKey(login, active.id);
+      const key = bridgeKey(login, bridge.id);
       const socket = this.bridgeSockets.get(key);
       if (!steer) this.record(message());
       const route = targetDoc ? await this.platform.directory.route(targetDoc).catch(() => null) : null;
@@ -548,33 +496,31 @@ export class PersonAgents {
         ...(steer ? { steer: true } : {}),
       };
       if (steer) {
-        const now = activeBridge(this.bridgesOf(login), targetDoc);
+        const now = selected(this.bridgesOf(login), targetDoc);
         if (
           !log.busy ||
           turn !== this.ended.get(log) ||
           socket !== this.bridgeSockets.get(key) ||
-          now?.id !== active.id ||
-          bridgeThreadId(now, targetDoc) !== tid ||
-          this.localLogOf(login, targetDoc, active.id, tid) !== log
+          now.on != "connected" ||
+          now.thread !== thread ||
+          this.localLogOf(login, targetDoc, bridge.id, tid) !== log
         )
           return { ok: false, reason: "no turn is running" };
-        return this.steers.send(key, message(), log, () => this.sendBridge(login, active.id, prompt));
+        return this.steers.send(key, message(), log, () => this.sendBridge(login, bridge.id, prompt));
       }
-      const sent = this.sendBridge(login, active.id, prompt);
+      const sent = this.sendBridge(login, bridge.id, prompt);
       if (!sent) {
-        const errEv = stamp(log, { t: "error", text: `${bridgeLabelFor(active, targetDoc)} disconnected.` });
+        const errEv = stamp(log, { t: "error", text: `${at.label} disconnected.` });
         const idleEv: LogEvent = { t: "busy", busy: false };
         reduce(log, errEv);
         reduce(log, idleEv);
-        this.saveLocalLog(login, targetDoc, active.id, tid, log);
+        this.saveLocalLog(login, targetDoc, bridge.id, tid, log);
         this.event({ type: "agent", thread, ev: errEv }, login, scope);
         this.event({ type: "agent", thread, ev: idleEv }, login, scope);
-        return { ok: false, reason: `${bridgeLabelFor(active, targetDoc)} disconnected` };
+        return { ok: false, reason: `${at.label} disconnected` };
       }
       return { ok: true };
     }
-    const disc = disconnectedBridge(this.bridgesOf(login), targetDoc);
-    if (disc) return { ok: false, reason: `${disc.label} is disconnected` };
     const current = this.agents.get(scopeOf(login, targetDoc))?.agent;
     const turn = current && this.ended.get(current);
     const s = await this.session(login, targetDoc, origin, name);
@@ -582,7 +528,7 @@ export class PersonAgents {
     const moved = () =>
       retry &&
       (s.agent.log().busy ||
-        !sameConversation(retry, selectedThreadKey(this.bridgesOf(login), targetDoc), s.agent.modelChoice, s.agent.log()));
+        !sameConversation(retry, selected(this.bridgesOf(login), targetDoc).thread, s.agent.modelChoice, s.agent.log()));
     if (moved()) return changed;
     if (id && s.agent.log().items.some((i) => i.kind == "user" && i.id == id)) return { ok: true };
     // (While a run goes, prompt() steers it: agents/turn.ts.)
@@ -606,11 +552,8 @@ export class PersonAgents {
   }
 
   async conversation(login: string, doc: string | null): Promise<Log> {
-    const bState = this.bridgesOf(login);
-    const active = activeBridge(bState, doc);
-    if (active) return this.localLogOf(login, doc, active.id, bridgeThreadId(active, doc));
-    const disc = disconnectedBridge(bState, doc);
-    if (disc) return this.localLogOf(login, doc, disc.id, disc.threadId);
+    const now = selected(this.bridgesOf(login), doc);
+    if (now.on != "embedded") return this.localLogOf(login, doc, now.id, now.threadId);
     const scope = scopeOf(login, doc);
     const live = this.agents.get(scope)?.agent.log();
     if (live) return live;
@@ -627,22 +570,20 @@ export class PersonAgents {
 
   async clearConversation(login: string, doc: string | null): Promise<Log> {
     const bState = this.bridgesOf(login);
-    const active = activeBridge(bState, doc);
-    if (active) {
-      const tid = bridgeThreadId(active, doc);
-      const lScope = localScopeOf(login, doc, active.id, tid);
+    const now = selected(bState, doc);
+    if (now.on == "away") return this.localLogOf(login, doc, now.id, now.threadId);
+    if (now.on == "connected") {
+      const lScope = localScopeOf(login, doc, now.id, now.threadId);
       this.localLogs.set(lScope, emptyLog());
       this.chats.clear(lScope);
       const nextThreadId = crypto.randomUUID();
-      const res = bridgeStep(bState, { on: "reset", id: active.id, doc, nextThreadId });
+      const res = bridgeStep(bState, { on: "reset", id: now.id, doc, nextThreadId });
       this.setBridgeState(login, res.state);
-      this.sendBridge(login, active.id, { type: "reset", doc, threadId: nextThreadId });
-      this.event({ type: "agent", thread: localThreadKey(active.id, tid), ev: { t: "reset" } }, login, scopeOf(login, doc));
+      this.sendBridge(login, now.id, { type: "reset", doc, threadId: nextThreadId });
+      this.event({ type: "agent", thread: now.thread, ev: { t: "reset" } }, login, scopeOf(login, doc));
       if (res.notify) void this.notifyPanels(login, res.notify);
       return emptyLog();
     }
-    const disc = disconnectedBridge(bState, doc);
-    if (disc) return this.localLogOf(login, doc, disc.id, disc.threadId);
     const scope = scopeOf(login, doc);
     const s = this.agents.get(scope);
     if (s) {
@@ -659,53 +600,33 @@ export class PersonAgents {
     const scope = scopeOf(login, doc);
     if (op == "model") {
       const origin = this.originOf(login);
-      const wasThread = selectedThreadKey(this.bridgesOf(login), doc);
-      if (isLocalChoice(model) || model === EMBEDDED_THREAD) {
-        const res = bridgeStep(this.bridgesOf(login), { on: "select", doc, choice: model });
-        if (!res.ok) return { ok: false, reason: "that connected agent isn't available" };
-        this.setBridgeState(login, res.state);
-        const state = await this.panelState(login, doc, origin);
-        const nowThread = selectedThreadKey(res.state, doc);
-        const payload = wasThread == nowThread ? { ...state, log: undefined } : state;
-        this.event({ type: "model", ...payload }, login, scope);
-        return { ok: true, ...payload };
+      const wasThread = selected(this.bridgesOf(login), doc).thread;
+      if (!isLocalChoice(model) && model !== EMBEDDED_THREAD) {
+        const s = this.agents.get(scope) ?? (await this.session(login, doc, origin));
+        if (typeof s == "string") return { ok: false, reason: "the embedded agent isn't configured" };
+        if (!model || !isModelChoice(model) || !s.agent.setModel(model))
+          return { ok: false, reason: "that model isn't one you can use now" };
       }
-      let s = this.agents.get(scope);
-      if (!s) {
-        const opened = await this.session(login, doc, origin);
-        if (typeof opened != "string") s = opened;
-      }
-      if (!s) return { ok: false, reason: "the embedded agent isn't configured" };
-      if (!model || !isModelChoice(model) || !s.agent.setModel(model)) return { ok: false, reason: "that model isn't one you can use now" };
       const res = bridgeStep(this.bridgesOf(login), { on: "select", doc, choice: model });
+      if (!res.ok) return { ok: false, reason: "that connected agent isn't available" };
       this.setBridgeState(login, res.state);
       const state = await this.panelState(login, doc, origin);
-      const nowThread = selectedThreadKey(res.state, doc);
-      const payload = wasThread == nowThread ? { ...state, log: undefined } : state;
+      const payload = wasThread == selected(res.state, doc).thread ? { ...state, log: undefined } : state;
       this.event({ type: "model", ...payload }, login, scope);
       return { ok: true, ...payload };
     }
-    const bState = this.bridgesOf(login);
-    const active = activeBridge(bState, doc);
-    if (active) {
+    const now = selected(this.bridgesOf(login), doc);
+    if (now.on == "away") return { ok: false, reason: `${now.label} is disconnected` };
+    if (now.on == "connected") {
       if (op == "reset") {
         await this.clearConversation(login, doc);
         return { ok: true };
       }
-      if (op == "approve" || op == "deny") {
-        if (!model) return { ok: false, reason: "missing call id" };
-        const sent = this.sendBridge(login, active.id, {
-          type: "answer",
-          doc,
-          id: model,
-          approve: op == "approve",
-          ...(choice ? { choice } : {}),
-        });
-        return sent ? { ok: true } : { ok: false, reason: "the connected agent disconnected" };
-      }
+      if (!model) return { ok: false, reason: "missing call id" };
+      const approve = op == "approve";
+      const sent = this.sendBridge(login, now.id, { type: "answer", doc, id: model, approve, ...(choice ? { choice } : {}) });
+      return sent ? { ok: true } : { ok: false, reason: "the connected agent disconnected" };
     }
-    const disc = disconnectedBridge(bState, doc);
-    if (disc) return { ok: false, reason: `${disc.label} is disconnected` };
     let s = this.agents.get(scope);
     if (!s && op != "reset") {
       const meta = this.chats.load(scope)?.state.meta;
@@ -805,21 +726,19 @@ export class PersonAgents {
       closedSocks.add(sock.sockId);
       tasks.push(this.disconnectBridge(sock.info.login, sock.id, sock.sockId, 4401, "revoked"));
     }
-    if (this.deps.sockets) {
-      for (const b of this.deps.sockets.bridges()) {
-        if (closedSocks.has(b.sockId) || !matches(b.info)) continue;
-        closedSocks.add(b.sockId);
+    for (const b of this.deps.sockets.bridges()) {
+      if (closedSocks.has(b.sockId) || !matches(b.info)) continue;
+      closedSocks.add(b.sockId);
+      try {
+        b.close(4401, "revoked");
+      } catch {}
+    }
+    if (grantId == null) {
+      for (const p of this.deps.sockets.panels()) {
+        if (p.login.toLowerCase() != who) continue;
         try {
-          b.close(4401, "revoked");
+          p.close?.(4401, "revoked");
         } catch {}
-      }
-      if (grantId == null) {
-        for (const p of this.deps.sockets.panels()) {
-          if (p.login.toLowerCase() != who) continue;
-          try {
-            p.close?.(4401, "revoked");
-          } catch {}
-        }
       }
     }
     this.clearLiveBridgeChecks();
@@ -858,7 +777,10 @@ export class PersonAgents {
 
   /** Attachment metadata for a hibernatable panel WebSocket (/api/agent/events). */
   panelAttachment(request: Request): PanelSocketAttachment {
-    return listener(request);
+    const url = new URL(request.url);
+    const login = request.headers.get("x-erga-login") ?? "";
+    const doc = docOf(url);
+    return { kind: "panel", login, doc, scope: scopeOf(login, doc), origin: url.origin };
   }
 
   /** Handles one frame from a local bridge WebSocket in strict per-socket FIFO order (before and after DO hibernation). */
@@ -932,7 +854,7 @@ export class PersonAgents {
       const tasks: Promise<void>[] = [];
       if (bridgeId && bridgeId != msg.id) tasks.push(this.disconnectBridge(info.login, bridgeId, sockId));
       bridgeId = msg.id;
-      const sock: BridgeSocket = { id: bridgeId, sockId, send, close, info };
+      const sock: BridgeSocket = { ...entry, id: bridgeId };
       const prev = this.bridgeSockets.get(bridgeKey(info.login, bridgeId));
       if (prev && prev.sockId != sockId) {
         this.sockToBridge.delete(prev.sockId);
@@ -979,10 +901,9 @@ export class PersonAgents {
       return Promise.all(tasks).then(() => {});
     }
 
-    if (!bridgeId) return Promise.resolve();
+    if (!bridgeId || (info.onlyDoc && msg.doc != info.onlyDoc)) return Promise.resolve();
 
     if (msg.type == "bind") {
-      if (info.onlyDoc && msg.doc != info.onlyDoc) return Promise.resolve();
       return applyAndNotify(
         bridgeStep(this.bridgesOf(info.login), {
           on: "bind",
@@ -1007,7 +928,6 @@ export class PersonAgents {
     }
 
     if (msg.type == "steered") {
-      if (info.onlyDoc && msg.doc !== info.onlyDoc) return Promise.resolve();
       this.steers.answer(
         bridgeKey(info.login, bridgeId),
         receiptId(msg.doc, msg.id),
@@ -1017,7 +937,6 @@ export class PersonAgents {
     }
 
     if (msg.type == "event") {
-      if (info.onlyDoc && msg.doc != info.onlyDoc) return Promise.resolve();
       const bState = this.bridgesOf(info.login);
       const b = bState.bridges.find((x) => x.id == bridgeId);
       if (!b) return Promise.resolve();
@@ -1029,28 +948,26 @@ export class PersonAgents {
       const touched = reduce(log, ev);
       const from = ev.t == "reset" ? 0 : touched >= 0 ? touched : log.items.length;
       this.saveLocalLog(info.login, msg.doc, bridgeId, tid, log, from);
-      if (activeBridge(bState, msg.doc)?.id == bridgeId) {
+      if (isActive(bState, msg.doc, bridgeId)) {
         this.event({ type: "agent", thread: localThreadKey(bridgeId, tid), ev }, info.login, scopeOf(info.login, msg.doc));
       }
       return Promise.resolve();
     }
 
     if (msg.type == "log") {
-      if (info.onlyDoc && msg.doc != info.onlyDoc) return Promise.resolve();
       const bState = this.bridgesOf(info.login);
       const b = bState.bridges.find((x) => x.id == bridgeId);
       if (!b) return Promise.resolve();
       const tid = bridgeThreadId(b, msg.doc);
       const next: Log = { items: [...msg.log.items], busy: msg.log.busy, undoable: msg.log.undoable };
       this.saveLocalLog(info.login, msg.doc, bridgeId, tid, next);
-      if (activeBridge(bState, msg.doc)?.id == bridgeId) {
+      if (isActive(bState, msg.doc, bridgeId)) {
         this.event({ type: "log", thread: localThreadKey(bridgeId, tid), log: next }, info.login, scopeOf(info.login, msg.doc));
       }
       return Promise.resolve();
     }
 
     if (msg.type == "turn_done") {
-      if (info.onlyDoc && msg.doc != info.onlyDoc) return Promise.resolve();
       const b = this.bridgesOf(info.login).bridges.find((x) => x.id === bridgeId);
       if (b) this.ended.set(this.localLogOf(info.login, msg.doc, bridgeId, bridgeThreadId(b, msg.doc)), Symbol());
       if (!msg.doc) return Promise.resolve();
@@ -1087,51 +1004,17 @@ export class PersonAgents {
     return this.bridgeGates.has(sockId) ? this.gateBridge(sockId, async () => ({ done: run() })) : run();
   }
 
-  /** In-memory bridge join helper (unit tests). */
-  joinBridge(
-    info: BridgeInfo,
-    send: (text: string) => void,
-    close: (code?: number, reason?: string) => void
-  ): { message(text: string): Promise<void>; close(code?: number): Promise<void> } {
-    const entry: BridgeSocketEntry = { sockId: crypto.randomUUID(), info, send, close };
-    return {
-      message: (raw: string) => this.bridgeMessage(entry, raw),
-      close: (code?: number) => this.bridgeClosed(entry.sockId, code),
-    };
-  }
-
   // -- live updates: the event stream of one person's pages
 
   private event(data: Record<string, unknown>, login: string, scope?: string) {
     const text = JSON.stringify(data);
-    const hears = (who: Listener) => who.login == login && (!scope || who.scope == scope);
-    for (const [to, who] of this.sockets) if (hears(who)) this.sendTo(to, text);
-    if (this.deps.sockets) {
-      for (const p of this.deps.sockets.panels()) {
-        if (!hears(p)) continue;
-        try {
-          p.send(text);
-        } catch {
-          /* gone: its close comes */
-        }
+    for (const p of this.deps.sockets.panels()) {
+      if (p.login != login || (scope && p.scope != scope)) continue;
+      try {
+        p.send(text);
+      } catch {
+        /* gone: its close comes */
       }
-    }
-  }
-
-  /** A WebSocket's side of the panel event stream for one person's thread (?doc=). Returns its leave callback. */
-  join(request: Request, send: (text: string) => void): () => void {
-    const who = listener(request);
-    this.sockets.set(send, who);
-    return () => {
-      this.sockets.delete(send);
-    };
-  }
-
-  private sendTo(send: (text: string) => void, text: string) {
-    try {
-      send(text);
-    } catch {
-      this.sockets.delete(send);
     }
   }
 }

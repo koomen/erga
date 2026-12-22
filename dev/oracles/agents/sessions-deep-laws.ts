@@ -3,6 +3,7 @@ import { Arbitrary, Redacted, Schema } from "effect";
 import { ChatTables, STALE_MS } from "../../../agents/chat-store.ts";
 import type { AgentConfig } from "../../../agents/models.ts";
 import { dailyLimit, docOf, PersonAgents } from "../../../agents/person/sessions.ts";
+import { TestAgents } from "../../../tests/helpers/person-agents.ts";
 import type { AgentSockets, BridgeSocketEntry } from "../../../agents/person/sockets.ts";
 import type { FromBridge } from "../../../contracts/bridge/protocol.ts";
 import { PING, PONG } from "../../../contracts/room/socket.ts";
@@ -137,7 +138,7 @@ defineOracle<SessionsDeepCase>({
           const dValid = docOf(new URL("https://erga.example/api/agent?doc=abc-123"));
           const dBadChars = docOf(new URL("https://erga.example/api/agent?doc=BAD!"));
           const dTooLong = docOf(new URL(`https://erga.example/api/agent?doc=${"a".repeat(65)}`));
-          const pa = new PersonAgents({ sql: objectSql(), platform: makeFullPlatform() });
+          const pa = new TestAgents({ sql: objectSql(), platform: makeFullPlatform() });
           const att = pa.panelAttachment(
             new Request("https://erga.example/api/agent/events?doc=doc1", { headers: { "x-erga-login": "ada" } })
           );
@@ -180,7 +181,7 @@ defineOracle<SessionsDeepCase>({
             onActivityAdd: (_l, u) => usageRecorded.push(u),
           });
           const { store: blobs, saved } = makeBlobStore();
-          const pa = new PersonAgents({ sql, platform, blobs, watch: () => watched++ });
+          const pa = new TestAgents({ sql, platform, blobs, watch: () => watched++ });
           const panelEvs: Record<string, unknown>[] = [];
           let resolveIdle!: () => void;
           const idleP = new Promise<void>((resolve, reject) => {
@@ -392,7 +393,7 @@ defineOracle<SessionsDeepCase>({
           const sql = objectSql();
           let turnDoneCount = 0;
           const platform = makeFullPlatform({ openRole: "editor", onTurnDoneFetch: () => turnDoneCount++ });
-          const pa = new PersonAgents({ sql, platform });
+          const pa = new TestAgents({ sql, platform });
           const s1Out: string[] = [];
           let s1Closed = 0;
           const s1: BridgeSocketEntry = {
@@ -417,14 +418,6 @@ defineOracle<SessionsDeepCase>({
           await pa.bridgeMessage(s2, JSON.stringify({ type: "hello", id: "b1", agent: "claude", label: "CLI" } satisfies FromBridge));
           await pa.bridgeClosed("s2");
           await pa.bridgeClosed("unknown-sock");
-          // joinBridge helper + unstarted embedded reset
-          const jb = pa.joinBridge(
-            s1.info,
-            () => {},
-            () => {}
-          );
-          jb.message(PONG);
-          jb.close();
           const rUnstartedReset = await pa.agentControl("bob", "doc9", "reset");
           const ok = s1Out.includes(PONG) && s1Closed === 1 && turnDoneCount === 1 && rUnstartedReset.ok === true;
           observe("result", { ok });
@@ -433,7 +426,7 @@ defineOracle<SessionsDeepCase>({
 
         // hibernation-corrupt-and-origins: corrupt bridge_sessions row pruned, stale picks pruned, dismissed restored, origin fallback
         const sql = objectSql();
-        const pa1 = new PersonAgents({ sql, platform: makeFullPlatform() });
+        const pa1 = new TestAgents({ sql, platform: makeFullPlatform() });
         // Insert a corrupt row + a dropped bridge row + stale pick + dismissed row directly into SQLite
         sql.exec(
           "INSERT INTO bridge_sessions (sock_id, login, bridge_id, origin, bridge) VALUES (?, ?, ?, ?, ?)",

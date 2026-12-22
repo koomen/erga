@@ -4,6 +4,7 @@ import { ChatTables } from "../../../agents/chat-store.ts";
 import type { AgentConfig } from "../../../agents/models.ts";
 import { localScopeOf } from "../../../agents/person/bridge.ts";
 import { PersonAgents } from "../../../agents/person/sessions.ts";
+import { TestAgents } from "../../../tests/helpers/person-agents.ts";
 import type { BridgeSocketEntry, PanelSocketEntry } from "../../../agents/person/sockets.ts";
 import type { FromBridge } from "../../../contracts/bridge/protocol.ts";
 import type { Platform } from "../../../server/platform.ts";
@@ -101,7 +102,7 @@ export const PERSON_SESSIONS_BRIDGE_CASES: readonly FixedHistory<BridgeSessionsC
 export async function runBridgeSessionsCase(kind: BridgeSessionsCase): Promise<boolean> {
   if (kind === "hydration-live-dropped-picks-dismissed-origins") {
     const sql = objectSql();
-    void new PersonAgents({ sql, platform: makeBridgePlatform() });
+    void new TestAgents({ sql, platform: makeBridgePlatform() });
     sql.exec(
       "INSERT INTO bridge_sessions (sock_id, login, bridge_id, origin, bridge) VALUES (?, ?, ?, ?, ?)",
       "s-corrupt",
@@ -302,7 +303,7 @@ export async function runBridgeSessionsCase(kind: BridgeSessionsCase): Promise<b
     check(stEve.enabled && stEve.choice !== "local:b-late", "ensureBridges does not re-hydrate");
 
     const sqlDirty = objectSql();
-    void new PersonAgents({ sql: sqlDirty, platform: makeBridgePlatform() });
+    void new TestAgents({ sql: sqlDirty, platform: makeBridgePlatform() });
     sqlDirty.exec(
       "INSERT INTO bridge_state (login, picks, disconnected) VALUES (?, ?, ?)",
       "ada",
@@ -317,7 +318,7 @@ export async function runBridgeSessionsCase(kind: BridgeSessionsCase): Promise<b
     );
 
     const sqlStale = objectSql();
-    void new PersonAgents({ sql: sqlStale, platform: makeBridgePlatform() });
+    void new TestAgents({ sql: sqlStale, platform: makeBridgePlatform() });
     sqlStale.exec(
       "INSERT INTO bridge_sessions (sock_id, login, bridge_id, origin, bridge) VALUES (?, ?, ?, ?, ?)",
       "c1",
@@ -331,7 +332,7 @@ export async function runBridgeSessionsCase(kind: BridgeSessionsCase): Promise<b
     check(sqlStale.exec("SELECT sock_id FROM bridge_sessions").length === 0, "stale-only hydration deletes corrupt row");
 
     const sqlClean = objectSql();
-    void new PersonAgents({ sql: sqlClean, platform: makeBridgePlatform() });
+    void new TestAgents({ sql: sqlClean, platform: makeBridgePlatform() });
     sqlClean.exec(
       "INSERT INTO bridge_sessions (sock_id, login, bridge_id, origin, bridge) VALUES (?, ?, ?, ?, ?)",
       "s-cl",
@@ -367,7 +368,7 @@ export async function runBridgeSessionsCase(kind: BridgeSessionsCase): Promise<b
     check(cleanTx === 0, "clean hydration performs zero write transactions");
 
     const sqlDropOnly = objectSql();
-    void new PersonAgents({ sql: sqlDropOnly, platform: makeBridgePlatform() });
+    void new TestAgents({ sql: sqlDropOnly, platform: makeBridgePlatform() });
     sqlDropOnly.exec(
       "INSERT INTO bridge_sessions (sock_id, login, bridge_id, origin, bridge) VALUES (?, ?, ?, ?, ?)",
       "s-dr",
@@ -388,12 +389,12 @@ export async function runBridgeSessionsCase(kind: BridgeSessionsCase): Promise<b
     );
 
     const sqlPicksOnly = objectSql();
-    const paPicksOnly = new PersonAgents({ sql: sqlPicksOnly, platform: makeBridgePlatform() });
+    const paPicksOnly = new TestAgents({ sql: sqlPicksOnly, platform: makeBridgePlatform() });
     await paPicksOnly.agentControl("ada", "doc1", "model", "sonnet");
     check(sqlPicksOnly.exec("SELECT login FROM bridge_state WHERE login = ?", "ada").length === 1, "picks-only keeps bridge_state row");
 
     const sqlDiscOnly = objectSql();
-    const paDiscOnly = new PersonAgents({ sql: sqlDiscOnly, platform: makeBridgePlatform() });
+    const paDiscOnly = new TestAgents({ sql: sqlDiscOnly, platform: makeBridgePlatform() });
     const eDisc: BridgeSocketEntry = {
       sockId: "sd1",
       info: { login: "ada", grantId: "g1", label: "D", onlyDoc: null, origin: "" },
@@ -484,7 +485,7 @@ export async function runBridgeSessionsCase(kind: BridgeSessionsCase): Promise<b
   if (kind === "local-logs-save-clear-busy-and-disconnect") {
     const sql = objectSql();
     const chats = new ChatTables(sql);
-    const pa = new PersonAgents({ sql, platform: makeBridgePlatform() });
+    const pa = new TestAgents({ sql, platform: makeBridgePlatform() });
 
     let b1Closed = 0;
     const b1: BridgeSocketEntry = {
@@ -757,25 +758,9 @@ export async function runBridgeSessionsCase(kind: BridgeSessionsCase): Promise<b
     },
   };
   const pa = new PersonAgents({ sql, platform, sockets: { panels: () => panels, bridges: () => [b1] } });
-  const joinAda1: Record<string, unknown>[] = [];
-  const joinAda2: Record<string, unknown>[] = [];
-  const joinBob1: Record<string, unknown>[] = [];
-  const leave1 = pa.join(new Request("https://erga.example/api/agent/events?doc=doc1", { headers: { "x-erga-login": "ada" } }), (t) =>
-    joinAda1.push(JSON.parse(t))
-  );
-  const leave2 = pa.join(new Request("https://erga.example/api/agent/events?doc=doc2", { headers: { "x-erga-login": "ada" } }), (t) =>
-    joinAda2.push(JSON.parse(t))
-  );
-  const leave3 = pa.join(new Request("https://erga.example/api/agent/events?doc=doc1", { headers: { "x-erga-login": "bob" } }), (t) =>
-    joinBob1.push(JSON.parse(t))
-  );
-
   await pa.bridgeMessage(b1, JSON.stringify({ type: "hello", id: "b1", agent: "claude", label: "B1", doc: "doc1" } satisfies FromBridge));
-  check(pAdaDoc1.length === 1 && joinAda1.length === 1, "ada:doc1 notified");
-  check(
-    pAdaDoc2.length === 0 && joinAda2.length === 0 && pAdaNull.length === 0 && pBobDoc1.length === 0 && joinBob1.length === 0,
-    "unrelated panels NOT notified"
-  );
+  check(pAdaDoc1.length === 1, "ada:doc1 notified");
+  check(pAdaDoc2.length === 0 && pAdaNull.length === 0 && pBobDoc1.length === 0, "unrelated panels NOT notified");
 
   // Concurrent notifyPanels across doc1 and doc2 on fresh user carol (uncached settings) do NOT collide on seqKey
   const bCarol: BridgeSocketEntry = {
@@ -958,9 +943,5 @@ export async function runBridgeSessionsCase(kind: BridgeSessionsCase): Promise<b
     "disconnectAgent cleared b-other doc3 busy"
   );
   check(chatsB.load(localScopeOf("ada", null, "b-other", "t-bo")) === null, "disconnectAgent non-global did not create null log");
-
-  leave1();
-  leave2();
-  leave3();
   return true;
 }

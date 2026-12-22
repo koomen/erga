@@ -23,7 +23,7 @@
 // - sha256Url, the "-" and "_" of base64url made "": the hash is only compared with itself.
 
 import { Arbitrary, Effect, Schema } from "effect";
-import { PersonAgents } from "../../../agents/person/sessions.ts";
+import { TestAgents } from "../../../tests/helpers/person-agents.ts";
 import { Participants, type Tab, type TabSocket } from "../../../document/room/participants.ts";
 import { ASK, seal } from "../../../gate/core.ts";
 import { handle } from "../../../gate/mounts/web.ts";
@@ -143,7 +143,7 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
       kind: "real",
       async drive(plan, observe) {
         const room = makeRoomPool();
-        let personAgents!: PersonAgents;
+        let personAgents!: TestAgents;
         const h = makeHttpsApp({
           signInMode: "oauth",
           onRevoked: async (login, id) => {
@@ -151,7 +151,7 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
             room.participants.evict(login, id);
           },
         });
-        personAgents = new PersonAgents({ sql: objectSql(), platform: h.platform });
+        personAgents = new TestAgents({ sql: objectSql(), platform: h.platform });
         const bob = await h.seedUser("bob", { role: plan.scope === "admin" ? "admin" : "user" });
         await h.seedDoc("bob", "docgr001", "notes");
         const maker: Maker = { login: "bob", provider: bob.provider, subject: bob.sub };
@@ -430,14 +430,14 @@ defineOracle<SignOutHistory, SignOutHistory, SignOutHistoryObs>({
       name: "real",
       kind: "real",
       async drive(plan, observe) {
-        let personAgents!: PersonAgents;
+        let personAgents!: TestAgents;
         const h = makeHttpsApp({
           signInMode: "oauth",
           onRevoked: async (login, id) => {
             await personAgents.evict(login, id);
           },
         });
-        personAgents = new PersonAgents({ sql: objectSql(), platform: h.platform });
+        personAgents = new TestAgents({ sql: objectSql(), platform: h.platform });
         const ada = await h.seedUser("ada", { role: "admin" });
         const maker: Maker = { login: "ada", provider: ada.provider, subject: ada.sub };
         const grant = await Effect.runPromise(h.grants.make(maker, plan.rawLabel, { scope: "documents" }));

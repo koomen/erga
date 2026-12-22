@@ -99,10 +99,6 @@ const own = <T>(rec: Readonly<Record<string, T>>, key: string): T | undefined =>
 export const bridgeThreadId = (bridge: ConnectedBridge, doc: string | null): string =>
   own(bridge.docThreads, threadKey(doc)) ?? bridge.threadId;
 
-/** Stable wire/client thread identifier for the active agent on `doc`. */
-export const threadKeyFor = (bridge: ConnectedBridge | null, doc: string | null): string =>
-  bridge ? localThreadKey(bridge.id, bridgeThreadId(bridge, doc)) : EMBEDDED_THREAD;
-
 /** Separate ChatTables scope for one connected bridge session on one document. */
 export const localScopeOf = (login: string, doc: string | null, bridgeId: string, threadId: string): string =>
   doc ? `local:${bridgeId}:${threadId}:${doc}:${login}` : `local:${bridgeId}:${threadId}:you:${login}`;
@@ -170,49 +166,43 @@ export function bridgesFor(state: BridgeState, doc: string | null): ConnectedBri
 export const bridgeLabelFor = (bridge: ConnectedBridge, doc: string | null): string =>
   (doc != null ? own(bridge.docLabels, doc) : undefined) ?? bridge.label;
 
-/** The connected bridge currently active for `doc`, or null when disconnected or embedded is active. */
-export function activeBridge(state: BridgeState, doc: string | null): ConnectedBridge | null {
-  const key = threadKey(doc);
-  const pick = own(state.picks, key);
-  if (pick == EMBEDDED_PICK) return null;
-  const available = bridgesFor(state, doc);
-  if (pick && isLocalChoice(pick)) {
-    const id = bridgeIdOf(pick);
-    const chosen = available.find((b) => b.id == id);
-    if (chosen) return chosen;
-    if (own(state.disconnected, key)?.id == id) return null;
-  }
-  if (!available.length) return null;
-  return available[0];
+/**
+ * What `doc`'s thread is on: a connected local agent; one that lost its connection and is kept (`away`: the thread never
+ * goes to another agent by itself); or the built-in one. `thread` is its name on the wire (localThreadKey).
+ */
+export type Selected =
+  | (LocalThread & { readonly on: "connected"; readonly bridge: ConnectedBridge })
+  | (LocalThread & { readonly on: "away"; readonly bridge: DisconnectedBridge })
+  | { readonly on: "embedded"; readonly thread: typeof EMBEDDED_THREAD };
+interface LocalThread {
+  readonly id: string;
+  readonly label: string;
+  readonly threadId: string;
+  readonly thread: string;
 }
 
-/** The disconnected local bridge retained for `doc` (never auto-switched), or null. */
-export function disconnectedBridge(state: BridgeState, doc: string | null): DisconnectedBridge | null {
+const EMBEDDED: Selected = { on: "embedded", thread: EMBEDDED_THREAD };
+
+export function selected(state: BridgeState, doc: string | null): Selected {
   const key = threadKey(doc);
   const pick = own(state.picks, key);
-  if (pick == EMBEDDED_PICK) return null;
+  if (pick == EMBEDDED_PICK) return EMBEDDED;
+  const local = (id: string, label: string, threadId: string) => ({ id, label, threadId, thread: localThreadKey(id, threadId) });
   const available = bridgesFor(state, doc);
-  if (pick && isLocalChoice(pick)) {
-    const id = bridgeIdOf(pick);
-    if (available.some((b) => b.id == id)) return null;
-    const disc = own(state.disconnected, key);
-    if (disc && disc.id == id) return disc;
-  }
-  if (!pick && !available.length && own(state.disconnected, "*")) return own(state.disconnected, "*")!;
-  return null;
+  const id = pick && isLocalChoice(pick) ? bridgeIdOf(pick) : null;
+  const chosen = available.find((b) => b.id == id);
+  const away = own(state.disconnected, pick ? key : "*");
+  if (away && !chosen && (pick ? away.id == id : !available.length))
+    return { on: "away", bridge: away, ...local(away.id, away.label, away.threadId) };
+  const bridge = chosen ?? available.at(0);
+  if (!bridge) return EMBEDDED;
+  return { on: "connected", bridge, ...local(bridge.id, bridgeLabelFor(bridge, doc), bridgeThreadId(bridge, doc)) };
 }
 
-/** Whether `doc` is currently on a local agent thread (either connected or retained while disconnected). */
-export const isLocalSelected = (state: BridgeState, doc: string | null): boolean =>
-  activeBridge(state, doc) !== null || disconnectedBridge(state, doc) !== null;
-
-/** Wire/client thread key currently selected for `doc` (connected local, disconnected local, or embedded). */
-export function selectedThreadKey(state: BridgeState, doc: string | null): string {
-  const active = activeBridge(state, doc);
-  if (active) return threadKeyFor(active, doc);
-  const disc = disconnectedBridge(state, doc);
-  if (disc) return localThreadKey(disc.id, disc.threadId);
-  return EMBEDDED_THREAD;
+/** Whether `doc`'s thread is on this bridge, connected now. */
+export function isActive(state: BridgeState, doc: string | null, id: string): boolean {
+  const now = selected(state, doc);
+  return now.on == "connected" && now.id == id;
 }
 
 /** The menu's options for `doc`: connected (and selected disconnected) local agents, then the built-in models. */
@@ -230,17 +220,16 @@ export function panelOptions(
       ...(b.attached ? { attached: true } : {}),
     })
   );
-  const disc = disconnectedBridge(state, doc);
-  if (disc && !locals.some((o) => o.id == localChoice(disc.id))) {
+  const now = selected(state, doc);
+  if (now.on == "away")
     locals.unshift({
-      id: localChoice(disc.id),
-      label: disc.label,
+      id: localChoice(now.id),
+      label: now.label,
       group: "local",
-      agent: disc.agent,
-      ...(disc.attached ? { attached: true } : {}),
+      agent: now.bridge.agent,
+      ...(now.bridge.attached ? { attached: true } : {}),
       disconnected: true,
     });
-  }
   return [...locals, ...embedded.map((m): PanelOption => ({ ...m, group: "embedded" }))];
 }
 
@@ -402,7 +391,7 @@ export function bridgeStep(state: BridgeState, ev: BridgeEvent): BridgeStepResul
       const target = state.bridges.find((b) => b.id == ev.id);
       if (!target || !target.docs.includes(ev.doc)) return { state, notify: null, ok: false };
       const key = threadKey(ev.doc);
-      const wasActive = activeBridge(state, ev.doc)?.id == ev.id;
+      const wasActive = isActive(state, ev.doc, ev.id);
       const docs = target.docs.filter((d) => d != ev.doc);
       const docLabels = { ...target.docLabels };
       delete docLabels[ev.doc];
@@ -459,13 +448,13 @@ export function bridgeStep(state: BridgeState, ev: BridgeEvent): BridgeStepResul
         };
       };
       for (const d of had.docs) {
-        if (activeBridge(state, d)?.id == had.id) record(d);
+        if (isActive(state, d, had.id)) record(d);
       }
       for (const [k, v] of Object.entries(state.picks)) {
         if (v == choice && !own(disconnected, k) && allowsDoc(had, k || null)) record(k || null);
       }
       if (had.global) {
-        if (activeBridge(state, null)?.id == had.id) record(null);
+        if (isActive(state, null, had.id)) record(null);
         if (had.onlyDoc == null && !bridges.some((b) => b.global && b.onlyDoc == null)) {
           disconnected["*"] = {
             id: had.id,

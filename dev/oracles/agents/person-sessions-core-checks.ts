@@ -2,7 +2,8 @@
 import { Redacted } from "effect";
 import { ChatTables, STALE_MS } from "../../../agents/chat-store.ts";
 import type { AgentConfig } from "../../../agents/models.ts";
-import { dailyLimit, docOf, PersonAgents } from "../../../agents/person/sessions.ts";
+import { dailyLimit, docOf } from "../../../agents/person/sessions.ts";
+import { TestAgents } from "../../../tests/helpers/person-agents.ts";
 import type { FromBridge } from "../../../contracts/bridge/protocol.ts";
 import type { BlobStore } from "../../../document/store/blobs.ts";
 import type { Directory } from "../../../server/directory/index.ts";
@@ -113,7 +114,7 @@ function check(cond: boolean, label: string): void {
 }
 
 /** Subscribes a panel listener and returns a waiter for the next matching event. */
-function makePanelWaiter(pa: PersonAgents, url: string, login: string) {
+function makePanelWaiter(pa: TestAgents, url: string, login: string) {
   const events: Record<string, unknown>[] = [];
   const waiters: Array<{ pred: (m: Record<string, unknown>) => boolean; resolve: (m: Record<string, unknown>) => void }> = [];
   const leave = pa.join(new Request(url, { headers: { "x-erga-login": login } }), (t) => {
@@ -171,7 +172,7 @@ export async function runCoreSessionsCase(kind: CoreSessionsCase): Promise<boole
         get: async (id: string) => ({ id, owner: "ada", slug: "deck", title: "Deck", starterTemplate: "slides" }),
       },
     } as unknown as Platform;
-    const pa = new PersonAgents({ sql: objectSql(), platform });
+    const pa = new TestAgents({ sql: objectSql(), platform });
     const panel = makePanelWaiter(pa, "https://erga.example/api/agent/events", "ada");
     const docPanel = makePanelWaiter(pa, "https://erga.example/api/agent/events?doc=doc-r", "ada");
     type Tool = { name: string; input_schema: { properties: { op: { enum: string[] } } } };
@@ -261,7 +262,7 @@ export async function runCoreSessionsCase(kind: CoreSessionsCase): Promise<boole
     check(docOf(new URL(`https://erga.example/api/agent?doc=${"a".repeat(65)}`)) === null, "65 char doc null");
     check(docOf(new URL("https://erga.example/api/agent")) === null, "missing doc null");
 
-    const pa = new PersonAgents({ sql: objectSql(), platform: makeCorePlatform() });
+    const pa = new TestAgents({ sql: objectSql(), platform: makeCorePlatform() });
     const attLogin = pa.panelAttachment(
       new Request("https://erga.example/api/agent/events?doc=doc1", { headers: { "x-erga-login": "ada" } })
     );
@@ -294,7 +295,7 @@ export async function runCoreSessionsCase(kind: CoreSessionsCase): Promise<boole
         };
       },
     });
-    const pa = new PersonAgents({ sql, platform });
+    const pa = new TestAgents({ sql, platform });
     // Error instance message (not String(e) "Error: boom-err") and NOT cached (TTL=0)
     const stErr = await pa.agentState("ada", "doc1", "https://erga.example", "Ada");
     check(!stErr.enabled && stErr.reason === "the agent's settings couldn't be read (boom-err); try again in a moment", "Error message");
@@ -370,7 +371,7 @@ export async function runCoreSessionsCase(kind: CoreSessionsCase): Promise<boole
         return new Response(JSON.stringify({ ok: true }), { status: 200 });
       },
     });
-    const pa = new PersonAgents({ sql, platform, watch: () => watchCount++ });
+    const pa = new TestAgents({ sql, platform, watch: () => watchCount++ });
     const chats = new ChatTables(sql);
 
     // 1. Admin user on doc1 with explicit name & page: calls `read` WITHOUT `document` (tests `here` + `toolsFor(as(), true)`)
@@ -531,7 +532,7 @@ export async function runCoreSessionsCase(kind: CoreSessionsCase): Promise<boole
       effort: "medium",
     };
     const { store: blobs, saved } = makeBlobStore();
-    const pa = new PersonAgents({ sql, platform: makeCorePlatform({ cfg: async () => cfg }), blobs });
+    const pa = new TestAgents({ sql, platform: makeCorePlatform({ cfg: async () => cfg }), blobs });
     const chats = new ChatTables(sql);
 
     // 1. modelChanged fires when embedded selected, suppressed when local bridge selected
@@ -552,7 +553,7 @@ export async function runCoreSessionsCase(kind: CoreSessionsCase): Promise<boole
       "modelChanged emits embedded model event (still steerable) when not on local bridge"
     );
 
-    // Now connect a local bridge on doc1 so isLocalSelected is true -> modelChanged & embedded agent events suppressed
+    // Now connect a local bridge on doc1 so a local agent is selected -> modelChanged & embedded agent events suppressed
     const bridgeEntry = {
       sockId: "sb-sup",
       info: { login: "ada", grantId: "g1", label: "Local", onlyDoc: null, origin: "https://erga.example" },
@@ -579,7 +580,7 @@ export async function runCoreSessionsCase(kind: CoreSessionsCase): Promise<boole
     );
     wDoc.leave();
 
-    // Embedded agent events suppressed when local bridge becomes selected mid-turn (kills L279 if (!isLocalSelected) -> if (true))
+    // Embedded agent events suppressed when local bridge becomes selected mid-turn
     let releaseRead: (() => void) | null = null;
     let onEnteredRead!: () => void;
     let onTurnDoneSup!: () => void;
@@ -589,7 +590,7 @@ export async function runCoreSessionsCase(kind: CoreSessionsCase): Promise<boole
     const turnDoneSupP = new Promise<void>((r) => {
       onTurnDoneSup = r;
     });
-    const paSup = new PersonAgents({
+    const paSup = new TestAgents({
       sql: objectSql(),
       platform: makeCorePlatform({
         onDocsFetch: async (req) => {
@@ -705,7 +706,7 @@ export async function runCoreSessionsCase(kind: CoreSessionsCase): Promise<boole
     wYou.leave();
 
     // 3. Without blobs dep: image attachment still succeeds without throwing
-    const paNoBlobs = new PersonAgents({ sql: objectSql(), platform: makeCorePlatform() });
+    const paNoBlobs = new TestAgents({ sql: objectSql(), platform: makeCorePlatform() });
     const wNb = makePanelWaiter(paNoBlobs, "https://erga.example/api/agent/events", "ada");
     const idleNb = wNb.nextIdle();
     const rNb = await paNoBlobs.agentPrompt(
@@ -743,7 +744,7 @@ export async function runCoreSessionsCase(kind: CoreSessionsCase): Promise<boole
       onDeleteDoc: (_who, id) => deletedDocs.push(id),
     }),
   };
-  let pa = new PersonAgents(deps);
+  let pa = new TestAgents(deps);
   const chats = new ChatTables(sql);
 
   // 1. Unstarted embedded agentControl: reset clears ChatTables, approve/deny preserves ChatTables & returns ok:false
@@ -818,7 +819,7 @@ export async function runCoreSessionsCase(kind: CoreSessionsCase): Promise<boole
   let wAda = panel();
   const restart = () => {
     wAda.leave();
-    pa = new PersonAgents(deps);
+    pa = new TestAgents(deps);
     wAda = panel();
   };
   const ask1P = wAda.next(

@@ -8,7 +8,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Arbitrary, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
-import { PersonAgents } from "../../../agents/person/sessions.ts";
+import { TestAgents } from "../../../tests/helpers/person-agents.ts";
 import { opsOf, toolsFor } from "../../../agents/tools.ts";
 import { DOC_HEADERS } from "../../../contracts/http/document.ts";
 import { Participants, type Tab, type TabSocket } from "../../../document/room/participants.ts";
@@ -223,7 +223,7 @@ defineOracle<SecurityFix, SecurityFix, { ok: true }>({
             // Bridge sockets for g1 and g2 on standalone PersonAgents.
             let g1CloseCode: number | null = null;
             let g2CloseCode: number | null = null;
-            const agents = new PersonAgents({ sql: objectSql(), platform });
+            const agents = new TestAgents({ sql: objectSql(), platform });
             const c1 = agents.joinBridge(
               { login: "ada", grantId: g1.id, label: g1.label, onlyDoc: null, origin: ORIGIN },
               () => {},
@@ -290,7 +290,7 @@ defineOracle<SecurityFix, SecurityFix, { ok: true }>({
               events: false,
               grant: g1.id,
             });
-            const pushAgents = new PersonAgents({ sql: objectSql(), platform });
+            const pushAgents = new TestAgents({ sql: objectSql(), platform });
             const cIdle = pushAgents.joinBridge(
               { login: "ada", grantId: g1.id, label: g1.label, onlyDoc: null, origin: ORIGIN },
               () => {},
@@ -341,7 +341,7 @@ defineOracle<SecurityFix, SecurityFix, { ok: true }>({
             const g1 = await Effect.runPromise(grants.make(ada, "Erga Bridge", { scope: "documents" }));
 
             let adaBridgeCloseCode: number | null = null;
-            const agents = new PersonAgents({ sql: objectSql(), platform });
+            const agents = new TestAgents({ sql: objectSql(), platform });
             const cAda = agents.joinBridge(
               { login: "ada", grantId: g1.id, label: g1.label, onlyDoc: null, origin: ORIGIN },
               () => {},
@@ -396,7 +396,7 @@ defineOracle<SecurityFix, SecurityFix, { ok: true }>({
             const { dir, grants, platform, ada } = await makeHarness();
             const g = await Effect.runPromise(grants.make(ada, "Erga Bridge", { scope: "documents" }));
             let closed = false;
-            const agents = new PersonAgents({ sql: objectSql(), platform });
+            const agents = new TestAgents({ sql: objectSql(), platform });
             const conn = agents.joinBridge(
               { login: "ada", grantId: g.id, label: g.label, onlyDoc: null, origin: ORIGIN },
               () => {},

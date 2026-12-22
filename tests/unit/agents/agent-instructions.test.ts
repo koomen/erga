@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Redacted } from "effect";
 import * as Y from "yjs";
-import { PersonAgents } from "../../../agents/person/sessions.ts";
+import { TestAgents } from "../../helpers/person-agents.ts";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { writePinnedOrigin } from "../../../bridge/core/updater.ts";
 import { DriverEvents, type AgentDriver, type AgentHandle, type OpenSessionOptions } from "../../../bridge/drivers/stdio.ts";
@@ -231,7 +231,7 @@ test("built-in page and non-doc agents deliver right guides at startup and injec
       effort: "medium" as const,
     }),
   };
-  const pa = new PersonAgents({ sql: objectSql(), platform });
+  const pa = new TestAgents({ sql: objectSql(), platform });
 
   type CapturedReq = {
     system: { text: string }[];

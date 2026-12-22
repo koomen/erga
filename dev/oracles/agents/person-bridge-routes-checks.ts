@@ -3,19 +3,15 @@
 import * as Effect from "effect/Effect";
 import { HttpServerRequest } from "effect/http";
 import {
-  activeBridge,
   bridgeLabelFor,
   bridgeStep,
   bridgesFor,
-  disconnectedBridge,
   DISMISSED_MAX,
   EMBEDDED_PICK,
   EMPTY_BRIDGES,
-  isLocalSelected,
   localScopeOf,
   panelOptions,
-  selectedThreadKey,
-  threadKeyFor,
+  selected,
   type BridgeState,
 } from "../../../agents/person/bridge.ts";
 import { agentApi, isAgentPath, ROUTES } from "../../../agents/person/routes.ts";
@@ -45,6 +41,16 @@ const baseBridge = (id: string, connectedAt = 1, extra: Record<string, unknown> 
   connectedAt,
   ...extra,
 });
+
+/** The bridge that `doc`'s thread is on, if it is connected; and the one it keeps, if that one is away. */
+export const connectedOn = (state: BridgeState, doc: string | null) => {
+  const now = selected(state, doc);
+  return now.on == "connected" ? now.bridge : null;
+};
+export const awayOn = (state: BridgeState, doc: string | null) => {
+  const now = selected(state, doc);
+  return now.on == "away" ? now.bridge : null;
+};
 
 /** Exhaustive deterministic checks for agents/person/bridge.ts covering all sorting, reconnect, pick, disconnect, dismiss, and unbind edge cases. */
 export function checkBridgeDeep(): void {
@@ -90,34 +96,30 @@ export function checkBridgeDeep(): void {
     "bridgeLabelFor null ignores '' key"
   );
 
-  // 2. activeBridge & disconnectedBridge & isLocalSelected edge cases
+  // 2. selected: edge cases
   // Explicit pick local:g-older selects g-older over newer g-new
   const pickOlder = bridgeStep(st, { on: "select", doc: "doc2", choice: localChoice("g-older") });
   assertEq(pickOlder.ok, true, "select g-older ok");
-  assertEq(activeBridge(pickOlder.state, "doc2")?.id, "g-older", "activeBridge honors explicit local pick");
-  assertEq(disconnectedBridge(pickOlder.state, "doc2"), null, "disconnectedBridge null when chosen is active");
-  assertEq(isLocalSelected(pickOlder.state, "doc2"), true, "isLocalSelected true when active");
+  assertEq(connectedOn(pickOlder.state, "doc2")?.id, "g-older", "connectedOn honors explicit local pick");
 
   // Explicit pick of local:missing (neither available nor disconnected) falls through to available[0] (or null if none)
   const stalePickState: BridgeState = { ...st, picks: { ...st.picks, doc2: localChoice("ghost"), doc3: "not-a-local-pick" } };
-  assertEq(activeBridge(stalePickState, "doc2")?.id, "g-new", "activeBridge falls through stale pick to available[0]");
-  assertEq(activeBridge(stalePickState, "doc3")?.id, "g-new", "activeBridge falls through non-local pick to available[0]");
+  assertEq(connectedOn(stalePickState, "doc2")?.id, "g-new", "connectedOn falls through stale pick to available[0]");
+  assertEq(connectedOn(stalePickState, "doc3")?.id, "g-new", "connectedOn falls through non-local pick to available[0]");
   assertEq(
-    activeBridge({ ...EMPTY_BRIDGES, picks: { doc2: localChoice("ghost") } }, "doc2"),
+    connectedOn({ ...EMPTY_BRIDGES, picks: { doc2: localChoice("ghost") } }, "doc2"),
     null,
-    "activeBridge null when stale pick & no available"
+    "connectedOn null when stale pick & no available"
   );
-  assertEq(isLocalSelected({ ...EMPTY_BRIDGES }, "doc2"), false, "isLocalSelected false when neither active nor disc");
 
   // Disconnected bridge chosen by pick blocks auto-switching to available g-new!
   const discOlder = bridgeStep(pickOlder.state, { on: "disconnect", id: "g-older", now: 500 }).state;
-  assertEq(activeBridge(discOlder, "doc2"), null, "activeBridge null when picked bridge is disconnected (even with g-new available)");
-  assertEq(disconnectedBridge(discOlder, "doc2")?.id, "g-older", "disconnectedBridge returns picked disconnected bridge");
-  assertEq(disconnectedBridge(discOlder, "doc2")?.disconnectedAt, 500, "disconnect records explicit now");
-  assertEq(isLocalSelected(discOlder, "doc2"), true, "isLocalSelected true when only disconnectedBridge set");
-  assertEq(selectedThreadKey(discOlder, "doc2"), `local:g-older:tg2`, "selectedThreadKey uses disconnected bridge");
+  assertEq(connectedOn(discOlder, "doc2"), null, "connectedOn null when picked bridge is disconnected (even with g-new available)");
+  assertEq(awayOn(discOlder, "doc2")?.id, "g-older", "awayOn returns picked disconnected bridge");
+  assertEq(awayOn(discOlder, "doc2")?.disconnectedAt, 500, "disconnect records explicit now");
+  assertEq(selected(discOlder, "doc2").thread, `local:g-older:tg2`, "selected.thread uses disconnected bridge");
 
-  // Synthetic state: when disconnected[doc2] holds g-new, bridgesFor filters g-new out and disconnectedBridge returns it
+  // Synthetic state: when disconnected[doc2] holds g-new, bridgesFor filters g-new out and awayOn returns it
   const bothAvailAndDisc: BridgeState = {
     ...st,
     picks: { doc2: localChoice("g-new") },
@@ -128,14 +130,14 @@ export function checkBridgeDeep(): void {
     false,
     "bridgesFor filters disconnected id"
   );
-  assertEq(disconnectedBridge(bothAvailAndDisc, "doc2")?.id, "g-new", "disconnectedBridge returns disconnected entry when shadowed");
+  assertEq(awayOn(bothAvailAndDisc, "doc2")?.id, "g-new", "awayOn returns disconnected entry when shadowed");
   // Synthetic state: pick=local:g-older (not available) while disconnected[doc2] holds DIFFERENT bridge id "other" -> null (L191)
   const mismatchDisc: BridgeState = {
     ...EMPTY_BRIDGES,
     picks: { doc2: localChoice("g-older") },
     disconnected: { doc2: { id: "other", agent: "claude", label: "L", threadId: "t", disconnectedAt: 1 } },
   };
-  assertEq(disconnectedBridge(mismatchDisc, "doc2"), null, "disconnectedBridge null when disconnected id differs from pick");
+  assertEq(awayOn(mismatchDisc, "doc2"), null, "awayOn null when disconnected id differs from pick");
 
   // Pick = embedded suppresses disconnected["*"] too (L185, L193)
   let onlyOneGlobal = bridgeStep(EMPTY_BRIDGES, {
@@ -150,12 +152,8 @@ export function checkBridgeDeep(): void {
   assertEq(discStar.disconnected["*"]?.id, "g1", "disconnect last global records disconnected['*']");
   assertEq(discStar.disconnected["*"]?.attached, true, "disconnect preserves attached on disconnected['*']");
   assertEq(discStar.disconnected["*"]?.disconnectedAt, 0, "disconnect omits now -> 0");
-  assertEq(disconnectedBridge(discStar, null), null, "disconnectedBridge null when pick is embedded despite disconnected['*']");
-  assertEq(
-    disconnectedBridge(discStar, "doc9")?.id,
-    "g1",
-    "disconnectedBridge falls back to disconnected['*'] when no pick & no available"
-  );
+  assertEq(awayOn(discStar, null), null, "awayOn null when pick is embedded despite disconnected['*']");
+  assertEq(awayOn(discStar, "doc9")?.id, "g1", "awayOn falls back to disconnected['*'] when no pick & no available");
   assertEq(
     panelOptions(discStar, "doc9", [{ id: "sonnet", label: "Sonnet" }])[0]?.attached,
     true,
@@ -345,7 +343,6 @@ export function checkBridgeDeep(): void {
   assertEq(selNull.notify, [""], "select doc=null notifies ['']");
   assertEq(localScopeOf("ada", "doc1", "b1", "t1"), "local:b1:t1:doc1:ada", "localScopeOf doc");
   assertEq(localScopeOf("ada", null, "b1", "t1"), "local:b1:t1:you:ada", "localScopeOf null");
-  assertEq(threadKeyFor(null, "doc1"), "embedded", "threadKeyFor null");
 }
 
 /** Exhaustive HTTP & WebSocket route checks for agents/person/routes.ts covering all AgentApi handlers, service mode, headers, errors, and trailing slashes. */

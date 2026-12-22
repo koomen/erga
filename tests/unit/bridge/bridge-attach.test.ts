@@ -31,7 +31,7 @@ import {
   type AttachIO,
 } from "../../../bridge/attach/driver.ts";
 import { INITIAL_MIRROR_STATE, mirrorStep, type MirrorState } from "../../../bridge/attach/transcript.ts";
-import { PersonAgents } from "../../../agents/person/sessions.ts";
+import { TestAgents } from "../../helpers/person-agents.ts";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { HC_TERMINAL_IDENTITY_VARS, saveAttachmentsToDisk, withoutHcTerminalIdentity } from "../../../bridge/core/daemon-io.ts";
 import type { AgentDriver } from "../../../bridge/drivers/stdio.ts";
@@ -850,8 +850,8 @@ test("attached images reach a bridge-connected terminal agent as readable local 
     agentSettings: async () => ({ missing: "no API keys configured" }),
     directory: { route: async (id: string) => ({ id, owner: "ada", test: false }), users: { isAdmin: async () => false } },
   });
-  const agents = new PersonAgents({ sql: objectSql(), platform });
-  const handles = new Map<Bun.ServerWebSocket<undefined>, ReturnType<PersonAgents["joinBridge"]>>();
+  const agents = new TestAgents({ sql: objectSql(), platform });
+  const handles = new Map<Bun.ServerWebSocket<undefined>, ReturnType<TestAgents["joinBridge"]>>();
 
   const server = Bun.serve<undefined>({
     hostname: "127.0.0.1",

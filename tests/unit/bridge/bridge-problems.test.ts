@@ -10,7 +10,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as Effect from "effect/Effect";
 import * as Y from "yjs";
-import { PersonAgents } from "../../../agents/person/sessions.ts";
+import { TestAgents } from "../../helpers/person-agents.ts";
 import { createAttachedHandle, type AttachIO } from "../../../bridge/attach/driver.ts";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { PROBLEMS_FILE, type BridgeProblemsFile } from "../../../bridge/core/problems.ts";
@@ -214,7 +214,7 @@ test("server ProblemTracker + PersonAgents: attributes to last agent writer, hol
     exec: <T>(q: string, ...p: (string | number | null)[]) => db.query(q).all(...p) as T[],
     transaction: <R>(f: () => R) => db.transaction(f)(),
   };
-  const agents = new PersonAgents({ sql, platform: {} as Platform });
+  const agents = new TestAgents({ sql, platform: {} as Platform });
   const rMcp = agents.reportProblem("ada", delivered[0]);
   expect(rMcp.deliveredToBridge).toBe(false);
   const drained = agents.takeProblems("ada", "grant-1");
@@ -458,7 +458,7 @@ test("POST /mcp and POST /api/tools drain pendingProblems into the next tool res
     exec: <T>(q: string, ...p: (string | number | null)[]) => db.query(q).all(...p) as T[],
     transaction: <R>(f: () => R) => db.transaction(f)(),
   };
-  const agents = new PersonAgents({ sql: agentSql, platform: {} as Platform });
+  const agents = new TestAgents({ sql: agentSql, platform: {} as Platform });
   const platform = {
     directory: dir,
     grants,

@@ -5,6 +5,7 @@
 import { expect, test } from "bun:test";
 import { ChatTables } from "../../../agents/chat-store";
 import { PersonAgents } from "../../../agents/person/sessions";
+import { TestAgents } from "../../helpers/person-agents.ts";
 import { objectSql } from "../../helpers/memory-sql";
 import { fakePlatform } from "../../helpers/platform";
 import { until } from "../../helpers/until";
@@ -26,7 +27,7 @@ const answered = (a: PersonAgents, doc: string | null) =>
   });
 
 test("a message, its answer and its events stay in the thread of their document; a new conversation clears that thread only", async () => {
-  const a = new PersonAgents({ sql: objectSql(), platform });
+  const a = new TestAgents({ sql: objectSql(), platform });
   const heard: Record<string, number> = { app: 0, a: 0, b: 0 };
   const panel = (key: string, doc: string | null) =>
     a.join(new Request(`http://x/api/agent/events${doc ? `?doc=${doc}` : ""}`, { headers: { "x-erga-login": "ada" } }), () => heard[key]++);
@@ -68,7 +69,7 @@ test("a run that a restart cut off goes on in its own thread", async () => {
       at: Date.now() - 21_000,
     },
   });
-  const a = new PersonAgents({ sql, platform });
+  const a = new TestAgents({ sql, platform });
   await a.wake();
   await answered(a, "doc-a");
   expect(await shown(a, "doc-a")).toEqual(["user: Hi", "assistant: Woke."]);

@@ -10,6 +10,7 @@
 
 import { expect, test } from "bun:test";
 import { PersonAgents } from "../../../agents/person/sessions";
+import { TestAgents } from "../../helpers/person-agents.ts";
 import { openCodexApp, type CodexPort } from "../../../bridge/drivers/codex-app";
 import { Deliveries, deliverPrompt, deliveryStep, type DeliveryEffect, type Sent } from "../../../bridge/core/deliveries";
 import type { AgentConnection } from "../../../bridge/core/daemon-types";
@@ -466,7 +467,7 @@ function personAgents(steerWaitMs?: number, beforeRoute?: () => Promise<void>, b
     },
   });
   const sql = sqliteChat();
-  const agents = new PersonAgents({ sql, platform, steerWaitMs });
+  const agents = new TestAgents({ sql, platform, steerWaitMs });
   const at = "http://localhost:4400";
   const got: Record<string, unknown>[] = [];
   const pane: Record<string, unknown>[] = [];

@@ -5,7 +5,7 @@
 import type { ToBridge } from "../../contracts/bridge/protocol.ts";
 import type { DeliveredProblem, PendingProblem } from "../../shared/problem-hold.ts";
 import type { ChatSql } from "../chat-store.ts";
-import { activeBridge, type BridgeState } from "./bridge.ts";
+import { isActive, type BridgeState } from "./bridge.ts";
 
 const PROBLEM_TTL_MS = 60 * 60_000;
 const MAX_PENDING_PER_GRANT = 20;
@@ -53,8 +53,8 @@ export class PersonProblems {
     const matching = bState.bridges.filter(
       (b) => b.grantId == problem.grant && (b.docs.includes(problem.docId) || b.onlyDoc == problem.docId)
     );
-    const active = activeBridge(bState, problem.docId);
-    const targets = active && matching.some((b) => b.id == active.id) ? [active] : matching;
+    const active = matching.find((b) => isActive(bState, problem.docId, b.id));
+    const targets = active ? [active] : matching;
     let delivered = false;
     for (const b of targets) {
       if (sendBridge(who, b.id, msg)) {

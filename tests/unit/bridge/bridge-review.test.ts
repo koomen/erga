@@ -6,8 +6,8 @@ import { expect, test } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { activeBridge, bridgeStep, EMPTY_BRIDGES, panelOptions } from "../../../agents/person/bridge.ts";
-import { PersonAgents } from "../../../agents/person/sessions.ts";
+import { bridgeStep, EMPTY_BRIDGES, panelOptions, selected } from "../../../agents/person/bridge.ts";
+import { TestAgents } from "../../helpers/person-agents.ts";
 import { cachedToken, defaultOrigin, isRemoteSession, login, shouldOpenBrowser, stateDir } from "../../../bridge/core/auth.ts";
 import { ErgaBridgeClient } from "../../../bridge/core/bridge-client.ts";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
@@ -127,7 +127,7 @@ test("PersonAgents removes dead bridges on send failure and enforces edit access
     },
   });
 
-  const agents = new PersonAgents({ sql: sqliteChat(), platform });
+  const agents = new TestAgents({ sql: sqliteChat(), platform });
   const tabMsgs: Record<string, unknown>[] = [];
   const leave = agents.join(
     new Request("http://localhost:4400/api/agent/events?doc=doc-edit", { headers: { "x-erga-login": "pete" } }),
@@ -185,7 +185,7 @@ test("bridge reconnect preserves explicit switch to an embedded model and sets r
   }).state;
   st = bridgeStep(st, { on: "bind", id: "agy-1", doc: "doc1", sessionId: "s1", fallbackThreadId: "t1" }).state;
   st = bridgeStep(st, { on: "select", doc: "doc1", choice: "sonnet" }).state;
-  expect(activeBridge(st, "doc1")).toBeNull();
+  expect(selected(st, "doc1").on).not.toBe("connected");
 
   st = bridgeStep(st, { on: "disconnect", id: "agy-1" }).state;
   st = bridgeStep(st, {
@@ -205,7 +205,7 @@ test("bridge reconnect preserves explicit switch to an embedded model and sets r
     },
   }).state;
   st = bridgeStep(st, { on: "bind", id: "agy-1", doc: "doc1", sessionId: "s1", fallbackThreadId: "t2", reconnect: true }).state;
-  expect(activeBridge(st, "doc1")).toBeNull();
+  expect(selected(st, "doc1").on).not.toBe("connected");
   expect(panelOptions(st, "doc1", [{ id: "sonnet", label: "Sonnet" }]).map((o) => o.id)).toEqual(["local:agy-1", "sonnet"]);
 
   const received: Record<string, unknown>[] = [];

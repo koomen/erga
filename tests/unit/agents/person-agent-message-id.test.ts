@@ -5,6 +5,7 @@
 
 import { expect, test } from "bun:test";
 import { PersonAgents } from "../../../agents/person/sessions";
+import { TestAgents } from "../../helpers/person-agents.ts";
 import { MemoryBlobs } from "../../helpers/memory-store";
 import { objectSql } from "../../helpers/memory-sql";
 import { fakePlatform } from "../../helpers/platform";
@@ -17,7 +18,7 @@ function agents(blobs?: MemoryBlobs) {
     agentSettings: async () => script,
     directory: { users: { isAdmin: async () => false, actsAsAdmin: async () => false }, config: { get: async () => true } },
   });
-  return new PersonAgents({ sql: objectSql(), platform, blobs });
+  return new TestAgents({ sql: objectSql(), platform, blobs });
 }
 
 const users = async (a: PersonAgents) =>

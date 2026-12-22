@@ -2,6 +2,7 @@
 import { expect, test } from "bun:test";
 import { agentApi } from "../../../agents/person/routes";
 import { PersonAgents } from "../../../agents/person/sessions";
+import { TestAgents } from "../../helpers/person-agents.ts";
 import { respond } from "../../../server/http";
 import type { Platform } from "../../../server/platform";
 import { objectSql } from "../../helpers/memory-sql";
@@ -90,7 +91,7 @@ test("the server refuses what the panel would: a PDF sent straight to the agent'
     sessionOf: async () => ({ login: "ada", name: "Ada" }),
     personAgent: () => agents,
   } as unknown as Platform;
-  const agents = new PersonAgents({ sql: objectSql(), platform });
+  const agents = new TestAgents({ sql: objectSql(), platform });
   const send = (body: unknown) =>
     respond(
       agentApi,

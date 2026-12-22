@@ -14,7 +14,7 @@
 
 import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
-import { PersonAgents } from "../../../agents/person/sessions.ts";
+import { TestAgents } from "../../../tests/helpers/person-agents.ts";
 import { Participants, type Tab, type TabSocket } from "../../../document/room/participants.ts";
 import { ASK } from "../../../gate/core.ts";
 import { text } from "../../../server/http.ts";
@@ -207,7 +207,7 @@ defineOracle<OneRuleScenario, OneRuleScenario, OneRuleObs>({
             setTitle: async () => false,
           }
         );
-        let personAgents!: PersonAgents;
+        let personAgents!: TestAgents;
         const h = makeHttpsApp({
           signInMode: "oauth",
           onRevoked: async (login, id) => {
@@ -215,7 +215,7 @@ defineOracle<OneRuleScenario, OneRuleScenario, OneRuleObs>({
             participants.evict(login, id);
           },
         });
-        personAgents = new PersonAgents({ sql: objectSql(), platform: h.platform });
+        personAgents = new TestAgents({ sql: objectSql(), platform: h.platform });
         const root = { login: "root", admin: true };
         const ada = await h.seedUser("ada", { role: "admin" });
         const bob = await h.seedUser("bob", {

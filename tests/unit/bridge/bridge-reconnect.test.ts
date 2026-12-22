@@ -5,8 +5,8 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { activeBridge, bridgeStep, EMPTY_BRIDGES, threadKeyFor } from "../../../agents/person/bridge.ts";
-import { PersonAgents } from "../../../agents/person/sessions.ts";
+import { bridgeStep, EMPTY_BRIDGES, selected } from "../../../agents/person/bridge.ts";
+import { TestAgents } from "../../helpers/person-agents.ts";
 import { BRIDGE_UPDATING } from "../../../contracts/bridge/protocol.ts";
 import { ErgaBridgeClient } from "../../../bridge/core/bridge-client.ts";
 import { createAcpDriver } from "../../../bridge/drivers/acp.ts";
@@ -39,11 +39,11 @@ test("bridgeStep preserves the reset thread on reconnect even when hello/bind ca
     threadId: "sess-old",
     fallbackThreadId: "fb-1",
   }).state;
-  expect(threadKeyFor(activeBridge(st, "doc1"), "doc1")).toBe("local:claude-local:sess-old");
+  expect(selected(st, "doc1").thread).toBe("local:claude-local:sess-old");
 
   // User clicks New Conversation: server rotates doc1's thread to srv-reset-1.
   st = bridgeStep(st, { on: "reset", id: "claude-local", doc: "doc1", nextThreadId: "srv-reset-1" }).state;
-  expect(threadKeyFor(activeBridge(st, "doc1"), "doc1")).toBe("local:claude-local:srv-reset-1");
+  expect(selected(st, "doc1").thread).toBe("local:claude-local:srv-reset-1");
 
   // Transient WS drop followed by reconnect carrying stale sess-old (older bridge) or new ACP sess-fresh (divergent).
   st = bridgeStep(st, { on: "disconnect", id: "claude-local", now: 10 }).state;
@@ -53,7 +53,7 @@ test("bridgeStep preserves the reset thread on reconnect even when hello/bind ca
     reconnect: true,
     bridge: { ...base, doc: "doc1", sessionId: "sess-old", threadId: "sess-old", connectedAt: 11 },
   }).state;
-  expect(threadKeyFor(activeBridge(st, "doc1"), "doc1")).toBe("local:claude-local:srv-reset-1");
+  expect(selected(st, "doc1")).toMatchObject({ on: "connected", thread: "local:claude-local:srv-reset-1" });
 
   st = bridgeStep(st, {
     on: "bind",
@@ -64,7 +64,7 @@ test("bridgeStep preserves the reset thread on reconnect even when hello/bind ca
     fallbackThreadId: "fb-3",
     reconnect: true,
   }).state;
-  expect(threadKeyFor(activeBridge(st, "doc1"), "doc1")).toBe("local:claude-local:srv-reset-1");
+  expect(selected(st, "doc1").thread).toBe("local:claude-local:srv-reset-1");
 
   // On a fresh (non-reconnect) bind with an explicit threadId (e.g. attached session after reset whose sessionId
   // stayed unchanged), threadId takes precedence over sessionId.
@@ -76,7 +76,7 @@ test("bridgeStep preserves the reset thread on reconnect even when hello/bind ca
     threadId: "attached-thread-2",
     fallbackThreadId: "fb-4",
   }).state;
-  expect(threadKeyFor(activeBridge(st, "doc1"), "doc1")).toBe("local:claude-local:attached-thread-2");
+  expect(selected(st, "doc1").thread).toBe("local:claude-local:attached-thread-2");
 });
 
 test("a global bridge whose last bound document is unbound serves every document again, as after a reconnect", () => {
@@ -85,11 +85,11 @@ test("a global bridge whose last bound document is unbound serves every document
     ({ on: "connect", fallbackThreadId: "fb", reconnect, bridge: { ...bridge, sessionId: "sess", connectedAt: 1 } }) as const;
   let st = bridgeStep(EMPTY_BRIDGES, hello(false)).state;
   st = bridgeStep(st, { on: "bind", id: "g", doc: "docA", sessionId: "sess-a", fallbackThreadId: "fb-a" }).state;
-  expect(activeBridge(st, "docB")).toBeNull();
+  expect(selected(st, "docB").on).not.toBe("connected");
   st = bridgeStep(st, { on: "unbind", id: "g", doc: "docA", now: 2 }).state;
-  expect(threadKeyFor(activeBridge(st, "docB"), "docB")).toBe("local:g:sess");
+  expect(selected(st, "docB").thread).toBe("local:g:sess");
   st = bridgeStep(bridgeStep(st, { on: "disconnect", id: "g", now: 3 }).state, hello(true)).state;
-  expect(threadKeyFor(activeBridge(st, "docB"), "docB")).toBe("local:g:sess");
+  expect(selected(st, "docB")).toMatchObject({ on: "connected", thread: "local:g:sess" });
 });
 
 test("PersonAgents preserves thread history and in-flight reply across reset + mid-turn WS reconnect", async () => {
@@ -97,7 +97,7 @@ test("PersonAgents preserves thread history and in-flight reply across reset + m
     agentSettings: async () => ({ missing: "no API keys configured" }),
     directory: { route: async (id: string) => ({ id, owner: "ada", test: false }), users: { isAdmin: async () => false } },
   });
-  const agents = new PersonAgents({ sql: sqliteChat(), platform });
+  const agents = new TestAgents({ sql: sqliteChat(), platform });
   const origin = "http://localhost:4400";
   const info = { login: "ada", grantId: "g1", label: "Erga Bridge", onlyDoc: null, origin };
 
@@ -371,7 +371,7 @@ test("a bridge that closes to restart for an update leaves its agent 'updating' 
     agentSettings: async () => ({ missing: "no API keys configured" }),
     directory: { route: async (id: string) => ({ id, owner: "ada", test: false }), users: { isAdmin: async () => false } },
   });
-  const agents = new PersonAgents({ sql: sqliteChat(), platform });
+  const agents = new TestAgents({ sql: sqliteChat(), platform });
   const origin = "http://localhost:4400";
   const info = { login: "ada", grantId: "g1", label: "Erga Bridge", onlyDoc: null, origin };
   for (const [code, updating] of [

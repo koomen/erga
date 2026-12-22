@@ -3,27 +3,23 @@
 import { Arbitrary, Effect, Schema } from "effect";
 import { HttpServerRequest } from "effect/http";
 import {
-  activeBridge as realActiveBridge,
   allowsDoc as realAllowsDoc,
   type BridgeEvent,
   type BridgeState,
   bridgeLabelFor as realBridgeLabelFor,
   bridgeStep as realBridgeStep,
   bridgeThreadId as realBridgeThreadId,
-  disconnectedBridge as realDisconnectedBridge,
   EMPTY_BRIDGES,
-  isLocalSelected as realIsLocalSelected,
   localScopeOf,
   panelOptions as realPanelOptions,
-  selectedThreadKey as realSelectedThreadKey,
-  threadKeyFor,
+  selected,
 } from "../../../agents/person/bridge.ts";
 import { agentApi, isAgentPath } from "../../../agents/person/routes.ts";
 import { localChoice } from "../../../contracts/bridge/protocol.ts";
 import { CurrentPlatform, toWeb } from "../../../server/http.ts";
 import type { Platform } from "../../../server/platform.ts";
 import { defineOracle, differs, pass, type Verdict, violation } from "../index.ts";
-import { checkBridgeDeep, checkRoutesDeep } from "./person-bridge-routes-checks.ts";
+import { awayOn, checkBridgeDeep, checkRoutesDeep, connectedOn } from "./person-bridge-routes-checks.ts";
 import {
   TOY_EMPTY_BRIDGES,
   toyActiveBridge,
@@ -121,9 +117,9 @@ const EMBEDDED_OPTS = [{ id: "sonnet", label: "Sonnet", key: "server" as const }
 function snapshotBridge(
   state: BridgeState,
   api: {
-    active: typeof realActiveBridge;
-    disconnected: typeof realDisconnectedBridge;
-    selectedThread: typeof realSelectedThreadKey;
+    active: typeof connectedOn;
+    disconnected: typeof awayOn;
+    selectedThread: (state: BridgeState, doc: string | null) => string;
     options: typeof realPanelOptions;
     allows: typeof realAllowsDoc;
     threadId: typeof realBridgeThreadId;
@@ -145,7 +141,6 @@ function snapshotBridge(
       return x ? `${x.id}:${x.threadId}:${x.attached ? "a" : ""}` : null;
     }),
     selectedThread: docs.map((d) => api.selectedThread(state, d)),
-    localSelected: docs.map((d) => realIsLocalSelected(state, d)),
     dismissed: state.dismissed,
     options: docs.map((d) =>
       api
@@ -159,9 +154,9 @@ function driveBridge(
   api: {
     initial: BridgeState;
     step: typeof realBridgeStep;
-    active: typeof realActiveBridge;
-    disconnected: typeof realDisconnectedBridge;
-    selectedThread: typeof realSelectedThreadKey;
+    active: typeof connectedOn;
+    disconnected: typeof awayOn;
+    selectedThread: (state: BridgeState, doc: string | null) => string;
     options: typeof realPanelOptions;
     allows: typeof realAllowsDoc;
     threadId: typeof realBridgeThreadId;
@@ -189,15 +184,10 @@ function driveBridge(
       const b0 = state.bridges[0] ?? null;
       const scopeDoc = localScopeOf("ada", "doc1", "b1", "t1");
       const scopeYou = localScopeOf("ada", null, "b1", "t1");
-      const tkNull = threadKeyFor(null, "doc1");
-      const tkSome = b0 ? threadKeyFor(b0, "doc1") : "embedded";
-      const localSel = realIsLocalSelected(state, "doc1");
       const protoThread = b0 ? api.threadId(b0, "constructor") : "ok";
       const protoLabel = b0 ? realBridgeLabelFor(b0, "constructor") : "ok";
       observe("helpers", {
-        scopeOk:
-          scopeDoc === "local:b1:t1:doc1:ada" && scopeYou === "local:b1:t1:you:ada" && tkNull === "embedded" && typeof tkSome === "string",
-        localSelType: typeof localSel === "boolean",
+        scopeOk: scopeDoc === "local:b1:t1:doc1:ada" && scopeYou === "local:b1:t1:you:ada",
         protoSafe: typeof protoThread === "string" && typeof protoLabel === "string",
       });
     }
@@ -248,9 +238,9 @@ function driveBridge(
 const REAL_BRIDGE_API = {
   initial: EMPTY_BRIDGES,
   step: realBridgeStep,
-  active: realActiveBridge,
-  disconnected: realDisconnectedBridge,
-  selectedThread: realSelectedThreadKey,
+  active: connectedOn,
+  disconnected: awayOn,
+  selectedThread: (state: BridgeState, doc: string | null) => selected(state, doc).thread,
   options: realPanelOptions,
   allows: realAllowsDoc,
   threadId: realBridgeThreadId,
@@ -417,11 +407,11 @@ defineOracle<readonly RawBridgeOp[]>({
         }
       }
       if (o.checkpoint === "helpers") {
-        const v = o.value as { scopeOk: boolean; localSelType: boolean; protoSafe: boolean };
-        if (!v.scopeOk || !v.localSelType || !v.protoSafe) {
+        const v = o.value as { scopeOk: boolean; protoSafe: boolean };
+        if (!v.scopeOk || !v.protoSafe) {
           return violation("AGENTS-BRIDGE-01", "helpers", "bridge helpers or prototype-key doc lookup failed", {
             actual: v,
-            expected: { scopeOk: true, localSelType: true, protoSafe: true },
+            expected: { scopeOk: true, protoSafe: true },
           });
         }
       }

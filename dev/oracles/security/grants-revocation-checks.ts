@@ -2,7 +2,7 @@
 // Pure helper module (no defineOracle), imported only by `dev/oracles/security/grants-revocation.ts`.
 
 import * as Effect from "effect/Effect";
-import { PersonAgents } from "../../../agents/person/sessions.ts";
+import { TestAgents } from "../../../tests/helpers/person-agents.ts";
 import type { BridgeSocketEntry, PanelSocketEntry } from "../../../agents/person/sockets.ts";
 import { PING, PONG } from "../../../contracts/room/socket.ts";
 import { Participants, type Tab, type TabSocket } from "../../../document/room/participants.ts";
@@ -771,11 +771,9 @@ export async function checkSocketEvictionBoundaries(failures: string[]): Promise
     const hpBob = makeHibPanel("bob");
     const hpAda = makeHibPanel("ada");
 
-    const agents = new PersonAgents({
-      sql: objectSql(),
-      platform: h.platform,
-      sockets: { bridges: () => hibBridges, panels: () => hibPanels },
-    });
+    const agents = new TestAgents({ sql: objectSql(), platform: h.platform });
+    for (const b of hibBridges) agents.bridges.set(b.sockId, b);
+    for (const p of hibPanels) agents.panels.add(p);
 
     const sent1: string[] = [];
     let c1Code: number | null = null;
@@ -914,7 +912,7 @@ export async function checkSocketEvictionBoundaries(failures: string[]): Promise
     // Defense-in-depth on unwired sockets: revoked grant closes (4401) AND revoked user access closes (4401) with live grant.
     let unwiredCode: number | null = null;
     let unwiredReason: string | null = null;
-    const unwired = new PersonAgents({ sql: objectSql(), platform: h.platform });
+    const unwired = new TestAgents({ sql: objectSql(), platform: h.platform });
     const g3 = await Effect.runPromise(h.grants.make(bobMaker, "B3", { scope: "documents" }));
     const c3 = unwired.joinBridge(
       { login: "bob", grantId: g3.id, label: g3.label, onlyDoc: null, origin: `https://${APP_HOST}` },
@@ -942,7 +940,7 @@ export async function checkSocketEvictionBoundaries(failures: string[]): Promise
     await c4.message(PING);
 
     // No-auth platform fast path handles hello without grants/users.
-    const noAuthAgents = new PersonAgents({
+    const noAuthAgents = new TestAgents({
       sql: objectSql(),
       platform: { ...h.platform, grants: undefined as never, directory: {} as never },
     });

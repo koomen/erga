@@ -2,6 +2,7 @@
 import { ChatTables } from "../../../agents/chat-store.ts";
 import { localScopeOf } from "../../../agents/person/bridge.ts";
 import { PersonAgents } from "../../../agents/person/sessions.ts";
+import { TestAgents } from "../../../tests/helpers/person-agents.ts";
 import type { BridgeSocketEntry, PanelSocketEntry } from "../../../agents/person/sockets.ts";
 import type { FromBridge } from "../../../contracts/bridge/protocol.ts";
 import { PING, PONG } from "../../../contracts/room/socket.ts";
@@ -685,10 +686,10 @@ export async function runAuthSessionsCase(kind: AuthSessionsCase): Promise<boole
     );
     check((await pa.conversation("ada", "doc1")).items.length === stB1Before.items.length, "tombstone drops event frame");
 
-    // In-memory evict WITHOUT deps.sockets exercises bridgeSockets loop (L854-855) + SQL cleanup + at === 0 boundary (L844 at >= 0)
+    // evict with sockets that the host does not list exercises bridgeSockets loop (L854-855) + SQL cleanup + at === 0 boundary (L844 at >= 0)
     const sqlMem = objectSql();
     let memAuthCalls = 0;
-    const paMem = new PersonAgents({
+    const paMem = new TestAgents({
       sql: sqlMem,
       platform: makeBridgePlatform({ grantsLive: async () => (++memAuthCalls, true) }),
     });
@@ -872,14 +873,14 @@ export async function runAuthSessionsCase(kind: AuthSessionsCase): Promise<boole
     userOk = true;
 
     let onlyGrantCalls = 0;
-    const paOnlyG = new PersonAgents({
+    const paOnlyG = new TestAgents({
       sql: objectSql(),
       platform: makeBridgePlatform({ grantsLive: async () => (++onlyGrantCalls, true) }),
     });
     await paOnlyG.bridgeMessage(mkBridge("og1", "ada", "g1"), PONG);
     check(onlyGrantCalls === 1, "only grants.live triggers auth");
     let onlyUserCalls = 0;
-    const paOnlyU = new PersonAgents({
+    const paOnlyU = new TestAgents({
       sql: objectSql(),
       platform: makeBridgePlatform({ usersAllowed: async () => (++onlyUserCalls, true) }),
     });
@@ -888,7 +889,7 @@ export async function runAuthSessionsCase(kind: AuthSessionsCase): Promise<boole
 
     let capAuthCalls = 0;
     let allowCap = true;
-    const paCap = new PersonAgents({
+    const paCap = new TestAgents({
       sql: objectSql(),
       platform: makeBridgePlatform({ grantsLive: async () => (++capAuthCalls, allowCap) }),
     });
