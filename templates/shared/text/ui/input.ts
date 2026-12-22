@@ -55,6 +55,8 @@ export function bind(ts: TextState): void {
   // Reconciles native DOM mutations the editor couldn't prevent (non-cancelable beforeinput, macOS inline predictive
   // text, autocorrect, Safari composition commit events, or direct browser replacements).
   on("input", (e) => {
+    // A form control's input is no typing in the text: what the page's script writes as it hears it is not the person's.
+    if ((e.target as Element).matches?.("input, select, textarea")) return;
     if (h.readOnly || h.composing || h.rendering) return;
     reconcileInput(ts, e as InputEvent);
   });
@@ -459,7 +461,11 @@ function tick(ts: TextState, e: MouseEvent): void {
     changes: { from, to: from + tag[0].length, insert: setChecked(tag[0], !/\schecked\b/i.test(tag[0])) },
     userEvent: "input.check",
   });
-  setTimeout(() => h.showChecks());
+  setTimeout(() => {
+    h.showChecks();
+    // The page's script hears of the tick, which the cancelled click kept from it.
+    if (box.isConnected) for (const type of ["input", "change"]) box.dispatchEvent(new Event(type, { bubbles: true }));
+  });
 }
 
 function selectionchange(ts: TextState): void {

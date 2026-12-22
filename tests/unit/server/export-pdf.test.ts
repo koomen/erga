@@ -83,6 +83,7 @@ describe("print CSS and reader/template print hooks", () => {
     for (const token of [
       "erga-controls",
       "erga-comments",
+      "erga-label",
       "erga-slash",
       "erga-draft",
       "::highlight(erga-comment)",

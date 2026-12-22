@@ -94,7 +94,8 @@ const editing = (): Editing | null => ("mode" in state ? state.mode : null);
 let collab: Collab | null = null;
 /** The text editor's half (templates/shared/text/ui/text.ts), once a page that takes typing has started its editor. */
 let textHalf: TextRuntime | null = null;
-let bindPhrases: ((page: Page) => void) | undefined;
+let bindPhrases: typeof import("./phrases").bindPhrases | undefined;
+let phrases: ReturnType<typeof import("./phrases").bindPhrases>;
 /** The page with its source, while it is edited; `editor`: its text editor, where the page takes typing. */
 let page: Page | null = null;
 let editor: TextEditor | null = null;
@@ -738,7 +739,7 @@ function edit(c: Collab, m: Editing, back: Carry | null, served: string | null) 
   editor = page.editor;
   if (editor && !m.comment) {
     bindUndoFeedback(page.core);
-    bindPhrases?.(page);
+    phrases = bindPhrases?.(page);
   }
   if (served != null && served != text) page.applyExternal(changesBetween(served, text));
   // The page's own API, imported before the person's first edit asks for it.
@@ -1025,4 +1026,5 @@ const tone = pageTone(window, (dark) => {
   signsDark(dark);
   slash?.dark(dark);
   comments?.dark(dark);
+  phrases?.dark(dark);
 });

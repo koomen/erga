@@ -292,7 +292,7 @@ export function prepareUnit(ed: EditorCore, el: Element): void {
   if (el.getAttribute("contenteditable") == "false" && !el.classList.contains("erga-locked")) el.removeAttribute("contenteditable");
   for (let p = el.parentElement; p && p != ed.host; p = p.parentElement) unmarkIsland(ed, p);
   for (const atom of el.querySelectorAll("*"))
-    if (M.ATOMIC.has(atom.localName) || atom.hasAttribute(M.NO_EDIT_ATTR) || atom.hasAttribute("data-copy-key")) {
+    if (M.ATOMIC.has(atom.localName) || atom.matches(`[${M.NO_EDIT_ATTR}], [data-copy-key], ${M.CONTROL_ROLE}`)) {
       keepOwn(ed, atom);
       atom.setAttribute("contenteditable", "false");
     }

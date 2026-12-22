@@ -18,8 +18,9 @@
   <div class="press">Press</div>
 </div>
 <div class="mount" id="m1" data-erga-noedit style="margin:4px auto"></div>
-<script type="application/json" data-copy>{ "join" : "Join the hike", "other": "Join the hike" }</script>
-<button data-copy-key="join"></button> <button id="redraw">Run the script again</button>
+<script type="application/json" data-copy>{ "join" : "Join the hike", "other": "Join the hike", "day": "Sunday" }</script>
+<button data-copy-key="join"></button> <button><b data-copy-key="other"></b> <i data-copy-key="day"></i></button> <button id="redraw">Run the script again</button>
+<p>See the <span id="tab" role="tab" tabindex="0">weather</span>. <label><input id="rain" type="checkbox"> Show rain</label> <span id="sky">Dry</span> <span id="heard" data-erga-noedit></span></p>
 <script src="hike.js"></script>
 <div id="box" contenteditable="true"><p id="own">Own editable</p></div>
 <div id="scratch" contenteditable data-erga-noedit><p>Scratch</p></div>

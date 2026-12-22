@@ -78,14 +78,19 @@ defineOracle<Edit, Edit, { edit: unknown[]; undo: unknown[]; redo: unknown[]; re
         bindPhrases(page);
         if (kind == "readOnly") page.setReadOnly(true);
         const label = doc.querySelector("[data-copy-key]")!;
-        label.click();
+        // A click edits words in the text; a button runs on a click, and F2 (or its pencil) edits its label.
+        const open = () =>
+          kind == "inline"
+            ? label.click()
+            : label.dispatchEvent(Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), { key: "F2" }));
+        open();
         const box = label.querySelector("[contenteditable]");
         observe("opened", !!box);
         if (kind == "readOnly") {
           // The source lock can also arrive after the click. The box must cancel a pending input
           // itself, even when blur has detached it and the event cannot reach the document.
           page.setReadOnly(false);
-          label.click();
+          open();
           const pending = label.querySelector("[contenteditable]")!;
           page.setReadOnly(true);
           pending.dispatchEvent(new Event("blur"));
@@ -122,7 +127,7 @@ defineOracle<Edit, Edit, { edit: unknown[]; undo: unknown[]; redo: unknown[]; re
           other.remove();
           observe("ambiguous", [snapshot(), box.isConnected, notices.at(-1)]);
           // The page redraws between beforeinput and input. The old box can still receive that last event.
-          label.click();
+          open();
           const stale = label.querySelector("[contenteditable]")!;
           stale.dispatchEvent(new Event("beforeinput", { bubbles: true, cancelable: true }));
           label.textContent = value;
@@ -130,7 +135,7 @@ defineOracle<Edit, Edit, { edit: unknown[]; undo: unknown[]; redo: unknown[]; re
           stale.dispatchEvent(new Event("input", { bubbles: true }));
           observe("redraw", [snapshot(), notices.at(-1)]);
           // A remote edit arrives after the browser changed the box but before it delivered input.
-          label.click();
+          open();
           const outside = (insert: string) => {
             const src = page.state.doc.toString();
             const from = src.indexOf("{"),
@@ -144,7 +149,7 @@ defineOracle<Edit, Edit, { edit: unknown[]; undo: unknown[]; redo: unknown[]; re
           typing.dispatchEvent(new Event("input", { bubbles: true }));
           observe("concurrent", [snapshot(), typing.isConnected, notices.at(-1)]);
           // A collaborator drops and restores the name. Never let stale words overwrite their edit.
-          label.click();
+          open();
           outside("{}");
           outside('{"join":"Go"}');
           const active = label.querySelector("[contenteditable]");

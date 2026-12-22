@@ -40,15 +40,44 @@ journey("a page with parts of its own: keys go where the caret is", () => {
   let ed: Editor;
 
   // The page's own contenteditable box is text like any other. The editor did not save what a person typed in it.
-  test("the page’s editable box and a script’s button label keep their edits through a reload", async ({ tab }) => {
+  test("a demo’s controls run; the page’s editable box and a button’s label, from its pencil, keep their edits through a reload", async ({
+    tab,
+  }) => {
     ed = await openEditor(tab, s, "steady"); // page load 1
     await ed.clickEnd("#own");
     await ed.type(" XY");
-    const before = await ed.source();
+    // A demo's controls do their job, and the page's script hears of it. They take no caret (Pete's report, 2026-12-21).
     const button = "[data-copy-key]";
-    const point = await ed.rectOf(button);
-    await ed.click(point.x, point.y);
-    await ed.press("End");
+    const click = async (selector: string) => {
+      const at = await ed.rectOf(selector);
+      await ed.click(at.x, at.y);
+    };
+    /** A caret to type at, in the element (the browser's selection can be in a control with no caret there). */
+    const caretIn = (selector: string) =>
+      ed.frame<boolean>(`(() => {
+        const at = ${F}.getSelection().anchorNode, el = at?.nodeType == 3 ? at.parentElement : at;
+        return !!el?.isContentEditable && ${F}.querySelector(${JSON.stringify(selector)}).contains(el);
+      })()`);
+    for (const control of ["#tab", button]) {
+      await click(control);
+      expect(await caretIn(control), control).toBe(false);
+    }
+    await ed.press("Enter");
+    await ed.clickEnd("#sky");
+    await click("#rain");
+    await expect.poll(() => ed.textOf("#heard")).toBe("tab join join raintrue raintrue ");
+    const before = await ed.source();
+    // The tick goes into the file, and what the script wrote as it heard of it does not.
+    expect(before).toContain('<input id="rain" type="checkbox" checked> Show rain</label> <span id="sky">Dry</span>');
+    // The pencil beside a control edits its words.
+    const at = await ed.rectOf(button);
+    await ed.page.mouse.move(at.x, at.y);
+    await expect.poll(() => ed.frame<boolean>(`${F}.querySelector("erga-label").hidden`)).toBe(false);
+    await ed.frame(`(${F}.querySelector("#redraw").click(), true)`); // (A script that draws the button again.)
+    await click("erga-label");
+    expect(await ed.frame<string>(`getComputedStyle(${F}.activeElement).caretColor`), "one caret, the editor's").toBe("rgba(0, 0, 0, 0)");
+    const fromEnd = `${F}.querySelector("erga-caret.on")?.getBoundingClientRect().left - ${F}.activeElement.getBoundingClientRect().right`;
+    await expect.poll(() => ed.frame<boolean>(`Math.abs(${fromEnd}) < 3`)).toBe(true); // (At the words' end.)
     await ed.type(' "now"');
     const after = before.replace('"Join the hike"', JSON.stringify('Join the hike "now"'));
     expect(await ed.textOf(button)).toBe('Join the hike "now"');
@@ -57,17 +86,33 @@ journey("a page with parts of its own: keys go where the caret is", () => {
     expect(await ed.textOf(button)).toBe("Join the hike");
     expect(await ed.source()).toBe(before);
     await ed.press("ControlOrMeta+Shift+z");
+    // While its words are edited, a press on the button's edge does not run it.
+    await ed.frame(`(() => { ${F}.querySelector(${JSON.stringify(button)}).style.padding = "0 30px"; return true; })()`);
+    const edge = await ed.rectOf(button, 0.02);
+    await ed.click(edge.x, edge.y);
+    expect(await caretIn(button)).toBe(true);
     await ed.press("Enter");
-    const redraw = await ed.rectOf("#redraw");
-    await ed.click(redraw.x, redraw.y);
+    await click("#redraw");
     expect(await ed.textOf(button)).toBe('Join the hike "now"');
-    await ed.click(point.x, point.y);
+    expect(await ed.textOf("#heard")).toBe("tab join join raintrue raintrue ");
+    await ed.frame(`(${F}.querySelector(${JSON.stringify(button)}).focus(), true)`);
+    await ed.press("F2");
     await ed.press("ControlOrMeta+a");
     await ed.type("Go");
     expect(await ed.textOf(button)).toBe("Go");
     await ed.press("ControlOrMeta+z");
     await ed.press("Escape");
     expect(await ed.source()).toBe(after);
+    // Two labels in one control: while one is edited, a press on the other edits that one.
+    await ed.frame(`(${F}.querySelector("[data-copy-key=other]").parentElement.focus(), true)`);
+    await ed.press("F2");
+    await click("[data-copy-key=day]");
+    await ed.type("!");
+    await expect.poll(() => ed.source()).toMatch(/"day": "\w*!\w*"/);
+    await ed.press("ControlOrMeta+z");
+    await ed.press("Escape");
+    expect(await ed.source()).toBe(after);
+    expect(await ed.textOf("#heard")).toBe("tab join join raintrue raintrue ");
     await tab.page.reload(); // page load 2: the journey goes on in it
     await ed.loaded();
     expect(await ed.textOf(button)).toBe('Join the hike "now"');

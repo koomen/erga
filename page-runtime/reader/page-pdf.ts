@@ -6,7 +6,7 @@ import { sanitizePdfFilename } from "../../contracts/page/pdf";
 
 /** Print rules injected into every document frame so editor overlays and comment/find highlights never appear on paper. */
 export const PAGE_PRINT_CSS =
-  "@media print { erga-controls, erga-comments, erga-caret, erga-peers, erga-note, erga-slash, erga-draft, erga-drop-caret, erga-drop-image { display: none !important; } ::highlight(erga-find), ::highlight(erga-find-current), ::highlight(erga-comment), ::highlight(erga-comment-on), ::highlight(erga-undo), ::highlight(erga-linked) { background-color: transparent !important; text-decoration: none !important; color: inherit !important; } }";
+  "@media print { erga-controls, erga-comments, erga-caret, erga-peers, erga-note, erga-slash, erga-draft, erga-drop-caret, erga-drop-image, erga-label { display: none !important; } ::highlight(erga-find), ::highlight(erga-find-current), ::highlight(erga-comment), ::highlight(erga-comment-on), ::highlight(erga-undo), ::highlight(erga-linked) { background-color: transparent !important; text-decoration: none !important; color: inherit !important; } }";
 
 let busy = false;
 

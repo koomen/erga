@@ -27,9 +27,11 @@ const MIN_WIDTH = 1.5,
   MAX_WIDTH = 3;
 /** Set on the page's <html> while this caret is drawn: the native one is transparent then. */
 const DRAWN = "erga-caret-drawn";
+/** Any editable box, a "plaintext-only" one too (a phrase's: page-runtime/room/phrases.ts): else both carets show. */
+const EDITS = '[contenteditable]:not([contenteditable="false"])';
 
 const STYLE = `
-html.${DRAWN} [contenteditable="true"], html.${DRAWN} [contenteditable="true"] :not(input, textarea, select) { caret-color: transparent !important; }
+html.${DRAWN} ${EDITS}, html.${DRAWN} ${EDITS} :not(input, textarea, select) { caret-color: transparent !important; }
 erga-caret { all: initial; position: absolute; top: 0; left: 0; z-index: 2147483644; pointer-events: none; display: none; border-radius: 1px; }
 erga-caret.on { display: block; animation: erga-caret-a 1s step-end 0.5s infinite; }
 erga-caret.on.again { animation-name: erga-caret-b; }
@@ -243,6 +245,14 @@ function attach(doc: Document, win: Window & typeof globalThis, zoomOf: () => nu
     if (r && r.height > 0) return r;
     // An empty line: a <br> holds it open, and its box is where the line is (also after a code block's last "\n").
     const c = range.startContainer;
+    // A caret put after a text node, not in it, has no box of its own: it is at the end of that text.
+    const text = c.nodeType == 1 ? c.childNodes[range.startOffset - 1] : null;
+    if (text?.nodeType == 3 && /[^\n]$/.test(text.nodeValue!)) {
+      const end = doc.createRange();
+      end.setStart(text, text.nodeValue!.length);
+      const b = end.getBoundingClientRect();
+      if (b.height > 0) return b;
+    }
     const child =
       c.nodeType == 1
         ? (c.childNodes[range.startOffset] ?? c.childNodes[range.startOffset - 1])
