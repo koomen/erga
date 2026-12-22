@@ -2,18 +2,19 @@
 //   - deploy/deployer/instance.ts
 //   - deploy/deployer/look.ts
 //
-// Survivors in deploy/deployer/look.ts (254 faults, 214 caught, 40 not; the look's reads and writes are
-// deploy-look-reads.ts's law, its stale jobs and retries this file's and deploy-look-gate-retry.ts's):
+// Survivors in deploy/deployer/look.ts, before each of its steps was a function (254 faults, 214 caught, 40 not; the
+// look's reads and writes are deploy-look-reads.ts's law, its stale jobs and retries this file's and
+// deploy-look-gate-retry.ts's):
 //   - The reads' concurrency ("unbounded" x4): only their order changes.
-//   - known.read's start, null for undefined (latestRelease, the first tag), and the head's retry flag when the look
+//   - known's start, null for undefined (latestRelease, the first tag), and the head's retry flag when the look
 //     did not know it: nothing tells them apart (4).
 //   - Two failures returned as undefined (the spec of another instance, an ask for a commit the look did not see): the
 //     tool lists them as unreached (2).
 //   - A fault in a job's work that is not a DeployError (3); a job that ends well, or whose row could not take all of
 //     its end (6): every deploy here stops at the release's bundle, which the registry does not have.
 //   - A lock that another job takes between the look's read and its open (6).
-//   - deploy()'s onBranch and a release fetched whole (248, 268's or, 319): no history has a whole release (3); a
-//     name of exactly 12 characters, a job's or a version's (90, 268's >=) (2).
+//   - deploy()'s onBranch and a release fetched whole (deployRelease): no history has a whole release (3); a
+//     name of exactly 12 characters, a job's (triedFor) or a version's (now matchesRelease's) (2).
 //   - An ask that changed before its job (3); a rollback ask (4); the first line of the auto-deploy job's log (2); an
 //     error before the instance's row was read (1).
 //
