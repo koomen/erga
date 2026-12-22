@@ -15,8 +15,8 @@ import type { watch } from "node:fs";
 import { isPidAlive, withoutHcTerminalIdentity } from "../core/daemon-io.ts";
 import { attachmentNote, DriverEvents, type AgentHandle, type LocalAttachment } from "../drivers/stdio.ts";
 import { probeHcTerminal, resolveTranscriptPath, type AttachTarget, type HcTerminalInfo } from "./detect.ts";
-import { steerCodex } from "./codex-steer.ts";
-import { INITIAL_MIRROR_STATE, mirrorStep, TranscriptTailer, type MirrorState } from "./transcript.ts";
+import { codexControl, codexStillOpen } from "./codex-steer.ts";
+import { INITIAL_MIRROR_STATE, mirrorStep, TranscriptTailer, type MirrorState, type MirrorInput } from "./transcript.ts";
 
 // ---------------------------------------------------------------- pure waiter state machine
 
@@ -189,6 +189,7 @@ export const defaultAttachIO: AttachIO = {
 export interface AttachedHandle extends AgentHandle {
   readonly attached: true;
   readonly target: AttachTarget;
+  recoverTurn(): Promise<void>;
   /** Long-polls for the next pane prompt (for `erga-bridge wait` fallback mode). */
   waitNext(opts?: { signal?: AbortSignal; timeoutMs?: number }): Promise<WaitResult>;
   /** Fallback outbound reply (`erga-bridge reply`) when transcript mirroring is unavailable or drifts. */
@@ -234,7 +235,7 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
     this.tailer = new TranscriptTailer({
       resolvePath: () => resolveTranscriptPath(this.target),
       pollMs: opts.pollMs ?? 250,
-      onLine: (raw) => this.handleTranscriptLine(raw),
+      onLine: (raw) => this.apply({ on: "line", agent: target.agent, raw }),
       watch: opts.watch,
     });
     this.tailer.start();
@@ -297,11 +298,17 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
         const delivered = formatPanePrompt({ rawText: text, attachments });
         // Register before sending so an immediate echo is hidden. A refusal releases only its own entry.
         const pending = { text: delivered };
-        const result = await steerCodex(target, turn.id, id, delivered, () => {
-          const active = this.mirror.codexTurn;
-          if (this.closed || active?.id != turn.id) return false;
-          this.mirror = { ...this.mirror, codexTurn: { ...active, steers: [...active.steers, pending] } };
-          return true;
+        const result = await codexControl(target, {
+          op: "steer",
+          turn: turn.id,
+          id,
+          text: delivered,
+          beforeSend: () => {
+            const active = this.mirror.codexTurn;
+            if (this.closed || active?.id != turn.id) return false;
+            this.mirror = { ...this.mirror, codexTurn: { ...active, steers: [...active.steers, pending] } };
+            return true;
+          },
         });
         const current = this.mirror.codexTurn;
         if (!result.ok && !result.unconfirmed && current?.id == turn.id) {
@@ -320,10 +327,22 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
     return this.target.sessionId;
   }
 
-  private handleTranscriptLine(raw: string): void {
+  /** The tailer skips existing history, including the start of a turn already in progress. */
+  async recoverTurn(): Promise<void> {
+    if (this.target.delivery != "codex") return;
+    await codexControl(this.target, {
+      op: "inspect",
+      active: (id) => {
+        this.pokeTranscript();
+        this.apply({ on: "codex_active", id });
+      },
+    });
+  }
+
+  private apply(input: MirrorInput): void {
     if (this.closed) return;
     this.idleChecks = 0;
-    const res = mirrorStep(this.mirror, { on: "line", agent: this.target.agent, raw });
+    const res = mirrorStep(this.mirror, input);
     this.mirror = res.state;
     for (const ev of res.events) this.emit(ev);
   }
@@ -492,7 +511,7 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
       const info = await this.io.probeHc(this.target.hcTerminalId, this.target.hcSocket);
       if (this.closed) return;
       if (!info || info.state != "live" || info.exitCode != null) {
-        await this.close();
+        if (!(await codexStillOpen(this.target))) await this.close();
         return;
       }
       if (info.statusState == "blocked") {
@@ -529,7 +548,7 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
       return;
     }
 
-    if (this.target.pid && !this.io.isPidAlive(this.target.pid)) {
+    if (this.target.pid && !this.io.isPidAlive(this.target.pid) && (!this.target.hcTerminalId || !(await codexStillOpen(this.target)))) {
       await this.close();
     }
   }

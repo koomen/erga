@@ -533,7 +533,15 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                       sessionId: "s5",
                       threadId: "t5",
                       attached: true,
-                      attach: { agent: "codex", delivery: "codex", sessionId: "s5", cwd: home, label: "Dead PID", pid: 4444 },
+                      attach: {
+                        agent: "codex",
+                        delivery: "codex",
+                        codexHome: home,
+                        sessionId: "s5",
+                        cwd: home,
+                        label: "Dead PID",
+                        pid: 4444,
+                      },
                     },
                     {
                       id: "att-codex-unbound",
@@ -545,7 +553,15 @@ export async function runDaemonLifecycleChecks(): Promise<void> {
                       sessionId: "s6",
                       threadId: "t6",
                       attached: true,
-                      attach: { agent: "codex", delivery: "codex", sessionId: "s6", cwd: home, label: "Live Codex", pid: process.pid },
+                      attach: {
+                        agent: "codex",
+                        delivery: "codex",
+                        codexHome: home,
+                        sessionId: "s6",
+                        cwd: home,
+                        label: "Live Codex",
+                        pid: process.pid,
+                      },
                     },
                     {
                       id: "acp-bound",

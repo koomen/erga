@@ -22,6 +22,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import type { ToBridge } from "../../contracts/bridge/protocol.ts";
 import { formatProblemNotice } from "../../shared/problem-hold.ts";
 import { attachConnectionId, canRestoreAttachedTarget, sanitizeAttachForDisk } from "../attach/detect.ts";
+import { codexStillOpen } from "../attach/codex-steer.ts";
 import { createAttachedHandle, defaultAttachIO, type AttachedHandle } from "../attach/driver.ts";
 import { createAcpDriver } from "../drivers/acp.ts";
 import { CODEX_APP_ID, createCodexAppDriver } from "../drivers/codex-app.ts";
@@ -623,17 +624,17 @@ export class ErgaDaemon {
     this.connections.set(id, conn);
 
     try {
-      await client.start();
+      // Register the binding before open so hello and bind precede any buffered terminal output.
       if (docId) {
-        client.bind(
-          docId,
-          { label, sessionId: handle.sessionId, threadId, cwd, ...(attached ? { attached: true } : {}) },
-          { reconnect: req.reconnect }
-        );
+        client.bind(docId, { label, sessionId: handle.sessionId, threadId, cwd, ...(attached ? { attached: true } : {}) });
       }
+      if ("recoverTurn" in handle) await handle.recoverTurn();
+      if (handle.closed) throw new Error("Agent closed while connecting");
+      await client.start();
       if (this.stopped) throw new Error("Daemon stopped");
     } catch (e) {
-      this.connections.delete(id);
+      this.setConnBusy(conn, false);
+      if (this.connections.get(id) === conn) this.connections.delete(id);
       conn.unsubEvent();
       conn.unsubClose();
       client.stop();
@@ -1017,7 +1018,7 @@ export class ErgaDaemon {
             .probeHc(c.attach.hcTerminalId, c.attach.hcSocket)
             .then((i) => Boolean(i && i.state == "live" && i.exitCode == null))
         : !c.attach.pid || attachIO.isPidAlive(c.attach.pid);
-      if (!alive) continue;
+      if (!alive && (!c.attach.hcTerminalId || !(await codexStillOpen(c.attach)))) continue;
       await this.connectAgent({
         id: c.id,
         origin: c.origin,

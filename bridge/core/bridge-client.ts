@@ -133,8 +133,14 @@ export class ErgaBridgeClient {
     this.queued = this.queued.filter((f) => (f.doc ?? "") != key);
   }
 
+  private acceptsOutput(doc: string | null): boolean {
+    // A bound terminal can produce output while we inspect its turn, before the first hello.
+    const bound = doc === null ? this.opts.doc === null : this.bindings.has(doc);
+    return !this.closed && (this.hasConnected || (this.opts.attached === true && bound));
+  }
+
   sendEvent(doc: string | null, ev: LogEvent): boolean {
-    if (this.closed || !this.hasConnected) return false;
+    if (!this.acceptsOutput(doc)) return false;
     const key = doc ?? "";
     const wasBusy = this.busyDocs.has(key);
     if (ev.t == "busy") {
@@ -145,7 +151,7 @@ export class ErgaBridgeClient {
   }
 
   turnDone(doc: string | null): boolean {
-    if (this.closed || !this.hasConnected) return false;
+    if (!this.acceptsOutput(doc)) return false;
     const key = doc ?? "";
     const wasBusy = this.busyDocs.has(key);
     this.busyDocs.delete(key);

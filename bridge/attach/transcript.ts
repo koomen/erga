@@ -51,6 +51,7 @@ export const INITIAL_MIRROR_STATE: MirrorState = {
 };
 
 export type MirrorInput =
+  | { readonly on: "codex_active"; readonly id: string | undefined }
   | { readonly on: "pane_prompt"; readonly deliveredText: string; readonly rawText: string }
   | { readonly on: "line"; readonly agent: AttachedAgentKind; readonly raw: string }
   | { readonly on: "explicit_reply"; readonly text: string }
@@ -224,7 +225,8 @@ function finishTurn(state: MirrorState, events: DriverEvent[]): MirrorStepResult
   return {
     state: {
       ...state,
-      finished: state.finished + Number(state.busy),
+      // Count an end even when the tailer attached after a silent turn started.
+      finished: state.finished + 1,
       steers: [],
       busy: false,
       emittedText: false,
@@ -444,6 +446,15 @@ function stepAntigravityLine(state: MirrorState, obj: Record<string, unknown>): 
   return { state: { ...state, agyLastStep }, events: [] };
 }
 
+function codexStarted(state: MirrorState, id: unknown): MirrorStepResult {
+  if (state.codexTurn && state.codexTurn.id === id) return { state, events: [] };
+  const codexTurn = typeof id == "string" && id ? { id, steers: [] } : undefined;
+  return {
+    state: { ...state, busy: true, codexTurn },
+    events: state.busy ? [] : [{ t: "busy", busy: true }],
+  };
+}
+
 function stepCodexLine(state: MirrorState, obj: Record<string, unknown>): MirrorStepResult {
   const type = obj.type;
   const payload = obj.payload && typeof obj.payload == "object" ? (obj.payload as Record<string, unknown>) : null;
@@ -451,12 +462,7 @@ function stepCodexLine(state: MirrorState, obj: Record<string, unknown>): Mirror
 
   if (type == "event_msg") {
     const pt = payload.type;
-    if (pt == "task_started") {
-      const id = payload.turn_id;
-      state = { ...state, codexTurn: typeof id == "string" && id ? { id, steers: [] } : undefined };
-      if (state.busy) return { state, events: [] };
-      return { state: { ...state, busy: true, emittedText: false }, events: [{ t: "busy", busy: true }] };
-    }
+    if (pt == "task_started") return codexStarted(state, payload.turn_id);
     if (pt == "agent_reasoning" && typeof payload.text == "string" && payload.text.trim()) {
       const events: DriverEvent[] = state.busy ? [] : [{ t: "busy", busy: true }];
       events.push({ t: "thinking", delta: payload.text.trim() });
@@ -556,6 +562,10 @@ function stepCodexLine(state: MirrorState, obj: Record<string, unknown>): Mirror
 
 /** Pure state transition for the attached-session JSONL transcript mirror. */
 export function mirrorStep(state: MirrorState, input: MirrorInput): MirrorStepResult {
+  if (input.on == "codex_active") {
+    // A live start or end always wins over the snapshot taken at attachment.
+    return state.codexTurn || state.finished ? { state, events: [] } : codexStarted(state, input.id);
+  }
   if (input.on == "pane_prompt") {
     const key = normPrompt(input.rawText) || normPrompt(input.deliveredText);
     const pendingPanePrompts = key ? [...state.pendingPanePrompts, key].slice(-16) : state.pendingPanePrompts;
