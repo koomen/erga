@@ -109,11 +109,11 @@ export interface Asked {
   /**
    * The body of a POST to the token endpoint or the registration. Else "none".
    *
-   *   none       the platform has not read the body yet
+   *   none       no body that the gate reads: none at all, of another type than a form or JSON, or over 8 KB
    *   code       a code that opens, with its verifier, its redirect and its client
-   *   refresh    a refresh grant that opens, with its client
-   *   grant?     a code or a refresh grant that does not hold (ended, forged, another client's, a wrong verifier)
-   *   type?      any other grant type, or no form at all
+   *   refresh    a refresh grant that opens, with its client, and that Erga still has
+   *   grant?     a code or a refresh grant that does not hold (ended, forged, revoked, another client's, a wrong verifier)
+   *   type?      any other grant type, or no form that says one
    *   client     a registration that holds (redirects that the approval page takes)
    *   client?    one that does not
    */
@@ -164,8 +164,8 @@ export interface Gives {
   forward?: "none" | "person" | "agent";
   /** The gate's own answer. */
   status?: number;
-  /** The platform does it and asks again: reads the body, trades the code, or confirms a refresh grant with Erga. */
-  ask?: "body" | "exchange" | "refresh";
+  /** The platform does it: it trades the code, then asks again (`signed`, below). */
+  ask?: "exchange";
   /**
    * Where the client goes next (a 302). idp: the provider. sign-in: the gate's sign-in or the chooser, to come back.
    * return: where the sign-in started. home: the start page. client: the agent's redirect. ended: the page where a

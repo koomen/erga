@@ -67,7 +67,7 @@ export interface DemoWire {
 }
 
 export interface GateExpect {
-  readonly do: "forward" | "respond" | "exchange" | "body";
+  readonly do: "forward" | "respond" | "exchange";
   readonly status?: number;
   readonly caller?: "none" | "person" | "agent";
 }

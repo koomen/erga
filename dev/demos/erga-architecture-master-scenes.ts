@@ -441,7 +441,7 @@ export const ARCH_MASTER_SCENES: readonly DemoScene[] = [
           authHeader: "none",
           requires: { fromState: "installed" },
           label: "POST /oauth/register",
-          gateExpect: { do: "body" },
+          gateExpect: { do: "respond" },
         },
         {
           kind: "hop",
@@ -491,7 +491,7 @@ export const ARCH_MASTER_SCENES: readonly DemoScene[] = [
           authHeader: "none",
           requires: { holds: ["grant"] },
           label: "POST /oauth/token · the code, the PKCE verifier",
-          gateExpect: { do: "body" },
+          gateExpect: { do: "respond" },
           effects: { gain: ["smcp0", "smcp1"] },
         },
         {
@@ -1001,7 +1001,7 @@ export const ARCH_MASTER_SCENES: readonly DemoScene[] = [
           method: "POST",
           path: "/oauth/register",
           label: "POST /oauth/register · Claude Code, a loopback redirect",
-          gateExpect: { do: "body" },
+          gateExpect: { do: "respond" },
         },
         answer("201 · a client id", "curl", "edge", "sagent", "http"),
         {
@@ -1047,7 +1047,7 @@ export const ARCH_MASTER_SCENES: readonly DemoScene[] = [
           requires: { holds: ["grant"] },
           label: "POST /oauth/token · the code, the PKCE verifier",
           effects: { gain: ["c-tok"] },
-          gateExpect: { do: "body" },
+          gateExpect: { do: "respond" },
         },
         answer("200 · an agent token · 1 hour, a refresh grant", "curl", "edge", "sagent", "http"),
         mcp("POST /mcp · initialize · its token"),

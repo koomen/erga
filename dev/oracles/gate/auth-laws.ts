@@ -176,12 +176,6 @@ defineOracle<AuthHistory, AuthHistory, ReturnType<typeof expectedAuthStep>[]>({
           const dt = differs("gate.auth-routing", `step[${i}].signInAt`, act.signInAt, exp.signInAt, "wrong sign-in time handed on");
           if (dt) return dt;
         }
-        if ((act.setCookies?.length ?? 0) > 0) {
-          return violation("gate.auth-routing", `step[${i}].unexpectedCookie`, "unexpected cookie set on forward", {
-            actual: act,
-            expected: { setCookies: [] },
-          });
-        }
       } else {
         const ds = differs("gate.auth-routing", `step[${i}].status`, act.status, exp.status, `wrong status at step ${i}`);
         if (ds) return ds;
@@ -217,7 +211,7 @@ defineOracle<AuthHistory, AuthHistory, ReturnType<typeof expectedAuthStep>[]>({
       corrupt: (trace) =>
         trace.map((o) =>
           o.checkpoint === "step" && (o.value as any).step === 0
-            ? { checkpoint: o.checkpoint, value: { step: 0, do: "forward", caller: { kind: "person" }, setCookies: [], m: false } }
+            ? { checkpoint: o.checkpoint, value: { step: 0, do: "forward", caller: { kind: "person" } } }
             : o
         ),
     },

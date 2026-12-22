@@ -21,7 +21,6 @@ import { readdirSync } from "node:fs";
 import https from "node:https";
 import { join, resolve } from "node:path";
 import { ACCESS_OPEN, HEALTH, signInCookies } from "../../gate/core.ts";
-import { webPort } from "../../gate/port.ts";
 import { DEFAULT_BRANCH, DEFAULT_REPO } from "../cli/config.ts";
 import { heldSecrets, specOf } from "../cli/instance.ts";
 import { type Carry, d1, d1Api, d1Sql, healthRow, readHealth } from "../hosts/cloudflare/deployer/cloudflare.ts";
@@ -78,7 +77,7 @@ export async function adaCookie(session: string, host: string, ahead = 0) {
     idp: {},
     agents: "oauth" as const,
   };
-  const [shell] = await signInCookies(Date.now() + ahead, config, webPort, ADA);
+  const [shell] = await signInCookies(Date.now() + ahead, config, ADA);
   return { name: shell.slice(0, shell.indexOf("=")), value: shell.slice(shell.indexOf("=") + 1, shell.indexOf(";")) };
 }
 

@@ -73,8 +73,8 @@ export async function conformance(): Promise<Conformance> {
       const errs: string[] = [];
       let real: ReturnType<typeof givesOf>;
       if (s.phase == "request") {
-        const { q, c, p } = concrete(s, n);
-        const a = await gate(q, c, p);
+        const { q, c } = concrete(s, n);
+        const a = await gate(q, c);
         real = givesOf(a, c, q, errs);
         if (a.do == "respond" && /^text\/html/.test(a.headers["content-type"] ?? "")) {
           out.pages++;
@@ -87,11 +87,11 @@ export async function conformance(): Promise<Conformance> {
           }
         }
       } else if (s.phase == "signed") {
-        const { q, c, p, id } = concreteSigned(s, n);
-        real = givesOf(await signedIn(q, c, p, id), c, q, errs);
+        const { q, c, id } = concreteSigned(s, n);
+        real = givesOf(await signedIn(q, c, id), c, q, errs);
       } else {
-        const { q, c, p, ask, who } = concreteAfter(s, n);
-        real = givesOf(await after(q, c, p, ask, who), c, q, errs);
+        const { q, c, ask, who } = concreteAfter(s, n);
+        real = givesOf(await after(q, c, ask, who), c, q, errs);
       }
       for (const e of errs) if (out.problems.length < 20) out.problems.push(`${modeKey(m)}: ${e}`);
       n++;

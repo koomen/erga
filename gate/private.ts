@@ -9,32 +9,34 @@
 //   - POST|OPTIONS     `/oauth/register` (RFC 7591 DCR, configured redirects and the connected agent's only)
 //   - POST|OPTIONS     `/oauth/token` (PKCE S256 `authorization_code` and live-checked `refresh_token`)
 //   - *                `/mcp` (Bearer-authenticated agent requests only; scrubs all private/ALB headers, Authorization, and Cookie)
-// Every other path (including `/oauth/refresh`, `/oauth/authorize`, `/documents`, `/admin`, `/_edge/*`) returns 404.
+// Every other path (including `/oauth/authorize`, `/documents`, `/admin`, `/_edge/*`) returns 404.
 
-import { NO_END, withCaller } from "./caller.ts";
+import { NO_END, type Proven, withCaller } from "./caller.ts";
 import { metadataMethod } from "./metadata.ts";
 
 /** Shared secret header injected by EC2's private nginx listener (`:8082`). Never accepted from outside. */
 export const PRIVATE = "x-erga-private";
+
+/** The listener's paths, as the pattern of nginx's one location (deploy/hosts/aws/machine.ts): any other is a 404 there. */
+export const PRIVATE_AGENT_LOCATIONS = "^(/\\.well-known/oauth-|/oauth/token$|/oauth/register$|/mcp($|/))";
 
 const ASK = "x-erga-gate";
 const RESOURCE = "/.well-known/oauth-protected-resource";
 const SERVER = "/.well-known/oauth-authorization-server";
 const REGISTER = "/oauth/register";
 const TOKEN_PATH = "/oauth/token";
-const REFRESH = "/oauth/refresh";
 const HOUR = 3600;
-const B64 = /^[A-Za-z0-9_-]+$/;
+export const B64 = /^[A-Za-z0-9_-]+$/;
 const BEARER = /^Bearer(?:\s|$)/i;
 const NO_STORE = { "cache-control": "no-store", "referrer-policy": "no-referrer" };
 const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "content-type", "access-control-allow-methods": "POST" };
 const STRIP_HEADERS = [ASK, PRIVATE, "x-amzn-oidc-data", "x-amzn-oidc-identity", "x-amzn-oidc-accesstoken"] as const;
 
 const enc = new TextEncoder();
-const dec = new TextDecoder();
-const b64url = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
+const b64url = (bytes: ArrayBuffer | Uint8Array) => Buffer.from(bytes as Uint8Array).toString("base64url");
 
-const same = (a: string, b: string) => {
+/** Whether two texts are the same, in a time that does not say where they differ. */
+export const same = (a: string, b: string) => {
   let d = a.length ^ b.length;
   for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return d == 0;
@@ -44,28 +46,41 @@ const same = (a: string, b: string) => {
 export const isPrivateRequest = (request: Request, key: string): boolean =>
   key.length >= 32 && same(request.headers.get(PRIVATE) ?? "", key);
 
-async function hmac(key: string, text: string): Promise<string> {
-  const k = await crypto.subtle.importKey("raw", enc.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", k, enc.encode(text))));
+/** The gate's key, imported once for each isolate. */
+const keys = new Map<string, Promise<CryptoKey>>();
+
+/** The HMAC-SHA-256 of `text` under the gate's key, as base64url. */
+export async function hmac(key: string, text: string): Promise<string> {
+  let k = keys.get(key);
+  if (!k) {
+    if (keys.size > 4) keys.clear();
+    keys.set(key, (k = crypto.subtle.importKey("raw", enc.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"])));
+  }
+  return b64url(await crypto.subtle.sign("HMAC", await k, enc.encode(text)));
 }
 
-async function sha256(text: string): Promise<string> {
-  return b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(text))));
-}
+export const sha256 = async (text: string) => b64url(await crypto.subtle.digest("SHA-256", enc.encode(text)));
 
-async function seal(key: string, kind: string, claims: Record<string, unknown>, expSec: number): Promise<string> {
-  const body = `${kind}.${b64url(enc.encode(JSON.stringify({ ...claims, e: expSec })))}`;
+/** The value `<kind>.<claims>.<HMAC>`: `claims` with its end `e` (seconds). */
+export async function seal(key: string, kind: string, claims: object, e: number): Promise<string> {
+  const body = `${kind}.${b64url(enc.encode(JSON.stringify({ ...claims, e })))}`;
   return `${body}.${await hmac(key, body)}`;
 }
 
-async function open<T>(key: string, kind: string, text: string | undefined, nowSec: number): Promise<(T & { e: number }) | null> {
-  if (!text || text.length > 4096) return null;
-  const parts = text.split(".");
-  if (parts.length != 3 || parts[0] != kind || !B64.test(parts[1])) return null;
-  if (!same(parts[2], await hmac(key, `${kind}.${parts[1]}`))) return null;
+/** A value's claims, if it is this kind's, the key's, and has not ended. */
+export async function open<T = Record<string, unknown>>(
+  key: string,
+  kind: string,
+  value: string | undefined,
+  now: number
+): Promise<(T & { e: number }) | null> {
+  if (!value || value.length > 4096) return null;
+  const [is, claims, mac, more] = value.split(".");
+  if (is != kind || !B64.test(claims ?? "") || !mac || more != null) return null;
+  if (!same(mac, await hmac(key, `${kind}.${claims}`))) return null;
   try {
-    const o = JSON.parse(dec.decode(Buffer.from(parts[1], "base64url"))) as (T & { e?: unknown }) | null;
-    return o && typeof o.e == "number" && o.e > nowSec ? (o as T & { e: number }) : null;
+    const c = JSON.parse(Buffer.from(claims, "base64url").toString("utf8"));
+    return c && typeof c.e == "number" && c.e > now ? c : null;
   } catch {
     return null;
   }
@@ -101,7 +116,7 @@ const decParam = (s: string) => {
 };
 
 /** First-value-wins query/form parser that flags two different raw parameter names decoding to the same key. */
-function parseQuery(raw: string): { query: Record<string, string>; dup: boolean } {
+export function parseQuery(raw: string): { query: Record<string, string>; dup: boolean } {
   const query: Record<string, string> = Object.create(null);
   const rawKey: Record<string, string> = Object.create(null);
   let dup = false;
@@ -120,7 +135,8 @@ function parseQuery(raw: string): { query: Record<string, string>; dup: boolean 
   return { query, dup };
 }
 
-const readBody = async (request: Request): Promise<string> => {
+/** The body of the token endpoint (a form) or of registration (JSON, RFC 7591): "" for one of another type, or over 8 KB. */
+export const readBody = async (request: Request): Promise<string> => {
   if (!/^application\/(x-www-form-urlencoded|json)\b/i.test(request.headers.get("content-type") ?? "")) return "";
   const body = await request.text();
   return body.length <= 8192 ? body : "";
@@ -221,6 +237,8 @@ export interface PrivateMount {
   redirects?: readonly string[];
   /** The connected agent's redirect URI (gate/core.ts, Config.service), as the settings say now: asked only where a redirect counts. */
   service?: () => Promise<string | null>;
+  /** Whether Erga still has an agent's grant. It throws when Erga can't say. */
+  live: (agent: Extract<Proven, { kind: "agent" }>) => Promise<boolean>;
   /** Optional wall-clock override in ms (for deterministic tests). */
   now?: number;
 }
@@ -341,12 +359,10 @@ export async function fromPrivate(
     if (!g || g.k != f.client_id || !(g.u > nowSec)) return json(400, { error: "invalid_grant" });
     const who = { p: g.p, sub: g.sub, g: g.g, ...(g.x !== undefined ? { x: g.x } : {}) };
     if (f.grant_type == "refresh_token") {
-      const check = withCaller(new Request(`${origin}${REFRESH}`, { method: "POST" }), { kind: "agent", ...who });
-      const verified = await upstream(check);
-      await verified.body?.cancel();
-      // Erga gave no answer about the grant (an outage): the app keeps its refresh token, and tries again.
-      if (verified.status >= 500) return json(503, { error: "temporarily_unavailable" });
-      if (verified.status != 200 || verified.headers.get(ASK)?.split(" ")[0] != "refresh") return json(400, { error: "invalid_grant" });
+      // No answer about the grant (an outage): the app keeps its refresh token, and tries again.
+      const live = await opts.live({ kind: "agent", ...who }).catch(() => null);
+      if (live == null) return json(503, { error: "temporarily_unavailable" });
+      if (!live) return json(400, { error: "invalid_grant" });
     }
     const exp = Math.min(nowSec + HOUR, g.u);
     return json(200, {

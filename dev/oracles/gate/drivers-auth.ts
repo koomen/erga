@@ -220,7 +220,6 @@ export function driveAuthRouting(engine: GateEngine): OracleTarget<AuthHistory> 
                 do: "forward",
                 caller: canonicalCaller(ans.caller),
                 signInAt: ans.caller.kind === "person" ? ans.caller.i : null,
-                setCookies: cookieMetaList(ans.cookies),
               }
             : ans.do === "respond"
               ? {

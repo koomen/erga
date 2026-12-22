@@ -2,7 +2,7 @@
 // Zero production runtime imports (`import type` only). Encodes the intended security
 // and protocol laws checked lockstep against `gate/` across `dev/oracles/gate/`.
 
-import type { Answer, Caller, Config, Identity, Proven, Req } from "../../../gate/core.ts";
+import type { Answer, Caller, Config, Identity, Proven, Req, Respond } from "../../../gate/core.ts";
 
 const HOUR = 3600;
 const B64 = /^[A-Za-z0-9_-]+$/;
@@ -43,8 +43,8 @@ const wq = (p: string, o: Record<string, string>) => {
 };
 const ck = (c: Config, n: string, v: string, age: number) =>
   `${n}=${v}; Path=/; Max-Age=${Math.max(0, Math.floor(age))}; HttpOnly${c.https ? "; Secure" : ""}; SameSite=Lax`;
-const fwd = (caller: Caller, cookies: string[] = []): Answer => ({ do: "forward", caller, cookies });
-const res = (status: number, body = "", headers: Record<string, string> = {}, cookies: string[] = []): Answer => ({
+const fwd = (caller: Caller): Answer => ({ do: "forward", caller });
+const res = (status: number, body = "", headers: Record<string, string> = {}, cookies: string[] = []): Respond => ({
   do: "respond",
   status,
   headers: { ...NO_STORE, "content-type": "text/plain; charset=utf-8", "x-content-type-options": "nosniff", ...headers },
@@ -122,8 +122,7 @@ function callerOf(q: Req, c: Config, now: number): Proven | "bad" {
   } else if (/^Bearer(?:\s|$)/i.test(auth)) {
     if (c.agents === "off") return "bad";
     const m = /^Bearer\s+(\S+)\s*$/i.exec(auth);
-    const kind = q.method === "POST" && q.path === "/oauth/refresh" ? "q" : "a";
-    const a = m ? toyOpen<{ p: string; sub: string; g: string; x?: string }>(c.key, kind, m[1], now) : null;
+    const a = m ? toyOpen<{ p: string; sub: string; g: string; x?: string }>(c.key, "a", m[1], now) : null;
     if (!a) return "bad";
     who = { kind: "agent", p: a.p, sub: a.sub, g: a.g, x: a.x };
   } else {
@@ -169,19 +168,6 @@ export function toyAfter(q: Req, c: Config, ask: string | null | undefined, who:
       cookies:
         c.idp === "access" ? [] : [ck(c, cn(c, "erga"), "", 0), ck(c, cn(c, "signin"), "", 0), ck(c, cn(c, "out"), "1", 30 * 24 * HOUR)],
     };
-  if (
-    verb === "refresh" &&
-    c.agents !== "off" &&
-    c.idp !== "access" &&
-    who.kind === "agent" &&
-    q.method === "POST" &&
-    q.path === "/oauth/refresh"
-  ) {
-    return {
-      headers: { "x-erga-token": toySeal(c.key, "v", { p: who.p, sub: who.sub, g: who.g, x: who.x }, now + 60), ...NO_STORE },
-      cookies: [] as string[],
-    };
-  }
   if (c.agents === "off" || who.kind !== "person" || who.i == null || q.method !== "POST" || c.idp === "access" || elsewhere(q, c))
     return null;
   const days = now + (c.grantDays ?? 30) * 24 * HOUR;
@@ -205,7 +191,7 @@ export function toyAfter(q: Req, c: Config, ask: string | null | undefined, who:
   return null;
 }
 
-function toyAgents(q: Req, c: Config, now: number, o: string): Answer | null {
+async function toyAgents(q: Req, c: Config, now: number, o: string): Promise<Answer | null> {
   const isRes = q.path === "/.well-known/oauth-protected-resource" || q.path === "/.well-known/oauth-protected-resource/mcp";
   if (isRes || q.path === "/.well-known/oauth-authorization-server") {
     if (q.method === "OPTIONS") return res(204, "", { "access-control-allow-origin": "*" });
@@ -216,8 +202,7 @@ function toyAgents(q: Req, c: Config, now: number, o: string): Answer | null {
   if (q.path !== "/oauth/token" && q.path !== "/oauth/register") return null;
   if (q.method === "OPTIONS") return res(204, "", { "access-control-allow-origin": "*" });
   if (q.method !== "POST") return res(405, "POST only");
-  const body = q.headers["x-erga-form"];
-  if (body == null) return { do: "body" };
+  const body = await q.body();
   if (q.path === "/oauth/register") {
     let m: Record<string, unknown> | null = null;
     try {
@@ -259,8 +244,8 @@ function toyAgents(q: Req, c: Config, now: number, o: string): Answer | null {
   if (!g || g.k !== f.client_id || !(g.u > now)) return json(400, { error: "invalid_grant" });
   const who = { p: g.p, sub: g.sub, g: g.g, x: g.x };
   if (f.grant_type === "refresh_token") {
-    const v = toyOpen<{ p: string; sub: string; g: string; x?: string }>(c.key, "v", q.headers["x-erga-exchange"], now);
-    if (!v || v.p !== g.p || v.sub !== g.sub || v.g !== g.g || v.x !== g.x) return { do: "refresh", agent: who };
+    const live = await q.live({ kind: "agent", ...who }).catch(() => null);
+    if (!live) return live == null ? json(503, { error: "temporarily_unavailable" }) : json(400, { error: "invalid_grant" });
   }
   const e = Math.min(now + HOUR, g.u);
   return json(200, {
@@ -271,13 +256,13 @@ function toyAgents(q: Req, c: Config, now: number, o: string): Answer | null {
   });
 }
 
-export function toyGate(q: Req, c: Config): Answer {
+export async function toyGate(q: Req, c: Config): Promise<Answer> {
   const now = Math.floor(q.now / 1000);
   const o = `${sch(c)}${c.shell}`;
   const [S, I, O] = [cn(c, "erga"), cn(c, "signin"), cn(c, "out")];
   const oauth = c.agents !== "off" && c.idp !== "access";
   if (oauth && q.host === c.shell) {
-    const ag = toyAgents(q, c, now, o);
+    const ag = await toyAgents(q, c, now, o);
     if (ag) return ag;
   }
   if (q.path.startsWith("/_edge/")) {
@@ -335,7 +320,6 @@ export function toyGate(q: Req, c: Config): Answer {
   if (c.health && (q.method === "GET" || q.method === "HEAD") && q.path === c.health) return fwd(NONE);
   const who = callerOf(q, c, now);
   if (who === "bad") return unauth(c, /^Bearer(?:\s|$)/i.test(q.headers.authorization ?? ""));
-  if (oauth && q.method === "POST" && q.path === "/oauth/refresh") return who.kind === "agent" ? fwd(who) : unauth(c);
   if (who.kind === "person" && elsewhere(q, c)) return res(403, "csrf");
   if (oauth && who.kind === "agent" && (q.path === "/oauth/authorize" || q.path === "/oauth/device/done")) return res(403, "no-agent");
   if (oauth && q.path === "/oauth/authorize") {

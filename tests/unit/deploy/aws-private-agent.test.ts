@@ -7,13 +7,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { awsVars } from "../../../deploy/hosts/aws/deployer/aws";
-import {
-  deployScript,
-  PRIVATE_AGENT_LOCATIONS,
-  PRIVATE_AGENT_PORT,
-  privateAgentNginxConf,
-  provisionScript,
-} from "../../../deploy/hosts/aws/machine";
+import { deployScript, PRIVATE_AGENT_PORT, privateAgentNginxConf, provisionScript } from "../../../deploy/hosts/aws/machine";
+import { PRIVATE_AGENT_LOCATIONS } from "../../../gate/private.ts";
 import { deployFacts } from "../../../deploy/hosts/cloudflare/deployer/worker-form";
 import { appOf, cloudflareOf } from "../../../server/platform";
 

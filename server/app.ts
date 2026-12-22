@@ -65,10 +65,9 @@ import { DOMAIN_LLM_PATH, domainLlmApi, isPageLlmPath, pageLlmApi } from "../age
 import { serverApi, unauthorized } from "./api.ts";
 import { documentRoutes, ergaAddress, isPagesSite } from "./documents/index.ts";
 import { domainOf, ERGA, LIVE_FILES, liveDoc, nothing, serveDomain, serveLiveFile, serveRoot, serveSitePath } from "./sites/index.ts";
-import { DEVICE_DONE, REFRESH } from "../gate/core.ts";
+import { DEVICE_DONE } from "../gate/core.ts";
 import {
   agentModeOf,
-  asking,
   authorize,
   chooseSignIn,
   deviceDone,
@@ -116,7 +115,7 @@ import {
 import { whoOf } from "./platform.ts";
 import { withSecurity } from "./security.ts";
 import { HttpServerResponse } from "effect/http";
-import { call, ctx, fromWeb, NO_STORE, platform, redirect, text, toWeb, webRequest, type Needs, type Route } from "./http.ts";
+import { call, fromWeb, platform, redirect, text, toWeb, webRequest, type Needs, type Route } from "./http.ts";
 import { AGENT_SIGN_IN, DEV, routeAt, routeFor, SECRET, SIGN_IN, type RouteRow } from "../contracts/http/index.ts";
 import { bridgeInstallUrl } from "../shared/bridge-install.ts";
 import { isLocal } from "../shared/http.ts";
@@ -324,19 +323,6 @@ export const ROUTES: readonly RouteRow<Route>[] = [
     action: "Show a one-time OAuth authorization code for a remote terminal",
     domain: "none",
     exempt: `${SECRET} (it hands a new token to an outside agent)`,
-  },
-  {
-    method: "POST",
-    path: REFRESH,
-    run: Effect.gen(function* () {
-      const { request, platform } = yield* ctx;
-      const session = yield* call(() => platform.sessionOf(request));
-      if (!session?.agent) return text("Sign in first", 401, NO_STORE);
-      return asking(text("", 200, NO_STORE), "refresh");
-    }),
-    action: "The gate checks that an agent grant is still live before refreshing its token",
-    domain: "none",
-    exempt: AGENT_SIGN_IN,
   },
   {
     method: "GET",

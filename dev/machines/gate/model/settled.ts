@@ -105,8 +105,8 @@ export const SETTLED: Settlement[] = [
   {
     title: "A registration or an approval's request that is not whole",
     region: "The gate's own sign-in; POST /oauth/register, POST /oauth/token, /oauth/authorize",
-    rows: ["register.bad", "token.body", "authorize.invalid"],
-    answers: ["refuse (400); a body is read by the platform first", "201, 200, or on to Erga"],
+    rows: ["register.bad", "token.type", "authorize.invalid"],
+    answers: ["refuse (400)", "201, 200, or on to Erga"],
     why: "RFC 7591 3.2.2 and RFC 6749 4.1.2.1: a request that is not valid is refused before anything is made of it.",
     req: ["R11"],
     sure: "sure",

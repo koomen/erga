@@ -18,7 +18,6 @@
 import { Effect } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { withCaller } from "../../../gate/caller.ts";
-import { ASK } from "../../../gate/core.ts";
 import { DOC_HEADERS } from "../../../contracts/http/index.ts";
 import { app } from "../../../server/app.ts";
 import { documentRoute, documentRoutes, ergaAddress, forwarded, forwardedAs } from "../../../server/documents/routes.ts";
@@ -449,7 +448,6 @@ const OWN_ROUTES: readonly (readonly [method: string, path: string, status: numb
   ["GET", "/oauth/authorize", 302, "/auth/sign-in?next=%2Foauth%2Fauthorize"],
   ["POST", "/oauth/authorize", 403, "Forbidden"],
   ["GET", "/oauth/device/done", 302, "/auth/sign-in?next=%2Foauth%2Fdevice%2Fdone"],
-  ["POST", "/oauth/refresh", 401, "Sign in first"],
   ["GET", "/bridge/latest.json", 404, "Bridge bundle is not built"],
   ["GET", "/bridge/bridge.js", 404, "Bridge bundle is not built"],
   ["GET", "/bridge/install.sh", 200, 'SOURCE="https://app.example.com"'],
@@ -461,7 +459,8 @@ const OWN_ROUTES: readonly (readonly [method: string, path: string, status: numb
 const NOT_OWN: readonly (readonly [method: string, path: string])[] = [
   ["GET", "/setup/google"],
   ["POST", "/bridge/latest.json"],
-  ["DELETE", "/oauth/refresh"],
+  // The gate asks Erga about an agent's grant with no request: there is no address for it.
+  ["POST", "/oauth/refresh"],
 ];
 
 const names = (checks: Record<string, boolean>) => {
@@ -616,14 +615,6 @@ defineOracle<AppDeepCase>({
               checks[`not ${method} ${path}`] =
                 r.status === 302 && r.headers.get("location") === `/auth/sign-in?next=${encodeURIComponent(path)}&open=document`;
             }
-            // The gate asks before it refreshes an agent's token: yes for an agent whose grant is good, with nothing kept.
-            const refresh = (session: Session | null) =>
-              runApp(new Request("https://erga.example/oauth/refresh", { method: "POST" }), makeRoutePlatform({ session }));
-            const rAgent = await refresh({ login: "ada", name: "Ada", agent: TEST_GRANT } as Session);
-            const rPerson = await refresh({ login: "ada", name: "Ada" });
-            checks.refreshAgent =
-              rAgent.status === 200 && rAgent.headers.get(ASK) === "refresh" && rAgent.headers.get("cache-control") === "no-store";
-            checks.refreshPerson = rPerson.status === 401 && rPerson.headers.get(ASK) === null;
             observe("result", names(checks));
             return;
           }

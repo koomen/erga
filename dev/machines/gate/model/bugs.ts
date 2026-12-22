@@ -98,7 +98,7 @@ export const FIXED: Fixed[] = [
     id: "aws-body-kinds",
     severity: "medium",
     title: "CloudFront takes bodies that the Worker refuses: any content type, more than 8 KB, and the client's own x-erga-form",
-    how: "The Lambda reads a body by the rule that the Worker has (the core's `formOf`: a form or JSON, 8 KB at most). The agents' function reads a body only with a pass that it signed and gave the Lambda, so a client's own x-erga-form is nothing; and both mounts drop every header of the gate's own (GATE_HEADERS).",
+    how: "The Lambda reads a body by the rule that the Worker has (a form or JSON, 8 KB at most). The agents' function reads a body only with a pass that it signed and gave the Lambda, so a client's own x-erga-form is nothing; and both mounts drop every header of the gate's own (GATE_HEADERS).",
     branch: "gate-fix-cloudfront",
     by: ["parity:mounts~a body's kind", "property:erga-hears~CloudFront"],
   },

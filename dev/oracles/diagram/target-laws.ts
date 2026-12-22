@@ -20,7 +20,6 @@ import {
   extractDemoJsAssignedHasFlags,
   extractDemoJsDeclaredChips,
   extractDemoJsWires,
-  GATE_PORT,
   makeGateCfg,
   readLocalDemoJs,
   TEST_KEY,
@@ -83,9 +82,11 @@ defineOracle<{ mode: "oauth" | "sso"; site: "same" | "other"; who: "bridge" | "r
           cookies: {},
           id: "r0",
           now: nowMs,
+          body: async () => "",
+          live: async () => true,
         };
-        const rStart = await gate(startReq, cfg, GATE_PORT);
-        const tStart = toyGate(startReq, cfg);
+        const rStart = await gate(startReq, cfg);
+        const tStart = await toyGate(startReq, cfg);
         let callbackHandledAtEdge = true;
         if (rStart.do === "respond" && tStart.do === "respond") {
           const rCookie = rStart.cookies[0]!.split(";")[0]!.split("=").slice(1).join("=");
@@ -102,11 +103,12 @@ defineOracle<{ mode: "oauth" | "sso"; site: "same" | "other"; who: "bridge" | "r
               cookies: { "__Host-signin": [rCookie] },
               id: "r1",
               now: nowMs + 1000,
+              body: async () => "",
+              live: async () => true,
             },
-            cfg,
-            GATE_PORT
+            cfg
           );
-          const tCb = toyGate(
+          const tCb = await toyGate(
             {
               method: "GET",
               host: cfg.shell,
@@ -116,12 +118,14 @@ defineOracle<{ mode: "oauth" | "sso"; site: "same" | "other"; who: "bridge" | "r
               cookies: { "__Host-signin": [tCookie] },
               id: "r1",
               now: nowMs + 1000,
+              body: async () => "",
+              live: async () => true,
             },
             cfg
           );
           callbackHandledAtEdge = rCb.do === "exchange" && tCb.do === "exchange";
         }
-        const realTok = await seal(GATE_PORT, TEST_KEY, "a", { p: "github", sub: "ada", g: "g7" }, exp);
+        const realTok = await seal(TEST_KEY, "a", { p: "github", sub: "ada", g: "g7" }, exp);
         const toyTok = toySeal(TEST_KEY, "a", { p: "github", sub: "ada", g: "g7" }, exp);
         const rMcp = await gate(
           {
@@ -133,11 +137,12 @@ defineOracle<{ mode: "oauth" | "sso"; site: "same" | "other"; who: "bridge" | "r
             cookies: {},
             id: "r2",
             now: nowMs,
+            body: async () => "",
+            live: async () => true,
           },
-          cfg,
-          GATE_PORT
+          cfg
         );
-        const tMcp = toyGate(
+        const tMcp = await toyGate(
           {
             method: "POST",
             host: cfg.shell,
@@ -147,6 +152,8 @@ defineOracle<{ mode: "oauth" | "sso"; site: "same" | "other"; who: "bridge" | "r
             cookies: {},
             id: "r2",
             now: nowMs,
+            body: async () => "",
+            live: async () => true,
           },
           cfg
         );

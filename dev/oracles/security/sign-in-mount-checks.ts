@@ -5,8 +5,7 @@
 import { ALB_HEADERS } from "../../../gate/alb.ts";
 import { callerOf, type Proven } from "../../../gate/caller.ts";
 import { fromPrivate } from "../../../gate/private.ts";
-import { HEALTH, type Config as GateConfig, type Req as GateRequest, PRIVATE, after, edge, gate, seal } from "../../../gate/core.ts";
-import { webPort } from "../../../gate/port.ts";
+import { HEALTH, type Config as GateConfig, type Req as GateRequest, PRIVATE, after, gate, seal } from "../../../gate/core.ts";
 import { SIGNED_OUT } from "../../../server/identity/caller.ts";
 import { cookieName } from "../../../server/identity/cookies.ts";
 import { gated } from "../../../server/identity/mount.ts";
@@ -48,7 +47,7 @@ export async function checkReAddAndMountBoundaries(failures: string[]): Promise<
     const { edgeKey } = await import("../../../server/identity/caller.ts");
     return edgeKey(privPlatform.secret);
   })();
-  const privTok = await seal(webPort, privEdgeKey, "a", { p: "sso", sub: "sub-ada", g: "g1" }, Math.floor(Date.now() / 1000) + 3600);
+  const privTok = await seal(privEdgeKey, "a", { p: "sso", sub: "sub-ada", g: "g1" }, Math.floor(Date.now() / 1000) + 3600);
 
   // Regression checks for Bun empty-Headers Request copy bug: stripping ALL headers must never leak gate/ALB secrets.
   let strippedDirectSeen: Request | null = null;
@@ -60,7 +59,7 @@ export async function checkReAddAndMountBoundaries(failures: string[]): Promise<
         ...Object.fromEntries(ALB_HEADERS.map((h) => [h, "forged"])),
       },
     }),
-    { shell: APP_HOST, host: privHost, key: privKey, edgeKey: () => privEdgeKey },
+    { shell: APP_HOST, host: privHost, key: privKey, edgeKey: () => privEdgeKey, live: async () => true },
     async (r) => {
       strippedDirectSeen = r;
       return new Response("ok", { status: 200 });
@@ -75,7 +74,7 @@ export async function checkReAddAndMountBoundaries(failures: string[]): Promise<
         ...Object.fromEntries(ALB_HEADERS.map((h) => [h, "forged"])),
       },
     }),
-    { shell: APP_HOST, host: privHost, key: privKey, edgeKey: () => privEdgeKey },
+    { shell: APP_HOST, host: privHost, key: privKey, edgeKey: () => privEdgeKey, live: async () => true },
     async (r) => {
       strippedDirectSeen = r;
       return new Response("ok", { status: 200 });
@@ -204,13 +203,12 @@ export async function checkReAddAndMountBoundaries(failures: string[]): Promise<
       ...overrides,
     }) as GateRequest;
   const goodPersonTok = await seal(
-    webPort,
     PLAN_KEY,
     "s",
     { p: "sso", sub: "sub-ada", email: "ada@example.com", name: "Ada", i: PLAN_NOW_MS, e: nowS + 3600 },
     nowS + 3600
   );
-  const goodAgentTok = await seal(webPort, PLAN_KEY, "a", { p: "sso", sub: "sub-ada", g: "grant-1" }, nowS + 3600);
+  const goodAgentTok = await seal(PLAN_KEY, "a", { p: "sso", sub: "sub-ada", g: "grant-1" }, nowS + 3600);
   const gContent = await gate(
     gReq({
       host: `doc1.${PAGES_DOMAIN}`,
@@ -218,16 +216,15 @@ export async function checkReAddAndMountBoundaries(failures: string[]): Promise<
       cookies: { "__Host-erga": [goodPersonTok] },
       headers: { authorization: `Bearer ${goodAgentTok}` },
     }),
-    cfg,
-    webPort
+    cfg
   );
-  const gUnknownHost = await gate(gReq({ host: "other.example.com" }), cfg, webPort);
-  const gDup = await gate(gReq({ dupQuery: true }), cfg, webPort);
+  const gUnknownHost = await gate(gReq({ host: "other.example.com" }), cfg);
+  const gDup = await gate(gReq({ dupQuery: true }), cfg);
   const healthCfg: GateConfig = { ...cfg, health: HEALTH };
-  const gHealthGet = await gate(gReq({ path: HEALTH }), healthCfg, webPort);
-  const gHealthPost = await gate(gReq({ method: "POST", path: HEALTH }), healthCfg, webPort);
-  const gHealthOff = await gate(gReq({ path: HEALTH }), { ...cfg, health: undefined }, webPort);
-  const gFramed = await gate(gReq({ headers: { "sec-fetch-dest": "iframe" } }), cfg, webPort);
+  const gHealthGet = await gate(gReq({ path: HEALTH }), healthCfg);
+  const gHealthPost = await gate(gReq({ method: "POST", path: HEALTH }), healthCfg);
+  const gHealthOff = await gate(gReq({ path: HEALTH }), { ...cfg, health: undefined });
+  const gFramed = await gate(gReq({ headers: { "sec-fetch-dest": "iframe" } }), cfg);
   const gCsrf = await gate(
     gReq({
       method: "POST",
@@ -235,31 +232,24 @@ export async function checkReAddAndMountBoundaries(failures: string[]): Promise<
       cookies: { "__Host-erga": [goodPersonTok] },
       headers: { origin: "https://evil.example.com" },
     }),
-    cfg,
-    webPort
+    cfg
   );
-  const gBadBearer = await gate(gReq({ path: "/mcp", headers: { authorization: "Bearer not-a-token" } }), cfg, webPort);
-  const gGoodBearer = await gate(gReq({ path: "/mcp", headers: { authorization: `Bearer ${goodAgentTok}` } }), cfg, webPort);
+  const gBadBearer = await gate(gReq({ path: "/mcp", headers: { authorization: "Bearer not-a-token" } }), cfg);
+  const gGoodBearer = await gate(gReq({ path: "/mcp", headers: { authorization: `Bearer ${goodAgentTok}` } }), cfg);
   const gOffBearer = await gate(
     gReq({ path: "/mcp", headers: { authorization: `Bearer ${goodAgentTok}` } }),
-    planGateConfig({ key: PLAN_KEY, agents: "off" }),
-    webPort
+    planGateConfig({ key: PLAN_KEY, agents: "off" })
   );
-  const gAuthzAgentBlocked = await gate(
-    gReq({ path: "/oauth/authorize", headers: { authorization: `Bearer ${goodAgentTok}` } }),
-    cfg,
-    webPort
-  );
-  const gPassDup = await edge(gReq({ path: "/_edge/sign-in", dupQuery: true }), cfg, webPort);
-  const gPassPost = await edge(gReq({ method: "POST", path: "/_edge/sign-in" }), cfg, webPort);
-  const gPassFramed = await edge(gReq({ path: "/_edge/sign-in", headers: { "sec-fetch-dest": "iframe" } }), cfg, webPort);
-  const gPassBadIdp = await edge(gReq({ path: "/_edge/sign-in", query: { idp: "nope" } }), cfg, webPort);
-  const gCbNoState = await edge(gReq({ path: "/_edge/callback", query: { code: "c" } }), cfg, webPort);
-  const gCbErr = await edge(gReq({ path: "/_edge/callback", query: { error: "access_denied" } }), cfg, webPort);
-  const gAfterOut = await after(gReq({ cookies: { "__Host-erga": [goodPersonTok] } }), cfg, webPort, "out", { kind: "none" });
+  const gAuthzAgentBlocked = await gate(gReq({ path: "/oauth/authorize", headers: { authorization: `Bearer ${goodAgentTok}` } }), cfg);
+  const gPassPost = await gate(gReq({ method: "POST", path: "/_edge/sign-in" }), cfg);
+  const gPassFramed = await gate(gReq({ path: "/_edge/sign-in", headers: { "sec-fetch-dest": "iframe" } }), cfg);
+  const gPassBadIdp = await gate(gReq({ path: "/_edge/sign-in", query: { idp: "nope" } }), cfg);
+  const gCbNoState = await gate(gReq({ path: "/_edge/callback", query: { code: "c" } }), cfg);
+  const gCbErr = await gate(gReq({ path: "/_edge/callback", query: { error: "access_denied" } }), cfg);
+  const gAfterOut = await after(gReq({ cookies: { "__Host-erga": [goodPersonTok] } }), cfg, "out", { kind: "none" });
   const accessCfg: GateConfig = { ...cfg, idp: "access" };
-  const gAccessOut = await after(gReq({}), accessCfg, webPort, "out", { kind: "none" });
-  const gAccessSignIn = await edge(gReq({ path: "/_edge/sign-in" }), accessCfg, webPort);
+  const gAccessOut = await after(gReq({}), accessCfg, "out", { kind: "none" });
+  const gAccessSignIn = await gate(gReq({ path: "/_edge/sign-in" }), accessCfg);
   check(
     failures,
     gContent.do === "forward" &&
@@ -283,8 +273,6 @@ export async function checkReAddAndMountBoundaries(failures: string[]): Promise<
       gOffBearer.status === 401 &&
       gAuthzAgentBlocked.do === "respond" &&
       gAuthzAgentBlocked.status === 403 &&
-      gPassDup?.do === "respond" &&
-      gPassDup.status === 400 &&
       gPassPost?.do === "respond" &&
       gPassPost.status === 404 &&
       gPassFramed?.do === "respond" &&

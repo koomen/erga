@@ -11,7 +11,6 @@ import { ALB_COOKIE_PREFIX, ALB_HEADER, ALB_HEADERS, ALB_NONCE_COOKIE, ALB_STRIP
 import { callerOf, NOBODY } from "../../../gate/caller.ts";
 import { GATE_HEADERS, seal, signInCookies } from "../../../gate/core.ts";
 import { handle } from "../../../gate/mounts/web.ts";
-import { webPort } from "../../../gate/port.ts";
 import { fromPrivate, PRIVATE } from "../../../gate/private.ts";
 import { edgeKey } from "../../../server/identity/caller.ts";
 import { gated } from "../../../server/identity/mount.ts";
@@ -237,7 +236,7 @@ defineOracle<HeaderStripPlan, HeaderStripPlan, HeaderStripObs>({
           for (const a of albSubset(plan.albMask)) h[a] = `forged-${a}`;
           if (plan.withProof) {
             const exp = Math.floor(Date.now() / 1000) + 3600;
-            const tok = await seal(webPort, key, "a", { p: "sso", sub: "agent-sub", g: "g1" }, exp);
+            const tok = await seal(key, "a", { p: "sso", sub: "agent-sub", g: "g1" }, exp);
             h.authorization = `Bearer ${tok}`;
           }
           req = new Request("https://agents.example.com/mcp", { method: plan.method, headers: h, ...(body !== undefined ? { body } : {}) });
@@ -246,7 +245,7 @@ defineOracle<HeaderStripPlan, HeaderStripPlan, HeaderStripObs>({
             plan.vector === "fromPrivateDirect"
               ? await fromPrivate(
                   req,
-                  { shell: "app.example.com", host: "agents.example.com", key: PRIV_KEY, edgeKey: () => key },
+                  { shell: "app.example.com", host: "agents.example.com", key: PRIV_KEY, edgeKey: () => key, live: async () => true },
                   upstream
                 )
               : await gated(
@@ -294,7 +293,7 @@ defineOracle<HeaderStripPlan, HeaderStripPlan, HeaderStripObs>({
           }
           h["cf-access-jwt-assertion"] = "forged-access";
           if (plan.withProof) {
-            const [shellRaw] = await signInCookies(Date.now(), cfg, webPort, {
+            const [shellRaw] = await signInCookies(Date.now(), cfg, {
               p: "sso",
               sub: "web-sub",
               email: "ada@example.com",
@@ -310,7 +309,7 @@ defineOracle<HeaderStripPlan, HeaderStripPlan, HeaderStripObs>({
           forbidden = [...GATE_HEADERS, "cf-access-jwt-assertion", "cookie"];
           res = await handle(req, {
             config: () => cfg,
-            port: webPort,
+            live: async () => true,
             exchange: async () => new Response("no", { status: 400 }),
             upstream,
           });

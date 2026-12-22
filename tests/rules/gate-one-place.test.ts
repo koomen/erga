@@ -3,14 +3,14 @@
 // headers that the gate alone writes. Such code takes them from gate/core.ts, by name: a list of open paths, or a
 // check of a proof, has one place to be.
 //
-// When this fails: move the check into gate/, or import the gate's constant (SIGN_IN, CALLBACK, RESOURCE, PATTERNS,
+// When this fails: move the check into gate/, or import the gate's constant (SIGN_IN, CALLBACK, RESOURCE, TOKEN_PATH,
 // ACCESS_OPEN, PRIVATE) in place of the text.
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { expect, test } from "bun:test";
 import { ALB_COOKIE_PREFIX, ALB_HEADERS, ALB_NONCE_COOKIE } from "../../gate/alb.ts";
-import { ACCESS_OPEN, PATTERNS, PRIVATE } from "../../gate/core.ts";
+import { ACCESS_OPEN, PRIVATE, REGISTER, TOKEN_PATH } from "../../gate/core.ts";
 
 const ROOT = resolve(import.meta.dir, "../..");
 /** The app and its deploy. (dev/, deploy/verify/, deploy/live/ and tests/ check the gate from outside, by its addresses.) */
@@ -30,7 +30,8 @@ const FOLDERS = [
 /** The gate's own: its paths, Access/ALB proofs (headers and cookies), and the gate's headers to Erga. */
 const OWN = [
   "/_edge/",
-  ...PATTERNS.forms,
+  TOKEN_PATH,
+  REGISTER,
   "/.well-known/oauth-",
   "cf-access-jwt-assertion",
   "CF_Authorization",

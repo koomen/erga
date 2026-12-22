@@ -19,19 +19,9 @@
 // SameSite, Partitioned (kept by the top-level site), and a script's document.cookie (never HttpOnly).
 
 import { callerOf } from "../../../../gate/caller.ts";
-import {
-  ACCESS_OPEN,
-  ACCESS_SIGN_OUT,
-  type AgentMode,
-  ASK,
-  type Caller,
-  type Config,
-  type Identity,
-  REFRESH,
-} from "../../../../gate/core.ts";
+import { ACCESS_OPEN, ACCESS_SIGN_OUT, type AgentMode, ASK, type Caller, type Config, type Identity } from "../../../../gate/core.ts";
 import { handle, type Mount } from "../../../../gate/mounts/web.ts";
 import { oidcExchange } from "../../../../gate/oidc.ts";
-import { webPort } from "../../../../gate/port.ts";
 import { ADA, configOf, hopOf, ISSUER, modeKey } from "./situations.ts";
 import type { Setup } from "./vocabulary.ts";
 
@@ -181,7 +171,6 @@ export class World {
     }
     // An agent whose grant is revoked is nobody, whatever it asks.
     if (caller.kind == "agent" && this.revokedGrants.has(caller.c ?? caller.g)) return answer(401);
-    if (url.pathname == REFRESH && request.method == "POST") return caller.kind == "agent" ? answer(200, "refresh") : answer(401);
     if (url.pathname == "/auth/sign-out") return answer(200, "out");
     // The connected agent's redirect on top-level GET /oauth/authorize silently asks the gate for a code.
     if (
@@ -206,7 +195,7 @@ export class World {
     const access = this.c.idp == "access";
     return {
       config: () => this.c,
-      port: webPort,
+      live: async (agent) => !this.revokedGrants.has(agent.g),
       exchange: async (x) => {
         // Members only: the gate's own exchange (gate/sso.ts). Open: Erga's own entry for the provider, which trades
         // nothing for a callback that names another issuer than Google's, and does not read the name in GitHub's

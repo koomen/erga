@@ -5,7 +5,6 @@ import * as Effect from "effect/Effect";
 import { afterAll, expect, test } from "bun:test";
 import { GATE_COOKIES, type Config } from "../../../gate/core.ts";
 import { handle as webGate } from "../../../gate/mounts/web.ts";
-import { webPort } from "../../../gate/port.ts";
 import { useAssets } from "../../../server/pages/index.ts";
 import { person, server } from "../../helpers/app";
 
@@ -136,7 +135,7 @@ test("Worker gate forwards pages-origin requests unauthenticated with Sec-Fetch-
     }),
     {
       config: () => cfg,
-      port: webPort,
+      live: async () => true,
       exchange: async () => {
         throw new Error("unexpected exchange");
       },

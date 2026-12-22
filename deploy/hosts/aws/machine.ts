@@ -12,7 +12,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ALB_HEADERS } from "../../../gate/alb.ts";
-import { GATE_HEADERS, PATTERNS, PRIVATE } from "../../../gate/core.ts";
+import { ASK, TOKEN } from "../../../gate/core.ts";
+import { PRIVATE, PRIVATE_AGENT_LOCATIONS } from "../../../gate/private.ts";
 import { CHROME_DEVTOOLS } from "./deployer/aws";
 import { DEPLOYER } from "./deployer/aws-cloud";
 import { type Aws, pause } from "./cli";
@@ -187,10 +188,6 @@ export async function untilReachable(aws: Aws, machine: string, log: (l: string)
   }
 }
 
-const escRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const patternRe = (p: string) => (p.endsWith("*") ? escRe(p.slice(0, -1)) : `${escRe(p)}$`);
-/** Nginx location regex allowing only the gate's agent paths plus /mcp on the private listener. */
-export const PRIVATE_AGENT_LOCATIONS = `^(${[...PATTERNS.fixed, ...PATTERNS.forms].map(patternRe).join("|")}|/mcp($|/))`;
 /** Path of the dedicated nginx config for the optional EC2 private agent listener. */
 export const PRIVATE_AGENT_CONF = "/etc/nginx/erga-private-agent.conf";
 
@@ -202,7 +199,9 @@ export const PRIVATE_AGENT_CONF = "/etc/nginx/erga-private-agent.conf";
  *   - disables response buffering so Streamable HTTP / SSE over /mcp streams cleanly.
  */
 export function privateAgentNginxConf(host: string): string {
-  const strip = [...GATE_HEADERS.filter((h) => h != PRIVATE), ...ALB_HEADERS].map((h) => `      proxy_set_header ${h} "";`).join("\n");
+  // (x-erga-form and x-erga-exchange: nothing reads them. A machine gets a new text only when it is provisioned again,
+  // so they go with the next change that needs that.)
+  const strip = [ASK, "x-erga-form", TOKEN, "x-erga-exchange", ...ALB_HEADERS].map((h) => `      proxy_set_header ${h} "";`).join("\n");
   return `user nginx;
 worker_processes auto;
 pid /run/erga-private-agent/nginx.pid;

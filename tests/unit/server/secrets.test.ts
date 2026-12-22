@@ -3,7 +3,6 @@
 
 import { expect, test } from "bun:test";
 import { seal } from "../../../gate/core.ts";
-import { webPort } from "../../../gate/port.ts";
 import { edgeKey } from "../../../server/identity/caller.ts";
 import { freshLogin, runTool, server as app } from "../../helpers/app";
 
@@ -22,12 +21,12 @@ test("an agent's token and a sign-in's cookie work only on the server whose secr
     ).status;
   // A sign-in's cookie under this server's key signs its person in; under another server's key it is nobody's.
   const cookie = async (secret: string) =>
-    `erga=${await seal(webPort, await edgeKey(secret), "s", { ...who, i: Date.now() }, end)}; erga_signed_out=1`;
+    `erga=${await seal(await edgeKey(secret), "s", { ...who, i: Date.now() }, end)}; erga_signed_out=1`;
   expect(await whoami({ Cookie: await cookie(s.platform.secret) })).toBe(200);
   expect(await whoami({ Cookie: await cookie("another-server's-secret") })).toBe(401);
   // The same for an agent's token; and the server's secret itself is not the key.
   const token = (secret: string, key?: string) =>
-    edgeKey(secret).then((k) => seal(webPort, key ?? k, "a", { p: "dev", sub: login, g: "nosuchgrant" }, end));
+    edgeKey(secret).then((k) => seal(key ?? k, "a", { p: "dev", sub: login, g: "nosuchgrant" }, end));
   expect(await whoami({ Authorization: `Bearer ${await token("another-server's-secret")}` })).toBe(401);
   expect(await whoami({ Authorization: `Bearer ${await token("", s.platform.secret)}` })).toBe(401);
   // A token under this server's key reaches the app, which finds no grant for it: refused there.

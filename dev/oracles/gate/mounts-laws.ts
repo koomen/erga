@@ -4,7 +4,7 @@ import { Arbitrary, Schema } from "effect";
 import { callerOf, NOBODY, withCaller } from "../../../gate/caller.ts";
 import { ASK, CALLBACK, type Config, GATE_COOKIES, GATE_HEADERS, seal, signInCookies, TOKEN } from "../../../gate/core.ts";
 import { handle, parseCookies, reqOf } from "../../../gate/mounts/web.ts";
-import { webPort } from "../../../gate/port.ts";
+import { sha256 } from "../../../gate/http.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { ALICE, buildConfig } from "./drivers-auth.ts";
 import { parseSetCookie, TEST_KEY } from "./harness.ts";
@@ -70,7 +70,7 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
         const cfg: Config = buildConfig({ https: true, open: false, topology: "cross", idpMode: "single" });
         const nowMs = Date.now();
         const nowS = Math.floor(nowMs / 1000);
-        const [shellRaw] = await signInCookies(nowMs, cfg, webPort, ALICE);
+        const [shellRaw] = await signInCookies(nowMs, cfg, ALICE);
         const shellVal = parseSetCookie(shellRaw!).value;
 
         switch (plan.scenario) {
@@ -88,7 +88,9 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
             const rcOk = callerOf(attached);
             const rcForged = callerOf(
               new Request("https://erga.example.com/", {
-                headers: { "x-erga-caller": webPort.enc(JSON.stringify({ kind: "person", p: "sso", sub: "forged" })) },
+                headers: {
+                  "x-erga-caller": Buffer.from(JSON.stringify({ kind: "person", p: "sso", sub: "forged" })).toString("base64url"),
+                },
               })
             );
             const rcClone = callerOf(new Request(attached.url, { headers: attached.headers }));
@@ -121,7 +123,7 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
             let seenReq = null as Request | null;
             const res = await handle(new Request(`https://${cfg.shell}/documents`, { headers }), {
               config: () => cfg,
-              port: webPort,
+              live: async () => true,
               exchange: async () => new Response("no", { status: 500 }),
               upstream: async (req) => {
                 seenReq = req;
@@ -138,14 +140,14 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
               hdrs.get("cf-access-jwt-assertion") === null &&
               hdrs.get("cookie") === "keep=yes; k2=two" &&
               hdrs.get("authorization") === "Basic dXNlcjpwYXNz";
-            const tok = await seal(webPort, TEST_KEY, "a", { p: "sso", sub: "u1", g: "g1" }, nowS + 300);
+            const tok = await seal(TEST_KEY, "a", { p: "sso", sub: "u1", g: "g1" }, nowS + 300);
             let seenAuth: string | null = "untouched";
             let seenCookieOnlyGate: string | null = "untouched";
             const apiRes = await handle(
               new Request(`https://${cfg.shell}/api/x`, { headers: { authorization: `Bearer ${tok}`, cookie: `__Host-erga=${shellVal}` } }),
               {
                 config: () => cfg,
-                port: webPort,
+                live: async () => true,
                 exchange: async () => new Response("no", { status: 500 }),
                 upstream: async (req) => {
                   seenAuth = req.headers.get("authorization");
@@ -156,13 +158,13 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
             );
             const unauthRes = await handle(new Request(`https://${cfg.shell}/api/x`), {
               config: () => cfg,
-              port: webPort,
+              live: async () => true,
               exchange: async () => new Response("no", { status: 500 }),
               upstream: async () => new Response("no"),
             });
             const optRes = await handle(new Request(`https://${cfg.shell}/oauth/token`, { method: "OPTIONS" }), {
               config: () => cfg,
-              port: webPort,
+              live: async () => true,
               exchange: async () => new Response("no", { status: 500 }),
               upstream: async () => new Response("no"),
             });
@@ -191,7 +193,7 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
               }),
               {
                 config: () => cfg,
-                port: webPort,
+                live: async () => true,
                 exchange: async () => new Response("no", { status: 500 }),
                 upstream: async () => new Response("bye", { status: 200, headers: { [ASK]: askVal } }),
               }
@@ -210,18 +212,18 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
               }),
               {
                 config: () => cfg,
-                port: webPort,
+                live: async () => true,
                 exchange: async () => new Response("no", { status: 500 }),
                 upstream: async () => new Response("minted", { status: 200, headers: { [ASK]: `token g9 ${nowS + 600}` } }),
               }
             );
-            const ch = await webPort.sha256("v".repeat(43));
+            const ch = await sha256("v".repeat(43));
             const authzUrl = `https://${cfg.shell}/oauth/authorize?response_type=code&client_id=c1&redirect_uri=${encodeURIComponent("http://localhost:9999/cb")}&code_challenge=${ch}&code_challenge_method=S256&state=st`;
             const resCode = await handle(
               new Request(authzUrl, { method: "POST", headers: { "sec-fetch-site": "same-origin", cookie: `__Host-erga=${shellVal}` } }),
               {
                 config: () => cfg,
-                port: webPort,
+                live: async () => true,
                 exchange: async () => new Response("no", { status: 500 }),
                 upstream: async () => new Response("ignored", { status: 200, headers: { [ASK]: "code g9" } }),
               }
@@ -239,7 +241,7 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
           case "webExchangeOkAndFail": {
             const start = await handle(new Request(`https://${cfg.shell}/_edge/sign-in?next=/docs`), {
               config: () => cfg,
-              port: webPort,
+              live: async () => true,
               exchange: async () => new Response("no", { status: 500 }),
               upstream: async () => new Response("no", { status: 500 }),
             });
@@ -249,7 +251,7 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
               new Request(`https://${cfg.shell}${CALLBACK}?code=bad&state=${st}`, { headers: { cookie: `__Host-signin=${stateCookie}` } }),
               {
                 config: () => cfg,
-                port: webPort,
+                live: async () => true,
                 exchange: async () => new Response("refused", { status: 400 }),
                 upstream: async () => new Response("no", { status: 500 }),
               }
@@ -258,7 +260,7 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
               new Request(`https://${cfg.shell}${CALLBACK}?code=good&state=${st}`, { headers: { cookie: `__Host-signin=${stateCookie}` } }),
               {
                 config: () => cfg,
-                port: webPort,
+                live: async () => true,
                 exchange: async () => ({ identity: ALICE, next: "/home", cookies: ["extra=1; Path=/"] }),
                 upstream: async () => new Response("no", { status: 500 }),
               }
@@ -283,7 +285,7 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
               }),
               {
                 config: () => cfg,
-                port: webPort,
+                live: async () => true,
                 exchange: async () => new Response("no", { status: 500 }),
                 upstream: async () => new Response("no", { status: 500 }),
               }
@@ -296,7 +298,7 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
               }),
               {
                 config: () => cfg,
-                port: webPort,
+                live: async () => true,
                 exchange: async () => new Response("no", { status: 500 }),
                 upstream: async () => new Response("no", { status: 500 }),
               }
@@ -307,9 +309,11 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
           case "webQueryDup": {
             const wEmpty = await reqOf(
               new Request("https://erga.example.com/oauth/authorize?=drop0&%ZZ=drop1&%YY=drop2&client_id=first&client_id=second"),
-              {}
+              { live: async () => true }
             );
-            const wDup = await reqOf(new Request("https://erga.example.com/oauth/authorize?client_id=first&client%5Fid=second"), {});
+            const wDup = await reqOf(new Request("https://erga.example.com/oauth/authorize?client_id=first&client%5Fid=second"), {
+              live: async () => true,
+            });
             observe(
               "ok",
               wEmpty.dupQuery === false &&

@@ -1,24 +1,21 @@
 // Hardening Erga Oracle for Gate edge contracts, crypto boundaries, Access JWKS/JWT,
 // OAuth DCR/metadata/token wire format, and Core cookie/IdP/framing invariants.
 
-import { agents, DEVICE_DONE, FORM, REFRESH, REGISTER, RESOURCE, SERVER, TOKEN_PATH } from "../../../gate/agents.ts";
+import { agents, DEVICE_DONE, REGISTER, RESOURCE, SERVER, TOKEN_PATH } from "../../../gate/agents.ts";
 import {
   after,
   callerOf,
   type Config,
-  EXCHANGE,
   gate,
   type Identity,
   open,
-  type Port,
   type Req,
   SIGN_IN,
   SIGN_IN_DAYS,
   signedIn,
   signInCookies,
 } from "../../../gate/core.ts";
-import { HOUR, seal, SHELL } from "../../../gate/http.ts";
-import { webPort } from "../../../gate/port.ts";
+import { HOUR, seal, sha256, SHELL } from "../../../gate/http.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import "./agents-oauth-parity.ts";
 import { BASE_NOW_MS, makeReq as mkBaseReq, parseSetCookie } from "./harness.ts";
@@ -55,7 +52,7 @@ defineOracle<string>({
   law: {
     id: "gate.agents-core-exact",
     statement:
-      "OAuth register/metadata/token return exact RFC 7591/8414/9728 fields, CORS headers, 405 bodies, and exact grant expiry boundaries; gate/core blocks prototype IdP keys, enforces exact cookie Max-Age/SameSite/Domain, respects chooser/default hours/after host checks, and handles missing Port.access safely.",
+      "OAuth register/metadata/token return exact RFC 7591/8414/9728 fields, CORS headers, 405 bodies, and exact grant expiry boundaries; gate/core blocks prototype IdP keys, enforces exact cookie Max-Age/SameSite/Domain, respects chooser/default hours/after host checks, and takes a request with no proof of Access for nobody.",
     authority: "gate/agents.ts; gate/core.ts",
   },
   states: ["agents-wire-exact", "core-wire-exact"],
@@ -67,178 +64,149 @@ defineOracle<string>({
       name: "real",
       kind: "real",
       async drive(_h, observe) {
-        const port = webPort;
         const cfg = makeCfg();
         const origin = `https://${cfg.shell}`;
         const now = BASE_NOW_S;
 
         // 1. gate/agents.ts OPTIONS CORS + 405 + register + metadata + token exact fields
-        const offOauthNull = await agents(makeReq({ method: "GET", host: cfg.shell, path: RESOURCE }), makeCfg({ agents: "off" }), port);
-        const bridgeOauthOn = await agents(
-          makeReq({ method: "GET", host: cfg.shell, path: RESOURCE }),
-          makeCfg({ agents: "bridge" }),
-          port
-        );
+        const offOauthNull = await agents(makeReq({ method: "GET", host: cfg.shell, path: RESOURCE }), makeCfg({ agents: "off" }));
+        const bridgeOauthOn = await agents(makeReq({ method: "GET", host: cfg.shell, path: RESOURCE }), makeCfg({ agents: "bridge" }));
         const bridgeHostedRefused = await agents(
           makeReq({
             method: "POST",
             host: cfg.shell,
             path: REGISTER,
-            headers: { [FORM]: JSON.stringify({ redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] }) },
+            body: async () => JSON.stringify({ redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] }),
           }),
-          makeCfg({ agents: "bridge" }),
-          port
+          makeCfg({ agents: "bridge" })
         );
-        const accessOauthNull = await agents(makeReq({ method: "GET", host: cfg.shell, path: RESOURCE }), makeCfg({ idp: "access" }), port);
-        const wrongHostNull = await agents(makeReq({ method: "GET", host: "other.example.com", path: RESOURCE }), cfg, port);
-        const regNeedBody = await agents(makeReq({ method: "POST", host: cfg.shell, path: REGISTER }), cfg, port);
-        const tokNeedBody = await agents(makeReq({ method: "POST", host: cfg.shell, path: TOKEN_PATH }), cfg, port);
-        const optReg = await agents(makeReq({ method: "OPTIONS", host: cfg.shell, path: REGISTER }), cfg, port);
-        const getReg = await agents(makeReq({ method: "GET", host: cfg.shell, path: REGISTER }), cfg, port);
+        const accessOauthNull = await agents(makeReq({ method: "GET", host: cfg.shell, path: RESOURCE }), makeCfg({ idp: "access" }));
+        const wrongHostNull = await agents(makeReq({ method: "GET", host: "other.example.com", path: RESOURCE }), cfg);
+        const regNoBody = await agents(makeReq({ method: "POST", host: cfg.shell, path: REGISTER }), cfg);
+        const tokNoBody = await agents(makeReq({ method: "POST", host: cfg.shell, path: TOKEN_PATH }), cfg);
+        const optReg = await agents(makeReq({ method: "OPTIONS", host: cfg.shell, path: REGISTER }), cfg);
+        const getReg = await agents(makeReq({ method: "GET", host: cfg.shell, path: REGISTER }), cfg);
         const tenUris = Array.from({ length: 10 }, (_, i) => `http://localhost:${8000 + i}/cb`);
         const regTenOk = await agents(
-          makeReq({ method: "POST", host: cfg.shell, path: REGISTER, headers: { [FORM]: JSON.stringify({ redirect_uris: tenUris }) } }),
-          cfg,
-          port
+          makeReq({ method: "POST", host: cfg.shell, path: REGISTER, body: async () => JSON.stringify({ redirect_uris: tenUris }) }),
+          cfg
         );
         const regElevenBad = await agents(
           makeReq({
             method: "POST",
             host: cfg.shell,
             path: REGISTER,
-            headers: { [FORM]: JSON.stringify({ redirect_uris: [...tenUris, "http://localhost:9000/cb"] }) },
+            body: async () => JSON.stringify({ redirect_uris: [...tenUris, "http://localhost:9000/cb"] }),
           }),
-          cfg,
-          port
+          cfg
         );
         const uri500 = `http://localhost:8080/${"a".repeat(500 - "http://localhost:8080/".length)}`;
         const reg500Ok = await agents(
-          makeReq({ method: "POST", host: cfg.shell, path: REGISTER, headers: { [FORM]: JSON.stringify({ redirect_uris: [uri500] }) } }),
-          cfg,
-          port
+          makeReq({ method: "POST", host: cfg.shell, path: REGISTER, body: async () => JSON.stringify({ redirect_uris: [uri500] }) }),
+          cfg
         );
         const reg501Bad = await agents(
           makeReq({
             method: "POST",
             host: cfg.shell,
             path: REGISTER,
-            headers: { [FORM]: JSON.stringify({ redirect_uris: [`${uri500}x`] }) },
+            body: async () => JSON.stringify({ redirect_uris: [`${uri500}x`] }),
           }),
-          cfg,
-          port
+          cfg
         );
         const regFragBad = await agents(
           makeReq({
             method: "POST",
             host: cfg.shell,
             path: REGISTER,
-            headers: { [FORM]: JSON.stringify({ redirect_uris: ["http://localhost:8080/cb#frag"] }) },
+            body: async () => JSON.stringify({ redirect_uris: ["http://localhost:8080/cb#frag"] }),
           }),
-          cfg,
-          port
+          cfg
         );
         const regNonStrUri = await agents(
-          makeReq({ method: "POST", host: cfg.shell, path: REGISTER, headers: { [FORM]: JSON.stringify({ redirect_uris: [123] }) } }),
-          cfg,
-          port
+          makeReq({ method: "POST", host: cfg.shell, path: REGISTER, body: async () => JSON.stringify({ redirect_uris: [123] }) }),
+          cfg
         );
-        const regNullBody = await agents(
-          makeReq({ method: "POST", host: cfg.shell, path: REGISTER, headers: { [FORM]: "null" } }),
-          cfg,
-          port
-        );
+        const regNullBody = await agents(makeReq({ method: "POST", host: cfg.shell, path: REGISTER, body: async () => "null" }), cfg);
         const badUris = await agents(
-          makeReq({ method: "POST", host: cfg.shell, path: REGISTER, headers: { [FORM]: JSON.stringify({ redirect_uris: [] }) } }),
-          cfg,
-          port
+          makeReq({ method: "POST", host: cfg.shell, path: REGISTER, body: async () => JSON.stringify({ redirect_uris: [] }) }),
+          cfg
         );
         const badRedirect = await agents(
           makeReq({
             method: "POST",
             host: cfg.shell,
             path: REGISTER,
-            headers: { [FORM]: JSON.stringify({ redirect_uris: ["https://evil.example.net/cb"] }) },
+            body: async () => JSON.stringify({ redirect_uris: ["https://evil.example.net/cb"] }),
           }),
-          cfg,
-          port
+          cfg
         );
         const badAuthMethod = await agents(
           makeReq({
             method: "POST",
             host: cfg.shell,
             path: REGISTER,
-            headers: {
-              [FORM]: JSON.stringify({ redirect_uris: ["http://localhost:8080/cb"], token_endpoint_auth_method: "client_secret_post" }),
-            },
+            body: async () =>
+              JSON.stringify({ redirect_uris: ["http://localhost:8080/cb"], token_endpoint_auth_method: "client_secret_post" }),
           }),
-          cfg,
-          port
+          cfg
         );
         const regNamed = await agents(
           makeReq({
             method: "POST",
             host: cfg.shell,
             path: REGISTER,
-            headers: {
-              [FORM]: JSON.stringify({
+            body: async () =>
+              JSON.stringify({
                 redirect_uris: ["http://localhost:8080/cb"],
                 client_name: "My App (prod)",
                 token_endpoint_auth_method: "none",
               }),
-            },
           }),
-          cfg,
-          port
+          cfg
         );
         const regBlank = await agents(
           makeReq({
             method: "POST",
             host: cfg.shell,
             path: REGISTER,
-            headers: {
-              [FORM]: JSON.stringify({ redirect_uris: ["http://localhost:8080/cb"], client_name: "!!! (ignored)" }),
-            },
+            body: async () => JSON.stringify({ redirect_uris: ["http://localhost:8080/cb"], client_name: "!!! (ignored)" }),
           }),
-          cfg,
-          port
+          cfg
         );
         const regNonStrName = await agents(
           makeReq({
             method: "POST",
             host: cfg.shell,
             path: REGISTER,
-            headers: { [FORM]: JSON.stringify({ redirect_uris: ["http://localhost:8080/cb"], client_name: 42 }) },
+            body: async () => JSON.stringify({ redirect_uris: ["http://localhost:8080/cb"], client_name: 42 }),
           }),
-          cfg,
-          port
+          cfg
         );
 
-        const postMeta = await agents(makeReq({ method: "POST", host: cfg.shell, path: RESOURCE }), cfg, port);
-        const getRes = await agents(makeReq({ method: "GET", host: cfg.shell, path: RESOURCE }), cfg, port);
-        const getSrv = await agents(makeReq({ method: "GET", host: cfg.shell, path: SERVER }), cfg, port);
+        const postMeta = await agents(makeReq({ method: "POST", host: cfg.shell, path: RESOURCE }), cfg);
+        const getRes = await agents(makeReq({ method: "GET", host: cfg.shell, path: RESOURCE }), cfg);
+        const getSrv = await agents(makeReq({ method: "GET", host: cfg.shell, path: SERVER }), cfg);
 
-        const optTok = await agents(makeReq({ method: "OPTIONS", host: cfg.shell, path: TOKEN_PATH }), cfg, port);
-        const getTok = await agents(makeReq({ method: "GET", host: cfg.shell, path: TOKEN_PATH }), cfg, port);
+        const optTok = await agents(makeReq({ method: "OPTIONS", host: cfg.shell, path: TOKEN_PATH }), cfg);
+        const getTok = await agents(makeReq({ method: "GET", host: cfg.shell, path: TOKEN_PATH }), cfg);
 
         // Token exact expiry boundary & missing code_verifier & Bearer token_type
         const verifier = "v".repeat(43);
-        const challenge = await port.sha256(verifier);
+        const challenge = await sha256(verifier);
         const goodCode = await seal(
-          port,
           cfg.key,
           "c",
           { p: "sso", sub: "u1", g: "g1", k: "cid", r: "http://localhost:8080/cb", ch: challenge, u: now + 7200 },
           now + 60
         );
         const shortGrantCode = await seal(
-          port,
           cfg.key,
           "c",
           { p: "sso", sub: "u1", g: "g1", k: "cid", r: "http://localhost:8080/cb", ch: challenge, u: now + 600 },
           now + 60
         );
         const expGrantCode = await seal(
-          port,
           cfg.key,
           "c",
           { p: "sso", sub: "u1", g: "g1", k: "cid", r: "http://localhost:8080/cb", ch: challenge, u: now },
@@ -249,85 +217,59 @@ defineOracle<string>({
             method: "POST",
             host: cfg.shell,
             path: TOKEN_PATH,
-            headers: {
-              [FORM]: `grant_type=authorization_code&code=${encodeURIComponent(goodCode)}&redirect_uri=${encodeURIComponent("http://localhost:8080/cb")}&client_id=cid`,
-            },
+            body: async () =>
+              `grant_type=authorization_code&code=${encodeURIComponent(goodCode)}&redirect_uri=${encodeURIComponent("http://localhost:8080/cb")}&client_id=cid`,
           }),
-          cfg,
-          port
+          cfg
         );
         const tokExactExpGrant = await agents(
           makeReq({
             method: "POST",
             host: cfg.shell,
             path: TOKEN_PATH,
-            headers: {
-              [FORM]: `grant_type=authorization_code&code=${encodeURIComponent(expGrantCode)}&redirect_uri=${encodeURIComponent("http://localhost:8080/cb")}&client_id=cid&code_verifier=${verifier}`,
-            },
+            body: async () =>
+              `grant_type=authorization_code&code=${encodeURIComponent(expGrantCode)}&redirect_uri=${encodeURIComponent("http://localhost:8080/cb")}&client_id=cid&code_verifier=${verifier}`,
           }),
-          cfg,
-          port
+          cfg
         );
         const tokGood = await agents(
           makeReq({
             method: "POST",
             host: cfg.shell,
             path: TOKEN_PATH,
-            headers: {
-              [FORM]: `grant_type=authorization_code&code=${encodeURIComponent(goodCode)}&redirect_uri=${encodeURIComponent("http://localhost:8080/cb")}&client_id=cid&code_verifier=${verifier}`,
-            },
+            body: async () =>
+              `grant_type=authorization_code&code=${encodeURIComponent(goodCode)}&redirect_uri=${encodeURIComponent("http://localhost:8080/cb")}&client_id=cid&code_verifier=${verifier}`,
           }),
-          cfg,
-          port
+          cfg
         );
         const tokShort = await agents(
           makeReq({
             method: "POST",
             host: cfg.shell,
             path: TOKEN_PATH,
-            headers: {
-              [FORM]: `grant_type=authorization_code&code=${encodeURIComponent(shortGrantCode)}&redirect_uri=${encodeURIComponent("http://localhost:8080/cb")}&client_id=cid&code_verifier=${verifier}`,
-            },
+            body: async () =>
+              `grant_type=authorization_code&code=${encodeURIComponent(shortGrantCode)}&redirect_uri=${encodeURIComponent("http://localhost:8080/cb")}&client_id=cid&code_verifier=${verifier}`,
           }),
-          cfg,
-          port
+          cfg
         );
         const tokUnsupported = await agents(
-          makeReq({ method: "POST", host: cfg.shell, path: TOKEN_PATH, headers: { [FORM]: "grant_type=password" } }),
-          cfg,
-          port
+          makeReq({ method: "POST", host: cfg.shell, path: TOKEN_PATH, body: async () => "grant_type=password" }),
+          cfg
         );
         const tokGoodBodyParsed = tokGood?.do === "respond" ? JSON.parse(tokGood.body) : null;
-        const tokRefreshAsk = await agents(
+        const tokRefresh = await agents(
           makeReq({
             method: "POST",
             host: cfg.shell,
             path: TOKEN_PATH,
-            headers: {
-              [FORM]: `grant_type=refresh_token&refresh_token=${encodeURIComponent(tokGoodBodyParsed?.refresh_token ?? "")}&client_id=cid`,
-            },
+            body: async () =>
+              `grant_type=refresh_token&refresh_token=${encodeURIComponent(tokGoodBodyParsed?.refresh_token ?? "")}&client_id=cid`,
+            live: async (agent) => agent.g === "g1",
           }),
-          cfg,
-          port
+          cfg
         );
-        const tokRefresh =
-          tokRefreshAsk?.do === "refresh"
-            ? await agents(
-                makeReq({
-                  method: "POST",
-                  host: cfg.shell,
-                  path: TOKEN_PATH,
-                  headers: {
-                    [FORM]: `grant_type=refresh_token&refresh_token=${encodeURIComponent(tokGoodBodyParsed?.refresh_token ?? "")}&client_id=cid`,
-                    [EXCHANGE]: await seal(port, cfg.key, "v", tokRefreshAsk.agent, now + 60),
-                  },
-                }),
-                cfg,
-                port
-              )
-            : null;
-        const openedAccess = await open(port, cfg.key, "a", tokGoodBodyParsed?.access_token, now);
-        const openedRefresh = await open(port, cfg.key, "r", tokGoodBodyParsed?.refresh_token, now);
+        const openedAccess = await open(cfg.key, "a", tokGoodBodyParsed?.access_token, now);
+        const openedRefresh = await open(cfg.key, "r", tokGoodBodyParsed?.refresh_token, now);
         observe("reach", "agents-wire-exact");
 
         const regNamedBody = regNamed?.do === "respond" ? JSON.parse(regNamed.body) : null;
@@ -348,7 +290,11 @@ defineOracle<string>({
               "Only this computer's addresses (http://localhost) or configured redirect URIs." &&
             accessOauthNull === null &&
             wrongHostNull === null,
-          needBodyActions: regNeedBody?.do === "body" && tokNeedBody?.do === "body",
+          noBodyRefused:
+            regNoBody?.do === "respond" &&
+            regNoBody.status === 400 &&
+            tokNoBody?.do === "respond" &&
+            JSON.parse(tokNoBody.body).error === "unsupported_grant_type",
           regBounds:
             regTenOk?.do === "respond" &&
             regTenOk.status === 201 &&
@@ -431,78 +377,60 @@ defineOracle<string>({
             JSON.parse(tokShort.body).expires_in === 600 &&
             openedAccess !== null &&
             openedRefresh !== null &&
-            tokRefreshAsk?.do === "refresh" &&
             tokRefresh?.do === "respond" &&
             tokRefresh.status === 200 &&
             tokUnsupported?.do === "respond" &&
             JSON.parse(tokUnsupported.body).error === "unsupported_grant_type",
         };
 
-        // 2. gate/core.ts exact checks (prototype IdP, cookie Max-Age/SameSite, chooser, default hours, after host, port without access)
-        const protoIdp = await gate(makeReq({ host: cfg.shell, path: SIGN_IN, query: { idp: "toString" } }), cfg, port);
-        const unauthFetch = await gate(makeReq({ host: cfg.shell, path: "/api/docs", headers: {} }), cfg, port);
+        // 2. gate/core.ts exact checks (prototype IdP, cookie Max-Age/SameSite, chooser, default hours, after host, Access without its proof)
+        const protoIdp = await gate(makeReq({ host: cfg.shell, path: SIGN_IN, query: { idp: "toString" } }), cfg);
+        const unauthFetch = await gate(makeReq({ host: cfg.shell, path: "/api/docs", headers: {} }), cfg);
         const chooserCfg = makeCfg({ chooser: "/choose" });
         const toChooser = await gate(
           makeReq({ host: chooserCfg.shell, path: "/doc", query: { tab: "1" }, headers: { "sec-fetch-dest": "document" } }),
-          chooserCfg,
-          port
+          chooserCfg
         );
         const toDefaultSignIn = await gate(
           makeReq({ host: cfg.shell, path: "/doc", query: { tab: "1" }, headers: { "sec-fetch-dest": "document" } }),
-          cfg,
-          port
+          cfg
         );
 
         // signInCookies exact Max-Age, SameSite, email/name normalization, sameSite vs crossSite
         const sameCfg = makeCfg({ content: "pages.erga.example.com", hours: undefined });
         const idNormal: Identity = { p: "sso", sub: "u1", email: "ada@example.com", name: "Ada" };
         const idNullish = { p: "sso", sub: "u1", email: null as unknown as string, name: undefined as unknown as string };
-        const crossCookies = await signInCookies(BASE_NOW_MS, cfg, port, idNormal);
-        const sameCookies = await signInCookies(BASE_NOW_MS, sameCfg, port, idNullish);
+        const crossCookies = await signInCookies(BASE_NOW_MS, cfg, idNormal);
+        const sameCookies = await signInCookies(BASE_NOW_MS, sameCfg, idNullish);
         const crossShellParsed = parseSetCookie(crossCookies[0]!);
         const sameShellParsed = parseSetCookie(sameCookies[0]!);
-        const crossShellClaims = await open<Identity>(port, cfg.key, "s", crossShellParsed.value, now);
-        const sameShellClaims = await open<Identity>(port, sameCfg.key, "s", sameShellParsed.value, now);
+        const crossShellClaims = await open<Identity>(cfg.key, "s", crossShellParsed.value, now);
+        const sameShellClaims = await open<Identity>(sameCfg.key, "s", sameShellParsed.value, now);
 
-        // callerOf without Port.access under idp="access" -> NOBODY
-        const portNoAccess: Port = { hmac: port.hmac, sha256: port.sha256, enc: port.enc, dec: port.dec };
+        // callerOf without Access's proof under idp="access" -> NOBODY
         const accessCfg = makeCfg({ idp: "access" });
-        const accessNoHook = await callerOf(
-          makeReq({
-            host: accessCfg.shell,
-            access: { p: "access", sub: "u1", email: "a@b", name: "A", e: now + 60 },
-          }),
-          accessCfg,
-          portNoAccess
-        );
+        const accessNoProof = await callerOf(makeReq({ host: accessCfg.shell, access: null }), accessCfg);
 
         // after() on wrong host or empty ask -> null
         const personCaller = { kind: "person" as const, p: "sso", sub: "u1", email: "a@b", name: "A", i: BASE_NOW_MS, e: now + 3600 };
-        const afterEmpty = await after(makeReq({ method: "POST", host: cfg.shell }), cfg, port, "", personCaller);
-        const afterWrongHost = await after(makeReq({ method: "POST", host: "other.example.com" }), cfg, port, "out", personCaller);
+        const afterEmpty = await after(makeReq({ method: "POST", host: cfg.shell }), cfg, "", personCaller);
+        const afterWrongHost = await after(makeReq({ method: "POST", host: "other.example.com" }), cfg, "out", personCaller);
 
         // signedIn ignores non-callback path -> 400
-        const badSignedIn = await signedIn(makeReq({ host: cfg.shell, path: "/other" }), cfg, port, idNormal);
+        const badSignedIn = await signedIn(makeReq({ host: cfg.shell, path: "/other" }), cfg, idNormal);
 
         // forward without m must NOT set cookies
         const fwdOpen = await gate(
           makeReq({ host: cfg.shell, path: "/doc", headers: { "sec-fetch-dest": "document" } }),
-          makeCfg({ open: true }),
-          port
+          makeCfg({ open: true })
         );
 
-        // Agent mode boundaries across off / bridge / oauth / access: refresh, deviceDone 403, agentBlocked, after(), www-authenticate
+        // Agent mode boundaries across off / bridge / oauth / access: deviceDone 403, agentBlocked, after(), www-authenticate
         const bridgeCfg = makeCfg({ agents: "bridge" });
         const offCfg = makeCfg({ agents: "off" });
-        const qTok = await seal(port, cfg.key, "q", { p: "sso", sub: "u1", g: "g1", x: "x1" }, now + 60);
-        const aTok = await seal(port, cfg.key, "a", { p: "sso", sub: "u1", g: "g1" }, now + 3600);
+        const aTok = await seal(cfg.key, "a", { p: "sso", sub: "u1", g: "g1" }, now + 3600);
         const sTok = crossShellParsed.value;
         const [
-          refBridgeAgent,
-          refBridgeAnon,
-          refOffAgent,
-          refOffPerson,
-          refAccessPerson,
           devDoneAgentBridge,
           devDoneAgentOff,
           authzAgentBridge,
@@ -517,63 +445,15 @@ defineOracle<string>({
           unauthBridge,
           unauthOff,
         ] = await Promise.all([
-          gate(makeReq({ method: "POST", host: cfg.shell, path: REFRESH, headers: { authorization: `Bearer ${qTok}` } }), bridgeCfg, port),
-          gate(makeReq({ method: "POST", host: cfg.shell, path: REFRESH, cookies: { "__Host-erga": [sTok] } }), bridgeCfg, port),
-          gate(makeReq({ method: "POST", host: cfg.shell, path: REFRESH, headers: { authorization: `Bearer ${qTok}` } }), offCfg, port),
-          gate(
-            makeReq({
-              method: "POST",
-              host: cfg.shell,
-              path: REFRESH,
-              headers: { "sec-fetch-site": "same-origin" },
-              cookies: { "__Host-erga": [sTok] },
-            }),
-            offCfg,
-            port
-          ),
-          gate(
-            makeReq({
-              method: "POST",
-              host: accessCfg.shell,
-              path: REFRESH,
-              headers: { "sec-fetch-site": "same-origin" },
-              access: { p: "access", sub: "u1", email: "a@b", name: "A", e: now + 60 },
-            }),
-            accessCfg,
-            {
-              ...port,
-              access: (req) =>
-                req.access
-                  ? {
-                      kind: "person",
-                      p: "access",
-                      sub: req.access.sub,
-                      email: req.access.email,
-                      name: req.access.name,
-                      i: BASE_NOW_MS,
-                      e: req.access.e,
-                    }
-                  : { kind: "none" },
-            }
-          ),
-          gate(
-            makeReq({ method: "GET", host: cfg.shell, path: DEVICE_DONE, headers: { authorization: `Bearer ${aTok}` } }),
-            bridgeCfg,
-            port
-          ),
-          gate(makeReq({ method: "GET", host: cfg.shell, path: DEVICE_DONE, headers: { authorization: `Bearer ${aTok}` } }), offCfg, port),
+          gate(makeReq({ method: "GET", host: cfg.shell, path: DEVICE_DONE, headers: { authorization: `Bearer ${aTok}` } }), bridgeCfg),
+          gate(makeReq({ method: "GET", host: cfg.shell, path: DEVICE_DONE, headers: { authorization: `Bearer ${aTok}` } }), offCfg),
           gate(
             makeReq({ method: "GET", host: cfg.shell, path: "/oauth/authorize", headers: { authorization: `Bearer ${aTok}` } }),
-            bridgeCfg,
-            port
+            bridgeCfg
           ),
-          gate(
-            makeReq({ method: "GET", host: cfg.shell, path: "/api/docs", headers: { authorization: `Bearer ${aTok}` } }),
-            bridgeCfg,
-            port
-          ),
-          gate(makeReq({ method: "GET", host: cfg.shell, path: "/documents", cookies: { "__Host-erga": [sTok] } }), offCfg, port),
-          gate(makeReq({ method: "GET", host: cfg.shell, path: "/oauth/authorize", cookies: { "__Host-erga": [sTok] } }), offCfg, port),
+          gate(makeReq({ method: "GET", host: cfg.shell, path: "/api/docs", headers: { authorization: `Bearer ${aTok}` } }), bridgeCfg),
+          gate(makeReq({ method: "GET", host: cfg.shell, path: "/documents", cookies: { "__Host-erga": [sTok] } }), offCfg),
+          gate(makeReq({ method: "GET", host: cfg.shell, path: "/oauth/authorize", cookies: { "__Host-erga": [sTok] } }), offCfg),
           gate(
             makeReq({
               method: "POST",
@@ -582,8 +462,7 @@ defineOracle<string>({
               headers: { "sec-fetch-site": "same-origin" },
               cookies: { "__Host-erga": [sTok] },
             }),
-            offCfg,
-            port
+            offCfg
           ),
           gate(
             makeReq({
@@ -593,10 +472,9 @@ defineOracle<string>({
               headers: { "sec-fetch-site": "same-origin" },
               cookies: { "__Host-erga": [sTok] },
             }),
-            offCfg,
-            port
+            offCfg
           ),
-          gate(makeReq({ method: "GET", host: cfg.shell, path: "/api/agent/bridge", cookies: { "__Host-erga": [sTok] } }), offCfg, port),
+          gate(makeReq({ method: "GET", host: cfg.shell, path: "/api/agent/bridge", cookies: { "__Host-erga": [sTok] } }), offCfg),
           gate(
             makeReq({
               method: "POST",
@@ -605,17 +483,14 @@ defineOracle<string>({
               headers: { "sec-fetch-site": "same-origin" },
               cookies: { "__Host-erga": [sTok] },
             }),
-            bridgeCfg,
-            port
+            bridgeCfg
           ),
-          gate(makeReq({ method: "GET", host: cfg.shell, path: DEVICE_DONE, cookies: { "__Host-erga": [sTok] } }), bridgeCfg, port),
-          gate(makeReq({ method: "GET", host: cfg.shell, path: "/api/docs" }), bridgeCfg, port),
-          gate(makeReq({ method: "GET", host: cfg.shell, path: "/api/docs" }), offCfg, port),
+          gate(makeReq({ method: "GET", host: cfg.shell, path: DEVICE_DONE, cookies: { "__Host-erga": [sTok] } }), bridgeCfg),
+          gate(makeReq({ method: "GET", host: cfg.shell, path: "/api/docs" }), bridgeCfg),
+          gate(makeReq({ method: "GET", host: cfg.shell, path: "/api/docs" }), offCfg),
         ]);
         const agentCaller = { kind: "agent" as const, p: "sso", sub: "u1", g: "g1", x: "x1" };
-        const [afterRefBridge, afterRefOff, afterCodeBridge, afterTokOff] = await Promise.all([
-          after(makeReq({ method: "POST", host: cfg.shell, path: REFRESH }), bridgeCfg, port, "refresh", agentCaller),
-          after(makeReq({ method: "POST", host: cfg.shell, path: REFRESH }), offCfg, port, "refresh", agentCaller),
+        const [afterCodeBridge, afterTokOff] = await Promise.all([
           after(
             makeReq({
               method: "POST",
@@ -631,14 +506,12 @@ defineOracle<string>({
               },
             }),
             bridgeCfg,
-            port,
             "code g1",
             personCaller
           ),
           after(
             makeReq({ method: "POST", host: cfg.shell, path: "/tokens/new", headers: { "sec-fetch-site": "same-origin" } }),
             offCfg,
-            port,
             `token g1 ${now + 3600}`,
             personCaller
           ),
@@ -679,21 +552,20 @@ defineOracle<string>({
           silentAccess,
           silentPostOffNoPriv,
         ] = await Promise.all([
-          after(silentReq(SERVICE), silentOauthCfg, port, "code g1", personCaller),
-          after(silentReq(SERVICE), silentBridgeCfg, port, "code g1", personCaller),
-          after(silentReq(SERVICE), silentOffCfg, port, "code g1", personCaller),
-          after(silentReq(OTHER), silentBridgeCfg, port, "code g1", personCaller),
-          after(silentReq(SERVICE), silentNoServiceCfg, port, "code g1", personCaller),
-          after(silentReq(SERVICE, { headers: { "sec-fetch-dest": "iframe" } }), silentBridgeCfg, port, "code g1", personCaller),
-          after(silentReq(SERVICE), silentBridgeCfg, port, "deny", personCaller),
-          after(silentReq(SERVICE), silentBridgeCfg, port, `token g1 ${now + 3600}`, personCaller),
-          after(silentReq(SERVICE), silentBridgeCfg, port, "code g1", agentCaller),
-          after(silentReq(SERVICE), silentBridgeCfg, port, "code g1", { ...personCaller, i: null as unknown as number }),
-          after(silentReq(SERVICE), silentAccessCfg, port, "code g1", personCaller),
+          after(silentReq(SERVICE), silentOauthCfg, "code g1", personCaller),
+          after(silentReq(SERVICE), silentBridgeCfg, "code g1", personCaller),
+          after(silentReq(SERVICE), silentOffCfg, "code g1", personCaller),
+          after(silentReq(OTHER), silentBridgeCfg, "code g1", personCaller),
+          after(silentReq(SERVICE), silentNoServiceCfg, "code g1", personCaller),
+          after(silentReq(SERVICE, { headers: { "sec-fetch-dest": "iframe" } }), silentBridgeCfg, "code g1", personCaller),
+          after(silentReq(SERVICE), silentBridgeCfg, "deny", personCaller),
+          after(silentReq(SERVICE), silentBridgeCfg, `token g1 ${now + 3600}`, personCaller),
+          after(silentReq(SERVICE), silentBridgeCfg, "code g1", agentCaller),
+          after(silentReq(SERVICE), silentBridgeCfg, "code g1", { ...personCaller, i: null as unknown as number }),
+          after(silentReq(SERVICE), silentAccessCfg, "code g1", personCaller),
           after(
             silentReq(SERVICE, { method: "POST", headers: { "sec-fetch-site": "same-origin" } }),
             silentOffCfg,
-            port,
             "code g1",
             personCaller
           ),
@@ -733,22 +605,12 @@ defineOracle<string>({
             sameShellClaims?.email === "" &&
             sameShellClaims?.name === "" &&
             sameShellParsed.maxAge === SIGN_IN_DAYS * 24 * HOUR,
-          accessNoHookNobody: accessNoHook !== "bad" && accessNoHook.kind === "none",
+          accessNoProofNobody: accessNoProof !== "bad" && accessNoProof.kind === "none",
           afterEmptyNull: afterEmpty === null,
           afterWrongHostNull: afterWrongHost === null,
           badSignedIn400: badSignedIn.do === "respond" && badSignedIn.status === 400,
-          openFwdNoCookies: fwdOpen.do === "forward" && fwdOpen.cookies.length === 0,
+          openFwdNoCookies: fwdOpen.do === "forward" && !("cookies" in fwdOpen),
           agentModesExact:
-            refBridgeAgent.do === "forward" &&
-            refBridgeAgent.caller.kind === "agent" &&
-            refBridgeAnon.do === "respond" &&
-            refBridgeAnon.status === 401 &&
-            refOffAgent.do === "respond" &&
-            refOffAgent.status === 401 &&
-            refOffPerson.do === "respond" &&
-            refOffPerson.status === 404 &&
-            refAccessPerson.do === "forward" &&
-            refAccessPerson.caller.kind === "person" &&
             devDoneAgentBridge.do === "respond" &&
             devDoneAgentBridge.status === 403 &&
             devDoneAgentBridge.body === "Not for an agent." &&
@@ -775,8 +637,6 @@ defineOracle<string>({
             (unauthBridge.headers["www-authenticate"] ?? "").includes("resource_metadata=") &&
             unauthOff.do === "respond" &&
             !(unauthOff.headers["www-authenticate"] ?? "").includes("resource_metadata=") &&
-            Boolean(afterRefBridge?.headers["x-erga-token"]) &&
-            afterRefOff === null &&
             afterCodeBridge?.status === 302 &&
             afterTokOff === null,
           silentServiceExact:
@@ -801,7 +661,7 @@ defineOracle<string>({
   model: () => ({
     agentsExact: {
       gateOffGuards: true,
-      needBodyActions: true,
+      noBodyRefused: true,
       regBounds: true,
       optRegCors: true,
       getReg405: true,
@@ -827,7 +687,7 @@ defineOracle<string>({
       defaultSignInLocation: true,
       crossShellCookieExact: true,
       sameShellNullNormalized: true,
-      accessNoHookNobody: true,
+      accessNoProofNobody: true,
       afterEmptyNull: true,
       afterWrongHostNull: true,
       badSignedIn400: true,

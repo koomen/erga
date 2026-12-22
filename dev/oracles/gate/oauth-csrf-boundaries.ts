@@ -2,37 +2,10 @@
 // Derived independently from AGENTS.md Rule 1, RFC 6749, RFC 7636, RFC 8414, RFC 9207, RFC 9728,
 // and Fetch Metadata CSRF specs against Erga's public gate interfaces.
 
-import { createHash, createHmac } from "node:crypto";
 import { Arbitrary, Schema } from "effect";
-import {
-  type Config,
-  EXCHANGE,
-  FORM,
-  gate,
-  after,
-  type Port,
-  type Proven,
-  type Req,
-  RESOURCE,
-  seal,
-  SERVER,
-  open,
-} from "../../../gate/core.ts";
+import { type Config, gate, after, type Proven, type Req, RESOURCE, seal, SERVER, open } from "../../../gate/core.ts";
+import { sha256 } from "../../../gate/http.ts";
 import { defineOracle, differs, pass } from "../index.ts";
-
-const b64u = (buf: Uint8Array | Buffer): string => Buffer.from(buf).toString("base64url");
-
-function makePort(): Port {
-  return {
-    hmac: (key, text) => b64u(createHmac("sha256", key).update(text).digest()),
-    sha256: (text) => b64u(createHash("sha256").update(text).digest()),
-    enc: (text) => Buffer.from(text, "utf8").toString("base64url"),
-    dec: (text) => {
-      if (!/^[A-Za-z0-9_-]+$/.test(text)) return null;
-      return Buffer.from(text, "base64url").toString("utf8");
-    },
-  };
-}
 
 function makeGateConfig(overrides: Partial<Config> = {}): Config {
   return {
@@ -64,6 +37,8 @@ function makeReq(overrides: Partial<Req> = {}): Req {
     cookies: {},
     id: "req-1",
     now: 1_770_000_000_000,
+    body: async () => "",
+    live: async () => true,
     ...overrides,
   };
 }
@@ -240,16 +215,11 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
         const cfg = makeGateConfig();
         const nowMs = 1_770_000_000_000;
         const nowSec = Math.floor(nowMs / 1000);
-        const port = makePort();
 
         // 1. RFC 9728 & RFC 8414 metadata + 401 www-authenticate
-        const resMeta = await gate(makeReq({ path: RESOURCE, now: nowMs }), cfg, port);
-        const srvMeta = await gate(makeReq({ path: SERVER, now: nowMs }), cfg, port);
-        const unauth = await gate(
-          makeReq({ path: "/api/tools", headers: { authorization: "Bearer bogus.token.sig" }, now: nowMs }),
-          cfg,
-          port
-        );
+        const resMeta = await gate(makeReq({ path: RESOURCE, now: nowMs }), cfg);
+        const srvMeta = await gate(makeReq({ path: SERVER, now: nowMs }), cfg);
+        const unauth = await gate(makeReq({ path: "/api/tools", headers: { authorization: "Bearer bogus.token.sig" }, now: nowMs }), cfg);
         const resBody = resMeta.do === "respond" ? JSON.parse(resMeta.body) : null;
         const srvBody = srvMeta.do === "respond" ? JSON.parse(srvMeta.body) : null;
         const rfc9728Valid =
@@ -276,9 +246,9 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
 
         // 2. Valid person shell cookie + PKCE parameters
         const personClaims = { p: "google", sub: "sub-alice", email: "alice@example.com", name: "Alice", i: nowMs };
-        const shellCookie = await seal(port, cfg.key, "s", personClaims, nowSec + 3600);
+        const shellCookie = await seal(cfg.key, "s", personClaims, nowSec + 3600);
         const verifier = `verifier-${plan.verifierSeed}-${"a".repeat(40)}`.slice(0, 64);
-        const challenge = await port.sha256(verifier);
+        const challenge = await sha256(verifier);
         const clientId = `App-${plan.clientSuffix}.abc123`;
         const redirectUri = `http://127.0.0.1:${plan.portNum}/cb`;
         const state = "st" + "x".repeat(plan.stateLen);
@@ -306,8 +276,7 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
             },
             now: nowMs,
           }),
-          cfg,
-          port
+          cfg
         );
         const plainPkceRes = await gate(
           makeReq({
@@ -324,8 +293,7 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
             },
             now: nowMs,
           }),
-          cfg,
-          port
+          cfg
         );
         const badRedirectBlocked = badRedirectRes.do === "respond" && badRedirectRes.status === 400;
         const bridgeCfg = makeGateConfig({ agents: "bridge" });
@@ -334,21 +302,19 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
             makeReq({
               method: "POST",
               path: "/oauth/register",
-              headers: { [FORM]: JSON.stringify({ client_name: "Erga Bridge", redirect_uris: [redirectUri] }) },
+              body: async () => JSON.stringify({ client_name: "Erga Bridge", redirect_uris: [redirectUri] }),
               now: nowMs,
             }),
-            bridgeCfg,
-            port
+            bridgeCfg
           ),
           gate(
             makeReq({
               method: "POST",
               path: "/oauth/register",
-              headers: { [FORM]: JSON.stringify({ client_name: "Claude", redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] }) },
+              body: async () => JSON.stringify({ client_name: "Claude", redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] }),
               now: nowMs,
             }),
-            bridgeCfg,
-            port
+            bridgeCfg
           ),
           gate(
             makeReq({
@@ -365,8 +331,7 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
               },
               now: nowMs,
             }),
-            bridgeCfg,
-            port
+            bridgeCfg
           ),
         ]);
         const bridgeBlocksHostedAllowsLoopback =
@@ -395,7 +360,7 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
           now: nowMs,
         });
         const personCaller: Proven = { kind: "person", ...personClaims, e: nowSec + 3600 };
-        const codeAfter = await after(authReq, cfg, port, "code grantA123", personCaller);
+        const codeAfter = await after(authReq, cfg, "code grantA123", personCaller);
         const locUrl = codeAfter?.headers.location ? new URL(codeAfter.headers.location) : null;
         const authCode = locUrl?.searchParams.get("code") ?? "";
         const happyCodeIssAndStateOk =
@@ -407,17 +372,17 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
           authCode.startsWith("c.");
 
         // 5. Happy token exchange (twice with different req IDs -> distinct exchange tags) + refresh preserves exchange tag
-        const exchange = async (id: string, form: Record<string, string>, tMs = nowMs, extraHeaders: Record<string, string> = {}) =>
+        const exchange = async (id: string, form: Record<string, string>, tMs = nowMs, live: Req["live"] = async () => true) =>
           gate(
             makeReq({
               method: "POST",
               path: "/oauth/token",
               id,
-              headers: { [FORM]: new URLSearchParams(form).toString(), ...extraHeaders },
+              body: async () => new URLSearchParams(form).toString(),
+              live,
               now: tMs,
             }),
-            cfg,
-            port
+            cfg
           );
         const ex1 = await exchange("ex-1", {
           grant_type: "authorization_code",
@@ -435,37 +400,26 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
         });
         const tok1 = ex1.do === "respond" && ex1.status === 200 ? JSON.parse(ex1.body) : null;
         const tok2 = ex2.do === "respond" && ex2.status === 200 ? JSON.parse(ex2.body) : null;
-        const claims1 = tok1 ? await open<{ x?: string }>(port, cfg.key, "a", tok1.access_token, nowSec) : null;
-        const claims2 = tok2 ? await open<{ x?: string }>(port, cfg.key, "a", tok2.access_token, nowSec) : null;
-        const refAsk = tok1
-          ? await exchange("ref-1", {
-              grant_type: "refresh_token",
-              refresh_token: tok1.refresh_token,
-              client_id: clientId,
-            })
+        const claims1 = tok1 ? await open<{ x?: string }>(cfg.key, "a", tok1.access_token, nowSec) : null;
+        const claims2 = tok2 ? await open<{ x?: string }>(cfg.key, "a", tok2.access_token, nowSec) : null;
+        const asked: (string | undefined)[] = [];
+        const refRes = tok1
+          ? await exchange(
+              "ref-1",
+              { grant_type: "refresh_token", refresh_token: tok1.refresh_token, client_id: clientId },
+              nowMs,
+              async (agent) => asked.push(agent.x) > 0
+            )
           : null;
-        const refRes =
-          tok1 && refAsk?.do === "refresh"
-            ? await exchange(
-                "ref-1",
-                {
-                  grant_type: "refresh_token",
-                  refresh_token: tok1.refresh_token,
-                  client_id: clientId,
-                },
-                nowMs,
-                { [EXCHANGE]: await seal(port, cfg.key, "v", refAsk.agent, nowSec + 60) }
-              )
-            : null;
         const refTok = refRes?.do === "respond" && refRes.status === 200 ? JSON.parse(refRes.body) : null;
-        const refClaims = refTok ? await open<{ x?: string }>(port, cfg.key, "a", refTok.access_token, nowSec) : null;
+        const refClaims = refTok ? await open<{ x?: string }>(cfg.key, "a", refTok.access_token, nowSec) : null;
         const happyExchangeAndRefreshOk =
           tok1 != null &&
           tok1.token_type === "Bearer" &&
           claims1 != null &&
           typeof claims1.x === "string" &&
-          refAsk?.do === "refresh" &&
-          refAsk.agent.x === claims1.x &&
+          asked.length === 1 &&
+          asked[0] === claims1.x &&
           refClaims != null &&
           refClaims.x === claims1.x;
         const distinctExchangeTags = claims1?.x != null && claims2?.x != null && claims1.x !== claims2.x;
@@ -489,7 +443,7 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
 
         // 7. AGENTS.md Rule 1: an agent NEVER accesses approval endpoints and NEVER mints tokens/codes in after()
         const agentAccess =
-          tok1?.access_token ?? (await seal(port, cfg.key, "a", { p: "google", sub: "sub-alice", g: "grantA123" }, nowSec + 3600));
+          tok1?.access_token ?? (await seal(cfg.key, "a", { p: "google", sub: "sub-alice", g: "grantA123" }, nowSec + 3600));
         const agentAuthz = await gate(
           makeReq({
             method: "GET",
@@ -497,14 +451,13 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
             headers: { authorization: `Bearer ${agentAccess}` },
             now: nowMs,
           }),
-          cfg,
-          port
+          cfg
         );
         const agentCannotAuthorize = agentAuthz.do === "respond" && agentAuthz.status === 403;
         const agentCaller: Proven = { kind: "agent", p: "google", sub: "sub-alice", g: "grantA123" };
-        const agentAfter = await after(authReq, cfg, port, plan.mintVerb, agentCaller);
+        const agentAfter = await after(authReq, cfg, plan.mintVerb, agentCaller);
         const agentCannotMintInAfter = agentAfter === null;
-        const memberOnlyAfter = await after(authReq, cfg, port, plan.mintVerb, { kind: "none" });
+        const memberOnlyAfter = await after(authReq, cfg, plan.mintVerb, { kind: "none" });
         const memberOnlyCannotMintInAfter = memberOnlyAfter === null;
 
         // 8. CSRF refusal on mutating requests in pass() AND after()
@@ -522,8 +475,7 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
             cookies: { "__Host-erga": [shellCookie] },
             now: nowMs,
           }),
-          cfg,
-          port
+          cfg
         );
         const csrfAfter = await after(
           makeReq({
@@ -533,7 +485,6 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
             now: nowMs,
           }),
           cfg,
-          port,
           `token grantA123 ${nowSec + 3600}`,
           personCaller
         );
@@ -542,8 +493,8 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
         // 9. The gate keeps no list of people: a sign-in goes on with its time, however old, and when Erga's answer
         //    asks "out" (a sign-in from before its person's sessions' end) the shell cookie ends with Max-Age=0.
         const pageReq = makeReq({ method: "GET", path: "/documents", cookies: { "__Host-erga": [shellCookie] }, now: nowMs });
-        const oldPass = await gate(pageReq, cfg, port);
-        const outAfter = await after(pageReq, cfg, port, "out", personCaller);
+        const oldPass = await gate(pageReq, cfg);
+        const outAfter = await after(pageReq, cfg, "out", personCaller);
         const endedSignInCleared =
           oldPass.do === "forward" &&
           oldPass.caller.kind === "person" &&

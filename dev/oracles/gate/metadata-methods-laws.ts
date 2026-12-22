@@ -6,7 +6,6 @@
 import { Arbitrary, Schema } from "effect";
 import type { Config } from "../../../gate/core.ts";
 import { handle } from "../../../gate/mounts/web.ts";
-import { webPort } from "../../../gate/port.ts";
 import { fromPrivate, PRIVATE } from "../../../gate/private.ts";
 import { defineOracle, differs, type Observation, pass } from "../index.ts";
 
@@ -99,7 +98,7 @@ async function drive(p: Plan, observe: (checkpoint: string, value: unknown) => v
   if (p.mount == "private")
     res = await fromPrivate(
       new Request(`https://${PRIV}${PATHS[p.path]}`, { method: p.method, headers: { ...asks, [PRIVATE]: PRIV_KEY } }),
-      { shell: SHELL, host: PRIV, key: PRIV_KEY, edgeKey: () => "edge-key-1" },
+      { shell: SHELL, host: PRIV, key: PRIV_KEY, edgeKey: () => "edge-key-1", live: async () => true },
       erga
     );
   else {
@@ -116,7 +115,7 @@ async function drive(p: Plan, observe: (checkpoint: string, value: unknown) => v
     };
     res = await handle(new Request(`https://${SHELL}${PATHS[p.path]}`, { method: p.method, headers: asks }), {
       config: () => config,
-      port: webPort,
+      live: async () => true,
       exchange: async () => new Response("no", { status: 500 }),
       upstream: erga,
     });

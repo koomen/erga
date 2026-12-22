@@ -4,9 +4,9 @@
 import { Arbitrary, Schema } from "effect";
 import { accessCaller, accessOf } from "../../../gate/access.ts";
 import { type Config, open, type Req, SIGN_IN_DAYS } from "../../../gate/core.ts";
-import { cookie, each, elsewhere, HOUR, isContent, isPage, local, parseForm, respond, seal, STATE, withQuery } from "../../../gate/http.ts";
+import { cookie, each, elsewhere, hmac, HOUR, isContent, isPage, local, respond, seal, STATE, withQuery } from "../../../gate/http.ts";
 import { CLOCK_SKEW_MS } from "../../../gate/oidc.ts";
-import { webPort } from "../../../gate/port.ts";
+import { parseQuery } from "../../../gate/private.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { BASE_NOW_MS, makeReq as mkBaseReq } from "./harness.ts";
 
@@ -88,7 +88,6 @@ defineOracle<HttpCase>({
       name: "real",
       kind: "real",
       async drive(h, observe) {
-        const port = webPort;
         const key = "k".repeat(32);
         const now = BASE_NOW_S;
         const cfg = makeCfg({
@@ -103,50 +102,50 @@ defineOracle<HttpCase>({
         observe("reach", h.site === "None" && h.https ? "cookie-https-none" : h.https ? "cookie-https-lax" : "cookie-http-lax");
 
         // 2. open / each exact boundaries
-        const valid = await seal(port, key, "s", { sub: "a" }, now + 1);
-        const atNow = await seal(port, key, "s", { sub: "a" }, now);
+        const valid = await seal(key, "s", { sub: "a" }, now + 1);
+        const atNow = await seal(key, "s", { sub: "a" }, now);
         const parts = valid.split(".");
         const badMac = `${parts[0]}.${parts[1]}.${parts[2]!.slice(0, -1)}${parts[2]!.endsWith("a") ? "b" : "a"}`;
         // Exact 4096 vs 4097 length boundary for open()
-        const pad4096 = await seal(port, key, "s", { x: "a".repeat(3000) }, now + 10);
+        const pad4096 = await seal(key, "s", { x: "a".repeat(3000) }, now + 10);
         const targetPad = 4096 - pad4096.length;
-        const exact4096 = await seal(port, key, "s", { x: "a".repeat(3000 + Math.floor((targetPad * 3) / 4)) }, now + 10);
+        const exact4096 = await seal(key, "s", { x: "a".repeat(3000 + Math.floor((targetPad * 3) / 4)) }, now + 10);
         // Build exact 4096-char and 4097-char valid sealed tokens by adjusting x length
         let exactLen = exact4096;
         let xLen = 3000 + Math.floor((targetPad * 3) / 4);
         while (exactLen.length < 4096) {
           xLen++;
-          exactLen = await seal(port, key, "s", { x: "a".repeat(xLen) }, now + 10);
+          exactLen = await seal(key, "s", { x: "a".repeat(xLen) }, now + 10);
         }
         while (exactLen.length > 4096) {
           xLen--;
-          exactLen = await seal(port, key, "s", { x: "a".repeat(xLen) }, now + 10);
+          exactLen = await seal(key, "s", { x: "a".repeat(xLen) }, now + 10);
         }
-        const over4096 = await seal(port, key, "s", { x: "a".repeat(xLen + 2) }, now + 10);
+        const over4096 = await seal(key, "s", { x: "a".repeat(xLen + 2) }, now + 10);
         // Non-object JSON or non-numeric e with valid MAC
-        const nullBody = `s.${port.enc("null")}`;
-        const nullTok = `${nullBody}.${await port.hmac(key, nullBody)}`;
-        const badEBody = `s.${port.enc(JSON.stringify({ e: "9999999999" }))}`;
-        const badETok = `${badEBody}.${await port.hmac(key, badEBody)}`;
+        const nullBody = `s.${Buffer.from("null").toString("base64url")}`;
+        const nullTok = `${nullBody}.${await hmac(key, nullBody)}`;
+        const badEBody = `s.${Buffer.from(JSON.stringify({ e: "9999999999" })).toString("base64url")}`;
+        const badETok = `${badEBody}.${await hmac(key, badEBody)}`;
 
         const openChecks = {
-          empty: (await open(port, key, "s", "", now)) === null,
-          undef: (await open(port, key, "s", undefined, now)) === null,
-          exact4096LenOk: exactLen.length === 4096 && (await open(port, key, "s", exactLen, now)) !== null,
-          over4096Rejected: over4096.length > 4096 && (await open(port, key, "s", over4096, now)) === null,
-          twoParts: (await open(port, key, "s", "s.abc", now)) === null,
-          fourParts: (await open(port, key, "s", `${valid}.extra`, now)) === null,
-          wrongKind: (await open(port, key, "m", valid, now)) === null,
-          emptyPayload: (await open(port, key, "s", `s..${parts[2]}`, now)) === null,
-          emptyMac: (await open(port, key, "s", `s.${parts[1]}.`, now)) === null,
-          badMac: (await open(port, key, "s", badMac, now)) === null,
-          nullJson: (await open(port, key, "s", nullTok, now)) === null,
-          stringE: (await open(port, key, "s", badETok, now)) === null,
-          exactNowRejected: (await open(port, key, "s", atNow, now)) === null,
-          futureAccepted: (await open(port, key, "s", valid, now)) !== null,
+          empty: (await open(key, "s", "", now)) === null,
+          undef: (await open(key, "s", undefined, now)) === null,
+          exact4096LenOk: exactLen.length === 4096 && (await open(key, "s", exactLen, now)) !== null,
+          over4096Rejected: over4096.length > 4096 && (await open(key, "s", over4096, now)) === null,
+          twoParts: (await open(key, "s", "s.abc", now)) === null,
+          fourParts: (await open(key, "s", `${valid}.extra`, now)) === null,
+          wrongKind: (await open(key, "m", valid, now)) === null,
+          emptyPayload: (await open(key, "s", `s..${parts[2]}`, now)) === null,
+          emptyMac: (await open(key, "s", `s.${parts[1]}.`, now)) === null,
+          badMac: (await open(key, "s", badMac, now)) === null,
+          nullJson: (await open(key, "s", nullTok, now)) === null,
+          stringE: (await open(key, "s", badETok, now)) === null,
+          exactNowRejected: (await open(key, "s", atNow, now)) === null,
+          futureAccepted: (await open(key, "s", valid, now)) !== null,
         };
-        const eachNone = (await each(port, key, "s", ["bad1", "bad2"], now)) === null;
-        const eachSecond = (await each(port, key, "s", ["bad1", valid], now)) !== null;
+        const eachNone = (await each(key, "s", ["bad1", "bad2"], now)) === null;
+        const eachSecond = (await each(key, "s", ["bad1", valid], now)) !== null;
 
         // 3. isContent, cookie names, withQuery, local
         const nestedCfg = makeCfg({ shell: "app.docs.example.org", content: "docs.example.org" });
@@ -198,8 +197,8 @@ defineOracle<HttpCase>({
             isPage(makeReq({ method: "GET", headers: { "sec-fetch-dest": "empty", accept: "application/json" } })) === false,
           isPageEmptyHtmlTrue: isPage(makeReq({ method: "GET", headers: { "sec-fetch-dest": "empty", accept: "text/html" } })) === true,
           isPageNavigateTrue: isPage(makeReq({ method: "GET", headers: { "sec-fetch-mode": "navigate" } })) === true,
-          parseFormExact:
-            JSON.stringify(parseForm("flag&a=1+2&a=dup&=ignored&k+1=v+1")) === JSON.stringify({ flag: "", a: "1 2", "k 1": "v 1" }),
+          parseQueryExact:
+            JSON.stringify(parseQuery("flag&a=1+2&a=dup&=ignored&k+1=v+1").query) === JSON.stringify({ flag: "", a: "1 2", "k 1": "v 1" }),
         };
 
         observe("reach", "wire-boundaries");
@@ -270,7 +269,7 @@ defineOracle<HttpCase>({
       isPageEmptyJsonFalse: true,
       isPageEmptyHtmlTrue: true,
       isPageNavigateTrue: true,
-      parseFormExact: true,
+      parseQueryExact: true,
     },
   }),
   check: (_h, trace, expected) => {

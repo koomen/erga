@@ -63,7 +63,7 @@ const SERVER_ONLY_FILES = [
   "gate/oidc.ts",
   "gate/mounts/web.ts",
   "gate/alb.ts",
-  "gate/port.ts",
+  "gate/private.ts",
   "gate/access.ts",
   "gate/sso.ts",
 ] as const;
@@ -157,7 +157,7 @@ defineOracle<GateHashPlan, GateHashPlan, GateHashOutcome>({
       con("server-edit-agents-ts-unchanged", ["server-only"], () => ({ target: "gate/agents.ts", edit: true })),
       con("server-edit-web-ts-unchanged", ["server-only"], () => ({ target: "gate/mounts/web.ts", edit: true })),
       con("server-edit-alb-ts-unchanged", ["server-only"], () => ({ target: "gate/alb.ts", edit: true })),
-      con("server-edit-port-ts-unchanged", ["server-only"], () => ({ target: "gate/port.ts", edit: true })),
+      con("server-edit-private-ts-unchanged", ["server-only"], () => ({ target: "gate/private.ts", edit: true })),
       con("server-edit-access-ts-unchanged", ["server-only"], () => ({ target: "gate/access.ts", edit: true })),
       con("server-edit-sso-ts-unchanged", ["server-only"], () => ({ target: "gate/sso.ts", edit: true })),
       con("new-server-file-unchanged", ["server-only"], () => ({ target: "new-server-file", edit: true })),

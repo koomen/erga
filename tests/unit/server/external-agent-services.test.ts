@@ -14,7 +14,7 @@ import { varsOf } from "../../../deploy/own/plan.ts";
 import { REGISTER, TOKEN_PATH } from "../../../gate/agents.ts";
 import { ALB_HEADER, parseAlbSetting } from "../../../gate/alb.ts";
 import { ASK, PRIVATE, RESOURCE, SERVER, open, seal } from "../../../gate/core.ts";
-import { webPort } from "../../../gate/port.ts";
+import { hmac, sha256 } from "../../../gate/http.ts";
 import { edgeKey } from "../../../server/identity/caller.ts";
 import { gated, parsePrivateHost, parseRedirectList } from "../../../server/identity/index.ts";
 import { APP_HOST, CONNECTED, CONNECTED_URI, makeHttpsApp, PRIVATE_HOST } from "../../../dev/oracles/https-app.ts";
@@ -29,7 +29,7 @@ const ALB_KID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 
 async function pkce(seed: string) {
   const verifier = `${seed}-${"v".repeat(48)}`.slice(0, 56);
-  const challenge = await webPort.sha256(verifier);
+  const challenge = await sha256(verifier);
   return { verifier, challenge };
 }
 
@@ -107,10 +107,9 @@ describe("external agent services: redirects, the connected agent's silent autho
       oauth: { redirects: [ALLOWED_URI] },
     });
     const ada = await h.seedUser("ada", { role: "admin", sub: "sub-ada" });
-    const key = await webPort.hmac(`erga-edge-key:${h.platform.secret}`, "the gate inside the Worker");
+    const key = await hmac(`erga-edge-key:${h.platform.secret}`, "the gate inside the Worker");
     const nowS = Math.floor(Date.now() / 1000);
     const shellVal = await seal(
-      webPort,
       key,
       "s",
       { p: ada.provider, sub: ada.sub, email: "ada@example.com", name: "Ada", i: Date.now() },
@@ -199,7 +198,7 @@ describe("external agent services: redirects, the connected agent's silent autho
     expect(disallowedRes.status).toBe(400);
 
     // 6. Rule 1: agent bearer token cannot call /oauth/authorize on the connected agent's redirect -> 403
-    const agentTok = await seal(webPort, key, "a", { p: ada.provider, sub: ada.sub, g: listed[0]!.id }, nowS + 3600);
+    const agentTok = await seal(key, "a", { p: ada.provider, sub: ada.sub, g: listed[0]!.id }, nowS + 3600);
     const agentRes = await send(new Request(framedUrl, { method: "GET", headers: { authorization: `Bearer ${agentTok}` } }));
     expect(agentRes.status).toBe(403);
     expect((await h.grants.list("ada", 20)).total).toBe(1);
@@ -211,10 +210,10 @@ describe("external agent services: redirects, the connected agent's silent autho
       agents: "off",
     });
     const ada = await h.seedUser("ada", { role: "admin", sub: "sub-ada" });
-    const key = await webPort.hmac(`erga-edge-key:${h.platform.secret}`, "the gate inside the Worker");
+    const key = await hmac(`erga-edge-key:${h.platform.secret}`, "the gate inside the Worker");
     const nowS = Math.floor(Date.now() / 1000);
-    const cookie = `__Host-erga=${await seal(webPort, key, "s", { p: ada.provider, sub: ada.sub, email: "ada@example.com", name: "Ada", i: Date.now() }, nowS + 3600)}`;
-    const bearer = `Bearer ${await seal(webPort, key, "a", { p: ada.provider, sub: ada.sub, g: "g1" }, nowS + 3600)}`;
+    const cookie = `__Host-erga=${await seal(key, "s", { p: ada.provider, sub: ada.sub, email: "ada@example.com", name: "Ada", i: Date.now() }, nowS + 3600)}`;
+    const bearer = `Bearer ${await seal(key, "a", { p: ada.provider, sub: ada.sub, g: "g1" }, nowS + 3600)}`;
     const send = (req: Request) => gated(h.platform, req, h.callApp);
     expect((await send(new Request(`https://${APP_HOST}/oauth/authorize`, { headers: { cookie } }))).status).toBe(404);
     expect((await send(new Request(`https://${APP_HOST}/mcp`, { method: "POST", headers: { cookie }, body: "{}" }))).status).toBe(404);
@@ -252,7 +251,7 @@ describe("AWS ALB + private agent listener (x-erga-private + EC2 edgeKey)", () =
       new Request(`https://${PRIVATE_HOST}${SERVER}`, {
         headers: {
           [PRIVATE]: "wrong-key-at-least-32-characters-long",
-          "x-erga-caller": webPort.enc(JSON.stringify({ kind: "agent", p: "sso", sub: ada.sub, g: "forged" })),
+          "x-erga-caller": Buffer.from(JSON.stringify({ kind: "agent", p: "sso", sub: ada.sub, g: "forged" })).toString("base64url"),
         },
       }),
       h.callApp
@@ -380,7 +379,7 @@ describe("AWS ALB + private agent listener (x-erga-private + EC2 edgeKey)", () =
     expect(redirectBack.searchParams.get("state")).toBe("st-aws");
     const code = redirectBack.searchParams.get("code")!;
     expect(code).toMatch(/^c\./);
-    expect(await open(webPort, ec2AgentKey, "c", code, Math.floor(Date.now() / 1000))).toBeTruthy();
+    expect(await open(ec2AgentKey, "c", code, Math.floor(Date.now() / 1000))).toBeTruthy();
 
     // Verify the created grant is strictly documents-scoped (never admin)
     const grants = (await h.grants.list("ada", 20)).grants;
@@ -405,7 +404,7 @@ describe("AWS ALB + private agent listener (x-erga-private + EC2 edgeKey)", () =
     );
     expect(tokRes.status).toBe(200);
     const tokens = (await tokRes.json()) as { access_token: string; refresh_token: string };
-    expect(await open(webPort, ec2AgentKey, "a", tokens.access_token, Math.floor(Date.now() / 1000))).toMatchObject({
+    expect(await open(ec2AgentKey, "a", tokens.access_token, Math.floor(Date.now() / 1000))).toMatchObject({
       p: "sso",
       sub: ada.sub,
       g: grants[0]!.id,

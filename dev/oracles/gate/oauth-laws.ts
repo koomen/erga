@@ -43,7 +43,7 @@ defineOracle<OAuthHistory, OAuthHistory, { ergaOauth: boolean; redirAllowed: boo
   law: {
     id: "gate.oauth-grants",
     statement:
-      "The MCP OAuth server exposes metadata/DCR/token endpoints only when enabled outside Access, binds authorization codes to PKCE S256 + client_id + redirect_uri, refuses agents on approval endpoints, and mints a token from a refresh grant only with Erga's pass for that same grant (the gate keeps no list of people or grants).",
+      "The MCP OAuth server exposes metadata/DCR/token endpoints only when enabled outside Access, binds authorization codes to PKCE S256 + client_id + redirect_uri, refuses agents on approval endpoints, and mints a token from a refresh grant only while Erga says that it still has that same grant (the gate keeps no list of people or grants).",
     authority: "gate/agents.ts (agents, asked, register, token, metadata) + gate/core.ts (pass, after)",
   },
   arbitrary: Arbitrary.schema(OAuthHistorySchema),
@@ -72,7 +72,7 @@ defineOracle<OAuthHistory, OAuthHistory, { ergaOauth: boolean; redirAllowed: boo
       con("register-hash-uri", ["register-bad-uri"], () => mkOAuth({ scenario: "registerHashUri" })),
       con("register-bad-auth", ["register-bad-auth-method"], () => mkOAuth({ scenario: "registerBadAuth" })),
       con("register-bad-json", ["register-bad-auth-method"], () => mkOAuth({ scenario: "registerBadJson" })),
-      con("register-needs-body", ["register-needs-body"], () => mkOAuth({ scenario: "registerNoBody" })),
+      con("register-no-body", ["register-bad-auth-method"], () => mkOAuth({ scenario: "registerNoBody" })),
       con(
         "authz-exchange-and-refresh",
         ["authorize-forward", "after-code-302", "token-code-ok", "agent-bearer-ok", "token-refresh-ok"],
@@ -85,9 +85,7 @@ defineOracle<OAuthHistory, OAuthHistory, { ergaOauth: boolean; redirAllowed: boo
       con("authz-unauth-page-and-api", [], () => mkOAuth({ scenario: "authzUnauthPage" })),
       con("token-bad-pkce", ["token-code-bad-pkce"], () => mkOAuth({ scenario: "tokenWrongVerifier", redirectKind: "ipv4" })),
       con("token-unsupported-grant", ["token-unsupported-grant"], () => mkOAuth({ scenario: "tokenUnsupportedGrant" })),
-      con("token-refresh-revoked-needs-origin", ["token-refresh-needs-origin"], () =>
-        mkOAuth({ scenario: "tokenRefreshRevoked", redirectKind: "ipv6" })
-      ),
+      con("token-refresh-revoked", ["token-refresh-revoked"], () => mkOAuth({ scenario: "tokenRefreshRevoked", redirectKind: "ipv6" })),
       con("pasted-token-ok", ["after-token-ok"], () => mkOAuth({ scenario: "pastedTokenOk" })),
       con("pasted-token-bridge-ok", ["after-token-ok"], () => mkOAuth({ agents: "bridge", scenario: "pastedTokenOk" })),
       con("pasted-token-off-rejected", ["after-token-rejected"], () => mkOAuth({ agents: "off", scenario: "pastedTokenOk" })),
@@ -109,7 +107,6 @@ defineOracle<OAuthHistory, OAuthHistory, { ergaOauth: boolean; redirAllowed: boo
     "register-options",
     "register-bad-uri",
     "register-bad-auth-method",
-    "register-needs-body",
     "authorize-forward",
     "authorize-invalid-400",
     "authorize-agent-403",
@@ -122,7 +119,7 @@ defineOracle<OAuthHistory, OAuthHistory, { ergaOauth: boolean; redirAllowed: boo
     "token-code-bad-pkce",
     "token-refresh-ok",
     "token-unsupported-grant",
-    "token-refresh-needs-origin",
+    "token-refresh-revoked",
     "agent-bearer-ok",
     "device-routes-closed",
     "bridge-sso-blocked",
@@ -156,7 +153,8 @@ defineOracle<OAuthHistory, OAuthHistory, { ergaOauth: boolean; redirAllowed: boo
       if (!expected.ergaOauth) return differs("gate.oauth-grants", "register.disabled", reg?.status, 401) ?? pass;
       if (plan.scenario === "registerOptions") return differs("gate.oauth-grants", "register.options", reg?.status, 204) ?? pass;
       if (plan.scenario === "registerGet") return differs("gate.oauth-grants", "register.405", reg?.status, 405) ?? pass;
-      if (plan.scenario === "registerNoBody") return differs("gate.oauth-grants", "register.body", reg?.do, "body") ?? pass;
+      if (plan.scenario === "registerNoBody")
+        return differs("gate.oauth-grants", "register.noBody", reg?.error, "invalid_client_metadata") ?? pass;
       if (plan.scenario === "registerBadJson")
         return (
           differs("gate.oauth-grants", "register.400meta", reg?.status, 400) ??
@@ -204,7 +202,7 @@ defineOracle<OAuthHistory, OAuthHistory, { ergaOauth: boolean; redirAllowed: boo
     if (plan.scenario === "tokenOptions" && expected.ergaOauth)
       return differs("gate.oauth-grants", "token.options", byName("tokenEdge")?.status, 204) ?? pass;
     if (plan.scenario === "tokenNoBody" && expected.ergaOauth)
-      return differs("gate.oauth-grants", "token.body", byName("tokenEdge")?.do, "body") ?? pass;
+      return differs("gate.oauth-grants", "token.noBody", byName("tokenEdge")?.error, "unsupported_grant_type") ?? pass;
     if (plan.scenario === "tokenUnsupportedGrant" && expected.ergaOauth)
       return differs("gate.oauth-grants", "token.unsup", byName("tokenEdge")?.error, "unsupported_grant_type") ?? pass;
     if ((plan.scenario === "authzAndExchange" || plan.scenario === "tokenRefreshOk") && expected.ergaOauth && expected.redirAllowed) {
@@ -216,9 +214,13 @@ defineOracle<OAuthHistory, OAuthHistory, { ergaOauth: boolean; redirAllowed: boo
         return violation("gate.oauth-grants", "useBearer", "minted access_token must authenticate as agent grant with exchange id");
       if (
         plan.scenario === "tokenRefreshOk" &&
-        (!byName("refresh")?.askedRefresh || byName("refresh")?.status !== 200 || !byName("refresh")?.hasAccess)
+        (byName("refresh")?.askedOf?.join() !== "g42" || byName("refresh")?.status !== 200 || !byName("refresh")?.hasAccess)
       )
-        return violation("gate.oauth-grants", "refresh", "valid refresh_token must verify at origin then mint new access_token");
+        return violation(
+          "gate.oauth-grants",
+          "refresh",
+          "a refresh grant that Erga still has must mint a new access_token, after one question"
+        );
     }
     if (
       (plan.scenario === "tokenWrongVerifier" ||
@@ -232,8 +234,8 @@ defineOracle<OAuthHistory, OAuthHistory, { ergaOauth: boolean; redirAllowed: boo
     if (plan.scenario === "tokenRefreshRevoked" && expected.ergaOauth && expected.redirAllowed) {
       const ref = byName("refresh");
       return (
-        differs("gate.oauth-grants", "refresh.asked", ref?.askedRefresh, true) ??
-        differs("gate.oauth-grants", "refresh.stillAsks", ref?.stillAsks, true, "a pass for another grant must mint nothing") ??
+        differs("gate.oauth-grants", "refresh.askedOf", ref?.askedOf, ["g42"]) ??
+        differs("gate.oauth-grants", "refresh.error", ref?.error, "invalid_grant", "a revoked grant must mint nothing") ??
         differs("gate.oauth-grants", "refresh.minted", ref?.hasAccess, false) ??
         pass
       );
@@ -309,7 +311,7 @@ defineOracle<HelperHistory, HelperHistory, Record<string, unknown>>({
     id: "gate.wire-invariants",
     statement:
       "HMAC seal/open, form/body limits, OIDC claim checks (iss, aud/azp, exp, nbf, email_verified), and Access caller capping enforce every boundary strictly.",
-    authority: "gate/http.ts (same, seal, open, parseForm, typed, formOf, GATE_COOKIES) + gate/oidc.ts + gate/access.ts",
+    authority: "gate/http.ts (same, seal, open, GATE_COOKIES) + gate/private.ts (parseQuery, readBody) + gate/oidc.ts + gate/access.ts",
   },
   arbitrary: Arbitrary.schema(HelperHistorySchema),
   histories: {
@@ -353,7 +355,7 @@ defineOracle<HelperHistory, HelperHistory, Record<string, unknown>>({
       plan.oidcCase === "verifiedStringTrue";
     return {
       openOk: plan.sealCorrupt === "none" && plan.sealDeltaSec > 0,
-      formOf: /^application\/(x-www-form-urlencoded|json)\b/i.test(plan.contentType) && !plan.bodyOversized ? 8192 : 0,
+      readBody: /^application\/(x-www-form-urlencoded|json)\b/i.test(plan.contentType) && !plan.bodyOversized ? 8192 : 0,
       oidc: oidcValid ? { sub: "u1", email: plan.oidcCase === "unverifiedEmail" ? "" : "u1@example.com" } : null,
       accessKind: plan.accessCase === "none" || plan.accessCase === "expired" ? "none" : plan.accessCase === "agent" ? "agent" : "person",
       accessCapped: plan.accessCase === "personLongCap",
@@ -363,8 +365,14 @@ defineOracle<HelperHistory, HelperHistory, Record<string, unknown>>({
     const get = (cp: string) => trace.find((o) => o.checkpoint === cp)?.value;
     return (
       differs("gate.wire-invariants", "openOk", get("openOk"), expected.openOk, "seal/open verification mismatch") ??
-      differs("gate.wire-invariants", "form", get("form"), { a: "1 2", b: " ok", empty: "" }, "parseForm first-value-wins mismatch") ??
-      differs("gate.wire-invariants", "formOf", get("formOf"), expected.formOf, "formOf/typed mismatch") ??
+      differs(
+        "gate.wire-invariants",
+        "form",
+        get("form"),
+        { a: "1 2", b: " ok", bad: "", empty: "" },
+        "parseQuery first-value-wins mismatch"
+      ) ??
+      differs("gate.wire-invariants", "readBody", get("readBody"), expected.readBody, "readBody mismatch") ??
       differs("gate.wire-invariants", "clientLabel", get("clientLabel"), "Claude Code", "clientLabel mismatch") ??
       differs("gate.wire-invariants", "gateCookiesAccess", get("gateCookiesAccess"), true) ??
       differs("gate.wire-invariants", "gateCookiesOidc", get("gateCookiesOidc"), false) ??

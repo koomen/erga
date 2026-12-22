@@ -18,7 +18,6 @@ import {
   NOW,
   now,
   oauth,
-  port,
   req,
   responded,
   set,
@@ -39,29 +38,29 @@ test("the gate keeps no list of people: it passes each sign-in with its time, en
   // person's sessions' end.
   const old = { "__Host-erga": await shellCookie(sso, ADA, now + 3600, NOW - 60_000) };
   const page = req("https://erga.example.com/documents", { dest: "document", cookie: old });
-  const first = forwarded(await gate(page, sso, port));
+  const first = forwarded(await gate(page, sso));
   expect([first.kind, first.kind == "person" && first.sub, first.kind == "person" && first.i]).toEqual(["person", ADA.sub, NOW - 60_000]);
   const fresh = forwarded(
-    await gate(req("https://erga.example.com/documents", { cookie: { "__Host-erga": await shellCookie(sso) } }), sso, port)
+    await gate(req("https://erga.example.com/documents", { cookie: { "__Host-erga": await shellCookie(sso) } }), sso)
   );
   expect(fresh.kind == "person" && fresh.i).toBe(NOW);
   // Erga refuses the old one and asks "out": the shell cookie ends.
-  expect(ended((await after(page, sso, port, "out", first))!.cookies)).toContain("__Host-erga");
+  expect(ended((await after(page, sso, "out", first))!.cookies)).toContain("__Host-erga");
   // The issuer gives them a sign-in again: the callback's end sets a shell cookie, whoever ended their sessions.
-  const state = await seal(port, sso.key, "i", { s: "state-1", v: "v".repeat(43), x: "/documents", p: "sso", t: "" }, now + 600);
+  const state = await seal(sso.key, "i", { s: "state-1", v: "v".repeat(43), x: "/documents", p: "sso", t: "" }, now + 600);
   const q = req("https://erga.example.com/_edge/callback?code=c&state=state-1", { cookie: { "__Host-signin": state } });
-  const again = responded(await signedIn(q, sso, port, ADA));
+  const again = responded(await signedIn(q, sso, ADA));
   expect([again.status, Object.keys(set(again.cookies)).sort()]).toEqual([302, ["__Host-erga", "__Host-out", "__Host-signin"]]);
   // Behind Cloudflare Access the proof's own time passes the same way.
   const proof = { p: "access", sub: "sub-ada", email: "ada@example.com", name: "Ada", i: NOW - 60_000, e: now + 600 };
-  const behind = forwarded(await gate({ ...req("https://erga.example.com/documents", { dest: "document" }), access: proof }, access, port));
+  const behind = forwarded(await gate({ ...req("https://erga.example.com/documents", { dest: "document" }), access: proof }, access));
   expect(behind.kind == "person" && behind.i).toBe(NOW - 60_000);
 });
 
 test("where anyone may come in, a document's request is nobody's, with a cookie or without", async () => {
   const open = { ...oauth, content: "pages.erga.example.com" };
   for (const cookie of [{}, { member: await memberCookie(open) }] as Record<string, string>[])
-    expect(forwarded(await gate(req(NEAR_PAGE, { dest: "iframe", cookie }), open, port))).toEqual({ kind: "none" });
+    expect(forwarded(await gate(req(NEAR_PAGE, { dest: "iframe", cookie }), open))).toEqual({ kind: "none" });
 });
 
 // ---------------------------------------------------------------- the whole server

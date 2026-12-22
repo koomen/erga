@@ -27,7 +27,6 @@ import { TestAgents } from "../../../tests/helpers/person-agents.ts";
 import { Participants, type Tab, type TabSocket } from "../../../document/room/participants.ts";
 import { ASK, seal } from "../../../gate/core.ts";
 import { handle } from "../../../gate/mounts/web.ts";
-import { webPort } from "../../../gate/port.ts";
 import { signedOut } from "../../../server/identity/admit.ts";
 import { type Maker } from "../../../server/identity/grants.ts";
 import { text } from "../../../server/http.ts";
@@ -243,7 +242,6 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
         const nowS = Math.floor(Date.now() / 1000);
         const workerCfg = planGateConfig({ key: PLAN_KEY, agents: "oauth" });
         const workerRTok = await seal(
-          webPort,
           PLAN_KEY,
           "r",
           { p: bob.provider, sub: bob.sub, g: g1.id, k: "Laptop-A.abc123", u: nowS + 86400 },
@@ -261,12 +259,9 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
           }),
           {
             config: () => workerCfg,
-            port: webPort,
+            live: async (agent) => !!(await h.platform.sessionOf(asCaller(`https://${APP_HOST}/oauth/token`, agent)))?.agent,
             exchange: async () => new Response("no", { status: 400 }),
-            upstream: async (req) => {
-              const s = await h.platform.sessionOf(req);
-              return s?.agent ? new Response("", { status: 200, headers: { [ASK]: "refresh" } }) : new Response("no", { status: 401 });
-            },
+            upstream: async () => new Response("no", { status: 500 }),
           }
         );
 

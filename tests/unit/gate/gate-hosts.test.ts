@@ -5,7 +5,7 @@
 import { expect, test } from "bun:test";
 import { gateConfig } from "../../../server/identity/caller";
 import { server as app } from "../../helpers/app";
-import { forwarded, gate, oauth, port, req, responded, shellCookie } from "../../helpers/gate.ts";
+import { forwarded, gate, oauth, req, responded, shellCookie } from "../../helpers/gate.ts";
 
 test("anyone may come in: a host name that is not the deployment's is a 404, whatever the request is", async () => {
   const person = { "__Host-erga": await shellCookie(oauth) };
@@ -17,14 +17,14 @@ test("anyone may come in: a host name that is not the deployment's is a 404, wha
     req("https://erga.example.com.example.org/"),
     req("https://x.erga.example.com/"),
   ]) {
-    const a = responded(await gate(q, oauth, port));
+    const a = responded(await gate(q, oauth));
     expect([a.status, a.body, a.cookies]).toEqual([404, "Not found", []]);
   }
   // Its own hosts are as before: the shell, a document's host, and a custom domain's site (as nobody).
-  expect(forwarded(await gate(req("https://erga.example.com/documents"), oauth, port))).toEqual({ kind: "none" });
-  expect(forwarded(await gate(req("https://abc12345-ada.pages.example.net/t/x/"), oauth, port))).toEqual({ kind: "none" });
+  expect(forwarded(await gate(req("https://erga.example.com/documents"), oauth))).toEqual({ kind: "none" });
+  expect(forwarded(await gate(req("https://abc12345-ada.pages.example.net/t/x/"), oauth))).toEqual({ kind: "none" });
   const withSite = { ...oauth, sites: ["www.example.org"] };
-  expect(forwarded(await gate(req("https://www.example.org/", { cookie: person }), withSite, port))).toEqual({ kind: "none" });
+  expect(forwarded(await gate(req("https://www.example.org/", { cookie: person }), withSite))).toEqual({ kind: "none" });
 });
 
 test("Erga's own Worker, where anyone may come in: it answers at the deploy's app host, its documents' hosts and its custom domains, and at no other", async () => {

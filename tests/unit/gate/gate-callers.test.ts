@@ -10,22 +10,7 @@ import { ssoOf } from "../../../gate/sso.ts";
 import { callerOf } from "../../../server/identity/caller";
 import { gated, sessionOf } from "../../../server/identity/index.ts";
 import { server as app } from "../../helpers/app";
-import {
-  access,
-  ADA,
-  browser,
-  forwarded,
-  gate,
-  memberCookie,
-  NOW,
-  near,
-  now,
-  oauth,
-  port,
-  req,
-  shellCookie,
-  sso,
-} from "../../helpers/gate.ts";
+import { access, ADA, browser, forwarded, gate, memberCookie, NOW, near, now, oauth, req, shellCookie, sso } from "../../helpers/gate.ts";
 
 const DOC = "https://abc12345-ada.pages.example.net/t/pass/";
 const NEAR = "https://abc12345-ada.pages.erga.example.com/t/pass/";
@@ -33,7 +18,7 @@ const SHELL = "https://erga.example.com";
 
 test("a caller is nobody, a person or an agent: a document's pages origin always goes on as nobody with zero cookies", async () => {
   const doc = async (url: string, c: typeof sso) =>
-    forwarded(await gate(req(url, { dest: "iframe", cookie: { member: await memberCookie(c) } }), c, port));
+    forwarded(await gate(req(url, { dest: "iframe", cookie: { member: await memberCookie(c) } }), c));
   // Documents on another site, on the shell's site, behind Cloudflare Access, and OAuth: always nobody.
   expect(await doc(DOC, sso)).toEqual({ kind: "none" });
   expect(await doc(NEAR, near)).toEqual({ kind: "none" });
@@ -41,7 +26,7 @@ test("a caller is nobody, a person or an agent: a document's pages origin always
   expect(await doc(DOC, oauth)).toEqual({ kind: "none" });
   // On the shell, the signed-in person keeps their sign-in timestamp, expiry, and issuer claims.
   const signed = forwarded(
-    await gate(req(`${SHELL}/documents`, { dest: "document", cookie: { "__Host-erga": await shellCookie(sso) } }), sso, port)
+    await gate(req(`${SHELL}/documents`, { dest: "document", cookie: { "__Host-erga": await shellCookie(sso) } }), sso)
   );
   expect(signed).toEqual({ kind: "person", ...ADA, i: NOW, e: now + 3600 });
 });
@@ -53,8 +38,8 @@ test("after mints tokens only for a signed-in person, never for nobody", async (
     query,
   });
   const token = `token g7 ${now + 3600}`;
-  expect(await afterAs(form("/settings/tokens"), sso, port, token, signed)).not.toBeNull();
-  expect(await afterAs(form("/settings/tokens"), sso, port, token, { kind: "none" })).toBeNull();
+  expect(await afterAs(form("/settings/tokens"), sso, token, signed)).not.toBeNull();
+  expect(await afterAs(form("/settings/tokens"), sso, token, { kind: "none" })).toBeNull();
 });
 
 // ---------------------------------------------------------------- with Erga's server

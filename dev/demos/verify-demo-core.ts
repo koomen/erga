@@ -1,10 +1,9 @@
 // Deterministic verification engine for Erga architecture demos (Layers 1-4):
 //   L1 Static Grounding    — routes, bindings, D1 tables, files, exports, constants, planned-mode guard
-//   L2 Executable Oracles  — real gate(req, cfg, port), contracts/bridge/protocol.ts decoders, real *Step() state machines
+//   L2 Executable Oracles  — real gate(req, cfg), contracts/bridge/protocol.ts decoders, real *Step() state machines
 //   L3 Lifecycle Typestate — pure lifecycleStep across all valid toggle matrix combinations
 //   L4 Trace Conformance   — real Erga execution traces checked for order-preserving soundness & explicit elisions
 
-import { createHash, createHmac } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { bridgeStep, EMPTY_BRIDGES, type BridgeEvent, type BridgeState } from "../../agents/person/bridge.ts";
@@ -15,7 +14,6 @@ import { nextCut, type CutEvent, type Cuts } from "../../document/history/cuts.t
 import { idleStep, type Idle, type IdleEvent } from "../../document/life/idle.ts";
 import { next as phaseNext, type Phase, type PhaseEvent } from "../../document/life/phase.ts";
 import { nextWrites, NOTHING as EMPTY_WRITES, type PathState, type WriteEvent, type Writes } from "../../document/room/writes.ts";
-import { accessCaller } from "../../gate/access.ts";
 import {
   ACCESS_OPEN,
   CALLBACK,
@@ -23,7 +21,7 @@ import {
   gate,
   GATE_COOKIES,
   HEALTH,
-  PATTERNS,
+  REGISTER,
   RESOURCE,
   seal,
   SERVER,
@@ -31,8 +29,8 @@ import {
   SIGN_IN_DAYS,
   SIGN_IN_DAYS_MAX,
   SIGNED_OUT_AT,
+  TOKEN_PATH,
   type Config as GateConfig,
-  type Port as GatePort,
   type Req as GateReq,
 } from "../../gate/core.ts";
 import { GRANT_DAYS } from "../../server/identity/grants.ts";
@@ -69,7 +67,7 @@ const ROUTE_FILES = [
 ];
 
 /** Exact open paths handled or forwarded without proof by gate/core.ts behind SSO when OAuth is enabled. */
-export const GATE_OPEN_PATHS: readonly string[] = [SIGN_IN, CALLBACK, RESOURCE, SERVER, ...PATTERNS.forms, SIGNED_OUT_AT, HEALTH];
+export const GATE_OPEN_PATHS: readonly string[] = [SIGN_IN, CALLBACK, RESOURCE, SERVER, TOKEN_PATH, REGISTER, SIGNED_OUT_AT, HEALTH];
 
 export const GATE_ALL_ROUTES: readonly { method: string; path: string }[] = [
   { method: "GET", path: SIGN_IN },
@@ -206,22 +204,6 @@ export function routeExists(routes: readonly { method: string; path: string }[],
 
 // ---------------------------------------------------------------- Layer 2: real gate() + machine oracles
 
-const b64u = (buf: Buffer | Uint8Array) => Buffer.from(buf).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-
-const GATE_PORT: GatePort = {
-  hmac: (key, text) => b64u(createHmac("sha256", key).update(text).digest()),
-  sha256: (text) => b64u(createHash("sha256").update(text).digest()),
-  enc: (text) => b64u(Buffer.from(text, "utf8")),
-  dec: (text) => {
-    try {
-      return Buffer.from(text.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
-    } catch {
-      return null;
-    }
-  },
-  access: accessCaller,
-};
-
 const EDGE_KEY = "demo-verify-edge-key-0123456789abcdef";
 
 function gateConfigFor(combo: Readonly<Record<string, string>>): GateConfig {
@@ -264,7 +246,7 @@ async function runGateOracle(hop: HopStep, combo: Readonly<Record<string, string
       accessIdentity = { p: "access", sub: "ada", email: "ada@example.com", name: "Ada", e: exp };
     } else {
       cookies["__Host-erga"] = [
-        await seal(GATE_PORT, EDGE_KEY, "s", { p: "google", sub: "ada", email: "ada@example.com", name: "Ada", i: nowMs }, exp),
+        await seal(EDGE_KEY, "s", { p: "google", sub: "ada", email: "ada@example.com", name: "Ada", i: nowMs }, exp),
       ];
     }
   }
@@ -278,7 +260,7 @@ async function runGateOracle(hop: HopStep, combo: Readonly<Record<string, string
     if (mode == "access") {
       accessIdentity = { p: "access", sub: "ada", email: "ada@example.com", name: "Ada", e: exp, oauthClient: "cf-client-1" };
     } else {
-      const tok = await seal(GATE_PORT, EDGE_KEY, "a", { p: "google", sub: "ada", g: "g7" }, exp);
+      const tok = await seal(EDGE_KEY, "a", { p: "google", sub: "ada", g: "g7" }, exp);
       headers.authorization = `Bearer ${tok}`;
     }
   }
@@ -303,10 +285,12 @@ async function runGateOracle(hop: HopStep, combo: Readonly<Record<string, string
     cookies,
     id: "req-verify-1",
     now: nowMs,
+    body: async () => "",
+    live: async () => true,
     access: accessIdentity,
   };
 
-  const ans = await gate(req, cfg, GATE_PORT);
+  const ans = await gate(req, cfg);
   const want = hop.gateExpect;
   if (ans.do != want.do) {
     const gotDetail = ans.do == "respond" ? `respond(${ans.status})` : `${ans.do}(${ans.do == "forward" ? ans.caller.kind : ""})`;
@@ -479,7 +463,7 @@ export async function verifyDemoSpec(spec: DemoSpec, opts: { trace?: boolean } =
             "L1",
             "MISSING_OPEN_PATH",
             `node:${id}`,
-            `Gate openPaths includes /oauth/token but omits /oauth/register (gate/core.ts PATTERNS.forms)`
+            `Gate openPaths includes /oauth/token but omits /oauth/register (gate/agents.ts REGISTER)`
           );
         }
       }

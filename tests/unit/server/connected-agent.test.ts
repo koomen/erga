@@ -8,7 +8,7 @@ import * as Effect from "effect/Effect";
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { ALB_HEADER, parseAlbSetting } from "../../../gate/alb.ts";
 import { PRIVATE, seal } from "../../../gate/core.ts";
-import { webPort } from "../../../gate/port.ts";
+import { sha256 } from "../../../gate/http.ts";
 import { APP_HOST, CONNECTED, CONNECTED_URI, makeHttpsApp, PRIVATE_HOST } from "../../../dev/oracles/https-app.ts";
 import { edgeKey } from "../../../server/identity/caller.ts";
 import { gated } from "../../../server/identity/index.ts";
@@ -63,7 +63,7 @@ async function world(mount: "alb" | "web", o: { locked?: Record<string, unknown>
     const now = Math.floor(Date.now() / 1000);
     if (!alb) {
       const who = { p: ada.provider, sub: ada.sub, email: "ada@example.com", name: "Ada", i: Date.now() };
-      return { cookie: `__Host-erga=${await seal(webPort, await edgeKey(h.platform.secret), "s", who, now + 3600)}` };
+      return { cookie: `__Host-erga=${await seal(await edgeKey(h.platform.secret), "s", who, now + 3600)}` };
     }
     const part = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64");
     const head = { alg: "ES256", kid: "k-1", signer: SIGNER, iss: "https://idp.example.com", client: "c", exp: now + 120 };
@@ -80,7 +80,7 @@ async function world(mount: "alb" | "web", o: { locked?: Record<string, unknown>
       h.callApp
     );
   /** The agent's own requests: at the private listener, or at the app's host. */
-  const agent = (path: string, body: string, headers: Record<string, string>, app = h.callApp) =>
+  const agent = (path: string, body: string, headers: Record<string, string>) =>
     gated(
       h.platform,
       new Request(`https://${alb ? PRIVATE_HOST : APP_HOST}${path}`, {
@@ -88,7 +88,7 @@ async function world(mount: "alb" | "web", o: { locked?: Record<string, unknown>
         headers: { ...(alb ? { [PRIVATE]: LISTENER } : {}), ...headers },
         body,
       }),
-      app
+      h.callApp
     );
   // The agent registers itself, with its one redirect.
   let client = "";
@@ -98,9 +98,9 @@ async function world(mount: "alb" | "web", o: { locked?: Record<string, unknown>
     expect(r.status).toBe(201);
     client = ((await r.json()) as { client_id: string }).client_id;
   };
-  const token = async (form: Record<string, string>, app?: typeof h.callApp) => {
+  const token = async (form: Record<string, string>) => {
     const type = { "content-type": "application/x-www-form-urlencoded" };
-    const r = await agent("/oauth/token", new URLSearchParams({ client_id: client, ...form }).toString(), type, app);
+    const r = await agent("/oauth/token", new URLSearchParams({ client_id: client, ...form }).toString(), type);
     return { status: r.status, body: (await r.json()) as Tokens & { error?: string } };
   };
   let n = 0;
@@ -111,7 +111,7 @@ async function world(mount: "alb" | "web", o: { locked?: Record<string, unknown>
         response_type: "code",
         client_id: client || "Quartermaster.abc123",
         redirect_uri: redirect,
-        code_challenge: await webPort.sha256(verifier),
+        code_challenge: await sha256(verifier),
         code_challenge_method: "S256",
         scope: "admin",
         state: `s${n}`,
@@ -129,7 +129,7 @@ async function world(mount: "alb" | "web", o: { locked?: Record<string, unknown>
     expect(got.status).toBe(200);
     return got.body;
   };
-  const refresh = (t: Tokens, app?: typeof h.callApp) => token({ grant_type: "refresh_token", refresh_token: t.refresh_token }, app);
+  const refresh = (t: Tokens) => token({ grant_type: "refresh_token", refresh_token: t.refresh_token });
   const call = async (t: Tokens, name: string, args: unknown) => {
     const headers = { "content-type": "application/json", authorization: `Bearer ${t.access_token}` };
     const r = await agent(
@@ -233,12 +233,11 @@ for (const mount of ["alb", "web"] as const)
     test("while Erga gives no answer a refresh says so, and the same token works after", async () => {
       const w = await world(mount);
       const tokens = await w.connect();
-      const down = await w.refresh(tokens, async () => new Response("", { status: 503 }));
-      expect(down).toEqual({ status: 503, body: { error: "temporarily_unavailable" } } as unknown as typeof down);
-      // Its database gives no answer: the same, never "your access ended".
+      // Its database gives no answer: never "your access ended".
       const { good } = w.h.grants;
       w.h.grants.good = () => Promise.reject(new Error("D1_ERROR"));
-      expect((await w.refresh(tokens)).body.error).toBe("temporarily_unavailable");
+      const down = await w.refresh(tokens);
+      expect(down).toEqual({ status: 503, body: { error: "temporarily_unavailable" } } as unknown as typeof down);
       w.h.grants.good = good;
       expect(await w.edits(tokens, "after")).toBe("edited");
     });

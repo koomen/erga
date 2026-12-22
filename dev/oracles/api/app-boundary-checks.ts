@@ -4,7 +4,6 @@ import { HttpServerResponse } from "effect/http";
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import * as Schema from "effect/Schema";
 import { auditOf, pathPattern, routeAt, routeFor } from "../../../contracts/http/index.ts";
-import { ASK, REFRESH } from "../../../gate/core.ts";
 import { app, type Outside } from "../../../server/app.ts";
 import { pagesOrigin } from "../../../server/documents/index.ts";
 import { runOn, toWeb } from "../../../server/http.ts";
@@ -486,25 +485,15 @@ export async function runAppBoundaryCase(kind: AppBoundaryCase): Promise<boolean
     const rRelPost = await runApp(new Request(`${ROOT}/api/release`, { method: "POST" }), s.platform);
     check(rRelGet.status === 200 && rRelHead.status === 200 && rRelPost.status === 404, "/api/release GET/HEAD only");
 
-    // /auth/* uses routeAt (POST /auth/sign-in still enters chooseSignIn), non-/auth/ uses routeFor (GET REFRESH -> 404, HEAD -> GET)
+    // /auth/* uses routeAt (POST /auth/sign-in still enters chooseSignIn), non-/auth/ uses routeFor (POST /bridge/latest.json -> 404, HEAD -> GET)
     const rAuthPost = await runApp(new Request(`${ROOT}/auth/sign-in`, { method: "POST" }), s.platform);
-    const rRefreshGet = await runApp(new Request(`${ROOT}${REFRESH}`, { method: "GET" }), asSession(s.platform, ADA_AGENT_SESSION));
-    const rBridgeHead = await runApp(new Request(`${ROOT}/bridge/latest.json`, { method: "HEAD" }), s.platform);
-    const rRefreshNoAuth = await runApp(new Request(`${ROOT}${REFRESH}`, { method: "POST", headers: signedOut() }), s.platform);
-    const rRefreshBrowser = await runApp(new Request(`${ROOT}${REFRESH}`, { method: "POST" }), asSession(s.platform, ADA_SESSION));
-    const rRefreshAgent = await runApp(new Request(`${ROOT}${REFRESH}`, { method: "POST" }), asSession(s.platform, ADA_AGENT_SESSION));
-    check(rAuthPost.status !== 404 && rRefreshGet.status === 404, "/auth/* uses routeAt while non-/auth/* enforces method via routeFor");
-    check(rBridgeHead.status === 200 || rBridgeHead.status === 404, "HEAD /bridge/latest.json dispatched via HEAD->GET");
-    check(
-      rRefreshNoAuth.status === 401 &&
-        (await rRefreshNoAuth.text()) === "Sign in first" &&
-        rRefreshBrowser.status === 401 &&
-        rRefreshAgent.status === 200 &&
-        rRefreshAgent.headers.get(ASK) === "refresh" &&
-        rRefreshAgent.headers.get("cache-control") === "no-store",
-      "REFRESH enforces agent session"
+    const rBridgePost = await runApp(
+      new Request(`${ROOT}/bridge/latest.json`, { method: "POST" }),
+      asSession(s.platform, ADA_AGENT_SESSION)
     );
-
+    const rBridgeHead = await runApp(new Request(`${ROOT}/bridge/latest.json`, { method: "HEAD" }), s.platform);
+    check(rAuthPost.status !== 404 && rBridgePost.status === 404, "/auth/* uses routeAt while non-/auth/* enforces method via routeFor");
+    check(rBridgeHead.status === 200 || rBridgeHead.status === 404, "HEAD /bridge/latest.json dispatched via HEAD->GET");
     // Shared parts, /admin gate BEFORE outside(), /, LIVE_FILES, /api/agent, /api/llm, /api/news, /llms.txt, /tokens, Erga published site fallback
     const rSharedGet = await runApp(new Request(`${ROOT}/erga/text.js`), s.platform);
     const rSharedHead = await runApp(new Request(`${ROOT}/erga/text.js`, { method: "HEAD" }), s.platform);

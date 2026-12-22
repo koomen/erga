@@ -1,6 +1,6 @@
 // Standalone private agent listener oracle (`gate/private.ts`), imported by `private-split-laws.ts`.
 // Holds every boundary of `isPrivateRequest`, `parsePrivateAuthorize`, `finishPrivateAuthorize`, and `fromPrivate`:
-// shared-secret validation, path allowlist (refusing `/oauth/refresh` and every non-agent path with 404), consistent
+// shared-secret validation, path allowlist (refusing every non-agent path with 404), consistent
 // `privateHost` RFC 9728/8414 metadata, configured-only DCR, PKCE S256 token exchange & live-checked refresh,
 // Bearer `/mcp` forwarding with complete header/cookie scrubbing, and `/oauth/authorize` parsing & code/deny signing.
 
@@ -8,7 +8,7 @@ import { Arbitrary, Schema } from "effect";
 import { ALB_HEADERS, ALB_STRIP_HEADERS } from "../../../gate/alb.ts";
 import { callerOf, NO_END, type Proven } from "../../../gate/caller.ts";
 import { ASK, open, RESOURCE, seal, SERVER } from "../../../gate/core.ts";
-import { webPort } from "../../../gate/port.ts";
+import { hmac, sha256 } from "../../../gate/http.ts";
 import {
   type FinishPrivateAuthorize,
   finishPrivateAuthorize,
@@ -36,7 +36,7 @@ const PrivateListenerSchema = Schema.Struct({
     "/_edge/sign-in",
     "/_edge/callback",
     "/oauth/authorize",
-    "/oauth/refresh",
+    "/api/agent/bridge",
     "/tokens/new",
     "/api/health",
     "/admin",
@@ -80,7 +80,7 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
   law: {
     id: "GATE.PRIVATE_LISTENER.PATHS_AND_METADATA",
     statement:
-      "The standalone PrivateLink handler (`gate/private.ts`) enforces constant-time `>=32`-char `x-erga-private` verification, exact host and non-empty shell checks, duplicate-encoded query rejection (400), strict path allowlist (`/.well-known/oauth-*`, `/oauth/register`, `/oauth/token`, `/mcp`; 404 everywhere else including `/oauth/refresh`), redirects only of the configuration and of the connected agent, whose tokens have no end of their own (never loopback/hosted), PKCE S256 code exchange and live upstream refresh checks, Bearer `/mcp` forwarding with full gate/ALB/Access/Authorization/Cookie scrubbing, and browser `/oauth/authorize` code/deny signing.",
+      "The standalone PrivateLink handler (`gate/private.ts`) enforces constant-time `>=32`-char `x-erga-private` verification, exact host and non-empty shell checks, duplicate-encoded query rejection (400), strict path allowlist (`/.well-known/oauth-*`, `/oauth/register`, `/oauth/token`, `/mcp`; 404 everywhere else), redirects only of the configuration and of the connected agent, whose tokens have no end of their own (never loopback/hosted), PKCE S256 code exchange, a refresh only while Erga still has the grant, Bearer `/mcp` forwarding with full gate/ALB/Access/Authorization/Cookie scrubbing, and browser `/oauth/authorize` code/deny signing.",
     authority: "gate/private.ts",
   },
   arbitrary: Arbitrary.schema(PrivateListenerSchema),
@@ -95,8 +95,8 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
       },
       {
         name: "refuses-oauth-refresh-key31",
-        enters: ["/oauth/refresh", "key-short"],
-        build: () => ({ nonAgentPath: "/oauth/refresh", subLabel: "erga", keyLen: 31, framedDest: "object" }),
+        enters: ["/api/agent/bridge", "key-short"],
+        build: () => ({ nonAgentPath: "/api/agent/bridge", subLabel: "erga", keyLen: 31, framedDest: "object" }),
       },
       {
         name: "refuses-admin-key48",
@@ -110,7 +110,7 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
       },
     ],
   },
-  states: ["/documents", "/oauth/refresh", "/oauth/authorize", "/admin", "key-ok", "key-short"],
+  states: ["/documents", "/api/agent/bridge", "/oauth/authorize", "/admin", "key-ok", "key-short"],
   measured: ["/", "/_edge/sign-in", "/_edge/callback", "/tokens/new", "/api/health", "/d/doc00001/files/index.html"],
   reached: (plan) => [plan.nonAgentPath, plan.keyLen >= 32 ? "key-ok" : "key-short"],
   determinism: true,
@@ -144,7 +144,8 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
             meta.authorizationEndpoint === `https://${shell}/oauth/authorize`,
           dcrPolicyAndValidationExact: specPrivateListenerAllowsPath("/oauth/register"),
           authorizeParseAndSignExact: meta.issuer === `https://${priv}`,
-          tokenExchangeAndRefreshExact: specPrivateListenerAllowsPath("/oauth/token") && !specPrivateListenerAllowsPath("/oauth/refresh"),
+          tokenExchangeAndRefreshExact:
+            specPrivateListenerAllowsPath("/oauth/token") && !specPrivateListenerAllowsPath("/api/agent/bridge"),
           mcpForwardAndScrubExact: specPrivateListenerAllowsPath("/mcp"),
           nonAgentPathRefused404: !specPrivateListenerAllowsPath(plan.nonAgentPath),
         } satisfies PrivateListenerObs);
@@ -158,7 +159,15 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
         const priv = `mcp.${shell}`;
         const expectedMeta = specPrivateMetadata(shell, priv);
         const redirects = [CONFIGURED, CONFIGURED_WITH_QUERY, OTHER_CONFIGURED];
-        const baseMount: PrivateMount = { shell, host: priv, key: PRIV_KEY, edgeKey: () => PLAN_KEY, redirects, now: NOW_MS };
+        const baseMount: PrivateMount = {
+          shell,
+          host: priv,
+          key: PRIV_KEY,
+          edgeKey: () => PLAN_KEY,
+          redirects,
+          live: async () => true,
+          now: NOW_MS,
+        };
         const noop = async () => new Response("nope", { status: 500 });
         const send = (
           path: string,
@@ -327,7 +336,7 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
               headers: { [PRIVATE]: PRIV_KEY, "content-type": "application/json" },
               body: regBody({}),
             }),
-            { shell, host: priv, key: PRIV_KEY, edgeKey: () => PLAN_KEY, now: NOW_MS },
+            { shell, host: priv, key: PRIV_KEY, edgeKey: () => PLAN_KEY, live: async () => true, now: NOW_MS },
             noop
           ),
           dcr(regBody({ token_endpoint_auth_method: "client_secret_post" })),
@@ -345,7 +354,7 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
               headers: { [PRIVATE]: PRIV_KEY, "content-type": "application/json" },
               body: regBody({}),
             }),
-            { shell, host: priv, key: PRIV_KEY, edgeKey: () => PLAN_KEY, redirects },
+            { shell, host: priv, key: PRIV_KEY, edgeKey: () => PLAN_KEY, redirects, live: async () => true },
             noop
           ),
         ]);
@@ -450,7 +459,7 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
 
         // 5. Browser `/oauth/authorize` parsing (`parsePrivateAuthorize`) & signing (`finishPrivateAuthorize`)
         const verifier = "private-listener-verifier-0123456789abcdefghijklmno";
-        const challenge = await webPort.sha256(verifier);
+        const challenge = await sha256(verifier);
         const mkQs = (o: Record<string, string>) => new URLSearchParams(o).toString();
         const baseAuth = {
           response_type: "code",
@@ -587,19 +596,19 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
         // 6. Token endpoint (`/oauth/token`): authorization_code + refresh_token + edge cases
         const tokPost = (
           params: Record<string, string>,
-          opts: { method?: string; ct?: string; now?: number; redirects?: readonly string[] } = {},
-          up: (r: Request) => Promise<Response> = noop
-        ) =>
-          send(
+          opts: { method?: string; ct?: string } & Partial<Pick<PrivateMount, "now" | "redirects" | "live">> = {}
+        ) => {
+          const { method = "POST", ct = "application/x-www-form-urlencoded", ...mount } = opts;
+          return send(
             "/oauth/token",
             {
-              method: opts.method ?? "POST",
-              headers: { "content-type": opts.ct ?? "application/x-www-form-urlencoded" },
-              ...(opts.method === "GET" || opts.method === "OPTIONS" ? {} : { body: new URLSearchParams(params).toString() }),
+              method,
+              headers: { "content-type": ct },
+              ...(method === "GET" || method === "OPTIONS" ? {} : { body: new URLSearchParams(params).toString() }),
             },
-            { ...(opts.now !== undefined ? { now: opts.now } : {}), ...(opts.redirects ? { redirects: opts.redirects } : {}) },
-            up
+            mount
           );
+        };
         const authForm = (overrides: Record<string, string> = {}) => ({
           grant_type: "authorization_code",
           code,
@@ -617,17 +626,17 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
           ch: challenge,
           u: NOW_S + 600,
         };
-        const shortGrantCode = await seal(webPort, PLAN_KEY, "c", validClaims, NOW_S + 60);
-        const expGrantCode = await seal(webPort, PLAN_KEY, "c", { ...validClaims, g: "g-exp", u: NOW_S }, NOW_S + 60);
+        const shortGrantCode = await seal(PLAN_KEY, "c", validClaims, NOW_S + 60);
+        const expGrantCode = await seal(PLAN_KEY, "c", { ...validClaims, g: "g-exp", u: NOW_S }, NOW_S + 60);
         const padBaseLen = JSON.stringify({ ...validClaims, pad: "", e: NOW_S + 60 }).length;
-        const code4096 = await seal(webPort, PLAN_KEY, "c", { ...validClaims, pad: "x".repeat(3037 - padBaseLen) }, NOW_S + 60);
-        const code4097 = await seal(webPort, PLAN_KEY, "c", { ...validClaims, pad: "x".repeat(3038 - padBaseLen) }, NOW_S + 60);
-        const nonJsonCode = `c.${Buffer.from("not-json").toString("base64url")}.${await webPort.hmac(PLAN_KEY, `c.${Buffer.from("not-json").toString("base64url")}`)}`;
-        const badB64Code = `c.not!b64.${await webPort.hmac(PLAN_KEY, "c.not!b64")}`;
+        const code4096 = await seal(PLAN_KEY, "c", { ...validClaims, pad: "x".repeat(3037 - padBaseLen) }, NOW_S + 60);
+        const code4097 = await seal(PLAN_KEY, "c", { ...validClaims, pad: "x".repeat(3038 - padBaseLen) }, NOW_S + 60);
+        const nonJsonCode = `c.${Buffer.from("not-json").toString("base64url")}.${await hmac(PLAN_KEY, `c.${Buffer.from("not-json").toString("base64url")}`)}`;
+        const badB64Code = `c.not!b64.${await hmac(PLAN_KEY, "c.not!b64")}`;
         const paddedPayload = `${Buffer.from(JSON.stringify({ ...validClaims, e: NOW_S + 60 })).toString("base64url")}=`;
-        const paddedB64Code = `c.${paddedPayload}.${await webPort.hmac(PLAN_KEY, `c.${paddedPayload}`)}`;
+        const paddedB64Code = `c.${paddedPayload}.${await hmac(PLAN_KEY, `c.${paddedPayload}`)}`;
         const strExpPayload = Buffer.from(JSON.stringify({ ...validClaims, e: String(NOW_S + 60) })).toString("base64url");
-        const strExpCode = `c.${strExpPayload}.${await webPort.hmac(PLAN_KEY, `c.${strExpPayload}`)}`;
+        const strExpCode = `c.${strExpPayload}.${await hmac(PLAN_KEY, `c.${strExpPayload}`)}`;
         const [
           tokOpt,
           tokGet,
@@ -685,11 +694,10 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
         };
         const tokShortJson = (await tokShortGrant.json()) as { expires_in?: number };
         const openedAccess = tokGoodJson.access_token
-          ? await open<{ p: string; sub: string; g: string; x?: string }>(webPort, PLAN_KEY, "a", tokGoodJson.access_token, NOW_S)
+          ? await open<{ p: string; sub: string; g: string; x?: string }>(PLAN_KEY, "a", tokGoodJson.access_token, NOW_S)
           : null;
         const openedRefresh = tokGoodJson.refresh_token
           ? await open<{ p: string; sub: string; g: string; k: string; u: number; x?: string }>(
-              webPort,
               PLAN_KEY,
               "r",
               tokGoodJson.refresh_token,
@@ -697,48 +705,36 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
             )
           : null;
 
-        // Refresh token checks: live grant (verifies upstream URL/method/caller & cancels body), no-x grant, revoked, missing/bad ASK
-        let seenRefreshUrl = "";
+        // Refresh token checks: a live grant (Erga is asked about it, and gets no request), a grant with no x, a revoked one, no answer, a wrong kind of token
         let seenRefreshCaller: Proven | null = null;
-        let refreshBodyCancelled = false;
         const refForm = (rt = tokGoodJson.refresh_token ?? "") => ({
           grant_type: "refresh_token",
           refresh_token: rt,
           client_id: "Embedded.abc123",
         });
-        const refLive = await tokPost(refForm(), {}, async (r) => {
-          seenRefreshUrl = `${r.method} ${r.url}`;
-          seenRefreshCaller = callerOf(r);
-          return new Response(
-            new ReadableStream({
-              cancel() {
-                refreshBodyCancelled = true;
-              },
-            }),
-            { status: 200, headers: { [ASK]: "refresh" } }
-          );
+        const refLive = await tokPost(refForm(), {
+          live: async (agent) => {
+            seenRefreshCaller = agent;
+            return true;
+          },
         });
         const noXRefreshTok = await seal(
-          webPort,
           PLAN_KEY,
           "r",
           { p: "sso", sub: "sub-ada", g: "g9", k: "Embedded.abc123", u: NOW_S + 7200 },
           NOW_S + 7200
         );
         let seenNoXCaller: Proven | null = null;
-        const [refNoX, refRevoked, refNoAsk, refBadAsk, refWrongKind] = await Promise.all([
-          tokPost(refForm(noXRefreshTok), {}, async (r) => {
-            seenNoXCaller = callerOf(r);
-            return new Response("ok", { status: 200, headers: { [ASK]: "refresh" } });
+        const [refNoX, refRevoked, refNoAnswer, refWrongKind] = await Promise.all([
+          tokPost(refForm(noXRefreshTok), {
+            live: async (agent) => {
+              seenNoXCaller = agent;
+              return true;
+            },
           }),
-          tokPost(refForm(), {}, async () => new Response("no", { status: 401 })),
-          tokPost(refForm(), {}, async () => new Response("ok", { status: 200 })),
-          tokPost(refForm(), {}, async () => new Response("ok", { status: 200, headers: { [ASK]: "other" } })),
-          tokPost(
-            refForm(tokGoodJson.access_token ?? ""),
-            {},
-            async () => new Response("ok", { status: 200, headers: { [ASK]: "refresh" } })
-          ),
+          tokPost(refForm(), { live: async () => false }),
+          tokPost(refForm(), { live: () => Promise.reject(new Error("no answer")) }),
+          tokPost(refForm(tokGoodJson.access_token ?? "")),
         ]);
         const refCaller = seenRefreshCaller as Proven | null;
         const noXRefCaller = seenNoXCaller as Proven | null;
@@ -792,18 +788,16 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
           refLive.status === 200 &&
           refLiveJson.token_type === "Bearer" &&
           refLiveJson.expires_in === 3600 &&
-          seenRefreshUrl === `POST https://${priv}/oauth/refresh` &&
           refCaller?.kind === "agent" &&
           refCaller.g === "g9" &&
           refCaller.x === openedAccess.x &&
-          refreshBodyCancelled &&
           refNoX.status === 200 &&
           noXRefCaller?.kind === "agent" &&
           !("x" in noXRefCaller) &&
           refRevoked.status === 400 &&
           (await errOf(refRevoked)).error === "invalid_grant" &&
-          refNoAsk.status === 400 &&
-          refBadAsk.status === 400 &&
+          refNoAnswer.status === 503 &&
+          (await errOf(refNoAnswer)).error === "temporarily_unavailable" &&
           refWrongKind.status === 400;
 
         // 7. `/mcp` Bearer verification, header/cookie scrubbing, ASK stripping, 101 passthrough, and non-agent 404
@@ -815,7 +809,6 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
           send("/mcp", { method: "POST", headers: { authorization: "bearer" } }),
           send("/mcp", { method: "POST", headers: { authorization: "Bearer " } }),
           send(plan.nonAgentPath, {
-            method: plan.nonAgentPath === "/oauth/refresh" ? "POST" : "GET",
             headers: { authorization: `Bearer ${tokGoodJson.access_token}` },
           }),
         ]);
@@ -845,7 +838,7 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
           },
           `http://${priv}`
         );
-        const noXAccessTok = await seal(webPort, PLAN_KEY, "a", { p: "sso", sub: "sub-ada", g: "g9" }, NOW_S + 600);
+        const noXAccessTok = await seal(PLAN_KEY, "a", { p: "sso", sub: "sub-ada", g: "g9" }, NOW_S + 600);
         let seenHeadReq: { method: string; hasBody: boolean; caller: Proven } | null = null;
         const origGetAnswer = new Response("no-ask", { status: 405 });
         const orig101Answer = { status: 101, headers: new Headers({ [ASK]: "ws" }) } as unknown as Response;

@@ -1,6 +1,6 @@
 // AWS Application Load Balancer OIDC authentication in front of the app host (AWS SSO):
 // Self-contained EC2 `:8080` admission boundary (imports only `./caller.ts` and `./private.ts`; zero imports from
-// `gate/core.ts`, `gate/mounts/web.ts`, or `gate/port.ts`, so reviewers auditing AWS ALB SSO read only `gate/caller.ts`,
+// `gate/core.ts` or `gate/mounts/web.ts`, so reviewers auditing AWS ALB SSO read only `gate/caller.ts`,
 // this file, `gate/private.ts`, and `server/identity/{mount,mode}.ts`).
 //
 // ALB signs each person in with the organization's OIDC provider (`authenticate-oidc`) and injects `x-amzn-oidc-data`,

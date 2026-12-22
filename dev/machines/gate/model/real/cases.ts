@@ -6,7 +6,7 @@
 // in the model to the suite's own verdict for the same deployment, so a slip in the copy shows. What is added here is
 // marked "(added)": a case that the suite does not have.
 
-import { ASK, type Config, FORM as FORM_HEADER, GATE_COOKIES, PRIVATE, TOKEN } from "../../../../../gate/core.ts";
+import { type Config, GATE_COOKIES, GATE_HEADERS } from "../../../../../gate/core.ts";
 import { OUT } from "../../../../../gate/http.ts";
 import { codeForm, post, refreshForm, type Tokens } from "../checks.ts";
 import { ADA, APP, configOf, ISSUER_END, WHOLE } from "../situations.ts";
@@ -392,8 +392,7 @@ const PROPERTIES: Case[] = [
     bugs: ["header-hygiene"],
     run: async (x) => {
       const w = x.w;
-      const names = [ASK, FORM_HEADER, TOKEN, PRIVATE, "x-erga-exchange"];
-      const forged = Object.fromEntries(names.map((n) => [n, "written-by-the-client"]));
+      const forged = Object.fromEntries(GATE_HEADERS.map((n) => [n, "written-by-the-client"]));
       const b = await signedIn(x);
       const tokens = w.m.idp == "oidc" ? await agentTokens(b, w) : null;
       const from = w.reached.length;
@@ -403,7 +402,7 @@ const PROPERTIES: Case[] = [
       await api(w, { ...forged, "cf-access-jwt-assertion": "forged" }, "/llms.txt");
       const wrong = new Set<string>();
       for (const r of w.reached.slice(from)) {
-        for (const n of names) if (r.headers[n] == "written-by-the-client") wrong.add(`the client's ${n}`);
+        for (const n of GATE_HEADERS) if (r.headers[n] == "written-by-the-client") wrong.add(`the client's ${n}`);
         for (const cookie of r.cookies) if (GATE_COOKIES(w.c).includes(cookie)) wrong.add(`the cookie ${cookie}`);
         if (/^Bearer\s/i.test(r.headers.authorization ?? "")) wrong.add("the bearer token");
         if (w.m.idp == "access" && r.headers["cf-access-jwt-assertion"]) wrong.add("Access's proof");
@@ -418,14 +417,13 @@ const PROPERTIES: Case[] = [
     bugs: ["header-hygiene"],
     run: async (x) => {
       const w = x.w;
-      const names = [ASK, FORM_HEADER, TOKEN, PRIVATE, "x-erga-exchange"];
       const b = await signedIn(x);
       const from = w.reached.length;
       await b.go(`${w.origin()}/api/tools/x`, {
         script: appPage(w),
-        headers: Object.fromEntries(names.map((n) => [n, "written-by-the-client"])),
+        headers: Object.fromEntries(GATE_HEADERS.map((n) => [n, "written-by-the-client"])),
       });
-      const got = names.filter((n) => w.reached.slice(from).some((r) => r.headers[n] == "written-by-the-client"));
+      const got = GATE_HEADERS.filter((n) => w.reached.slice(from).some((r) => r.headers[n] == "written-by-the-client"));
       return got.length ? `Erga got the script's ${got.join(", ")}` : "";
     },
   },

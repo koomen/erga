@@ -44,7 +44,7 @@ export const REQUIREMENTS = {
   R13: ["Sign-out ends every cookie of the gate's in the browser.", "product need"],
   R14: ["A custom domain's published site is everyone's.", "product need"],
   R15: ["HTTP's own rules: methods, statuses, CORS, no-store.", "RFC 9110; RFC 6750 3; Fetch"],
-  R16: ["The gate answers alike in each mount (the Worker, CloudFront).", "product need: one gate"],
+  R16: ["The gate answers alike in each mount (the Worker, AWS's private listener).", "product need: one gate"],
   R17: ["The deploy's health check passes with no proof, and tells nothing of a person.", "operations"],
 } as const satisfies Record<string, readonly [string, string]>;
 export type Req = keyof typeof REQUIREMENTS;
@@ -438,14 +438,6 @@ const AGENT = share({ for: { idp: "oidc" }, on: { host: "shell" } }, [
     sure: "sure",
   },
   {
-    id: "token.body",
-    on: { route: ["token", "register"], form: "none" },
-    do: { ask: "body" },
-    intent: "The gate can't read a body. The platform copies it (a form or JSON, 8 KB at most) into a header and asks again.",
-    req: ["R16"],
-    sure: "sure",
-  },
-  {
     id: "register.client",
     on: { route: "register", form: "client" },
     do: { status: 201 },
@@ -474,9 +466,10 @@ const AGENT = share({ for: { idp: "oidc" }, on: { host: "shell" } }, [
   {
     id: "token.refresh",
     on: { route: "token", form: "refresh" },
-    do: { ask: "refresh" },
+    to: { sends: ["token", "refresh"] },
+    do: { status: 200 },
     intent:
-      "An app trades a refresh grant: the gate asks Erga to confirm the grant is still live before minting a fresh token, so revoked grants cannot refresh.",
+      "An app trades a refresh grant that Erga still has: the gate asks Erga about it before it makes a new token, so a revoked grant gives none.",
     req: ["R4", "R11"],
     sure: "sure",
   },
@@ -484,8 +477,8 @@ const AGENT = share({ for: { idp: "oidc" }, on: { host: "shell" } }, [
     id: "token.grant",
     on: { route: "token", form: "grant?" },
     do: { status: 400, says: "invalid_grant" },
-    intent: "A code or a refresh grant that is forged, ended, or another app's: refuse.",
-    req: ["R3", "R11"],
+    intent: "A code or a refresh grant that is forged, ended, revoked, or another app's: refuse.",
+    req: ["R3", "R4", "R11"],
     sure: "sure",
   },
   {

@@ -11,7 +11,7 @@ import ARCH_MASTER_SPEC from "../../demos/erga-architecture-master.spec.ts";
 import { GATE_ALL_ROUTES, GATE_OPEN_PATHS, loadCodebaseIndex, routeExists, verifyDemoSpec } from "../../demos/verify-demo-core.ts";
 import { toyGate } from "../gate/toy.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
-import { GATE_PORT, makeGateCfg } from "./diagram-helpers.ts";
+import { makeGateCfg } from "./diagram-helpers.ts";
 
 type VerifierProbe =
   | { readonly kind: "parallel-isolation" }
@@ -147,9 +147,11 @@ defineOracle<VerifierProbe>({
             cookies: {},
             id: "r1",
             now: 1_700_000_000_000,
+            body: async () => "",
+            live: async () => true,
           };
-          const realAns = await gate(req, ssoCfg, GATE_PORT);
-          const toyAns = toyGate(req, ssoCfg);
+          const realAns = await gate(req, ssoCfg);
+          const toyAns = await toyGate(req, ssoCfg);
           const postSignOut404 = realAns.do === "respond" && realAns.status === 404 && toyAns.do === "respond" && toyAns.status === 404;
           observe("res", {
             ok:

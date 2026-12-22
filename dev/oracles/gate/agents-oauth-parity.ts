@@ -5,22 +5,11 @@
 
 import { Arbitrary, Effect, Schema } from "effect";
 import { after, gate, RESOURCE, seal, SERVER, TOKEN } from "../../../gate/core.ts";
-import { webPort } from "../../../gate/port.ts";
+import { sha256 } from "../../../gate/http.ts";
 import { ScopeError } from "../../../server/identity/grants.ts";
 import { World } from "../../machines/gate/model/world.ts";
 import { defineOracle, differs, pass } from "../index.ts";
-import {
-  APP_HOST,
-  asCaller,
-  makeHttpsApp,
-  PLAN_KEY,
-  PLAN_NOW_MS,
-  PLAN_NOW_S,
-  planGateConfig,
-  planPort,
-  planReq,
-  withCaller,
-} from "../https-app.ts";
+import { APP_HOST, asCaller, makeHttpsApp, PLAN_KEY, PLAN_NOW_MS, PLAN_NOW_S, planGateConfig, planReq, withCaller } from "../https-app.ts";
 import { specIsAllowedRedirect, specAuthorize } from "../auth-model.ts";
 
 let cachedOauthWorker: World | null = null;
@@ -67,7 +56,6 @@ async function driveOauthMount(world: World, plan: OauthFlow): Promise<OauthPari
   const origin = world.origin();
   const nowS = Math.floor(Date.now() / 1000);
   const shellCookie = await seal(
-    webPort,
     world.c.key,
     "s",
     { p: "sso", sub: "sub-ada", email: "ada@example.com", name: "Ada", i: Date.now() },
@@ -75,7 +63,7 @@ async function driveOauthMount(world: World, plan: OauthFlow): Promise<OauthPari
   );
   const redirectUri = `http://127.0.0.1:${plan.portNum}/cb`;
   const verifier = `verifier-${plan.portNum}-${"v".repeat(40)}`.slice(0, 56);
-  const challenge = await webPort.sha256(verifier);
+  const challenge = await sha256(verifier);
 
   // 1. Metadata
   const resMeta = await world.fetch(new Request(`${origin}${RESOURCE}`));
@@ -375,23 +363,21 @@ defineOracle<RedirectRule1, RedirectRule1, RedirectRule1Obs>({
       name: "real",
       kind: "real",
       async drive(plan, observe) {
-        const port = planPort();
         const cfg = planGateConfig({ redirects: [EXTRA_REDIRECT], agents: "oauth" });
         const uri = redirectUriOf(plan);
-        const challenge = await port.sha256(`verifier-${plan.portNum}-${"a".repeat(40)}`.slice(0, 56));
+        const challenge = await sha256(`verifier-${plan.portNum}-${"a".repeat(40)}`.slice(0, 56));
         const personClaims = { p: "sso", sub: "sub-ada", email: "ada@example.com", name: "Ada", i: PLAN_NOW_MS };
-        const shellCookie = await seal(port, PLAN_KEY, "s", personClaims, PLAN_NOW_S + 3600);
-        const agentTok = await seal(port, PLAN_KEY, "a", { p: "sso", sub: "sub-ada", g: "g-existing" }, PLAN_NOW_S + 3600);
+        const shellCookie = await seal(PLAN_KEY, "s", personClaims, PLAN_NOW_S + 3600);
+        const agentTok = await seal(PLAN_KEY, "a", { p: "sso", sub: "sub-ada", g: "g-existing" }, PLAN_NOW_S + 3600);
 
         // 1. DCR check
         const regAns = await gate(
           planReq({
             method: "POST",
             path: "/oauth/register",
-            headers: { "x-erga-form": JSON.stringify({ client_name: "Connector", redirect_uris: [uri] }) },
+            body: async () => JSON.stringify({ client_name: "Connector", redirect_uris: [uri] }),
           }),
-          cfg,
-          port
+          cfg
         );
         const registerAllowed = regAns.do === "respond" && regAns.status === 201;
 
@@ -411,8 +397,7 @@ defineOracle<RedirectRule1, RedirectRule1, RedirectRule1Obs>({
             cookies: { "__Host-erga": [shellCookie] },
             query: authQuery,
           }),
-          cfg,
-          port
+          cfg
         );
 
         // 3. If gate forwards, verify Erga's /oauth/authorize renders consent page (200 HTML) with ZERO grants created
@@ -449,8 +434,7 @@ defineOracle<RedirectRule1, RedirectRule1, RedirectRule1Obs>({
             headers: { authorization: `Bearer ${agentTok}` },
             query: { ...authQuery, redirect_uri: EXTRA_REDIRECT },
           }),
-          cfg,
-          port
+          cfg
         );
         const existingGrant = await Effect.runPromise(
           h.grants.make({ login: "ada", provider: ada.provider, subject: ada.sub }, "Caller Agent", {
@@ -487,7 +471,6 @@ defineOracle<RedirectRule1, RedirectRule1, RedirectRule1Obs>({
             query: { ...authQuery, redirect_uri: EXTRA_REDIRECT },
           }),
           cfg,
-          port,
           "code g-sneaky",
           { kind: "agent", p: "sso", sub: "sub-ada", g: existingGrant.id }
         );
@@ -498,7 +481,6 @@ defineOracle<RedirectRule1, RedirectRule1, RedirectRule1Obs>({
             headers: { origin: `https://${APP_HOST}`, "sec-fetch-site": "same-origin" },
           }),
           cfg,
-          port,
           `token g-sneaky ${PLAN_NOW_S + 3600}`,
           { kind: "agent", p: "sso", sub: "sub-ada", g: existingGrant.id }
         );

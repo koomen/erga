@@ -19,8 +19,8 @@ render on a separate registrable domain (`*.<pages>`) behind an origin-less Clou
 ## Security review map (ALB SSO)
 
 Every source file a platform security engineer needs to audit an AWS Application Load Balancer deployment end to end,
-grouped by trust boundary. Notice that `gate/core.ts`, `gate/agents.ts`, `gate/mounts/web.ts`, `gate/port.ts`, and
-`gate/access.ts` are **not executed** on AWS ALB or PrivateLink requests.
+grouped by trust boundary. Notice that `gate/core.ts`, `gate/agents.ts`, `gate/mounts/web.ts`, and `gate/access.ts`
+are **not executed** on AWS ALB or PrivateLink requests.
 
 ### 1. Internet edge (ALB & isolated documents host)
 

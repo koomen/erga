@@ -16,7 +16,7 @@ import {
 } from "../../../gate/alb.ts";
 import { callerOf, withCaller } from "../../../gate/caller.ts";
 import { ASK, PRIVATE, SIGNED_OUT_AT } from "../../../gate/core.ts";
-import { webPort } from "../../../gate/port.ts";
+import { sha256 } from "../../../gate/http.ts";
 import { gated } from "../../../server/identity/index.ts";
 import { isAlbMode, signInOf } from "../../../server/identity/mode.ts";
 import { overHttps } from "../../../shared/http.ts";
@@ -181,7 +181,7 @@ describe("gate model: AWS ALB front door", () => {
 
     const jwt = await signJwt(alb.privateKey, "sub-ada", "ada@example.com", "Ada");
     const verifier = "alb-privatelink-pkce-verifier-0123456789abcdef";
-    const challenge = await webPort.sha256(verifier);
+    const challenge = await sha256(verifier);
 
     // 1. Signed-in ALB browser silently authorizes the connected agent on /oauth/authorize -> 302 with code + privateHost iss
     const authUrl = new URL(`https://${APP_HOST}/oauth/authorize`);
@@ -277,7 +277,7 @@ describe("gate model: AWS ALB front door", () => {
     );
     expect(putAuthRes.status).toBe(405);
     const denyAuthUrl = new URL(authUrl);
-    denyAuthUrl.searchParams.set("code_challenge", await webPort.sha256("alb-privatelink-deny-verifier-0123456789abcdef"));
+    denyAuthUrl.searchParams.set("code_challenge", await sha256("alb-privatelink-deny-verifier-0123456789abcdef"));
     const denyRes = await gated(
       h.platform,
       new Request(denyAuthUrl, {
@@ -331,7 +331,7 @@ describe("gate model: AWS ALB front door", () => {
     const ask = (async () => new Response(alb.pem, { status: 200 })) as unknown as typeof fetch;
     const albCfg = parseAlbSetting(JSON.stringify({ alb: { signer: SIGNER, issuer: ISSUER, client: CLIENT } }))!;
     const jwt = await signJwt(alb.privateKey, "sub-ada", "ada@example.com", "Ada");
-    const challenge = await webPort.sha256("alb-cross-site-pkce-verifier-0123456789abcdef");
+    const challenge = await sha256("alb-cross-site-pkce-verifier-0123456789abcdef");
 
     const reached: string[] = [];
     const boundary = (req: Request, shell = APP_HOST) =>

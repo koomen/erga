@@ -3,10 +3,8 @@
 
 import { Schema } from "effect";
 import { buildPagesFunctions, FUNCTION_MAX, refused } from "../../../gate/build.ts";
-import { callerOf } from "../../../gate/caller.ts";
-import { after, ASK, type Config, FORM, gate, open, seal } from "../../../gate/core.ts";
+import { after, type Agent, type Config, gate, open, seal } from "../../../gate/core.ts";
 import { handle } from "../../../gate/mounts/web.ts";
-import { webPort } from "../../../gate/port.ts";
 import { World } from "../../machines/gate/model/world.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import "./agents-switch-and-grants.ts";
@@ -71,34 +69,32 @@ defineOracle<GateFix, GateFix, { ok: true }>({
           case "sso-blocks-unauth-llms-and-bridge-routes": {
             const cfg = ssoCfg({ open: false, agents: "oauth" });
             const getPaths = ["/llms.txt", "/bridge/install.sh", "/bridge/latest.json", "/bridge/bridge.js"];
-            const apiAns = await Promise.all(getPaths.map((path) => gate(makeReq({ method: "GET", host: cfg.shell, path }), cfg, webPort)));
+            const apiAns = await Promise.all(getPaths.map((path) => gate(makeReq({ method: "GET", host: cfg.shell, path }), cfg)));
             const pageAns = await Promise.all(
               getPaths.map((path) =>
-                gate(makeReq({ method: "GET", host: cfg.shell, path, headers: { "sec-fetch-dest": "document" } }), cfg, webPort)
+                gate(makeReq({ method: "GET", host: cfg.shell, path, headers: { "sec-fetch-dest": "document" } }), cfg)
               )
             );
-            const tok = await seal(webPort, TEST_KEY, "a", { p: "sso", sub: "u1", g: "g1" }, BASE_NOW_S + 3600);
+            const tok = await seal(TEST_KEY, "a", { p: "sso", sub: "u1", g: "g1" }, BASE_NOW_S + 3600);
             const agentAns = await Promise.all(
               getPaths.map((path) =>
-                gate(makeReq({ method: "GET", host: cfg.shell, path, headers: { authorization: `Bearer ${tok}` } }), cfg, webPort)
+                gate(makeReq({ method: "GET", host: cfg.shell, path, headers: { authorization: `Bearer ${tok}` } }), cfg)
               )
             );
             const openCfg = ssoCfg({ open: true, agents: "oauth" });
-            const openAns = await Promise.all(
-              getPaths.map((path) => gate(makeReq({ method: "GET", host: openCfg.shell, path }), openCfg, webPort))
-            );
+            const openAns = await Promise.all(getPaths.map((path) => gate(makeReq({ method: "GET", host: openCfg.shell, path }), openCfg)));
             // Removed RFC 8628 device flow POST routes never bypass SSO in any agent mode.
             const removedDevicePaths = ["/oauth/device_authorization", "/oauth/device_authorization/poll"];
             const devOn = await Promise.all(
-              removedDevicePaths.map((path) => gate(makeReq({ method: "POST", host: cfg.shell, path }), cfg, webPort))
+              removedDevicePaths.map((path) => gate(makeReq({ method: "POST", host: cfg.shell, path }), cfg))
             );
             const offCfg = ssoCfg({ open: false, agents: "off" });
             const bridgeCfg = ssoCfg({ open: false, agents: "bridge" });
             const devOff = await Promise.all(
-              removedDevicePaths.map((path) => gate(makeReq({ method: "POST", host: offCfg.shell, path }), offCfg, webPort))
+              removedDevicePaths.map((path) => gate(makeReq({ method: "POST", host: offCfg.shell, path }), offCfg))
             );
             const devBridge = await Promise.all(
-              removedDevicePaths.map((path) => gate(makeReq({ method: "POST", host: bridgeCfg.shell, path }), bridgeCfg, webPort))
+              removedDevicePaths.map((path) => gate(makeReq({ method: "POST", host: bridgeCfg.shell, path }), bridgeCfg))
             );
             const ok =
               apiAns.every((a) => a.do === "respond" && a.status === 401) &&
@@ -115,7 +111,6 @@ defineOracle<GateFix, GateFix, { ok: true }>({
             const nowS = Math.floor(Date.now() / 1000);
             const cfg = ssoCfg();
             const rTok = await seal(
-              webPort,
               TEST_KEY,
               "r",
               { p: "sso", sub: "u1", g: "grant-1", k: "Erga-Bridge.abc123", u: nowS + 86400 * 30, x: "ex1" },
@@ -127,13 +122,6 @@ defineOracle<GateFix, GateFix, { ok: true }>({
               client_id: "Erga-Bridge.abc123",
             }).toString();
 
-            const directAns = await gate(
-              makeReq({ method: "POST", host: cfg.shell, path: "/oauth/token", now: nowS * 1000, headers: { [FORM]: body } }),
-              cfg,
-              webPort
-            );
-            const gateDefersToOrigin = directAns.do !== "respond";
-
             let grantRevoked = false;
             const workerReq = () =>
               new Request(`${ORIGIN}/oauth/token`, {
@@ -143,30 +131,20 @@ defineOracle<GateFix, GateFix, { ok: true }>({
               });
             const workerMount = {
               config: () => cfg,
-              port: webPort,
+              live: async (agent: Agent) => agent.g === "grant-1" && !grantRevoked,
               exchange: async () => new Response("no", { status: 400 }),
-              upstream: async (req: Request) => {
-                const who = callerOf(req);
-                if (who.kind === "agent" && who.g === "grant-1" && !grantRevoked) {
-                  return new Response("", { status: 200, headers: { [ASK]: "refresh" } });
-                }
-                return new Response("Sign in first", { status: 401 });
-              },
+              upstream: async () => new Response("no", { status: 500 }),
             };
             const liveRes = await handle(workerReq(), workerMount);
             const liveJson = liveRes.status === 200 ? ((await liveRes.json()) as { access_token?: string }) : null;
-            const liveOpened = liveJson?.access_token ? await open(webPort, TEST_KEY, "a", liveJson.access_token, nowS) : null;
+            const liveOpened = liveJson?.access_token ? await open(TEST_KEY, "a", liveJson.access_token, nowS) : null;
 
             grantRevoked = true;
             const revokedRes = await handle(workerReq(), workerMount);
             const revokedJson = (await revokedRes.json().catch(() => null)) as { error?: string } | null;
 
             const ok =
-              gateDefersToOrigin &&
-              liveRes.status === 200 &&
-              liveOpened?.g === "grant-1" &&
-              revokedRes.status === 400 &&
-              revokedJson?.error === "invalid_grant";
+              liveRes.status === 200 && liveOpened?.g === "grant-1" && revokedRes.status === 400 && revokedJson?.error === "invalid_grant";
             observe("ok", ok);
             break;
           }
@@ -190,17 +168,15 @@ defineOracle<GateFix, GateFix, { ok: true }>({
             const wOff = new World({ open: false, idp: "oidc", site: "cross" }, { agents: "off" });
             const wBridge = new World({ open: false, idp: "oidc", site: "cross" }, { agents: "bridge" });
 
-            const tokOff = await seal(webPort, wOff.c.key, "a", { p: "sso", sub: "sub-ada", g: "g7" }, nowS + 3600);
-            const tokBridge = await seal(webPort, wBridge.c.key, "a", { p: "sso", sub: "sub-ada", g: "g7" }, nowS + 3600);
+            const tokOff = await seal(wOff.c.key, "a", { p: "sso", sub: "sub-ada", g: "g7" }, nowS + 3600);
+            const tokBridge = await seal(wBridge.c.key, "a", { p: "sso", sub: "sub-ada", g: "g7" }, nowS + 3600);
             const shellOff = await seal(
-              webPort,
               wOff.c.key,
               "s",
               { p: "sso", sub: "sub-ada", email: "ada@example.com", name: "Ada", i: nowS * 1000 },
               nowS + 3600
             );
             const shellBridge = await seal(
-              webPort,
               wBridge.c.key,
               "s",
               { p: "sso", sub: "sub-ada", email: "ada@example.com", name: "Ada", i: nowS * 1000 },
@@ -241,7 +217,6 @@ defineOracle<GateFix, GateFix, { ok: true }>({
             const offDirect = await after(
               makeReq({ method: "POST", host: "erga.example.com", path: "/tokens/new", headers: { "sec-fetch-site": "same-origin" } }),
               ssoCfg({ agents: "off" }),
-              webPort,
               `token g1 ${BASE_NOW_S + 3600}`,
               { kind: "person", p: "sso", sub: "u1", email: "a@example.com", name: "A", i: BASE_NOW_MS, e: BASE_NOW_S + 3600 }
             );

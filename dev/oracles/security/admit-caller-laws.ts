@@ -5,7 +5,7 @@ import { Arbitrary, Effect, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
 import { type Identity, type Proven, withCaller } from "../../../gate/caller.ts";
 import { ASK, CALLBACK, HEALTH, SIGN_IN, SIGNED_OUT_AT } from "../../../gate/core.ts";
-import { webPort } from "../../../gate/port.ts";
+import { hmac } from "../../../gate/http.ts";
 import { toWeb } from "../../../server/http.ts";
 import { accessAgentLabel, actingAdmin, refusedAgent, sessionOf, signedOut, viewRequest } from "../../../server/identity/admit.ts";
 import { AuthApps } from "../../../server/identity/apps.ts";
@@ -511,9 +511,9 @@ defineOracle<AdmitPlan, AdmitPlan, AdmitObs>({
         let viewStrippedHeaders = true;
         if (f.useViewRequest) {
           const forged = new Headers({
-            "x-erga-caller": webPort.enc(
+            "x-erga-caller": Buffer.from(
               JSON.stringify({ kind: "person", p: DEV, sub: "devuser", email: "", name: "dev", i: NOW_T, e: NOW_T / 1000 + 3600 })
-            ),
+            ).toString("base64url"),
             authorization: "Bearer forged-tok",
             cookie: "erga=forged",
             "cf-connecting-ip": "198.51.100.1",
@@ -960,7 +960,7 @@ defineOracle<CallerPlan, CallerPlan, CallerObs>({
         const cookiesList = await signInCookiesFor(platform, url, id, NOW_T);
         const vNamed = vouchedOf(platform, { p: "github", sub: "2", email: "", name: "Ada" });
         const ek1 = await edgeKey(`caller-secret-${tag}`);
-        const ekExpected = await webPort.hmac(`erga-edge-key:caller-secret-${tag}`, "the gate inside the Worker");
+        const ekExpected = await hmac(`erga-edge-key:caller-secret-${tag}`, "the gate inside the Worker");
         const nonLocalPortContent = contentDomain(platform, new URL("https://app.example.com:8443/"));
         if (plan.mode === "gateAlb" && plan.hostKind === "customDomain" && plan.path === "/documents") {
           await checkCallerSecurityBoundaries();

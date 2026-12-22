@@ -6,7 +6,7 @@
 
 import { ALB_HEADER, type Alb, fromAlb } from "../../../../gate/alb.ts";
 import { callerOf } from "../../../../gate/caller.ts";
-import { ASK, REFRESH } from "../../../../gate/core.ts";
+import { ASK } from "../../../../gate/core.ts";
 import { fromPrivate, PRIVATE } from "../../../../gate/private.ts";
 import { APP, MODES, modeKey, VERIFIER, WHOLE } from "./situations.ts";
 import type { Setup } from "./vocabulary.ts";
@@ -164,7 +164,6 @@ export async function makeAlbPrivateHarness(o: { shell: string; privateHost: str
         status,
         headers: { "content-type": "application/json", "x-erga-stub": caller.kind, ...(askVal ? { [ASK]: askVal } : {}) },
       });
-    if (url.pathname == REFRESH && request.method == "POST") return caller.kind == "agent" ? ans(200, "refresh") : ans(401);
     if (
       url.pathname == "/oauth/authorize" &&
       request.method == "GET" &&
@@ -197,7 +196,14 @@ export async function makeAlbPrivateHarness(o: { shell: string; privateHost: str
     headers.set(PRIVATE, MODEL_PRIV_KEY);
     return fromPrivate(
       new Request(request, { headers }),
-      { shell: o.shell, host: o.privateHost, key: MODEL_PRIV_KEY, edgeKey: () => MODEL_EDGE_KEY, service: async () => o.service },
+      {
+        shell: o.shell,
+        host: o.privateHost,
+        key: MODEL_PRIV_KEY,
+        edgeKey: () => MODEL_EDGE_KEY,
+        service: async () => o.service,
+        live: async () => true,
+      },
       upstream
     );
   };

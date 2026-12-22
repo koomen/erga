@@ -7,7 +7,7 @@
 //                     need the network or the database are Erga's: the callback's code exchange (sign-in.ts: each
 //                     provider's own, GitHub's too), and the settings (caller.ts). With the organization's sign-in
 //                     (gate/sso.ts), only a request with a proof goes on: the exchange and Access's proof are the
-//                     gate's own.
+//                     gate's own. Whether an agent's grant still stands (admit.ts) is Erga's to say in every mode.
 //   behind AWS ALB    AWS ALB authenticates each browser request with the organization's OIDC issuer and signs
 //                     `x-amzn-oidc-data`; `gate/alb.ts` verifies it directly on EC2 and forwards the caller.
 //
@@ -25,11 +25,12 @@
 
 import { HttpServerResponse } from "effect/http";
 import { fromAlb } from "../../gate/alb.ts";
+import { withCaller } from "../../gate/caller.ts";
 import { type Exchanged, handle, type Mount, parseCookies } from "../../gate/mounts/web.ts";
-import { webPort } from "../../gate/port.ts";
 import { fromPrivate, isPrivateRequest } from "../../gate/private.ts";
 import { runOn, toWeb } from "../http.ts";
 import type { Platform } from "../platform.ts";
+import { sessionOf } from "./admit.ts";
 import { DEV, edgeKey, gateConfig, SIGNED_OUT, signInCookiesFor } from "./caller.ts";
 import { cookieName } from "./cookies.ts";
 import { GRANT_DAYS } from "./grants.ts";
@@ -66,6 +67,15 @@ async function devRequest(platform: Platform, request: Request): Promise<Request
 export async function gated(platform: Platform, request: Request, erga: (request: Request) => Promise<Response>): Promise<Response> {
   const signIn = platform.signIn;
   const priv = allowsPrivateAgent(signIn) ? platform.privateAgent : null;
+  const live: Mount["live"] = (agent) =>
+    sessionOf(platform, withCaller(new Request(request.url), agent)).then(
+      (session) => !!session?.agent,
+      (e) => {
+        // (The gate tells the agent's app to try again: only this log says why.)
+        console.error(`erga: no answer about an agent's grant: ${e}`);
+        throw e;
+      }
+    );
   if (priv && isPrivateRequest(request, priv.key)) {
     return fromPrivate(
       request,
@@ -76,6 +86,7 @@ export async function gated(platform: Platform, request: Request, erga: (request
         edgeKey: () => edgeKey(platform.secret),
         redirects: platform.oauth?.redirects,
         service: () => platform.directory.connectedAgent({ fresh: true }),
+        live,
       },
       erga
     );
@@ -104,7 +115,6 @@ export async function gated(platform: Platform, request: Request, erga: (request
   const sso = signIn.mode == "gate" ? signIn.sso : null;
   const mount: Mount = {
     config: (r) => gateConfig(platform, new URL(r.url)),
-    port: webPort,
     exchange: sso
       ? // The organization's issuer: the gate's own exchange. Who signed in, or the page that says it didn't work.
         async (x): Promise<Exchanged> => {
@@ -117,6 +127,7 @@ export async function gated(platform: Platform, request: Request, erga: (request
           return HttpServerResponse.isHttpServerResponse(ended) ? toWeb(ended) : ended;
         },
     ...(sso?.access ? { access: sso.access } : {}),
+    live,
     upstream: erga,
   };
   // (Local development's own sign-in is only where anyone may come in.)

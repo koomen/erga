@@ -12,8 +12,8 @@
 // The paths that Access lets through with no sign-in (core.ts, ACCESS_OPEN) carry no proof: the gate checks its own
 // values there, as everywhere.
 
-import { type Config, type Identity, type Proven, type Req, SIGN_IN_DAYS } from "./core.ts";
-import { HOUR, NOBODY } from "./http.ts";
+import type { Config, Identity, Proven, Req } from "./core.ts";
+import { HOUR, NOBODY, SIGN_IN_DAYS } from "./http.ts";
 import { CLOCK_SKEW_MS } from "./oidc.ts";
 
 export interface Access {
@@ -27,7 +27,7 @@ export interface Access {
 export type AccessProof = Identity & { e: number; i?: number; oauthClient?: string };
 
 /**
- * Who a request's proof names (Req.access, which a mount checked with `accessOf`), as the core's caller (Port.access):
+ * Who a request's proof names (Req.access, which a mount checked with `accessOf`), as the core's caller:
  * a proof with an OAuth client's ID is an agent's; a browser session's has none, and is a person's, for the sign-in's
  * hours at most. Nobody: no proof, or one that ended.
  */

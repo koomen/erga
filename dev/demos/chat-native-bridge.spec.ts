@@ -266,7 +266,7 @@ export default defineDemo({
               authHeader: "none",
               label: "POST /oauth/register (loopback PKCE client)",
               requires: { fromState: "installed" },
-              gateExpect: { do: "body" },
+              gateExpect: { do: "respond" },
             },
             {
               kind: "hop",
@@ -305,7 +305,7 @@ export default defineDemo({
               authHeader: "none",
               label: "POST /oauth/token (PKCE authorization_code -> agent token)",
               requires: { fromState: "installed" },
-              gateExpect: { do: "body" },
+              gateExpect: { do: "respond" },
               effects: { gain: ["smcp0", "smcp1"] },
             },
           ],

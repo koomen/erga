@@ -12,16 +12,13 @@ import {
   CALLBACK,
   type Caller,
   type Config,
-  FORM,
   HEALTH,
   type Identity,
-  type Port,
   type Req,
   SIGN_IN,
   SIGNED_OUT_AT,
   TOKEN,
 } from "../../../../gate/core.ts";
-import { accessCaller } from "../../../../gate/access.ts";
 import { OUT, SHELL, STATE } from "../../../../gate/http.ts";
 import {
   type After,
@@ -50,22 +47,8 @@ export const APP = "http://localhost:7777/callback";
 export const CLIENT = "Claude-Code.x1y2z3";
 export const VERIFIER = "v".repeat(43);
 
-const b64u = (b: Buffer) => b.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-/** The gate's tools, without a wait: Node's crypto. */
-export const port: Port = {
-  hmac: (key, text) => b64u(createHmac("sha256", key).update(text).digest()),
-  sha256: (text) => b64u(createHash("sha256").update(text).digest()),
-  enc: (text) => b64u(Buffer.from(text, "utf8")),
-  dec: (text) => {
-    try {
-      return Buffer.from(text.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
-    } catch {
-      return null;
-    }
-  },
-  access: accessCaller,
-};
-export const sha = (text: string) => port.sha256(text) as string;
+const hmac = (key: string, text: string) => createHmac("sha256", key).update(text).digest("base64url");
+export const sha = (text: string) => createHash("sha256").update(text).digest("base64url");
 export const CHALLENGE = sha(VERIFIER);
 
 /** The letter that each kind of sealed value starts with (gate/core.ts, the top). */
@@ -86,8 +69,8 @@ export function sealed(kind: Name, claims: object, e: number, key = KEY): string
   const id = `${key} ${kind} ${text}`;
   let value = made.get(id);
   if (!value) {
-    const body = `${LETTER[kind]}.${port.enc(text)}`;
-    made.set(id, (value = `${body}.${port.hmac(key, body)}`));
+    const body = `${LETTER[kind]}.${Buffer.from(text).toString("base64url")}`;
+    made.set(id, (value = `${body}.${hmac(key, body)}`));
   }
   return value;
 }
@@ -100,9 +83,9 @@ export function opened(text: string | undefined, at = now): { kind: Name; claims
   if (o === undefined) {
     o = null;
     const parts = text.split(".");
-    if (parts.length == 3 && NAME[parts[0]] && port.hmac(KEY, `${parts[0]}.${parts[1]}`) == parts[2])
+    if (parts.length == 3 && NAME[parts[0]] && hmac(KEY, `${parts[0]}.${parts[1]}`) == parts[2])
       try {
-        const claims = JSON.parse(port.dec(parts[1]) ?? "");
+        const claims = JSON.parse(Buffer.from(parts[1], "base64url").toString());
         if (typeof claims.e == "number") o = { kind: NAME[parts[0]], claims };
       } catch {}
     if (read.size > 20_000) read.clear();
@@ -269,7 +252,7 @@ const fromHeaders = (from: Asked["from"], host: string, c: Config, turn: number)
  * A real request that is `s`. `nth` picks among the requests that are the same situation: another path of the route,
  * another way to be a page, another way to hold no value.
  */
-export function concrete(s: Request, nth = 0): { q: Req; c: Config; p: Port } {
+export function concrete(s: Request, nth = 0): { q: Req; c: Config } {
   // Trap: the turn must not keep step with the loops of `requests`, or one way gets every turn of a route.
   const turn = Math.imul(nth + 1, 0x9e3779b1) >>> 9;
   const c = configOf(s);
@@ -370,7 +353,9 @@ export function concrete(s: Request, nth = 0): { q: Req; c: Config; p: Port } {
           )
     );
 
-  // The body, in the header that a mount writes.
+  // The body, and whether Erga still has the grant.
+  let body = "";
+  let live = true;
   const form = (o: Record<string, string>) => new URLSearchParams(o).toString();
   const grant = grantOf(s);
   const code = (more: object = {}, e = now + 60) => sealed("code", { ...grant, r: APP, ch: CHALLENGE, ...more }, e);
@@ -379,29 +364,31 @@ export function concrete(s: Request, nth = 0): { q: Req; c: Config; p: Port } {
   const refresh = (o: Record<string, string> = {}) =>
     form({ grant_type: "refresh_token", refresh_token: sealed("refresh", grant, grant.u), client_id: CLIENT, ...o });
   const client = (o: object = {}) => JSON.stringify({ redirect_uris: [APP], client_name: "Claude Code (erga)", ...o });
-  if (s.form == "code") headers[FORM] = pick([trade(), `&${trade()}`], turn);
-  if (s.form == "refresh") headers[FORM] = refresh();
-  if (s.form == "grant?")
-    headers[FORM] = pick(
-      [
-        trade({ code: code({}, now - 1) }),
-        trade({ code_verifier: "w".repeat(43) }),
-        trade({ code_verifier: "short" }),
-        trade({ redirect_uri: "http://localhost:1/other" }),
-        trade({ client_id: "another" }),
-        trade({ code: code({ u: now - 1 }) }),
-        trade({ code: sealed("refresh", grant, grant.u) }),
-        refresh({ client_id: "another" }),
-        refresh({ refresh_token: sealed("refresh", grant, now - 1) }),
-        refresh({ refresh_token: token }),
-        refresh({ refresh_token: code() }),
-      ],
-      turn
-    );
-  if (s.form == "type?") headers[FORM] = pick(["grant_type=password&username=ada", "", "&", "not a form"], turn);
-  if (s.form == "client") headers[FORM] = pick([client(), client({ token_endpoint_auth_method: "none" })], turn);
+  if (s.form == "code") body = pick([trade(), `&${trade()}`], turn);
+  if (s.form == "refresh") body = refresh();
+  if (s.form == "grant?") {
+    const not = [
+      trade({ code: code({}, now - 1) }),
+      trade({ code_verifier: "w".repeat(43) }),
+      trade({ code_verifier: "short" }),
+      trade({ redirect_uri: "http://localhost:1/other" }),
+      trade({ client_id: "another" }),
+      trade({ code: code({ u: now - 1 }) }),
+      trade({ code: sealed("refresh", grant, grant.u) }),
+      refresh({ client_id: "another" }),
+      refresh({ refresh_token: sealed("refresh", grant, now - 1) }),
+      refresh({ refresh_token: token }),
+      refresh({ refresh_token: code() }),
+    ];
+    // The last way: a refresh grant that holds, and that Erga has no more (revoked).
+    const way = turn % (not.length + 1);
+    live = way < not.length;
+    body = live ? not[way] : refresh();
+  }
+  if (s.form == "type?") body = pick(["grant_type=password&username=ada", "&", "not a form"], turn);
+  if (s.form == "client") body = pick([client(), client({ token_endpoint_auth_method: "none" })], turn);
   if (s.form == "client?")
-    headers[FORM] = pick(
+    body = pick(
       [
         client({ redirect_uris: ["https://evil.example.org/cb"] }),
         client({ redirect_uris: [] }),
@@ -423,13 +410,18 @@ export function concrete(s: Request, nth = 0): { q: Req; c: Config; p: Port } {
     cookies,
     id: "req-1",
     now: NOW,
+    body: async () => body,
+    live: async () => live,
     ...(access !== undefined ? { access } : {}),
   };
-  return { q, c, p: port };
+  return { q, c };
 }
 
+/** What only the token endpoint and the registration ask of a request. */
+const UNREAD: Pick<Req, "body" | "live"> = { body: async () => "", live: async () => true };
+
 /** The callback's request again, for `signedIn`, and the identity that the platform's exchange gave. */
-export function concreteSigned(s: Signed, nth = 0): { q: Req; c: Config; p: Port; id: Identity } {
+export function concreteSigned(s: Signed, nth = 0): { q: Req; c: Config; id: Identity } {
   const c = configOf(s);
   const who = personOf(s);
   const state = sealed("sign-in", { s: STATE_VALUE, v: VERIFIER, x: "/documents", p: who.p, t: "" }, now + 600);
@@ -442,6 +434,7 @@ export function concreteSigned(s: Signed, nth = 0): { q: Req; c: Config; p: Port
     cookies: { [STATE(c)]: [state] },
     id: "req-1",
     now: NOW,
+    ...UNREAD,
   };
   const not: Req[] = [
     { ...good, method: "POST" },
@@ -453,7 +446,7 @@ export function concreteSigned(s: Signed, nth = 0): { q: Req; c: Config; p: Port
   ];
   const id = s.identity == "good" ? who : s.identity == "other" ? { ...who, p: "another" } : { ...who, sub: "" };
   // (Behind Access the gate has no sign-in: no request there is one that proved a sign-in.)
-  return { q: s.signing && s.idp == "oidc" ? good : pick(s.idp == "oidc" ? not : [good, ...not], nth), c, p: port, id };
+  return { q: s.signing && s.idp == "oidc" ? good : pick(s.idp == "oidc" ? not : [good, ...not], nth), c, id };
 }
 
 /** The caller of an answer. */
@@ -467,7 +460,7 @@ export const callerOf = (who: After["who"], m: Setup, _host?: After["host"]): Ca
 };
 
 /** A request and Erga's answer to it, for `after`. */
-export function concreteAfter(s: After, nth = 0): { q: Req; c: Config; p: Port; ask: string | null | undefined; who: Caller } {
+export function concreteAfter(s: After, nth = 0): { q: Req; c: Config; ask: string | null | undefined; who: Caller } {
   const c = configOf(s);
   const g = s.grant ? "g7" : ["", "not-a-grant!", "g".repeat(65)][nth % 3];
   const until = s.end ? String(now + 3600) : [String(now - 1), "soon", ""][nth % 3];
@@ -489,8 +482,9 @@ export function concreteAfter(s: After, nth = 0): { q: Req; c: Config; p: Port; 
     cookies: {},
     id: "req-1",
     now: NOW,
+    ...UNREAD,
   };
-  return { q, c, p: port, ask, who: callerOf(s.who, s, s.host) };
+  return { q, c, ask, who: callerOf(s.who, s, s.host) };
 }
 
 // ---------------------------------------------------------------- a real answer, in the shared words
@@ -547,7 +541,7 @@ export function givesOf(
   );
   const list = <T>(key: string, v: T[]) => (v.length ? { [key]: v } : {});
   if ("do" in a && a.do == "forward") return { forward: a.caller.kind, ...list("sets", sets), ...list("ends", ends) };
-  if ("do" in a && (a.do == "exchange" || a.do == "body" || a.do == "refresh")) return { ask: a.do };
+  if ("do" in a && a.do == "exchange") return { ask: a.do };
   const r = a as { status?: number; headers: Record<string, string>; body?: string };
   const hop = r.status == 200 && r.headers["content-type"]?.startsWith("text/html") ? hopOf(r.body ?? "") : "";
   const to = r.headers.location ?? hop;

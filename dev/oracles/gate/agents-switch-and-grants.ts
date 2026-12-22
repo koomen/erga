@@ -8,7 +8,7 @@ import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import { ALB_HEADER, type Alb, fromAlb } from "../../../gate/alb.ts";
 import { after, type Config, gate, open, seal, SERVER, TOKEN } from "../../../gate/core.ts";
-import { webPort } from "../../../gate/port.ts";
+import { sha256 } from "../../../gate/http.ts";
 import { World } from "../../machines/gate/model/world.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import {
@@ -21,7 +21,6 @@ import {
   PLAN_NOW_MS,
   PLAN_NOW_S,
   planGateConfig,
-  planPort,
   planReq,
   withCaller,
 } from "../https-app.ts";
@@ -137,17 +136,16 @@ async function probeMode(
   const origin = w.origin();
   const nowS = Math.floor(Date.now() / 1000);
   const shellCookie = await seal(
-    webPort,
     w.c.key,
     "s",
     { p: "sso", sub: "sub-ada", email: "ada@example.com", name: "Ada", i: Date.now() },
     nowS + 3600
   );
-  const bearerTok = await seal(webPort, w.c.key, "a", { p: "sso", sub: "sub-ada", g: "g7" }, nowS + 3600);
+  const bearerTok = await seal(w.c.key, "a", { p: "sso", sub: "sub-ada", g: "g7" }, nowS + 3600);
   const redirectUri = `http://127.0.0.1:${plan.portNum}/cb`;
   const hostedUri = "https://claude.ai/api/mcp/auth_callback";
   const verifier = `switch-verifier-${plan.portNum}-${"x".repeat(40)}`.slice(0, 56);
-  const challenge = await webPort.sha256(verifier);
+  const challenge = await sha256(verifier);
 
   const mcpRes = await w.fetch(
     new Request(`${origin}/mcp`, { method: "POST", headers: { authorization: `Bearer ${bearerTok}` }, body: "{}" })
@@ -236,11 +234,11 @@ async function probeMode(
 async function probeOffPrivateAlb(plan: SwitchScenario): Promise<OffPrivateResults> {
   const { alb, ask, jwt } = await albFixture();
   const origin = `https://${APP_HOST}`;
-  const bearerTok = await seal(webPort, PLAN_KEY, "a", { p: "sso", sub: "sub-ada", g: "g7" }, PLAN_NOW_S + 3600);
+  const bearerTok = await seal(PLAN_KEY, "a", { p: "sso", sub: "sub-ada", g: "g7" }, PLAN_NOW_S + 3600);
   const redirectUri = `http://127.0.0.1:${plan.portNum}/cb`;
   const hostedUri = "https://claude.ai/api/mcp/auth_callback";
   const verifier = `switch-verifier-${plan.portNum}-${"x".repeat(40)}`.slice(0, 56);
-  const challenge = await webPort.sha256(verifier);
+  const challenge = await sha256(verifier);
   const send = (req: Request) =>
     fromAlb(
       req,
@@ -580,7 +578,6 @@ defineOracle<GrantCap, GrantCap, GrantCapObs>({
       name: "real",
       kind: "real",
       async drive(plan, observe) {
-        const port = planPort();
         const cfg = planGateConfig({ hours: plan.signInDays * 24, grantDays: 30, agents: "oauth" });
         const maxAllowedSec = PLAN_NOW_S + plan.signInDays * 86_400;
         const person = {
@@ -593,7 +590,7 @@ defineOracle<GrantCap, GrantCap, GrantCapObs>({
           e: maxAllowedSec,
         };
         const verifier = "cap-verifier-0123456789abcdefghijklmnopqrstuvwxyz";
-        const challenge = await port.sha256(verifier);
+        const challenge = await sha256(verifier);
         const redirectUri = "http://127.0.0.1:5151/cb";
 
         // 1. OAuth authorization code grant cap (`u` claim inside sealed `c.` code)
@@ -611,12 +608,11 @@ defineOracle<GrantCap, GrantCap, GrantCapObs>({
             },
           }),
           cfg,
-          port,
           "code g-cap",
           person
         );
         const codeStr = codeAns?.headers.location ? (new URL(codeAns.headers.location).searchParams.get("code") ?? "") : "";
-        const openedCode = codeStr ? await open<{ u: number }>(port, PLAN_KEY, "c", codeStr, PLAN_NOW_S) : null;
+        const openedCode = codeStr ? await open<{ u: number }>(PLAN_KEY, "c", codeStr, PLAN_NOW_S) : null;
 
         // 2. Pasted token cap (`e` claim inside sealed `a.` token)
         const requestedOverSec = PLAN_NOW_S + (plan.signInDays + plan.requestedExtraDays) * 86_400;
@@ -627,11 +623,10 @@ defineOracle<GrantCap, GrantCap, GrantCapObs>({
             headers: { origin: `https://${APP_HOST}`, "sec-fetch-site": "same-origin" },
           }),
           cfg,
-          port,
           `token g-cap ${requestedOverSec}`,
           person
         );
-        const openedTok = tokAns?.headers[TOKEN] ? await open(port, PLAN_KEY, "a", tokAns.headers[TOKEN], PLAN_NOW_S) : null;
+        const openedTok = tokAns?.headers[TOKEN] ? await open(PLAN_KEY, "a", tokAns.headers[TOKEN], PLAN_NOW_S) : null;
 
         // 3. Shorter pasted token request preserved
         const requestedShortSec = PLAN_NOW_S + plan.shortRequestHours * 3600;
@@ -642,11 +637,10 @@ defineOracle<GrantCap, GrantCap, GrantCapObs>({
             headers: { origin: `https://${APP_HOST}`, "sec-fetch-site": "same-origin" },
           }),
           cfg,
-          port,
           `token g-short ${requestedShortSec}`,
           person
         );
-        const openedShort = shortAns?.headers[TOKEN] ? await open(port, PLAN_KEY, "a", shortAns.headers[TOKEN], PLAN_NOW_S) : null;
+        const openedShort = shortAns?.headers[TOKEN] ? await open(PLAN_KEY, "a", shortAns.headers[TOKEN], PLAN_NOW_S) : null;
 
         // 4. DB grant row cap (`Grants.make` respecting `sign_in_days`)
         const h = makeHttpsApp({ signInMode: "oauth" });
@@ -875,21 +869,19 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
       async drive(plan, observe) {
         const isOffPriv = plan.agentsConfig === "off-private";
         const agents: AgentsMode = isOffPriv ? "off" : plan.agentsConfig;
-        const port = planPort();
         const cfg: Config = planGateConfig({
           agents,
           redirects: [OTHER_ALLOWED_URI],
           service: SERVICE_URI,
         });
-        const challenge = await port.sha256(`silent-verifier-${plan.clientSuffix}-${"z".repeat(40)}`.slice(0, 56));
+        const challenge = await sha256(`silent-verifier-${plan.clientSuffix}-${"z".repeat(40)}`.slice(0, 56));
         const shellCookie = await seal(
-          port,
           PLAN_KEY,
           "s",
           { p: "sso", sub: "sub-ada", email: "ada@example.com", name: "Ada", i: PLAN_NOW_MS },
           PLAN_NOW_S + 3600
         );
-        const agentTok = await seal(port, PLAN_KEY, "a", { p: "sso", sub: "sub-ada", g: "g-caller" }, PLAN_NOW_S + 3600);
+        const agentTok = await seal(PLAN_KEY, "a", { p: "sso", sub: "sub-ada", g: "g-caller" }, PLAN_NOW_S + 3600);
         const albEnv = isOffPriv ? await albFixture() : null;
         const albSend = (req: Request, up: (r: Request) => Promise<Response>) =>
           fromAlb(
@@ -982,7 +974,7 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
             i: PLAN_NOW_MS,
             e: PLAN_NOW_S + 3600,
           };
-          const serviceAfter = await after(serviceGateReq, cfg, port, serviceAsk, personCaller);
+          const serviceAfter = await after(serviceGateReq, cfg, serviceAsk, personCaller);
           serviceLoc = serviceAfter?.status === 302 ? new URL(serviceAfter.headers.location) : null;
         }
         const serviceGrants = (await h.grants.list("ada", 20)).grants;
@@ -1003,7 +995,6 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
             },
           }),
           offNoPrivCfg,
-          port,
           serviceAsk,
           { kind: "person", p: ada.provider, sub: ada.sub, email: "ada@example.com", name: "Ada", i: PLAN_NOW_MS, e: PLAN_NOW_S + 3600 }
         );
@@ -1056,8 +1047,7 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
                 state,
               },
             }),
-            cfg,
-            port
+            cfg
           );
           return ans.do === "forward" ? "forward" : ans.do === "respond" ? ans.status : -1;
         };
@@ -1108,8 +1098,7 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
                 state: "st-anon",
               },
             }),
-            cfg,
-            port
+            cfg
           );
           const agentGate = await gate(
             planReq({
@@ -1125,8 +1114,7 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
                 state: "st-agent",
               },
             }),
-            cfg,
-            port
+            cfg
           );
           unauthRedirectsToSignInWithoutGrant = unauthGate.do === "respond" && unauthGate.status === 302;
           agentRefusedOnServiceRedirect = agentGate.do === "respond" && agentGate.status === 403;

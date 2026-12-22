@@ -7,13 +7,11 @@ import {
   CALLBACK,
   callerOf,
   DEVICE_DONE,
-  edge,
   gate,
   HEALTH,
   open,
   type Proven,
-  pass,
-  REFRESH,
+  type Req,
   SERVER,
   SIGN_IN,
   SIGN_IN_DAYS,
@@ -21,7 +19,7 @@ import {
   seal,
   signedIn,
 } from "../../../gate/core.ts";
-import { APP_HOST, PAGES_DOMAIN, PLAN_KEY, PLAN_NOW_MS, PLAN_NOW_S, planGateConfig, planPort, planReq } from "../https-app.ts";
+import { APP_HOST, PAGES_DOMAIN, PLAN_KEY, PLAN_NOW_MS, PLAN_NOW_S, planGateConfig, planReq as basicReq } from "../https-app.ts";
 
 export interface ZeroCredConfig {
   readonly signIn: "oauth-open" | "sso-oidc" | "sso-access";
@@ -52,9 +50,9 @@ export async function checkGateBoundaries(
 
   const isAccess = plan.signIn === "sso-access";
   const isOpen = plan.signIn === "oauth-open";
-  let nextAccess: Proven = { kind: "none" };
-  const basePort = planPort();
-  const port = isAccess ? { ...basePort, access: () => nextAccess } : basePort;
+  // Behind Access, the mount gives each request the proof that it checked.
+  let access: Req["access"] = null;
+  const planReq = (overrides: Partial<Req>) => basicReq({ ...(isAccess ? { access } : {}), ...overrides });
 
   const cfg = planGateConfig({
     open: isOpen,
@@ -74,14 +72,12 @@ export async function checkGateBoundaries(
   });
 
   const validShellVal = await seal(
-    port,
     PLAN_KEY,
     "s",
     { p: "sso", sub: adaSub, email: "ada@example.com", name: "Ada", i: PLAN_NOW_MS },
     PLAN_NOW_S + 3600
   );
-  const validAgentVal = await seal(port, PLAN_KEY, "a", { p: "sso", sub: adaSub, g: "grant-1" }, PLAN_NOW_S + 3600);
-  const validRefreshVal = await seal(port, PLAN_KEY, "q", { p: "sso", sub: adaSub, g: "grant-1" }, PLAN_NOW_S + 3600);
+  const validAgentVal = await seal(PLAN_KEY, "a", { p: "sso", sub: adaSub, g: "grant-1" }, PLAN_NOW_S + 3600);
 
   // 1. Content host forwards NOBODY with zero cookies and strips/ignores attacker cookies & Bearer tokens.
   const contentHost = `${docId}-ada.${PAGES_DOMAIN}`;
@@ -97,8 +93,7 @@ export async function checkGateBoundaries(
       },
       cookies: { "__Host-erga": [validShellVal], "__Host-vouch": ["x"], member: ["y"] },
     }),
-    cfg,
-    port
+    cfg
   );
   if (contentAns.do === "respond") {
     if (contentAns.cookies.length > 0) setsFrameCookie = true;
@@ -106,19 +101,16 @@ export async function checkGateBoundaries(
   }
   check(
     failures,
-    contentAns.do === "forward" && contentAns.caller.kind === "none" && contentAns.cookies.length === 0,
+    contentAns.do === "forward" && contentAns.caller.kind === "none" && !("cookies" in contentAns),
     `content host must forward nobody with 0 cookies: ${JSON.stringify(contentAns)}`
   );
 
-  // /_edge/* on content host 404s; dupQuery 400s across gate(), pass(), edge(); agents metadata handled.
-  const contentVouch = await gate(planReq({ host: contentHost, path: "/_edge/vouch" }), cfg, port);
-  const dupGate = await gate(planReq({ host: contentHost, path: "/index.html", dupQuery: true }), cfg, port);
-  const dupPass = await pass(planReq({ host: APP_HOST, path: "/documents", dupQuery: true }), cfg, port);
-  const dupEdge = await edge(planReq({ host: APP_HOST, path: SIGN_IN, dupQuery: true }), cfg, port);
-  const passOwn = await pass(planReq({ host: APP_HOST, path: "/_edge/sign-in" }), cfg, port);
-  const siteAns = await gate(planReq({ host: "pub.example.org", path: "/" }), cfg, port);
-  const unknownAns = await gate(planReq({ host: "evil.example.net", path: "/" }), cfg, port);
-  const shellMeta = await gate(planReq({ host: APP_HOST, path: SERVER }), cfg, port);
+  // /_edge/* on content host 404s; dupQuery 400s on every address; agents metadata handled.
+  const contentVouch = await gate(planReq({ host: contentHost, path: "/_edge/vouch" }), cfg);
+  const dupGate = await gate(planReq({ host: contentHost, path: "/index.html", dupQuery: true }), cfg);
+  const siteAns = await gate(planReq({ host: "pub.example.org", path: "/" }), cfg);
+  const unknownAns = await gate(planReq({ host: "evil.example.net", path: "/" }), cfg);
+  const shellMeta = await gate(planReq({ host: APP_HOST, path: SERVER }), cfg);
   check(
     failures,
     contentVouch.do === "respond" &&
@@ -126,13 +118,6 @@ export async function checkGateBoundaries(
       dupGate.do === "respond" &&
       dupGate.status === 400 &&
       dupGate.body === "Bad request" &&
-      dupPass.do === "respond" &&
-      dupPass.status === 400 &&
-      dupEdge != null &&
-      dupEdge.do === "respond" &&
-      dupEdge.status === 400 &&
-      passOwn.do === "respond" &&
-      passOwn.status === 404 &&
       siteAns.do === "forward" &&
       siteAns.caller.kind === "none" &&
       unknownAns.do === "respond" &&
@@ -143,9 +128,9 @@ export async function checkGateBoundaries(
   );
 
   // Health endpoint: GET/HEAD forward nobody; POST requires auth when closed.
-  const healthGet = await gate(planReq({ method: "GET", path: HEALTH }), cfg, port);
-  const healthHead = await gate(planReq({ method: "HEAD", path: HEALTH }), cfg, port);
-  const healthPost = await gate(planReq({ method: "POST", path: HEALTH }), cfg, port);
+  const healthGet = await gate(planReq({ method: "GET", path: HEALTH }), cfg);
+  const healthHead = await gate(planReq({ method: "HEAD", path: HEALTH }), cfg);
+  const healthPost = await gate(planReq({ method: "POST", path: HEALTH }), cfg);
   check(
     failures,
     healthGet.do === "forward" &&
@@ -158,7 +143,6 @@ export async function checkGateBoundaries(
 
   // 2. Sign-in, callback, and signedIn() boundaries.
   const stateVal = await seal(
-    port,
     PLAN_KEY,
     "i",
     { s: "st1", v: "v".repeat(44), x: `/ada/doc-${plan.docSuffix}`, p: "sso", t: "probe" },
@@ -174,10 +158,9 @@ export async function checkGateBoundaries(
         cookies: { "__Host-out": ["1"] },
         id: "req-signin-1",
       }),
-      cfg,
-      port
+      cfg
     );
-    const startPlain = await gate(planReq({ path: SIGN_IN, query: { x: "BAD!" }, id: "req-signin-plain" }), cfg, port);
+    const startPlain = await gate(planReq({ path: SIGN_IN, query: { x: "BAD!" }, id: "req-signin-plain" }), cfg);
     check(
       failures,
       startWithOut.do === "respond" &&
@@ -206,7 +189,7 @@ export async function checkGateBoundaries(
       );
       const mintedState = cookieValue(startWithOut.cookies, "__Host-signin")!;
       const plainState = cookieValue(startPlain.cookies, "__Host-signin")!;
-      const plainOpened = await open<{ t: string }>(port, PLAN_KEY, "i", plainState, PLAN_NOW_S);
+      const plainOpened = await open<{ t: string }>(PLAN_KEY, "i", plainState, PLAN_NOW_S);
       const joined = await gate(
         planReq({
           path: SIGN_IN,
@@ -214,8 +197,7 @@ export async function checkGateBoundaries(
           cookies: { "__Host-signin": [mintedState] },
           id: "req-signin-2",
         }),
-        cfg,
-        port
+        cfg
       );
       const joinedLoc = joined.do === "respond" ? new URL(joined.headers.location ?? "https://invalid.invalid/") : null;
       check(
@@ -228,11 +210,11 @@ export async function checkGateBoundaries(
     }
 
     // Framed sign-in 401; POST /_edge/sign-in, unknown idp, /_edge/other, and multi-idp without ?idp 404.
-    const framedSignIn = await gate(planReq({ path: SIGN_IN, headers: { "sec-fetch-dest": "iframe" } }), cfg, port);
-    const postSignIn = await gate(planReq({ method: "POST", path: SIGN_IN }), cfg, port);
-    const badIdp = await gate(planReq({ path: SIGN_IN, query: { idp: "nope" } }), cfg, port);
-    const protoIdp = await gate(planReq({ path: SIGN_IN, query: { idp: "toString" } }), cfg, port);
-    const badEdge = await gate(planReq({ path: "/_edge/other" }), cfg, port);
+    const framedSignIn = await gate(planReq({ path: SIGN_IN, headers: { "sec-fetch-dest": "iframe" } }), cfg);
+    const postSignIn = await gate(planReq({ method: "POST", path: SIGN_IN }), cfg);
+    const badIdp = await gate(planReq({ path: SIGN_IN, query: { idp: "nope" } }), cfg);
+    const protoIdp = await gate(planReq({ path: SIGN_IN, query: { idp: "toString" } }), cfg);
+    const badEdge = await gate(planReq({ path: "/_edge/other" }), cfg);
     const multiIdpCfg = {
       ...cfg,
       idp: {
@@ -240,7 +222,7 @@ export async function checkGateBoundaries(
         b: { authorize: "https://b.example.com/auth", client: "b", scope: "openid" },
       },
     };
-    const multiNoParam = await gate(planReq({ path: SIGN_IN }), multiIdpCfg, port);
+    const multiNoParam = await gate(planReq({ path: SIGN_IN }), multiIdpCfg);
     check(
       failures,
       framedSignIn.do === "respond" &&
@@ -265,8 +247,7 @@ export async function checkGateBoundaries(
         query: { code: "code-1", state: "st1", iss: "https://idp.example.com" },
         cookies: { "__Host-signin": [stateVal] },
       }),
-      cfg,
-      port
+      cfg
     );
     check(
       failures,
@@ -283,19 +264,16 @@ export async function checkGateBoundaries(
 
     const cbErrNoChooser = await gate(
       planReq({ path: CALLBACK, query: { error: "access_denied", state: "st1" }, cookies: { "__Host-signin": [stateVal] } }),
-      cfg,
-      port
+      cfg
     );
-    const cbErrChooser = await gate(
-      planReq({ path: CALLBACK, query: { state: "st1" }, cookies: { "__Host-signin": [stateVal] } }),
-      { ...cfg, chooser: "/auth/sign-in" },
-      port
-    );
-    const cbExpired = await gate(planReq({ path: CALLBACK, query: { code: "ok", state: "wrong" } }), cfg, port);
+    const cbErrChooser = await gate(planReq({ path: CALLBACK, query: { state: "st1" }, cookies: { "__Host-signin": [stateVal] } }), {
+      ...cfg,
+      chooser: "/auth/sign-in",
+    });
+    const cbExpired = await gate(planReq({ path: CALLBACK, query: { code: "ok", state: "wrong" } }), cfg);
     const cbAlreadyIn = await gate(
       planReq({ path: CALLBACK, query: { code: "ok", state: "wrong" }, cookies: { "__Host-erga": [validShellVal] } }),
-      cfg,
-      port
+      cfg
     );
     check(
       failures,
@@ -319,13 +297,12 @@ export async function checkGateBoundaries(
     const si = await signedIn(
       planReq({ method: "GET", path: CALLBACK, query: { state: "st1", code: "ok" }, cookies: { "__Host-signin": [stateVal] } }),
       { ...cfg, hours: 12 },
-      port,
       { p: "sso", sub: adaSub, email: "ada@example.com", name: "Ada" }
     );
     if (si.do === "respond" && si.cookies.some((c) => FRAME_COOKIE_RE.test(c))) setsFrameCookie = true;
     const shellCookieVal = si.do === "respond" ? cookieValue(si.cookies, "__Host-erga") : null;
     const openedShell = shellCookieVal
-      ? await open<{ p: string; sub: string; email: string; name: string; i: number }>(port, PLAN_KEY, "s", shellCookieVal, PLAN_NOW_S)
+      ? await open<{ p: string; sub: string; email: string; name: string; i: number }>(PLAN_KEY, "s", shellCookieVal, PLAN_NOW_S)
       : null;
     check(
       failures,
@@ -351,12 +328,11 @@ export async function checkGateBoundaries(
     const siDefault = await signedIn(
       planReq({ method: "GET", path: CALLBACK, query: { state: "st1", code: "ok" }, cookies: { "__Host-signin": [stateVal] } }),
       cfg,
-      port,
       { p: "sso", sub: adaSub, email: undefined as unknown as string, name: undefined as unknown as string },
       "/custom-next"
     );
     const defVal = siDefault.do === "respond" ? cookieValue(siDefault.cookies, "__Host-erga") : null;
-    const defOpened = defVal ? await open<{ email: string; name: string }>(port, PLAN_KEY, "s", defVal, PLAN_NOW_S) : null;
+    const defOpened = defVal ? await open<{ email: string; name: string }>(PLAN_KEY, "s", defVal, PLAN_NOW_S) : null;
     check(
       failures,
       siDefault.do === "respond" &&
@@ -369,42 +345,41 @@ export async function checkGateBoundaries(
     );
 
     const badSignedIns = [
-      await signedIn(
-        planReq({ method: "POST", path: CALLBACK, query: { state: "st1" }, cookies: { "__Host-signin": [stateVal] } }),
-        cfg,
-        port,
-        { p: "sso", sub: adaSub, email: "a@example.com", name: "Ada" }
-      ),
+      await signedIn(planReq({ method: "POST", path: CALLBACK, query: { state: "st1" }, cookies: { "__Host-signin": [stateVal] } }), cfg, {
+        p: "sso",
+        sub: adaSub,
+        email: "a@example.com",
+        name: "Ada",
+      }),
       await signedIn(
         planReq({ method: "GET", host: contentHost, path: CALLBACK, query: { state: "st1" }, cookies: { "__Host-signin": [stateVal] } }),
         cfg,
-        port,
         { p: "sso", sub: adaSub, email: "a@example.com", name: "Ada" }
       ),
-      await signedIn(
-        planReq({ method: "GET", path: "/other", query: { state: "st1" }, cookies: { "__Host-signin": [stateVal] } }),
-        cfg,
-        port,
-        { p: "sso", sub: adaSub, email: "a@example.com", name: "Ada" }
-      ),
-      await signedIn(
-        planReq({ method: "GET", path: CALLBACK, query: { state: "wrong" }, cookies: { "__Host-signin": [stateVal] } }),
-        cfg,
-        port,
-        { p: "sso", sub: adaSub, email: "a@example.com", name: "Ada" }
-      ),
-      await signedIn(
-        planReq({ method: "GET", path: CALLBACK, query: { state: "st1" }, cookies: { "__Host-signin": [stateVal] } }),
-        cfg,
-        port,
-        { p: "other-idp", sub: adaSub, email: "a@example.com", name: "Ada" }
-      ),
-      await signedIn(
-        planReq({ method: "GET", path: CALLBACK, query: { state: "st1" }, cookies: { "__Host-signin": [stateVal] } }),
-        cfg,
-        port,
-        { p: "sso", sub: "", email: "a@example.com", name: "Ada" }
-      ),
+      await signedIn(planReq({ method: "GET", path: "/other", query: { state: "st1" }, cookies: { "__Host-signin": [stateVal] } }), cfg, {
+        p: "sso",
+        sub: adaSub,
+        email: "a@example.com",
+        name: "Ada",
+      }),
+      await signedIn(planReq({ method: "GET", path: CALLBACK, query: { state: "wrong" }, cookies: { "__Host-signin": [stateVal] } }), cfg, {
+        p: "sso",
+        sub: adaSub,
+        email: "a@example.com",
+        name: "Ada",
+      }),
+      await signedIn(planReq({ method: "GET", path: CALLBACK, query: { state: "st1" }, cookies: { "__Host-signin": [stateVal] } }), cfg, {
+        p: "other-idp",
+        sub: adaSub,
+        email: "a@example.com",
+        name: "Ada",
+      }),
+      await signedIn(planReq({ method: "GET", path: CALLBACK, query: { state: "st1" }, cookies: { "__Host-signin": [stateVal] } }), cfg, {
+        p: "sso",
+        sub: "",
+        email: "a@example.com",
+        name: "Ada",
+      }),
     ];
     for (let idx = 0; idx < badSignedIns.length; idx++) {
       const ans = badSignedIns[idx]!;
@@ -420,24 +395,24 @@ export async function checkGateBoundaries(
     }
   } else {
     // Under Cloudflare Access.
-    const accSignIn = await gate(planReq({ path: SIGN_IN }), cfg, port);
-    const accCb = await gate(planReq({ path: CALLBACK, query: { state: "st1", code: "ok" } }), cfg, port);
+    const accSignIn = await gate(planReq({ path: SIGN_IN }), cfg);
+    const accCb = await gate(planReq({ path: CALLBACK, query: { state: "st1", code: "ok" } }), cfg);
     const accSignedIn = await signedIn(
       planReq({ path: CALLBACK, query: { state: "st1" }, cookies: { "__Host-signin": [stateVal] } }),
       cfg,
-      port,
       { p: "sso", sub: adaSub, email: "ada@example.com", name: "Ada" }
     );
-    const accSignedOut = await gate(planReq({ path: SIGNED_OUT_AT }), cfg, port);
-    const accAfterOut = await after(planReq({ path: "/auth/logout" }), cfg, port, "out", { kind: "none" });
-    nextAccess = { kind: "person", p: "access", sub: adaSub, email: "ada@example.com", name: "Ada", i: PLAN_NOW_MS, e: PLAN_NOW_S + 3600 };
-    const accPerson = await gate(planReq({ path: "/documents" }), cfg, port);
-    nextAccess = { kind: "agent", p: "access", sub: adaSub, g: "g1", c: "cid" };
-    const accAgentOn = await gate(planReq({ path: "/documents" }), cfg, port);
-    const accAgentOff = await gate(planReq({ path: "/documents" }), { ...cfg, agents: "off" }, port);
-    nextAccess = { kind: "none" };
-    const accAnon = await gate(planReq({ path: "/documents", headers: { "sec-fetch-dest": "document" } }), cfg, port);
-    const accNoHook = await callerOf(planReq({ path: "/documents" }), cfg, basePort);
+    const accSignedOut = await gate(planReq({ path: SIGNED_OUT_AT }), cfg);
+    const accAfterOut = await after(planReq({ path: "/auth/logout" }), cfg, "out", { kind: "none" });
+    const ada = { p: "access", sub: adaSub, email: "ada@example.com", name: "Ada", i: PLAN_NOW_MS, e: PLAN_NOW_S + 3600 };
+    access = ada;
+    const accPerson = await gate(planReq({ path: "/documents" }), cfg);
+    access = { ...ada, oauthClient: "cid" };
+    const accAgentOn = await gate(planReq({ path: "/documents" }), cfg);
+    const accAgentOff = await gate(planReq({ path: "/documents" }), { ...cfg, agents: "off" });
+    access = null;
+    const accAnon = await gate(planReq({ path: "/documents", headers: { "sec-fetch-dest": "document" } }), cfg);
+    const accNoProof = await callerOf(planReq({ path: "/documents" }), cfg);
     check(
       failures,
       accSignIn.do === "respond" &&
@@ -459,14 +434,14 @@ export async function checkGateBoundaries(
         accAgentOff.status === 401 &&
         accAnon.do === "respond" &&
         accAnon.status === 401 &&
-        accNoHook !== "bad" &&
-        accNoHook.kind === "none",
+        accNoProof !== "bad" &&
+        accNoProof.kind === "none",
       "sso-access gate boundaries failed"
     );
   }
 
   // 3. Shell unauthenticated, authenticated, CSRF, Bearer, /oauth/authorize, /auth/signed-out, and after().
-  const anonPage = await gate(planReq({ path: `/ada/doc-${plan.docSuffix}`, headers: { "sec-fetch-dest": "document" } }), cfg, port);
+  const anonPage = await gate(planReq({ path: `/ada/doc-${plan.docSuffix}`, headers: { "sec-fetch-dest": "document" } }), cfg);
   if (isOpen) {
     check(failures, anonPage.do === "forward" && anonPage.caller.kind === "none", "oauth-open anon page must forward nobody");
   } else if (isAccess) {
@@ -479,18 +454,17 @@ export async function checkGateBoundaries(
         anonPage.headers.location === `${SIGN_IN}?next=%2Fada%2Fdoc-${plan.docSuffix}`,
       `sso-oidc anon page must redirect to sign-in: ${JSON.stringify(anonPage)}`
     );
-    const anonChooser = await gate(
-      planReq({ path: "/documents", headers: { "sec-fetch-dest": "document" } }),
-      { ...cfg, chooser: "/auth/sign-in" },
-      port
-    );
-    const anonFramed = await gate(planReq({ path: "/documents", headers: { "sec-fetch-dest": "iframe" } }), cfg, port);
-    const anonApiOff = await gate(planReq({ path: "/api/tools/read" }), { ...cfg, agents: "off" }, port);
-    const signedOutHtml = await gate(planReq({ path: SIGNED_OUT_AT }), cfg, port);
-    const signedOutAuthed = await gate(planReq({ path: SIGNED_OUT_AT, cookies: { "__Host-erga": [validShellVal] } }), cfg, port);
-    const signedOutEnd = await gate(planReq({ path: SIGNED_OUT_AT, query: { end: "" } }), cfg, port);
+    const anonChooser = await gate(planReq({ path: "/documents", headers: { "sec-fetch-dest": "document" } }), {
+      ...cfg,
+      chooser: "/auth/sign-in",
+    });
+    const anonFramed = await gate(planReq({ path: "/documents", headers: { "sec-fetch-dest": "iframe" } }), cfg);
+    const anonApiOff = await gate(planReq({ path: "/api/tools/read" }), { ...cfg, agents: "off" });
+    const signedOutHtml = await gate(planReq({ path: SIGNED_OUT_AT }), cfg);
+    const signedOutAuthed = await gate(planReq({ path: SIGNED_OUT_AT, cookies: { "__Host-erga": [validShellVal] } }), cfg);
+    const signedOutEnd = await gate(planReq({ path: SIGNED_OUT_AT, query: { end: "" } }), cfg);
     const noEndCfg = { ...cfg, idp: { sso: { authorize: "https://idp.example.com/auth", client: "cid", scope: "openid" } } };
-    const signedOutNoEnd = await gate(planReq({ path: SIGNED_OUT_AT, query: { end: "" } }), noEndCfg, port);
+    const signedOutNoEnd = await gate(planReq({ path: SIGNED_OUT_AT, query: { end: "" } }), noEndCfg);
     check(
       failures,
       anonChooser.do === "respond" &&
@@ -520,7 +494,7 @@ export async function checkGateBoundaries(
   }
 
   if (!isAccess) {
-    const authedGet = await gate(planReq({ path: `/ada/doc-${plan.docSuffix}`, cookies: { "__Host-erga": [validShellVal] } }), cfg, port);
+    const authedGet = await gate(planReq({ path: `/ada/doc-${plan.docSuffix}`, cookies: { "__Host-erga": [validShellVal] } }), cfg);
     const csrfBlocked = await gate(
       planReq({
         method: "POST",
@@ -528,33 +502,24 @@ export async function checkGateBoundaries(
         headers: { "sec-fetch-site": "cross-site" },
         cookies: { "__Host-erga": [validShellVal] },
       }),
-      cfg,
-      port
+      cfg
     );
-    const badBearer = await gate(planReq({ path: "/api/tools/read", headers: { authorization: "Bearer bad" } }), cfg, port);
-    const emptyBearer = await gate(planReq({ path: "/api/tools/read", headers: { authorization: "Bearer " } }), cfg, port);
-    const okBearer = await gate(planReq({ path: "/api/tools/read", headers: { authorization: `Bearer ${validAgentVal}` } }), cfg, port);
-    const offBearer = await gate(
-      planReq({ path: "/api/tools/read", headers: { authorization: `Bearer ${validAgentVal}` } }),
-      { ...cfg, agents: "off" },
-      port
-    );
-    const refreshOk = await gate(
-      planReq({ method: "POST", path: REFRESH, headers: { authorization: `Bearer ${validRefreshVal}` } }),
-      cfg,
-      port
-    );
-    const refreshNoAuth = await gate(planReq({ method: "POST", path: REFRESH }), cfg, port);
-    const agentAuthz = await gate(planReq({ path: "/oauth/authorize", headers: { authorization: `Bearer ${validAgentVal}` } }), cfg, port);
-    const agentDevDone = await gate(planReq({ path: DEVICE_DONE, headers: { authorization: `Bearer ${validAgentVal}` } }), cfg, port);
+    const badBearer = await gate(planReq({ path: "/api/tools/read", headers: { authorization: "Bearer bad" } }), cfg);
+    const emptyBearer = await gate(planReq({ path: "/api/tools/read", headers: { authorization: "Bearer " } }), cfg);
+    const okBearer = await gate(planReq({ path: "/api/tools/read", headers: { authorization: `Bearer ${validAgentVal}` } }), cfg);
+    const offBearer = await gate(planReq({ path: "/api/tools/read", headers: { authorization: `Bearer ${validAgentVal}` } }), {
+      ...cfg,
+      agents: "off",
+    });
+    const agentAuthz = await gate(planReq({ path: "/oauth/authorize", headers: { authorization: `Bearer ${validAgentVal}` } }), cfg);
+    const agentDevDone = await gate(planReq({ path: DEVICE_DONE, headers: { authorization: `Bearer ${validAgentVal}` } }), cfg);
     const authzDelete = await gate(
       planReq({ method: "DELETE", path: "/oauth/authorize", cookies: { "__Host-erga": [validShellVal] } }),
-      cfg,
-      port
+      cfg
     );
-    const authzAnonApi = await gate(planReq({ path: "/oauth/authorize" }), cfg, port);
-    const authzAnonPage = await gate(planReq({ path: "/oauth/authorize", headers: { "sec-fetch-dest": "document" } }), cfg, port);
-    const authzBad = await gate(planReq({ path: "/oauth/authorize", cookies: { "__Host-erga": [validShellVal] } }), cfg, port);
+    const authzAnonApi = await gate(planReq({ path: "/oauth/authorize" }), cfg);
+    const authzAnonPage = await gate(planReq({ path: "/oauth/authorize", headers: { "sec-fetch-dest": "document" } }), cfg);
+    const authzBad = await gate(planReq({ path: "/oauth/authorize", cookies: { "__Host-erga": [validShellVal] } }), cfg);
     const authzGood = await gate(
       planReq({
         path: "/oauth/authorize",
@@ -567,13 +532,12 @@ export async function checkGateBoundaries(
         },
         cookies: { "__Host-erga": [validShellVal] },
       }),
-      cfg,
-      port
+      cfg
     );
-    const blockedMcp = await gate(planReq({ path: "/mcp", cookies: { "__Host-erga": [validShellVal] } }), { ...cfg, agents: "off" }, port);
-    const afterNull = await after(planReq({ path: "/documents" }), cfg, port, null, { kind: "none" });
-    const afterOut = await after(planReq({ path: "/auth/logout" }), cfg, port, "out", { kind: "none" });
-    const afterOutContent = await after(planReq({ host: contentHost, path: "/auth/logout" }), cfg, port, "out", { kind: "none" });
+    const blockedMcp = await gate(planReq({ path: "/mcp", cookies: { "__Host-erga": [validShellVal] } }), { ...cfg, agents: "off" });
+    const afterNull = await after(planReq({ path: "/documents" }), cfg, null, { kind: "none" });
+    const afterOut = await after(planReq({ path: "/auth/logout" }), cfg, "out", { kind: "none" });
+    const afterOutContent = await after(planReq({ host: contentHost, path: "/auth/logout" }), cfg, "out", { kind: "none" });
     const personCaller: Proven = {
       kind: "person",
       p: "sso",
@@ -583,21 +547,14 @@ export async function checkGateBoundaries(
       i: PLAN_NOW_MS,
       e: PLAN_NOW_S + 3600,
     };
-    const afterTokenOn = await after(
-      planReq({ method: "POST", path: "/tokens/new" }),
-      cfg,
-      port,
-      `token g1 ${PLAN_NOW_S + 3600}`,
-      personCaller
-    );
+    const afterTokenOn = await after(planReq({ method: "POST", path: "/tokens/new" }), cfg, `token g1 ${PLAN_NOW_S + 3600}`, personCaller);
     const afterTokenOff = await after(
       planReq({ method: "POST", path: "/tokens/new" }),
       { ...cfg, agents: "off" },
-      port,
       `token g1 ${PLAN_NOW_S + 3600}`,
       personCaller
     );
-    const callerDirect = await callerOf(planReq({ path: "/documents", cookies: { "__Host-erga": [validShellVal] } }), cfg, port);
+    const callerDirect = await callerOf(planReq({ path: "/documents", cookies: { "__Host-erga": [validShellVal] } }), cfg);
 
     check(
       failures,
@@ -617,10 +574,6 @@ export async function checkGateBoundaries(
         okBearer.caller.g === "grant-1" &&
         offBearer.do === "respond" &&
         offBearer.status === 401 &&
-        refreshOk.do === "forward" &&
-        refreshOk.caller.kind === "agent" &&
-        refreshNoAuth.do === "respond" &&
-        refreshNoAuth.status === 401 &&
         agentAuthz.do === "respond" &&
         agentAuthz.status === 403 &&
         agentAuthz.body === "Not for an agent." &&

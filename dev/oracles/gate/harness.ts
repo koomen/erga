@@ -14,7 +14,7 @@ import {
   signedIn,
   signInCookies,
 } from "../../../gate/core.ts";
-import { webPort } from "../../../gate/port.ts";
+import { sha256 } from "../../../gate/http.ts";
 import { toyAfter, toyGate, toyHash, toyOpen, toySeal, toySignedIn, toySignInCookies } from "./toy.ts";
 
 export interface GateEngine {
@@ -37,19 +37,19 @@ export interface GateEngine {
 export const realEngine: GateEngine = {
   name: "real",
   kind: "real",
-  gate: (q, c) => gate(q, c, webPort),
-  signedIn: (q, c, id, next) => signedIn(q, c, webPort, id, next),
-  signInCookies: (nowMs, c, id) => signInCookies(nowMs, c, webPort, id),
-  after: (q, c, ask, who) => after(q, c, webPort, ask, who),
-  sha256: (text) => Promise.resolve(webPort.sha256(text)),
-  seal: (key, kind, claims, e) => seal(webPort, key, kind, claims, e),
-  open: (key, kind, text, now) => open(webPort, key, kind, text, now),
+  gate: (q, c) => gate(q, c),
+  signedIn: (q, c, id, next) => signedIn(q, c, id, next),
+  signInCookies: (nowMs, c, id) => signInCookies(nowMs, c, id),
+  after: (q, c, ask, who) => after(q, c, ask, who),
+  sha256,
+  seal: (key, kind, claims, e) => seal(key, kind, claims, e),
+  open: (key, kind, text, now) => open(key, kind, text, now),
 };
 
 export const toyEngine: GateEngine = {
   name: "toy",
   kind: "toy",
-  gate: async (q, c) => toyGate(q, c),
+  gate: (q, c) => toyGate(q, c),
   signedIn: async (q, c, id, next) => toySignedIn(q, c, id, next),
   signInCookies: async (nowMs, c, id) => toySignInCookies(nowMs, c, id),
   after: async (q, c, ask, who) => toyAfter(q, c, ask, who),
@@ -214,6 +214,8 @@ export function makeReq(overrides: Partial<Req> & { host: string; path: string }
     cookies: {},
     id: "req-1",
     now: BASE_NOW_MS,
+    body: async () => "",
+    live: async () => true,
     ...overrides,
   };
 }

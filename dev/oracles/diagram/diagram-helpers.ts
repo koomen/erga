@@ -2,12 +2,10 @@
 // Discovers an optional local synced architecture-diagram `demo.js` under `~/.erga/docs`
 // without hardcoding any username or hostname (AGENTS.md Rule 9).
 
-import { createHash, createHmac } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { accessCaller } from "../../../gate/access.ts";
-import { HEALTH, type Config as GateConfig, type Port as GatePort } from "../../../gate/core.ts";
+import { HEALTH, type Config as GateConfig } from "../../../gate/core.ts";
 import type {
   DemoMatrix,
   DemoNode,
@@ -221,22 +219,6 @@ export function extractDemoJsAssignedHasFlags(demoJs: string): Set<string> {
   for (const m of demoJs.matchAll(/st\.has\.([a-zA-Z0-9_]+)\s*=/g)) out.add(m[1]!);
   return out;
 }
-
-const b64u = (buf: Buffer | Uint8Array) => Buffer.from(buf).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-
-export const GATE_PORT: GatePort = {
-  hmac: (key, text) => b64u(createHmac("sha256", key).update(text).digest()),
-  sha256: (text) => b64u(createHash("sha256").update(text).digest()),
-  enc: (text) => b64u(Buffer.from(text, "utf8")),
-  dec: (text) => {
-    try {
-      return Buffer.from(text.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
-    } catch {
-      return null;
-    }
-  },
-  access: accessCaller,
-};
 
 export const TEST_KEY = "diagram-oracle-key-0123456789abcdef";
 

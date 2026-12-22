@@ -1,11 +1,10 @@
 // Shared deterministic gate fixtures and non-dev HTTPS in-memory Erga test harness (`makeHttpsApp`).
 
-import { createHash, createHmac } from "node:crypto";
 import * as Effect from "effect/Effect";
 import { DocumentHost } from "../../document/api/host.ts";
 import { BLOB_HEADER, serveBlob } from "../../document/store/blobs.ts";
 import { type Proven, withCaller } from "../../gate/caller.ts";
-import type { Config, Port, Req } from "../../gate/core.ts";
+import type { Config, Req } from "../../gate/core.ts";
 import type { Sso } from "../../gate/sso.ts";
 import { app } from "../../server/app.ts";
 import { Directory, type Route, type Sql } from "../../server/directory/index.ts";
@@ -35,22 +34,6 @@ export const PLAN_NOW_S = Math.floor(PLAN_NOW_MS / 1000);
 export const APP_HOST = "app.example.com";
 export const PAGES_DOMAIN = "pages.example.net";
 export const PRIVATE_HOST = "mcp.app.example.com";
-
-const b64u = (buf: Uint8Array | Buffer): string => Buffer.from(buf).toString("base64url");
-
-/** Deterministic synchronous Port for gate oracles. */
-export function planPort(denied?: (sub: string, p: string) => boolean): Port {
-  return {
-    hmac: (key, text) => b64u(createHmac("sha256", key).update(text).digest()),
-    sha256: (text) => b64u(createHash("sha256").update(text).digest()),
-    enc: (text) => Buffer.from(text, "utf8").toString("base64url"),
-    dec: (text) => {
-      if (!/^[A-Za-z0-9_-]+$/.test(text)) return null;
-      return Buffer.from(text, "base64url").toString("utf8");
-    },
-    ...(denied ? { denied } : {}),
-  };
-}
 
 export function planGateConfig(overrides: Partial<Config> = {}): Config {
   return {
@@ -82,6 +65,8 @@ export function planReq(overrides: Partial<Req> = {}): Req {
     cookies: {},
     id: "plan-req-1",
     now: PLAN_NOW_MS,
+    body: async () => "",
+    live: async () => true,
     ...overrides,
   };
 }

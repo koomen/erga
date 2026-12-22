@@ -5,10 +5,10 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { accessOf } from "../../../gate/access.ts";
 import { callerOf } from "../../../gate/caller.ts";
-import { ACCESS_OPEN, ASK, type Caller, type Config, open, seal, TOKEN } from "../../../gate/core.ts";
+import { ACCESS_OPEN, ASK, type Caller, type Config, GATE_HEADERS, open, seal, TOKEN } from "../../../gate/core.ts";
+import { sha256 } from "../../../gate/http.ts";
 import { handle, type Mount } from "../../../gate/mounts/web.ts";
 import { oidcExchange } from "../../../gate/oidc.ts";
-import { webPort as port } from "../../../gate/port.ts";
 import { ssoOf } from "../../../gate/sso.ts";
 import { browser, insideMount } from "../../helpers/gate.ts";
 import { b64, CONTENT, IDP, idToken, ISSUER, issuer, KEY, PAGE, SHELL } from "../../helpers/gate-mounts.ts";
@@ -56,7 +56,7 @@ describe("the gate inside a Worker, with the organization's sign-in: an OIDC iss
     const at = new URL(`https://${b.trail.at(-1)}`);
     expect(at.host).toBe("idp.example.com");
     const state = b.cookie("__Host-signin", SHELL)!;
-    const st = await open<{ s: string }>(port, KEY, "i", state.value, Date.now() / 1000);
+    const st = await open<{ s: string }>(KEY, "i", state.value, Date.now() / 1000);
     return b.go(`https://${SHELL}/_edge/callback?code=${code}&state=${st!.s}`);
   }
 
@@ -134,8 +134,7 @@ describe("the gate inside a Worker, with the organization's sign-in: an OIDC iss
   test("no header of the gate's own goes on to Erga as a client wrote it", async () => {
     const { b, mount, upstream } = setUp();
     await signIn(b);
-    const names = ["gate", "form", "token", "private", "exchange"].map((n) => `x-erga-${n}`);
-    const headers = Object.fromEntries(names.map((n) => [n, "written-by-the-client"]));
+    const headers = Object.fromEntries(GATE_HEADERS.map((n) => [n, "written-by-the-client"]));
     await handle(
       new Request(`https://${SHELL}/x`, {
         headers: { ...headers, "x-erga-caller": "written-by-the-client", cookie: `__Host-erga=${b.cookie("__Host-erga", SHELL)!.value}` },
@@ -143,7 +142,7 @@ describe("the gate inside a Worker, with the organization's sign-in: an OIDC iss
       mount
     );
     const got = upstream.seen.at(-1)!.headers;
-    expect(names.filter((n) => got.get(n) == "written-by-the-client")).toEqual([]);
+    expect(GATE_HEADERS.filter((n) => got.get(n) == "written-by-the-client")).toEqual([]);
     expect(callerOf(upstream.seen.at(-1)!)).toMatchObject({ kind: "person", sub: "sub-ada" });
   });
 
@@ -161,7 +160,7 @@ describe("the gate inside a Worker, with the organization's sign-in: an OIDC iss
     const { b, mount } = setUp();
     await b.go(`https://${SHELL}/documents`);
     const signin = b.cookie("__Host-signin", SHELL)!.value;
-    const st = await open<{ s: string }>(port, KEY, "i", signin, Date.now() / 1000);
+    const st = await open<{ s: string }>(KEY, "i", signin, Date.now() / 1000);
     const callback = () =>
       new Request(`https://${SHELL}/_edge/callback?code=bad&state=${st!.s}`, {
         headers: { cookie: `__Host-signin=${signin}`, "sec-fetch-dest": "document" },
@@ -184,7 +183,7 @@ describe("the gate inside a Worker, with the organization's sign-in: an OIDC iss
   test("the issuer says no: a page, not a redirect into the same sign-in; the state ends", async () => {
     const { b, upstream } = setUp();
     await b.go(`https://${SHELL}/documents`);
-    const st = await open<{ s: string }>(port, KEY, "i", b.cookie("__Host-signin", SHELL)!.value, Date.now() / 1000);
+    const st = await open<{ s: string }>(KEY, "i", b.cookie("__Host-signin", SHELL)!.value, Date.now() / 1000);
     b.trail.length = 0;
     const answer = await b.go(`https://${SHELL}/_edge/callback?error=access_denied&state=${st!.s}`);
     expect([answer.status, await answer.text()]).toEqual([403, `The sign-in was refused. To try again, open https://${SHELL}/`]);
@@ -220,7 +219,7 @@ describe("the gate inside a Worker, with the organization's sign-in: an OIDC iss
       client_id: "claude-code",
       redirect_uri: "http://localhost:8123/callback",
       state: "st",
-      code_challenge: await port.sha256(verifier),
+      code_challenge: await sha256(verifier),
       code_challenge_method: "S256",
     });
     const shell = `__Host-erga=${b.cookie("__Host-erga", SHELL)!.value}`;
@@ -285,7 +284,7 @@ describe("the gate inside a Worker, with the organization's sign-in: an OIDC iss
       mount
     );
     const token = made.headers.get(TOKEN)!;
-    expect(await open(port, KEY, "a", token, Date.now() / 1000)).toMatchObject({ sub: "sub-ada", g: "grant7", e: end });
+    expect(await open(KEY, "a", token, Date.now() / 1000)).toMatchObject({ sub: "sub-ada", g: "grant7", e: end });
     const byAgent = await handle(
       new Request(`https://${SHELL}/tokens/new?ask=${encodeURIComponent(`token grant8 ${end}`)}`, {
         method: "POST",
@@ -299,9 +298,9 @@ describe("the gate inside a Worker, with the organization's sign-in: an OIDC iss
   test("two tabs sign in at once: both come back signed in", async () => {
     const { b } = setUp();
     await b.go(`https://${SHELL}/documents`);
-    const one = await open<{ s: string }>(port, KEY, "i", b.cookie("__Host-signin", SHELL)!.value, Date.now() / 1000);
+    const one = await open<{ s: string }>(KEY, "i", b.cookie("__Host-signin", SHELL)!.value, Date.now() / 1000);
     await b.go(`https://${SHELL}/ada/notes`);
-    const two = await open<{ s: string; x: string }>(port, KEY, "i", b.cookie("__Host-signin", SHELL)!.value, Date.now() / 1000);
+    const two = await open<{ s: string; x: string }>(KEY, "i", b.cookie("__Host-signin", SHELL)!.value, Date.now() / 1000);
     expect([two!.s, two!.x]).toEqual([one!.s, "/ada/notes"]);
     const first = await b.go(`https://${SHELL}/_edge/callback?code=good&state=${one!.s}`);
     expect((await whoOf(first)).who).toMatchObject({ kind: "person", sub: "sub-ada" });
@@ -605,13 +604,13 @@ describe("in Erga's own Worker (anyone may come in)", () => {
     };
     const mount: Mount = {
       config: () => config,
-      port,
+      live: async () => true,
       exchange: async () => new Response("no", { status: 400 }),
       upstream: upstream.fetch,
     };
     expect((await whoOf(await handle(new Request(`https://${SHELL}/ada/notes`), mount))).who).toEqual({ kind: "none" });
     expect((await whoOf(await handle(new Request(PAGE), mount))).who).toEqual({ kind: "none" });
-    const shell = await seal(port, KEY, "s", { p: "github", sub: "1", email: "", name: "Ada", i: 1 }, Date.now() / 1000 + 60);
+    const shell = await seal(KEY, "s", { p: "github", sub: "1", email: "", name: "Ada", i: 1 }, Date.now() / 1000 + 60);
     const said = await whoOf(
       await handle(new Request(`https://${SHELL}/ada/notes`, { headers: { cookie: `__Host-erga=${shell}` } }), mount)
     );

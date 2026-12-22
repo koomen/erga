@@ -2,21 +2,10 @@
 
 import { Schema } from "effect";
 import { accessCaller } from "../../../gate/access.ts";
-import {
-  type Config,
-  clientLabel,
-  edge,
-  formOf,
-  GATE_COOKIES,
-  gate,
-  open,
-  parseForm,
-  pass as gatePass,
-  seal,
-  typed,
-} from "../../../gate/core.ts";
+import { type Config, clientLabel, GATE_COOKIES, gate, open, seal } from "../../../gate/core.ts";
 import { oidcExchange } from "../../../gate/oidc.ts";
-import { webPort } from "../../../gate/port.ts";
+import { sha256 } from "../../../gate/http.ts";
+import { parseQuery, readBody } from "../../../gate/private.ts";
 import type { OracleTarget } from "../index.ts";
 import { ALICE, ALICE_ACCESS, BASE_NOW_S, buildConfig, cookieNameOf, schemeOf } from "./drivers-auth.ts";
 import { BASE_NOW_MS, canonicalCaller, type GateEngine, makeReq, parseSetCookie, parseUrlParts, TEST_KEY } from "./harness.ts";
@@ -148,11 +137,11 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
               : plan.scenario === "registerBadAuth"
                 ? { redirect_uris: [redir], token_endpoint_auth_method: "client_secret_basic" }
                 : { redirect_uris: [redir], ...(plan.clientName ? { client_name: plan.clientName } : {}) };
-        const headers: Record<string, string | undefined> =
-          plan.scenario === "registerNoBody"
-            ? {}
-            : { "x-erga-form": plan.scenario === "registerBadJson" ? "{not-json" : JSON.stringify(bodyObj) };
-        const r = await engine.gate(makeReq({ host: cfg.shell, path: "/oauth/register", method, headers, id: "reg-1" }), cfg);
+        const form = plan.scenario === "registerNoBody" ? "" : plan.scenario === "registerBadJson" ? "{not-json" : JSON.stringify(bodyObj);
+        const r = await engine.gate(
+          makeReq({ host: cfg.shell, path: "/oauth/register", method, body: async () => form, id: "reg-1" }),
+          cfg
+        );
         const parsed = r.do === "respond" && r.body.startsWith("{") ? JSON.parse(r.body) : null;
         observe("register", {
           do: r.do,
@@ -161,8 +150,7 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
           hasClientId: typeof parsed?.client_id === "string" && parsed.client_id.includes("."),
         });
         if (ergaOauth) {
-          if (r.do === "body") observe("reach", "register-needs-body");
-          else if (r.do === "respond" && r.status === 201) observe("reach", "register-ok");
+          if (r.do === "respond" && r.status === 201) observe("reach", "register-ok");
           else if (r.do === "respond" && r.status === 204) observe("reach", "register-options");
           else if (r.do === "respond" && parsed?.error === "invalid_redirect_uri") observe("reach", "register-bad-uri");
           else if (r.do === "respond" && parsed?.error === "invalid_client_metadata") observe("reach", "register-bad-auth-method");
@@ -279,14 +267,12 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
       }
 
       if (plan.scenario === "tokenOptions" || plan.scenario === "tokenNoBody" || plan.scenario === "tokenUnsupportedGrant") {
-        const headers: Record<string, string | undefined> =
-          plan.scenario === "tokenUnsupportedGrant" ? { "x-erga-form": "grant_type=client_credentials" } : {};
         const r = await engine.gate(
           makeReq({
             host: cfg.shell,
             path: "/oauth/token",
             method: plan.scenario === "tokenOptions" ? "OPTIONS" : "POST",
-            headers,
+            body: async () => (plan.scenario === "tokenUnsupportedGrant" ? "grant_type=client_credentials" : ""),
             id: "tk-edge",
           }),
           cfg
@@ -351,7 +337,7 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
           host: cfg.shell,
           path: "/oauth/token",
           method: "POST",
-          headers: { "x-erga-form": form },
+          body: async () => form,
           now: plan.scenario === "tokenExpiredCode" ? BASE_NOW_MS + 90_000 : BASE_NOW_MS,
           id: "tk-1",
         }),
@@ -383,44 +369,32 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
           refresh_token: tkJson.refresh_token,
           client_id: clientId,
         }).toString();
-        let rRef = await engine.gate(
+        // Erga still has the grant, or it was revoked. The gate keeps no list, and mints nothing without Erga's word.
+        const askedOf: string[] = [];
+        const rRef = await engine.gate(
           makeReq({
             host: cfg.shell,
             path: "/oauth/token",
             method: "POST",
-            headers: { "x-erga-form": rForm },
+            body: async () => rForm,
+            live: async (agent) => {
+              askedOf.push(agent.g);
+              return plan.scenario === "tokenRefreshOk";
+            },
             now: BASE_NOW_MS + 60_000,
             id: "ref-1",
           }),
           cfg
         );
-        const askedRefresh = rRef.do === "refresh";
-        if (rRef.do === "refresh") {
-          // Revoked: Erga refused the grant, so no pass for it
-          // exists. A pass for another grant is not one: the gate keeps no list, and mints nothing without Erga's word.
-          const passFor = plan.scenario === "tokenRefreshRevoked" ? { ...rRef.agent, g: "another-grant" } : rRef.agent;
-          const vPass = await engine.seal(cfg.key, "v", passFor, Math.floor((BASE_NOW_MS + 60_000) / 1000) + 60);
-          rRef = await engine.gate(
-            makeReq({
-              host: cfg.shell,
-              path: "/oauth/token",
-              method: "POST",
-              headers: { "x-erga-form": rForm, "x-erga-exchange": vPass },
-              now: BASE_NOW_MS + 60_000,
-              id: "ref-1",
-            }),
-            cfg
-          );
-        }
         const refJson = rRef.do === "respond" && rRef.body.startsWith("{") ? JSON.parse(rRef.body) : null;
         observe("refresh", {
-          askedRefresh,
+          askedOf,
           status: rRef.do === "respond" ? rRef.status : null,
           hasAccess: typeof refJson?.access_token === "string",
-          stillAsks: rRef.do === "refresh",
+          error: refJson?.error ?? null,
         });
         if (rRef.do === "respond" && rRef.status === 200) observe("reach", "token-refresh-ok");
-        if (rRef.do === "refresh" && plan.scenario === "tokenRefreshRevoked") observe("reach", "token-refresh-needs-origin");
+        if (refJson?.error === "invalid_grant") observe("reach", "token-refresh-revoked");
       }
     },
   };
@@ -495,8 +469,8 @@ export const realHelperTarget: OracleTarget<HelperHistory> = {
   async drive(plan, observe) {
     const sealed =
       plan.sealCorrupt === "tooLong"
-        ? await seal(webPort, TEST_KEY, "s", { sub: "u1", pad: "p".repeat(3100) }, BASE_NOW_S + Math.max(1, plan.sealDeltaSec))
-        : await seal(webPort, TEST_KEY, "s", { sub: "u1" }, BASE_NOW_S + plan.sealDeltaSec);
+        ? await seal(TEST_KEY, "s", { sub: "u1", pad: "p".repeat(3100) }, BASE_NOW_S + Math.max(1, plan.sealDeltaSec))
+        : await seal(TEST_KEY, "s", { sub: "u1" }, BASE_NOW_S + plan.sealDeltaSec);
     const testVal =
       plan.sealCorrupt === "badMac"
         ? `${sealed.slice(0, -1)}${sealed.endsWith("A") ? "B" : "A"}`
@@ -504,15 +478,19 @@ export const realHelperTarget: OracleTarget<HelperHistory> = {
           ? `${sealed}.extra`
           : sealed;
     const opened = await open<{ sub: string }>(
-      webPort,
       plan.sealCorrupt === "wrongKey" ? "other-key" : TEST_KEY,
       plan.sealCorrupt === "wrongKind" ? "m" : "s",
       testVal,
       BASE_NOW_S
     );
     observe("openOk", opened !== null && opened.sub === "u1");
-    observe("form", parseForm("a=1+2&a=dup&b=%20ok&bad=%ZZ&empty&=noname"));
-    observe("formOf", formOf(typed(plan.contentType), plan.bodyOversized ? "x".repeat(8193) : "x".repeat(8192)).length);
+    observe("form", { ...parseQuery("a=1+2&a=dup&b=%20ok&bad=%ZZ&empty&=noname").query });
+    const sent = new Request("https://erga.example.com/oauth/token", {
+      method: "POST",
+      headers: { "content-type": plan.contentType },
+      body: "x".repeat(plan.bodyOversized ? 8193 : 8192),
+    });
+    observe("readBody", (await readBody(sent)).length);
     observe("clientLabel", clientLabel("Claude-Code.a1b2c3"));
 
     const cfgAcc = buildConfig({ https: true, open: false, topology: "cross", idpMode: "access", hours: 2 });
@@ -520,17 +498,12 @@ export const realHelperTarget: OracleTarget<HelperHistory> = {
     observe("gateCookiesAccess", GATE_COOKIES(cfgAcc).includes("CF_Authorization"));
     observe("gateCookiesOidc", GATE_COOKIES(cfgOidc).includes("CF_Authorization"));
 
-    const noDenyCookie = await seal(webPort, TEST_KEY, "s", { ...ALICE, i: BASE_NOW_MS }, BASE_NOW_S + 3600);
-    const rNoDeny = await gate(
-      makeReq({ host: cfgOidc.shell, path: "/api/x", cookies: { "__Host-erga": [noDenyCookie] } }),
-      cfgOidc,
-      webPort
-    );
-    const rPassOwn = await gatePass(makeReq({ host: cfgOidc.shell, path: "/_edge/sign-in" }), cfgOidc, webPort);
-    const rEdgePost = await edge(makeReq({ host: cfgOidc.shell, path: "/_edge/sign-in", method: "POST" }), cfgOidc, webPort);
-    const rEdgeUnk = await edge(makeReq({ host: cfgOidc.shell, path: "/_edge/nope" }), cfgOidc, webPort);
-    const rEdgeBadIdp = await edge(makeReq({ host: cfgOidc.shell, path: "/_edge/sign-in", query: { idp: "bad" } }), cfgOidc, webPort);
-    const ch43 = await webPort.sha256(VERIFIER);
+    const noDenyCookie = await seal(TEST_KEY, "s", { ...ALICE, i: BASE_NOW_MS }, BASE_NOW_S + 3600);
+    const rNoDeny = await gate(makeReq({ host: cfgOidc.shell, path: "/api/x", cookies: { "__Host-erga": [noDenyCookie] } }), cfgOidc);
+    const rEdgePost = await gate(makeReq({ host: cfgOidc.shell, path: "/_edge/sign-in", method: "POST" }), cfgOidc);
+    const rEdgeUnk = await gate(makeReq({ host: cfgOidc.shell, path: "/_edge/nope" }), cfgOidc);
+    const rEdgeBadIdp = await gate(makeReq({ host: cfgOidc.shell, path: "/_edge/sign-in", query: { idp: "bad" } }), cfgOidc);
+    const ch43 = await sha256(VERIFIER);
     const u500 = `http://localhost:8080/${"a".repeat(500 - 22)}`;
     const u501 = `${u500}a`;
     const baseAz = {
@@ -541,17 +514,9 @@ export const realHelperTarget: OracleTarget<HelperHistory> = {
       code_challenge_method: "S256",
     };
     const az = (q: Record<string, string>) =>
-      gate(
-        makeReq({ host: cfgOidc.shell, path: "/oauth/authorize", query: q, cookies: { "__Host-erga": [noDenyCookie] } }),
-        cfgOidc,
-        webPort
-      );
+      gate(makeReq({ host: cfgOidc.shell, path: "/oauth/authorize", query: q, cookies: { "__Host-erga": [noDenyCookie] } }), cfgOidc);
     const reg = (b: unknown) =>
-      gate(
-        makeReq({ host: cfgOidc.shell, path: "/oauth/register", method: "POST", headers: { "x-erga-form": JSON.stringify(b) } }),
-        cfgOidc,
-        webPort
-      );
+      gate(makeReq({ host: cfgOidc.shell, path: "/oauth/register", method: "POST", body: async () => JSON.stringify(b) }), cfgOidc);
     const [rAzOk, rAzCid201, rAzUri501, rAzRt, rAzMethod, rAzHash, rReg10, rReg11, rReg0, rRegNonStr, rReg500, rReg501] = await Promise.all(
       [
         az(baseAz),
@@ -571,13 +536,11 @@ export const realHelperTarget: OracleTarget<HelperHistory> = {
     observe(
       "boundariesOk",
       rNoDeny.do === "forward" &&
-        rPassOwn.do === "respond" &&
-        rPassOwn.status === 404 &&
-        rEdgePost?.do === "respond" &&
+        rEdgePost.do === "respond" &&
         rEdgePost.status === 404 &&
-        rEdgeUnk?.do === "respond" &&
+        rEdgeUnk.do === "respond" &&
         rEdgeUnk.status === 404 &&
-        rEdgeBadIdp?.do === "respond" &&
+        rEdgeBadIdp.do === "respond" &&
         rEdgeBadIdp.status === 404 &&
         rAzOk.do === "forward" &&
         rAzCid201.do === "respond" &&
@@ -664,8 +627,8 @@ export const toyHelperTarget: OracleTarget<HelperHistory> = {
       BASE_NOW_S
     );
     observe("openOk", opened !== null && opened.sub === "u1");
-    observe("form", { a: "1 2", b: " ok", empty: "" });
-    observe("formOf", /^application\/(x-www-form-urlencoded|json)\b/i.test(plan.contentType) && !plan.bodyOversized ? 8192 : 0);
+    observe("form", { a: "1 2", b: " ok", bad: "", empty: "" });
+    observe("readBody", /^application\/(x-www-form-urlencoded|json)\b/i.test(plan.contentType) && !plan.bodyOversized ? 8192 : 0);
     observe("clientLabel", "Claude Code");
     observe("gateCookiesAccess", true);
     observe("gateCookiesOidc", false);

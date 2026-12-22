@@ -278,7 +278,7 @@ async function privateServiceParity(): Promise<Outcome> {
       : `token=${tokRes.status} mcp=${mcpRes?.status} stub=${mcpRes?.headers.get("x-erga-stub")}`,
   ]);
 
-  for (const blocked of ["/", "/documents", "/oauth/authorize", "/oauth/refresh", "/_edge/sign-in", "/auth/signed-out"]) {
+  for (const blocked of ["/", "/documents", "/oauth/authorize", "/_edge/sign-in", "/auth/signed-out"]) {
     const r = await privFetch(new Request(`https://${PRIV_HOST}${blocked}`, { headers: PAGE }));
     cases.push([`alb-private: privateHost blocks ${blocked}`, r.status == 404 ? "" : `got ${r.status}`]);
   }

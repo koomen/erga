@@ -10,7 +10,6 @@ import type { Tab } from "../../tests/e2e/helpers/fixtures";
 import { clickOn } from "../../tests/e2e/helpers/press";
 import type { Server } from "../../tests/e2e/helpers/server";
 import { seal } from "../../gate/core.ts";
-import { webPort } from "../../gate/port.ts";
 import { edgeKey } from "../../server/identity/caller.ts";
 import { ADA, adaCookie, agentChecks, ergas, tool } from "./erga.ts";
 import { type Answer, ask, type Jar, type Report, type Run as VerifyRun } from "./run.ts";
@@ -246,9 +245,9 @@ export async function gateInsideChecks(report: Report, o: { root: string; sessio
   const flip = (v: string) => v.replace(/\.(.)/, (_m, ch) => `.${ch == "A" ? "B" : "A"}`);
   const bad: Record<string, Record<string, string>> = {
     "a forged cookie": { cookie: `${good[0]}=${flip(good[1])}` },
-    "an expired cookie": { cookie: `${good[0]}=${await seal(webPort, key, "s", person, now - 5)}` },
+    "an expired cookie": { cookie: `${good[0]}=${await seal(key, "s", person, now - 5)}` },
     "a cookie of another key": {
-      cookie: `${good[0]}=${await seal(webPort, "another-edge-key-of-thirty-two-chars", "s", person, now + 3600)}`,
+      cookie: `${good[0]}=${await seal("another-edge-key-of-thirty-two-chars", "s", person, now + 3600)}`,
     },
     "a caller's header from outside": {
       "x-erga-caller": Buffer.from(JSON.stringify({ kind: "person", ...person, e: now + 3600 })).toString("base64url"),

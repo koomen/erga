@@ -17,7 +17,6 @@
 import { albEndUrl } from "../../gate/alb.ts";
 import { callerOf, type Identity } from "../../gate/caller.ts";
 import { ASK, CALLBACK, type Config, HEALTH, REGISTER, SIGN_IN, SIGNED_OUT_AT, signInCookies, TOKEN_PATH } from "../../gate/core.ts";
-import { webPort } from "../../gate/port.ts";
 import { HttpServerResponse } from "effect/http";
 import { isLocal, overHttps } from "../../shared/http.ts";
 import { keep } from "../../shared/keep.ts";
@@ -187,5 +186,5 @@ async function issuerOf(platform: Platform, id: Provider, client: string) {
  * the gate runs inside this Worker, and only for local development's callers.
  */
 export async function signInCookiesFor(platform: Platform, url: URL, identity: Identity, now = Date.now()): Promise<string[]> {
-  return signInCookies(now, await gateConfig(platform, url), webPort, identity);
+  return signInCookies(now, await gateConfig(platform, url), identity);
 }

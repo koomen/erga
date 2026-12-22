@@ -1,23 +1,12 @@
 // What the tests of the gate's core share (tests/unit/gate/gate-core.test.ts, tests/unit/gate/gate-agents.test.ts): the four settings, a
 // request as the core reads it, and its values made and forged.
 
-import {
-  after as afterAs,
-  type Answer,
-  type Caller,
-  callerOf,
-  type Config,
-  FORM,
-  gate,
-  parseForm,
-  type Req,
-  seal,
-} from "../../gate/core.ts";
+import { after as afterAs, type Answer, type Caller, callerOf, type Config, gate, type Req, seal } from "../../gate/core.ts";
 import type { Mount } from "../../gate/mounts/web.ts";
-import { webPort as port } from "../../gate/port.ts";
+import { parseQuery } from "../../gate/private.ts";
 import { ssoOf } from "../../gate/sso.ts";
 
-export { gate, port };
+export { gate };
 export const KEY = "edge-key-1";
 export const NOW = 1_800_000_000_000;
 export const now = NOW / 1000;
@@ -57,7 +46,7 @@ export function insideMount(o: {
   const config: Config = { key: o.key, shell: o.shell, content: o.content, https: true, open: false, idp: sso.idp, agents: "oauth" };
   return {
     config: () => config,
-    port,
+    live: async () => true,
     exchange: async (x) => {
       const identity = await sso.exchange(x);
       return identity ? { identity } : new Response("Sign-in didn't work. Try again.", { status: 400 });
@@ -90,9 +79,11 @@ export function req(
     method: "GET",
     host: u.host,
     path: u.pathname,
-    query: parseForm(u.search.slice(1)),
+    query: parseQuery(u.search.slice(1)).query,
     id: "req-1",
     now: NOW,
+    body: async () => o.form ?? "",
+    live: async () => true,
     ...o,
     headers: {
       ...(o.dest ? { "sec-fetch-dest": o.dest } : {}),
@@ -101,7 +92,6 @@ export function req(
       ...(o.bearer ? { authorization: `Bearer ${o.bearer}` } : {}),
       ...(o.site ? { "sec-fetch-site": o.site } : {}),
       ...(o.origin ? { origin: o.origin } : {}),
-      ...(o.form != null ? { [FORM]: o.form } : {}),
       ...o.headers,
     },
     cookies,
@@ -109,9 +99,9 @@ export function req(
 }
 
 /** What Erga's answer asks, for the caller the gate finds on the request (as a mount calls it). */
-export const after = async (q: Req, c: Config, p: typeof port, ask: string | null) => {
-  const who = await callerOf(q, c, p);
-  return afterAs(q, c, p, ask, who == "bad" ? { kind: "none" } : who);
+export const after = async (q: Req, c: Config, ask: string | null) => {
+  const who = await callerOf(q, c);
+  return afterAs(q, c, ask, who == "bad" ? { kind: "none" } : who);
 };
 
 export type Respond = Extract<Answer, { do: "respond" }>;
@@ -132,9 +122,9 @@ export const set = (cookies: string[]) =>
       return [pair.slice(0, at), { value: pair.slice(at + 1), attrs }];
     })
   );
-export const shellCookie = (c: Config, who = ADA, e = now + 3600, i = NOW) => seal(port, c.key, "s", { ...who, i }, e);
+export const shellCookie = (c: Config, who = ADA, e = now + 3600, i = NOW) => seal(c.key, "s", { ...who, i }, e);
 export const memberCookie = (c: Config, e = now + 3600, who: { p: string; sub: string } = ADA) =>
-  seal(port, c.key, "m", { p: who.p, sub: who.sub }, e);
+  seal(c.key, "m", { p: who.p, sub: who.sub }, e);
 /** A value with one character of its claims changed, under the old signature. */
 export const forged = (v: string) => v.replace(/\.(.)/, (_m, ch) => `.${ch == "A" ? "B" : "A"}`);
 

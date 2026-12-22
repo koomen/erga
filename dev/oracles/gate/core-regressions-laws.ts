@@ -1,7 +1,8 @@
 // Dual-target Erga Oracle for the gate's Core & HTTP Security Regressions.
 
 import { Arbitrary, Schema } from "effect";
-import { type Identity, parseForm } from "../../../gate/core.ts";
+import type { Identity } from "../../../gate/core.ts";
+import { parseQuery } from "../../../gate/private.ts";
 import { defineOracle, differs, type OracleTarget, pass } from "../index.ts";
 import { BASE_NOW_S, buildConfig, cookieNameOf, ENGINES, schemeOf } from "./drivers-auth.ts";
 import { BASE_NOW_MS, canonicalCaller, makeReq, parseSetCookie, parseUrlParts } from "./harness.ts";
@@ -26,7 +27,7 @@ const CoreRegressionSchema = Schema.Struct({
     "longNextRoundtrip",
     "twoTabXMix",
     "emptyOutArray",
-    "parseFormProto",
+    "parseQueryProto",
   ]),
   variant: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4 })),
 });
@@ -71,7 +72,12 @@ defineOracle<CoreRegressionPlan, CoreRegressionPlan, { ok: true }>({
       })),
       con("two-tab-x-isolated", ["twoTabXMix"], () => ({ https: true, topology: "cross", scenario: "twoTabXMix", variant: 0 })),
       con("empty-out-no-prompt", ["emptyOutArray"], () => ({ https: true, topology: "cross", scenario: "emptyOutArray", variant: 0 })),
-      con("parse-form-proto-keys", ["parseFormProto"], () => ({ https: true, topology: "cross", scenario: "parseFormProto", variant: 1 })),
+      con("parse-query-proto-keys", ["parseQueryProto"], () => ({
+        https: true,
+        topology: "cross",
+        scenario: "parseQueryProto",
+        variant: 1,
+      })),
     ],
   },
   states: [
@@ -85,7 +91,7 @@ defineOracle<CoreRegressionPlan, CoreRegressionPlan, { ok: true }>({
     "longNextRoundtrip",
     "twoTabXMix",
     "emptyOutArray",
-    "parseFormProto",
+    "parseQueryProto",
   ],
   targets: ENGINES.map(
     (engine): OracleTarget<CoreRegressionPlan> => ({
@@ -278,9 +284,9 @@ defineOracle<CoreRegressionPlan, CoreRegressionPlan, { ok: true }>({
             observe("ok", r1.do === "respond" && r1.status === 302 && prompt == null);
             break;
           }
-          case "parseFormProto": {
+          case "parseQueryProto": {
             const k = PROTO_KEYS[plan.variant % PROTO_KEYS.length]!;
-            const out = parseForm(`${k}=payload&other=1`);
+            const out = parseQuery(`${k}=payload&other=1`).query;
             observe("ok", Object.hasOwn(out, k) && out[k] === "payload" && out.other === "1");
             break;
           }
