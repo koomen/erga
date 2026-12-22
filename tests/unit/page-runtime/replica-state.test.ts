@@ -2,14 +2,7 @@
 // socket's first sync, or what this browser kept.
 
 import { expect, test } from "bun:test";
-import {
-  holdsState,
-  replicaStep,
-  STARTING,
-  type Replica,
-  type ReplicaDo,
-  type ReplicaEvent,
-} from "../../../page-runtime/room/replica-state";
+import { replicaStep, STARTING, type Replica, type ReplicaDo, type ReplicaEvent } from "../../../page-runtime/room/replica-state";
 
 function run(r: Replica, ...events: ReplicaEvent[]) {
   const effects: ReplicaDo[] = [];
@@ -28,15 +21,14 @@ const started = (got: boolean, kept: boolean, connecting = false, fresh = false)
   fresh,
 });
 
-test("the start brings the state: what this browser kept goes in first, then the hello, then the editor starts", () => {
-  expect(run(STARTING, started(true, true))).toEqual({ state: { at: "room" }, effects: ["merge", "greet", "ready", "ask"] });
-  expect(run(STARTING, started(true, false)).effects).toEqual(["greet", "ready", "ask"]);
+test("the start brings the state: what this browser kept goes in first, then the editor starts", () => {
+  expect(run(STARTING, started(true, true))).toEqual({ state: { at: "room" }, effects: ["merge", "ready", "ask"] });
+  expect(run(STARTING, started(true, false)).effects).toEqual(["ready", "ask"]);
 });
 
 test("the start brings nothing: the socket's sync brings the state, with what this browser kept", () => {
   const empty = run(STARTING, started(false, true));
   expect(empty).toEqual({ state: { at: "empty", kept: true, failed: false }, effects: ["ask"] });
-  expect(holdsState(empty.state)).toBe(false);
   expect(run(empty.state, { type: "synced" })).toEqual({ state: { at: "room" }, effects: ["merge", "ready"] });
   expect(run(STARTING, started(false, false), { type: "synced" }).effects).toEqual(["ask", "ready"]);
 });
@@ -58,7 +50,6 @@ test("no room to reach, and this browser kept the replica: it opens from there, 
 
 test("a replica open from what this browser kept joins the room at the socket's sync; nothing goes in twice", () => {
   const kept = run(STARTING, { type: "failed" }, started(false, true, true)).state;
-  expect(holdsState(kept)).toBe(true);
   expect(run(kept, { type: "synced" })).toEqual({ state: { at: "room" }, effects: [] });
   expect(run({ at: "room" }, { type: "synced" }, { type: "failed" }, started(true, true))).toEqual({ state: { at: "room" }, effects: [] });
 });
@@ -66,7 +57,6 @@ test("a replica open from what this browser kept joins the room at the socket's 
 test("the socket syncs before the start answers: the editor starts, and what this browser kept goes in when it is read", () => {
   const early = run(STARTING, { type: "synced" });
   expect(early).toEqual({ state: { at: "starting", synced: true, failed: false }, effects: ["ready"] });
-  expect(holdsState(early.state)).toBe(true);
   expect(run(early.state, { type: "failed" }).state).toEqual(early.state);
   expect(run(early.state, started(false, true))).toEqual({ state: { at: "room" }, effects: ["merge", "ask"] });
 });

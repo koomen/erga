@@ -1,11 +1,12 @@
 // Whose caret a tab shows (page-runtime/room/collab.ts: Collab.shown, activate), from the presence of everyone in the
 // room: someone with several tabs open shows by the tab that they used last, and a tab never shows its own person's
-// other tabs. Each tab here is a real Collab on a socket that never opens; the presence that the room would pass on
+// other tabs. Each tab here is a real Collab on a link that never opens; the presence that the room would pass on
 // goes from each replica's awareness to the others'.
 
 import { expect, test } from "bun:test";
-import { Collab, type EarlySocket } from "../../../page-runtime/room/collab";
+import { Collab } from "../../../page-runtime/room/collab";
 import type { Author } from "../../../shared/author";
+import { TestLink } from "../../helpers/room-link";
 import { applyAwarenessUpdate, encodeAwarenessUpdate } from "../../../contracts/room/yjs";
 
 const person = (name: string): Author => ({ user: name.toLowerCase(), name, color: "#2f6fec", kind: "person" });
@@ -15,16 +16,13 @@ function room() {
   const tabs: Collab[] = [];
   /** A tab of `me`'s, with its presence in the room and its caret in `where`; no tab of theirs was used yet. */
   const open = (me: Author, where: string) => {
-    const socket = { readyState: WebSocket.CONNECTING, send() {}, close() {} } as unknown as EarlySocket;
     const tab = new Collab({
-      onEvent: () => {},
+      link: new TestLink(Promise.resolve(null)),
+      onOpen: () => {},
       onRemote: () => {},
       onFiles: () => {},
       onPresence: () => {},
-      onStatus: () => {},
       onStale: () => {},
-      url: () => "ws://never-opened/",
-      early: socket,
     });
     tab.awareness.on(
       "update",

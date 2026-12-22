@@ -17,14 +17,15 @@ import { encodeStart, type StartPart } from "../../../contracts/room/socket";
 import { CommentTables, type FileNames, type Thread } from "../../../document/api/comments";
 import { Versions } from "../../../document/history/versions";
 import { applyDocs, DocSet, idAt, pathOf, readDocs, texts, textAt } from "../../../document/model/content";
-import { Room, type Connection } from "../../../document/room/room";
+import { Room } from "../../../document/room/room";
 import { FileStore, fileStoreOf, Journal, KEYS, kvOf, StateStore, stateStoreOf, textPrefix } from "../../../document/store/storage";
 import { Collab } from "../../../page-runtime/room/collab";
 import { readKept } from "../../../page-runtime/room/kept";
 import { createFakeIndexedDB } from "../../helpers/fake-indexeddb";
-import { connect, participant } from "../../helpers/join-local";
+import { participant } from "../../helpers/join-local";
 import { objectSql } from "../../helpers/memory-sql";
 import { loadAll, MemoryStorage, savedSet } from "../../helpers/memory-store";
+import { TestLink } from "../../helpers/room-link";
 import { until } from "../../helpers/until";
 
 const PAGE = "index.html",
@@ -80,62 +81,33 @@ async function roomOn(storage: MemoryStorage, opts: Parameters<typeof stateStore
     await run(Scope.close(scope, Exit.void));
     throw e;
   });
-  Socket.room = room;
   // (Each text as it is used: these tests read them all.)
   await loadAll(room);
   return { room, close: () => run(Scope.close(scope, Exit.void)) };
 }
 
-/** A page's socket on `Socket.room`. `carries` false: the network is down, and nothing the page sends arrives. */
-class Socket {
-  static room: Room;
-  readyState: number = WebSocket.OPEN;
-  early: ArrayBuffer[] = [];
-  onmessage: ((e: { data: ArrayBuffer }) => void) | null = null;
-  onopen: (() => void) | null = null;
-  onclose: ((e: { code: number }) => void) | null = null;
-  carries = true;
-  private conn: Connection;
-  constructor() {
-    this.conn = connect(Socket.room, ada, (m) => {
-      const data = m.slice().buffer;
-      if (!this.carries) return;
-      if (this.onmessage) queueMicrotask(() => this.onmessage?.({ data }));
-      else this.early.push(data);
-    });
-  }
-  send(m: Uint8Array | string): void {
-    if (typeof m != "string" && this.carries) queueMicrotask(() => this.conn.receive(m));
-  }
-  close(): void {}
-}
-
-/** A page whose replica the browser keeps ("page"): on a socket that is open, with the start's answer (none: nothing). */
-function page(start: ArrayBuffer | null = null) {
-  const socket = new Socket();
+/** A page whose replica the browser keeps ("page"): on a link that is open, with the start's answer (none: nothing). */
+function page(room: Room, start: ArrayBuffer | null = null) {
+  const link = new TestLink(Promise.resolve(start));
   const collab = new Collab({
-    onEvent: () => {},
+    link,
+    onOpen: () => {},
     onRemote: () => {},
     onFiles: () => {},
     onPresence: () => {},
-    onStatus: () => {},
     onStale: () => {},
-    url: () => "ws://room/",
-    early: socket as unknown as WebSocket,
-    start: Promise.resolve(start),
     keep: KEPT,
   });
   collab.join(ada.author, PAGE, null);
-  return { collab, socket };
+  link.up(room);
+  return { collab, link };
 }
 
 const g = globalThis as Record<string, unknown>;
 const idb = createFakeIndexedDB();
-const real = { WebSocket: g.WebSocket, window: g.window, document: g.document, indexedDB: g.indexedDB };
+const real = { window: g.window, document: g.document, indexedDB: g.indexedDB };
 beforeAll(() => {
-  Object.assign(Socket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
   Object.assign(g, {
-    WebSocket: Socket,
     window: globalThis,
     document: { hidden: false, hasFocus: () => true, addEventListener() {}, removeEventListener() {} },
     indexedDB: idb.indexedDB,
@@ -174,11 +146,11 @@ async function before() {
 
   // Ada's page, whose replica the browser keeps: it syncs and hears that the files hold the page, then the network
   // goes, and she types.
-  const { collab, socket } = page();
+  const { collab, link } = page(room);
   await collab.ready();
   const base = () => textAt((collab as unknown as { base: DocSet }).base, PAGE)?.toString();
   await until(() => base() == text.toString());
-  socket.carries = false;
+  link.carries = false;
   const at = collab.current().indexOf("</body>");
   collab.push(ChangeSet.of({ from: at, insert: OFFLINE }, collab.current().length));
   await until(async () => {
@@ -263,7 +235,7 @@ test("a migration stopped at any of its writes leaves a document that loads with
       const next = await roomOn(storage);
       // (Its start's answer: the room's hello and state, as /api/start gives them.)
       const parts = [...next.room.doc.all()].map(([key, d]): StartPart => [key, Y.encodeStateAsUpdate(d)]);
-      const { collab } = page(encodeStart({ type: "hello", epoch: next.room.epoch }, ...parts).slice().buffer);
+      const { collab } = page(next.room, encodeStart({ type: "hello", epoch: next.room.epoch }, ...parts).slice().buffer);
       await collab.ready();
       await until(() => next.room.text(PAGE)?.includes("Typed off the network") ?? false);
       expect(next.room.text(PAGE)!.split("Typed off the network").length).toBe(2);

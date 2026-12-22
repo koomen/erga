@@ -494,7 +494,7 @@ export function toyReplicaStep(r: Replica, e: ReplicaEvent): { state: Replica; e
   if (e.type === "started") {
     if (r.at !== "starting") return stay;
     const m: ReplicaDo[] = e.kept ? ["merge"] : [];
-    if (e.got) return { state: { at: "room" }, effects: [...m, "greet", ...(r.synced ? [] : (["ready"] as const)), "ask"] };
+    if (e.got) return { state: { at: "room" }, effects: [...m, ...(r.synced ? [] : (["ready"] as const)), "ask"] };
     if (r.synced) return { state: { at: "room" }, effects: [...m, "ask"] };
     if (r.failed && e.kept && e.connecting) return { state: { at: "kept" }, effects: ["openKept", "ready"] };
     return { state: { at: "empty", kept: e.kept, failed: r.failed }, effects: e.kept && e.fresh ? ["ask", "wait"] : ["ask"] };

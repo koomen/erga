@@ -1,26 +1,25 @@
 // Oracle for the editor's start and its socket, as the app tab relays them to the document's frame
-// (client/shell/shell-room.ts, page-runtime/room/port-socket.ts).
+// (client/shell/shell-room.ts, page-runtime/room/room-link.ts).
 //
 // The frame holds no socket: the tab's shell has one, and the room's messages go between it and the frame's editor
 // over a port. The shell also asks for the start (GET /api/start: the hello and the room's whole state) beside its
 // socket; the frame's editor opens from that answer, and the socket joins when it is up. The law, for any order of the
 // start's answer, the frame, the socket and its hello (or a hello that the server cannot make), typing, a socket that
-// drops, tries that the network refuses (the shell's waits have a jitter, drawn by the history; the frame's have none),
+// drops, tries that the network refuses (the shell's waits have a jitter, drawn by the history),
 // a server that restarts (with its history or without), a demotion and a removal:
 //
 //   1. the editor never starts from an answer that was refused or says "may not edit";
 //   2. nothing typed is lost or doubled: what an editor typed is in the room one time, once their socket has joined;
 //   3. a socket of another history than the one the tab holds is refused, and nothing of the tab's merges into the room.
 //
-// The real target is the real code on both sides, in one process: ShellRoom, the port's socket and Collab for the tab;
+// The real target is the real code on both sides, in one process: ShellRoom, the frame's link and Collab for the tab;
 // Participants and Room on storage in memory for the server. Only the wires are this file's: the socket (the network
 // lets it through when a step says so), the port (a MessageChannel's rules, delivered in order), and the timers (a
 // clock that a step moves). The toy is the law as a small machine. Both run each history; they must agree.
 //
-// The frame back after the next socket's hello (Pete's words typed offline, 2026-12-11) needs the shell's wait to end
-// before the frame's: a jitter near 0, and enough refused tries that the frame's wait reaches its cap. Random histories
-// reached it in 0 of 3 runs; the fixed history "typed-offline-the-frame-back-after-the-socket's-hello" is its catch, and
-// so is tests/unit/client/shell-room.test.ts.
+// Words typed offline were lost once (2026-12-11): the frame tried again after a wait of its own, which ended after the
+// shell's next socket had said hello, and the room's ask for what the frame has went to its closed socket. The frame has
+// no wait of its own now; the fixed history "typed-offline-then-the-socket-is-back" stays.
 //
 // Limits: one person, one tab, one page. A page that loads again after a refusal (the browser's kept replica, adopt)
 // is not here: tests/unit/document/stored.test.ts and tests/e2e/sync/restart.e2e.ts hold that. The start's answer is
@@ -41,7 +40,7 @@ import { Participants, type Tab, type TabSocket } from "../../../document/room/p
 import { Room } from "../../../document/room/room.ts";
 import { FileStore, fileStoreOf, KEYS, StateStore, stateStoreOf } from "../../../document/store/storage.ts";
 import { Collab } from "../../../page-runtime/room/collab.ts";
-import { makePortSocket } from "../../../page-runtime/room/port-socket.ts";
+import { portLink } from "../../../page-runtime/room/room-link.ts";
 import { MemoryStorage } from "../../../tests/helpers/memory-store.ts";
 import { defineOracle, differs, type Observation, type OracleTarget, pass, violation } from "../index.ts";
 import "./live-socket-room-protocol.ts";
@@ -88,8 +87,7 @@ const RefusedSchema = Schema.Struct({ op: Schema.Literal("refused"), times: Sche
 const HistorySchema = Schema.Struct({
   steps: Schema.Array(Schema.Union([StepSchema, FlapSchema, RefusedSchema])).check(Schema.isMaxLength(12)),
   /**
-   * What Math.random gives, in turn: the shell's wait before its next try has a jitter of its own (shell-room.ts), the
-   * frame's has none. A wait of the frame's that ends after the shell's next socket said hello is a history of its own.
+   * What Math.random gives, in turn: the shell's wait before its next try has a jitter (shell-room.ts).
    */
   jitter: Schema.Array(Schema.Literals([0, 0.25, 0.5, 0.75, 0.99])).check(Schema.isMinLength(1), Schema.isMaxLength(4)),
 });
@@ -569,7 +567,6 @@ const realTarget: OracleTarget<Plan> = {
     const shell = new ShellRoom({
       url: () => "ws://erga.test/d/doc1/api/room?events=1&shell=1&relay=1",
       start: new Promise<ArrayBuffer | null>((r) => (gotStart = r)),
-      relay: true,
       onEvent: (m) => void (m.type == "hello" && socketHellos++),
       onPresence() {},
       onStatus() {},
@@ -619,18 +616,15 @@ const realTarget: OracleTarget<Plan> = {
             a.other = b;
             b.other = a;
             shell.attachRoomPort(a as unknown as MessagePort);
-            const relay = makePortSocket(b as unknown as MessagePort);
-            void relay.start.then((bytes) => void (frameStart = bytes));
+            const link = portLink(b as unknown as MessagePort, () => {});
+            void link.start.then((bytes) => void (frameStart = bytes));
             collab = new Collab({
-              onEvent() {},
+              link,
+              onOpen() {},
               onRemote() {},
               onFiles() {},
               onPresence() {},
-              onStatus() {},
               onStale: () => void (stale = true),
-              url: () => "ws://erga-relay.invalid/room",
-              createSocket: relay.create,
-              start: relay.start,
             });
             collab.join(ADA, PAGE, null);
             collab.ready(3_600_000).then(
@@ -639,8 +633,7 @@ const realTarget: OracleTarget<Plan> = {
             );
           }
         } else if (s.op == "socket") {
-          // The tab's next try comes after its wait: time passes until it is on its way (none, if the tab gave up), in
-          // slices small enough that the frame's own wait may end after it.
+          // The tab's next try comes after its wait: time passes until it is on its way (none, if the tab gave up).
           for (let i = 0; i < 120 && !pending && !ended() && up?.readyState != 1; i++) await time.pass(50);
           const wire = pending;
           pending = null;
@@ -709,7 +702,6 @@ const realTarget: OracleTarget<Plan> = {
         }
         await wires.settle();
       }
-      // (Time passes: a frame's editor that waits out its own wait is back on the socket.)
       await time.pass(5000);
       const text = roomText();
       const final: Final = {
@@ -757,12 +749,12 @@ const steps = (...ops: (Step["op"] | Step)[]): History => ({
 
 defineOracle<History, Plan, { final: Final; reach: string[] }>({
   id: "client.editor-start-and-socket",
-  owns: ["client/shell/shell-room.ts", "page-runtime/room/port-socket.ts"],
+  owns: ["client/shell/shell-room.ts", "page-runtime/room/room-link.ts"],
   law: {
     id: LAW,
     statement:
-      "For any order of the start's answer, the frame, the socket and its hello (or a hello that the server cannot make), typing, a dropped socket, a browser offline event, tries that the network refuses (whatever the jitter of the tab's waits, so that the frame's editor may come back after the socket's hello), a server restart (with or without its history), a demotion and a removal: the editor starts from the start's answer only if that answer was an editor's. A frame that missed the tab's first hello still opens when the connection returns. What an editor typed is in the room exactly one time once their socket has joined. A socket of another history than the tab's is refused and nothing of the tab's merges into the room.",
-    authority: "client/shell/shell-room.ts, page-runtime/room/port-socket.ts, page-runtime/room/collab.ts, document/room/participants.ts",
+      "For any order of the start's answer, the frame, the socket and its hello (or a hello that the server cannot make), typing, a dropped socket, a browser offline event, tries that the network refuses (whatever the jitter of the tab's waits), a server restart (with or without its history), a demotion and a removal: the editor starts from the start's answer only if that answer was an editor's. A frame that missed the tab's first hello still opens when the connection returns. What an editor typed is in the room exactly one time once their socket has joined. A socket of another history than the tab's is refused and nothing of the tab's merges into the room.",
+    authority: "client/shell/shell-room.ts, page-runtime/room/room-link.ts, page-runtime/room/collab.ts, document/room/participants.ts",
     limits: [
       "One person, one tab, one page.",
       "The page that loads again after a refusal (the kept replica, adopt) is outside: stored.test.ts and the restart journey hold it.",
@@ -834,11 +826,9 @@ defineOracle<History, Plan, { final: Final; reach: string[] }>({
         history: steps("serve", "remove", "socket", "socket", "socket", "deliver", "attach", "type"),
       },
       {
-        // (The browser's re-render check, history `reload`: the tab offline, the person types, and each try the network
-        // refuses closes the frame's socket too. The shell's wait, jittered, ends before the frame's: its next socket
-        // says hello while the frame still waits. The room's first messages, its ask for what the tab has among them,
-        // must wait for the frame; given to its closed socket, they were lost, and the text with them.)
-        name: "typed-offline-the-frame-back-after-the-socket's-hello",
+        // (The browser's re-render check, history `reload`: the tab offline, the person types, and the network refuses
+        // each try until it is back.)
+        name: "typed-offline-then-the-socket-is-back",
         enters: ["editor-from-start", "offline-while-connected"],
         history: {
           steps: [

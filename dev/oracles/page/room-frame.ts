@@ -62,7 +62,6 @@ import {
   BOT,
   CARRY,
   encodeAw,
-  encodeStep2,
   FakePort,
   loadFrame,
   makeEditMode,
@@ -109,7 +108,7 @@ const OWN_MODES = [
   "reload-flush-keep-pagehide-stale",
   "own-edits-undo-and-standby",
   "carry-into-the-next-page",
-  "first-word-retry-and-signed-out",
+  "first-word-and-retry",
 ] as const;
 type OwnMode = (typeof OWN_MODES)[number];
 /**
@@ -192,7 +191,7 @@ const EXPECTED: Record<OwnMode, Record<string, unknown>> = {
     ],
     pagehideSavedCarry: [PAGE, null, "ep-f4"],
     staleInEditReloaded: 1,
-    staleInStandbyStopped: true,
+    staleInStandbyReloaded: 1,
   },
   "own-edits-undo-and-standby": {
     present: ["ada", "t1", 0, 0],
@@ -208,15 +207,14 @@ const EXPECTED: Record<OwnMode, Record<string, unknown>> = {
     standby: [true, null, 2, 0],
     backIn: [true, "t1"],
     undoAfterStandby: [true, true, true],
-    view: [["detach"], null],
+    view: [true, null],
   },
   "carry-into-the-next-page": { next: [true, true, false, true, true] },
-  "first-word-retry-and-signed-out": {
+  "first-word-and-retry": {
     standbyWaits: [false, false, true, 0, 2],
     editWaits: [1, "The document's server didn't answer. Erga keeps trying: the editor opens once it does.", 0],
     opened: [true, 0, 1.25, 0],
-    triesAgain: true,
-    signedOut: [false, false],
+    asked: [0, 2],
     keysBack: [0, 1, true],
   },
 };
@@ -280,7 +278,7 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
         clientY: 30,
         preventDefault() {},
       });
-    const first = mode === "first-word-retry-and-signed-out";
+    const first = mode === "first-word-and-retry";
     const port0 = new FakePort();
     // (The word and the zoom that loaded the script: the page's first script kept them.)
     if (first) {
@@ -392,7 +390,7 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       };
       // (The room says that the comments changed: the page asks the viewer for them again.)
       const lists = told("erga-comment-op").length;
-      port.deliver({ type: "text", data: `{"type":"comments"}` });
+      port.deliver({ type: "comments" });
 
       // Files on their way, the others' and this person's: when they come, their elements load them, and the page's
       // first script hears of them apart (a page that fetched one is told). Any other file of the folder that is no
@@ -633,16 +631,16 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       harness.fireWin("pagehide");
       const pagehideSavedCarry = [carry().path, carry().view, carry().room?.epoch];
 
-      // The room is of another history now (4409). Editing, the page opens again; standing by, it leaves the room.
-      port.deliver({ type: "close", code: 4409 });
+      // The room is of another history now: the page opens again, also while the editor stands by.
+      port.deliver({ type: "close", end: "stale" });
       await flushMicrotasks(24);
       const staleInEditReloaded = harness.reloads;
       await word("view");
 
       const port2 = await boot(serverDoc, "ep-f4", { mode: "standby" });
-      port2.deliver({ type: "close", code: 4409 });
+      port2.deliver({ type: "close", end: "stale" });
       await flushMicrotasks(24);
-      const staleInStandbyStopped = harness.win.ergaFrame === undefined;
+      const staleInStandbyReloaded = harness.reloads - staleInEditReloaded;
       await word("view");
 
       out = {
@@ -653,7 +651,7 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
         outOfDate,
         pagehideSavedCarry,
         staleInEditReloaded,
-        staleInStandbyStopped,
+        staleInStandbyReloaded,
       };
     } else if (mode === "own-edits-undo-and-standby") {
       // An edit of the page's own goes to the room once, in the page's file; undo takes back that edit alone.
@@ -717,7 +715,8 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       const undoAfterStandby = [undone, shown() === C.replace(mine, ""), textOf(room) === shown()];
 
       say({ type: "erga-mode", mode: "view" });
-      const view = [await sync(port, room), presence()];
+      await sync(port, room);
+      const view = [port.closed, presence()];
       out = {
         present,
         keysTaken,
@@ -788,25 +787,14 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       answer(port0, room, "ep-f7");
       await elapse(1000);
       const opened = [!!fh()?.page, notes(), fh()?.zoom, harness.held.length];
-      // A socket that closes is tried again: until the viewer says that this browser is signed out.
+      // The link closes, and opens again: the page asks the room again for what it missed.
+      port0.deliver({ type: "close", end: "again" });
       port0.sent.length = 0;
-      port0.deliver({ type: "close", code: 1006 });
       await elapse(60_000);
-      const triesAgain = port0.take(room).includes("attach");
-      port0.deliver({ type: "open" });
-      port0.deliver(encodeStep2(room));
+      const asked = [port0.sent.length];
+      port0.deliver({ type: "open", epoch: "ep-f7" });
       await flushMicrotasks(20);
-      say({ type: "erga-out" });
-      port0.deliver({ type: "close", code: 1006 });
-      await elapse(60_000);
-      const signedOut = [port0.take(room).includes("attach")];
-      // (Signed out is for the page's life: the room it joins next is not tried again either.)
-      await word("view");
-      const port1 = await boot(room, "ep-f7");
-      port1.sent.length = 0;
-      port1.deliver({ type: "close", code: 1006 });
-      await elapse(60_000);
-      signedOut.push(port1.take(room).includes("attach"));
+      asked.push(port0.sent.length);
       await word("view");
       // "view" before the editor is up: the keys held for it go back to the page, and a late answer opens nothing.
       const port2 = new FakePort();
@@ -816,7 +804,7 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       answer(port2, room, "ep-f7");
       await flushMicrotasks(40);
       const keysBack = [harness.held.length, harness.letGo, harness.win.ergaFrame === undefined];
-      out = { standbyWaits, editWaits, opened, triesAgain, signedOut, keysBack };
+      out = { standbyWaits, editWaits, opened, asked, keysBack };
     }
     return out;
   } finally {

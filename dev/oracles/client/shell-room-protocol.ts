@@ -1,10 +1,12 @@
-// Protocol oracle for ShellRoom (client/shell/shell-room.ts) and PortSocket/CommentBridge (page-runtime/room/port-socket.ts).
-// Imported by dev/oracles/client/editor-socket-laws.ts so `gaps.ts` measures both oracles together on both files.
+// Protocol oracle for ShellRoom (client/shell/shell-room.ts) and the page's two ways to it: its
+// link to the room and its comments (page-runtime/room/room-link.ts, comment-bridge.ts).
+// Imported by dev/oracles/client/editor-socket-laws.ts so `gaps.ts` measures both oracles together on these files.
 
 import { type EarlySocket, ShellRoom, type ShellPresence } from "../../../client/shell/shell-room.ts";
 import type { Hello } from "../../../contracts/http/document.ts";
 import { encodeStart, MERGE_FELL_BACK, PING, PONG } from "../../../contracts/room/socket.ts";
-import { makeCommentBridge, makePortSocket, type RoomClose } from "../../../page-runtime/room/port-socket.ts";
+import { makeCommentBridge } from "../../../page-runtime/room/comment-bridge.ts";
+import { portLink } from "../../../page-runtime/room/room-link.ts";
 import { defineOracle, pass, violation } from "../index.ts";
 
 const PAGE = "index.html";
@@ -22,9 +24,9 @@ type ProtoScenario =
   | "earlySocketAndPresence"
   | "statusGoneReloadAndSignedOut"
   | "pingTimeoutAndTitleProblem"
-  | "relayDetachReattachAndLastStored"
+  | "linkOpensAndCloses"
   | "staleLastStoredNotReplayedAfterClose"
-  | "portSocketWireContract"
+  | "linkWireContract"
   | "commentBridgeSecurityBoundary";
 type ProtoPlan = { scenario: ProtoScenario };
 
@@ -128,12 +130,12 @@ function fakeClock() {
 
 defineOracle<ProtoPlan, ProtoPlan, null>({
   id: LAW,
-  owns: ["client/shell/shell-room.ts", "page-runtime/room/port-socket.ts"],
+  owns: ["client/shell/shell-room.ts", "page-runtime/room/room-link.ts", "page-runtime/room/comment-bridge.ts"],
   law: {
     id: LAW,
     statement:
-      "ShellRoom rejects start payloads without epoch or valid header, persists cached hello only when persist() is enabled and not signed out, adopts open early sockets and closes stale ones, clears doc cache before reload/gone/signedOut, drops silent/unjoined sockets on ping timeout, preserves port re-attach across detach while clearing lastStored/earlyBinary on socket close, gives the frame nothing of the room between a close and the frame's next attach (then all that came since its socket's hello), and makeCommentBridge enforces the list/resolve/reopen allowlist before postMessage.",
-    authority: "client/shell/shell-room.ts, page-runtime/room/port-socket.ts",
+      "ShellRoom rejects start payloads without epoch or valid header, persists cached hello only when persist() is enabled and not signed out, adopts open early sockets and closes stale ones, clears doc cache before reload/gone/signedOut, drops silent/unjoined sockets on ping timeout, opens the frame's link at each socket's hello with all that came on that socket, and closes it with the socket, clearing lastStored/earlyBinary, and makeCommentBridge enforces the list/resolve/reopen allowlist before postMessage.",
+    authority: "client/shell/shell-room.ts, page-runtime/room/room-link.ts, page-runtime/room/comment-bridge.ts",
   },
   histories: {
     fixed: [
@@ -141,9 +143,9 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
       { name: "early-socket-and-presence", history: { scenario: "earlySocketAndPresence" } },
       { name: "status-gone-reload-and-signed-out", history: { scenario: "statusGoneReloadAndSignedOut" } },
       { name: "ping-timeout-and-title-problem", history: { scenario: "pingTimeoutAndTitleProblem" } },
-      { name: "relay-detach-reattach-and-last-stored", history: { scenario: "relayDetachReattachAndLastStored" } },
+      { name: "link-opens-and-closes", history: { scenario: "linkOpensAndCloses" } },
       { name: "stale-last-stored-not-replayed-after-close", history: { scenario: "staleLastStoredNotReplayedAfterClose" } },
-      { name: "port-socket-wire-contract", history: { scenario: "portSocketWireContract" } },
+      { name: "link-wire-contract", history: { scenario: "linkWireContract" } },
       { name: "comment-bridge-security-boundary", history: { scenario: "commentBridgeSecurityBoundary" } },
     ],
   },
@@ -221,8 +223,8 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
             early: EarlySocket;
             start: Promise<ArrayBuffer | null>;
             keep: string;
-            relay: boolean;
             onPresence: () => void;
+            onReload: () => void;
           }> = {}
         ) => {
           const socks: RawSocket[] = [];
@@ -233,10 +235,10 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
             ...(extra.early ? { early: extra.early } : {}),
             ...(extra.start ? { start: extra.start } : {}),
             ...(extra.keep ? { keep: extra.keep } : {}),
-            ...(extra.relay !== undefined ? { relay: extra.relay } : {}),
             onEvent: (e) => events.push(e),
             onPresence: extra.onPresence ?? (() => {}),
             onStatus: (s) => statuses.push(s),
+            ...(extra.onReload ? { onReload: extra.onReload } : {}),
             createSocket: (u) => {
               const s = new RawSocket(u);
               socks.push(s);
@@ -249,18 +251,18 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
         try {
           if (plan.scenario == "startValidationAndPersist") {
             const noEpochHello: Hello = { ...SAMPLE_HELLO, epoch: "" };
-            const { room: r1, socks: socks1 } = makeRoom({ start: Promise.resolve(startBuf(noEpochHello)), relay: true, keep: "k1" });
+            const { room: r1, socks: socks1 } = makeRoom({ start: Promise.resolve(startBuf(noEpochHello)), keep: "k1" });
             let g1 = false;
             void r1.hello.then(() => (g1 = true));
             const p1 = new SyncPort();
             r1.attachRoomPort(p1 as unknown as MessagePort);
             await settle();
             const g1BeforeSock = g1;
-            const { room: rBad } = makeRoom({ start: Promise.resolve(new Uint8Array([9, 9, 9]).buffer), relay: true });
+            const { room: rBad } = makeRoom({ start: Promise.resolve(new Uint8Array([9, 9, 9]).buffer) });
             let gBad = false;
             void rBad.hello.then(() => (gBad = true));
             await settle();
-            const { room: r2 } = makeRoom({ start: Promise.resolve(startBuf(SAMPLE_HELLO)), relay: true, keep: "k2" });
+            const { room: r2 } = makeRoom({ start: Promise.resolve(startBuf(SAMPLE_HELLO)), keep: "k2" });
             r2.persist();
             await settle();
             const persistedFromStart = store.has("erga:hello:k2");
@@ -292,7 +294,7 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
             // Offline event while connected DOES drop the socket.
             fireOffline();
             const offlineDroppedWhenOpen = sNoP[0]!.readyState == 3;
-            const { room: r3, socks: socks3 } = makeRoom({ keep: "k2", relay: true });
+            const { room: r3, socks: socks3 } = makeRoom({ keep: "k2" });
             const cachedHello = track(r3.hello);
             socks3[0]!.close(1006);
             await settle();
@@ -371,7 +373,6 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
             const r = new ShellRoom({
               url: () => "ws://erga.test/d/1/api/room",
               early: early as unknown as EarlySocket,
-              relay: false,
               onEvent: (e) => events.push(e),
               onPresence: () => presCount++,
               onStatus: (s) => statuses.push(s),
@@ -381,7 +382,7 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
                 return s as unknown as WebSocket;
               },
             });
-            const earlyUpImmediate = r.connected && r.status == "up" && early.binaryType == "blob";
+            const earlyUpImmediate = r.connected && r.status == "up" && early.binaryType == "arraybuffer";
             const hTrack = track(r.hello);
             await settle();
             const hRes = hTrack();
@@ -393,9 +394,9 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
             early.recv(JSON.stringify({ type: "comments" }));
             early.close(1006);
             const presCleared = r.presence.length == 0 && presCount == 2 && statuses.join(",") == "up,down";
-            // Reconnect on relay:false must NOT append ?epoch=...; closing empty presence must not re-fire onPresence.
+            // Closing empty presence must not re-fire onPresence.
             await time.pass(500);
-            const nonRelayUrlOk = socks1.length == 1 && socks1[0]!.url == "ws://erga.test/d/1/api/room";
+            const namesHistory = socks1.length == 1 && socks1[0]!.url == "ws://erga.test/d/1/api/room?epoch=ep-1";
             const presBeforeEmptyClose = presCount;
             socks1[0]!.close(1006);
             const noSpuriousPresOrDown = presCount == presBeforeEmptyClose && statuses.join(",") == "up,down";
@@ -410,7 +411,6 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
             const r2 = new ShellRoom({
               url: () => "ws://erga.test/d/1/api/room",
               early: staleEarly as unknown as EarlySocket,
-              relay: true,
               onEvent: (e) => events2.push(e),
               onPresence() {},
               onStatus() {},
@@ -443,7 +443,7 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
                   ]) &&
                 caretOk &&
                 presCleared &&
-                nonRelayUrlOk &&
+                namesHistory &&
                 noSpuriousPresOrDown &&
                 backoffCancelled &&
                 staleEarly.closed == 1 &&
@@ -451,7 +451,7 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
                 nonStrAndPongIgnored &&
                 binaryTypeOk &&
                 shutDetachedHandlers,
-              `early/presence failed: imm=${earlyUpImmediate} ev=${events.length} shown=${JSON.stringify(shown)} url=${nonRelayUrlOk} nop=${noSpuriousPresOrDown} bo=${backoffCancelled} ns=${nonStrAndPongIgnored}`
+              `early/presence failed: imm=${earlyUpImmediate} ev=${events.length} shown=${JSON.stringify(shown)} url=${namesHistory} nop=${noSpuriousPresOrDown} bo=${backoffCancelled} ns=${nonStrAndPongIgnored}`
             );
           } else if (plan.scenario == "statusGoneReloadAndSignedOut") {
             const { room: rGone, socks: sGone, statuses: stGone } = makeRoom();
@@ -531,7 +531,6 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
             const events: unknown[] = [];
             const r = new ShellRoom({
               url: () => "ws://erga.test/d/1/api/room",
-              relay: true,
               onEvent: (e) => events.push(e),
               onPresence() {},
               onStatus() {},
@@ -619,123 +618,104 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
                 droppedNoPong,
               `ping/title failed: ping=${primedPing} unj=${unjoinedDropped} custom=${customPassed} close=${closingProb} pong=${aliveAfterPong} noPong=${droppedNoPong}`
             );
-          } else if (plan.scenario == "relayDetachReattachAndLastStored") {
-            const socks: RawSocket[] = [];
-            const r = new ShellRoom({
-              url: () => "ws://erga.test/d/1/api/room?events=1",
-              relay: true,
-              onEvent() {},
-              onPresence() {},
-              onStatus() {},
-              createSocket: (u) => {
-                const s = new RawSocket(u);
-                socks.push(s);
-                return s as unknown as WebSocket;
-              },
-            });
+          } else if (plan.scenario == "linkOpensAndCloses") {
+            const { room: r, socks } = makeRoom({ url: "ws://erga.test/d/1/api/room?events=1" });
             const p1 = new SyncPort();
             const p2 = new SyncPort();
+            const again = JSON.stringify([{ type: "close", end: "again" }]);
+            const opens = () => p2.heard.filter((m) => (m as { type?: string }).type == "open");
+            const sentBins = (ws: RawSocket) =>
+              ws.sent.filter((m) => m instanceof ArrayBuffer).map((m) => new Uint8Array(m as ArrayBuffer)[1]);
             r.attachRoomPort(p1 as unknown as MessagePort);
-            const savedP1Handler = p1.onmessage;
             r.attachRoomPort(p2 as unknown as MessagePort);
-            const p1Closed = p1.closed == 1;
-            // Socket closed BEFORE ever opening sends only close (no open) to roomPort.
+            const p1Closed = p1.closed == 1 && p1.onmessage === null;
+            // A socket that fails, or that closes before its hello, closes the link; nothing of it goes either way.
             p2.heard.length = 0;
             socks[0]!.close(1006);
-            const neverOpenCloseOnly = p2.heard.length == 1 && (p2.heard[0] as { type?: string })?.type == "close";
-            // (The frame's socket closed with it: the frame opens its next one, and says so.)
-            p2.sendToShell({ type: "attach" });
+            const neverOpen = JSON.stringify(p2.heard) == again;
             await time.pass(500);
+            p2.heard.length = 0;
             socks[1]!.open();
-            const stored1 = new Uint8Array([4, 9, 9]).buffer;
-            socks[1]!.recv(stored1);
+            socks[1]!.recv(new Uint8Array([4, 9, 9]).buffer);
             for (let i = 0; i < 135; i++) socks[1]!.recv(new Uint8Array([0, i & 255]).buffer);
             p2.sendToShell(new Uint8Array([0, 77]).buffer);
-            const preJoinBlocked = socks[1]!.sent.filter((m) => m instanceof ArrayBuffer).length == 0;
-            p2.heard.length = 0;
+            p2.sendToShell(MERGE_FELL_BACK);
+            const preJoinBlocked = p2.heard.length == 0 && socks[1]!.sent.every((m) => m == PING);
             socks[1]!.close(1006);
-            // Socket that opened then closed before hello reports open then close on port.
-            const unheardOpenClose =
-              (p2.heard[0] as { type?: string })?.type == "open" &&
-              (p2.heard[1] as { type?: string; code?: number })?.type == "close" &&
-              (p2.heard[1] as { code?: number })?.code == 1006;
+            const unheard = JSON.stringify(p2.heard) == again;
             await time.pass(500);
             p2.heard.length = 0;
             socks[2]!.open();
-            // Buffer 135 pre-hello binary frames on socket 2 and prove earlyBinary caps at 128 on join (without stale stored1).
+            // The hello opens the link with what came on this socket before it: 128 at most, and none of the last one's.
             for (let i = 0; i < 135; i++) socks[2]!.recv(new Uint8Array([0, i & 255]).buffer);
+            const heldForTheHello = p2.heard.length == 0;
             socks[2]!.recv(JSON.stringify(SAMPLE_HELLO));
-            // The frame is not back yet (it waits after a close): nothing goes to its closed socket. Once it is, all of it.
-            const heldForTheFrame = p2.heard.length == 0;
-            p2.sendToShell({ type: "attach" });
-            const flushedBins = p2.heard.filter((m) => m instanceof ArrayBuffer);
-            const cappedEarlyBin = flushedBins.length == 128;
-            const noStaleStored = !flushedBins.some((m) => new Uint8Array(m as ArrayBuffer)[0] == 4);
-            // Duplicate hello on an already-joined socket must not re-open the port.
-            const opensBeforeDup = p2.heard.filter((m) => (m as { type?: string })?.type == "open").length;
+            const flushedBins = p2.heard.slice(1).map((m) => new Uint8Array(m as ArrayBuffer)[0]);
+            const opened =
+              JSON.stringify(p2.heard[0]) == JSON.stringify({ type: "open", epoch: "ep-1" }) &&
+              flushedBins.length == 128 &&
+              flushedBins.every((tag) => tag == 0);
+            // Another hello on the same socket does not open it again.
             socks[2]!.recv(JSON.stringify(SAMPLE_HELLO));
-            const noDupOpen = p2.heard.filter((m) => (m as { type?: string })?.type == "open").length == opensBeforeDup;
-            // Invoking the stale port's captured handler directly (binary or detach/attach) must be ignored by livePort != port.
-            savedP1Handler?.({ data: new Uint8Array([0, 88]).buffer } as MessageEvent);
-            savedP1Handler?.({ data: { type: "detach" } } as MessageEvent);
-            savedP1Handler?.({ data: { type: "attach" } } as MessageEvent);
-            const stalePortIgnored = socks[2]!.sent.filter((m) => m instanceof ArrayBuffer).length == 0;
-            // Unknown non-detach port message must NOT detach roomPort.
-            p2.sendToShell({ type: "other" });
+            const noDupOpen = opens().length == 1;
             socks[2]!.recv(JSON.stringify({ type: "comments" }));
-            const commentRelayed = p2.heard.some((m) => (m as { type?: string }).type == "text");
-            // Receiving a non-MSG_STORED binary frame after MSG_STORED must NOT overwrite lastStored.
-            const stored2 = new Uint8Array([4, 1, 2]).buffer;
-            socks[2]!.recv(stored2);
-            socks[2]!.recv(new Uint8Array([0, 9, 9]).buffer);
-            p2.sendToShell({ type: "detach" });
-            p2.heard.length = 0;
-            p2.sendToShell(new Uint8Array([0, 66]).buffer);
-            socks[2]!.recv(JSON.stringify({ type: "comments" }));
-            const pausedWhileDetached = p2.heard.length == 0 && socks[2]!.sent.filter((m) => m instanceof ArrayBuffer).length == 0;
-            p2.sendToShell({ type: "attach" });
-            const reattachedOk =
-              (p2.heard[0] as { type?: string })?.type == "open" &&
-              p2.heard[1] instanceof ArrayBuffer &&
-              new Uint8Array(p2.heard[1])[0] == 4 &&
-              new Uint8Array(p2.heard[1])[1] == 1 &&
-              socks[2]!.sent.some((m) => m instanceof Uint8Array && m[0] == 3);
+            const commentsSaid = JSON.stringify(p2.heard.at(-1)) == JSON.stringify({ type: "comments" });
+            // The page's updates and its one text for the room go on the socket; anything else of the page's does not.
             p2.sendToShell(new Uint8Array([0, 55]).buffer);
-            const postReattachSend = socks[2]!.sent.some((m) => m instanceof ArrayBuffer && new Uint8Array(m)[1] == 55);
-            // The page's one text for the room (a plain merge: collab.ts) goes on; any other text of the page's does not.
-            p2.sendToShell({ type: "text", data: MERGE_FELL_BACK });
-            p2.sendToShell({ type: "text", data: JSON.stringify({ type: "title", id: 9, title: "from the page" }) });
-            const texts = socks[2]!.sent.filter((m) => typeof m == "string" && m != PING);
-            const fellBackOnly = texts.length == 1 && texts[0] == MERGE_FELL_BACK;
-            // Reconnect after hello appends &epoch=... when url already has query string.
+            p2.sendToShell(MERGE_FELL_BACK);
+            p2.sendToShell({ type: "other" });
+            p2.sendToShell(JSON.stringify({ type: "title", id: 9, title: "from the page" }));
+            const sentOnly =
+              sentBins(socks[2]!).join() == "55" &&
+              socks[2]!.sent.filter((m) => !(m instanceof ArrayBuffer) && m != PING).join() == MERGE_FELL_BACK;
+            // A page that comes later hears of the open socket, the last stored message, and who is here is asked again.
+            socks[2]!.recv(new Uint8Array([4, 1, 2]).buffer);
+            socks[2]!.recv(new Uint8Array([0, 9, 9]).buffer);
+            const p3 = new SyncPort();
+            r.attachRoomPort(p3 as unknown as MessagePort);
+            const lateOpen =
+              p2.closed == 1 &&
+              p3.heard.length == 3 &&
+              (p3.heard[0] as { type?: string }).type == "start" &&
+              (p3.heard[1] as { type?: string }).type == "open" &&
+              [...new Uint8Array(p3.heard[2] as ArrayBuffer)].join() == "4,1,2" &&
+              socks[2]!.sent.some((m) => m instanceof Uint8Array && m[0] == 3);
+            // The next socket names the history. One of a lost history, or that ends for good, says so.
             socks[2]!.close(1006);
             await time.pass(1000);
-            const ampSepOk = socks[3]?.url == "ws://erga.test/d/1/api/room?events=1&epoch=ep-1";
+            const named = socks[3]?.url == "ws://erga.test/d/1/api/room?events=1&epoch=ep-1";
+            const endOf = (code: number) => {
+              const { room, socks } = makeRoom({ onReload() {} });
+              const p = new SyncPort();
+              room.attachRoomPort(p as unknown as MessagePort);
+              socks[0]!.open();
+              socks[0]!.close(code);
+              room.close();
+              return (p.heard.at(-1) as { end?: string }).end;
+            };
+            const ends = [4409, 4404, 4408].map(endOf).join() == "stale,over,again";
             r.close();
-            const p2ClosedOnRoomClose = p2.closed == 1 && p2.onmessage === null;
-            ok(
-              p1Closed &&
-                neverOpenCloseOnly &&
-                preJoinBlocked &&
-                unheardOpenClose &&
-                heldForTheFrame &&
-                cappedEarlyBin &&
-                noStaleStored &&
-                noDupOpen &&
-                stalePortIgnored &&
-                commentRelayed &&
-                pausedWhileDetached &&
-                reattachedOk &&
-                postReattachSend &&
-                fellBackOnly &&
-                ampSepOk &&
-                p2ClosedOnRoomClose,
-              `relay failed: p1=${p1Closed} nev=${neverOpenCloseOnly} pre=${preJoinBlocked} unh=${unheardOpenClose} cap=${cappedEarlyBin} noStale=${noStaleStored} dup=${noDupOpen} stale=${stalePortIgnored} cmt=${commentRelayed} pause=${pausedWhileDetached} reat=${reattachedOk} send=${postReattachSend} fell=${fellBackOnly} amp=${ampSepOk} p2c=${p2ClosedOnRoomClose}`
-            );
+            const closedWithRoom = p3.closed == 1 && p3.onmessage === null;
+            const all = {
+              p1Closed,
+              neverOpen,
+              preJoinBlocked,
+              unheard,
+              heldForTheHello,
+              opened,
+              noDupOpen,
+              commentsSaid,
+              sentOnly,
+              lateOpen,
+              named,
+              ends,
+              closedWithRoom,
+            };
+            ok(Object.values(all).every(Boolean), `link failed: ${JSON.stringify(all)}`);
           } else if (plan.scenario == "staleLastStoredNotReplayedAfterClose") {
             // 1. Joined socket receives MSG_STORED, then closes; next socket says hello with empty earlyBinary and a port attaches:
             //    it must NOT receive the closed socket's stale MSG_STORED (directly kills deleting `this.lastStored = null` in closed()).
-            const { room: rA, socks: socksA } = makeRoom({ relay: true });
+            const { room: rA, socks: socksA } = makeRoom();
             socksA[0]!.open();
             socksA[0]!.recv(JSON.stringify(SAMPLE_HELLO));
             socksA[0]!.recv(new Uint8Array([4, 9, 9]).buffer);
@@ -751,13 +731,12 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
 
             // 2. Pre-hello socket receives MSG_STORED and closes; next socket opens + says hello with empty earlyBinary
             //    while a port is already attached: must NOT replay the old MSG_STORED either.
-            const { room: rB, socks: socksB } = makeRoom({ relay: true });
+            const { room: rB, socks: socksB } = makeRoom();
             const pPre = new SyncPort();
             rB.attachRoomPort(pPre as unknown as MessagePort);
             socksB[0]!.open();
             socksB[0]!.recv(new Uint8Array([4, 7, 7]).buffer);
             socksB[0]!.close(1006);
-            pPre.sendToShell({ type: "attach" });
             await time.pass(1000);
             pPre.heard.length = 0;
             socksB[1]!.open();
@@ -770,94 +749,46 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
               attachedNoStale && preAttachedNoStale,
               `stale lastStored leaked across socket close: nextBins=${nextBins.length} preBins=${preBins.length}`
             );
-          } else if (plan.scenario == "portSocketWireContract") {
-            const p = new SyncPort();
-            const relay = makePortSocket(p as unknown as MessagePort);
-            let startVal: ArrayBuffer | null | undefined;
-            void relay.start.then((v) => (startVal = v));
-            const s1 = relay.create();
-            const firstNoAttach = p.heard.length == 0 && s1.binaryType == "arraybuffer";
-            s1.send("ignored");
-            const droppedBeforeOpen = p.heard.length == 0;
-            const evs: string[] = [];
-            s1.onopen = (e) => evs.push(e.type);
-            s1.onmessage = (e) =>
-              evs.push(`${e.type}:${typeof e.data == "string" ? `str:${e.data}` : `bin:${new Uint8Array(e.data).join(",")}`}`);
-            s1.onclose = (e: RoomClose) => evs.push(`close:${e.code}:${e.known}`);
-            p.sendToShell({ type: "text", data: "early" });
-            p.sendToShell(new Uint8Array([9, 8]).buffer);
-            // Second binary frame after open must not re-fire onopen; unknown type with string data must be ignored.
-            p.sendToShell(new Uint8Array([4]).buffer);
-            p.sendToShell({ type: "other", data: "ignored" });
-            s1.send(PING);
-            s1.send("hello");
-            const backing = new Uint8Array([99, 7, 6, 99]);
-            s1.send(backing.subarray(1, 3));
-            s1.send(new Uint8Array([5]).buffer);
-            p.sendToShell({ type: "text", data: "cmt" });
+          } else if (plan.scenario == "linkWireContract") {
+            const linkOn = () => {
+              const p = new SyncPort(),
+                heard: string[] = [];
+              const link = portLink(p as unknown as MessagePort, () => heard.push("comments"));
+              link.listen({
+                opened: (epoch) => heard.push(`open:${epoch}`),
+                message: (data) => heard.push(`message:${new Uint8Array(data).join()}`),
+                closed: (end) => heard.push(`closed:${end}`),
+              });
+              return { p, heard, link, start: track(link.start) };
+            };
+            const a = linkOn();
+            a.p.sendToShell({ type: "open", epoch: "ep-1" });
+            a.p.sendToShell(new Uint8Array([9, 8]).buffer);
+            a.p.sendToShell({ type: "comments" });
+            a.p.sendToShell({ type: "close", end: "again" });
+            // What the page sends is its own copy: the replica may write in the same memory again.
+            a.link.send(new Uint8Array([99, 7, 6, 99]).subarray(1, 3));
+            a.link.fellBack();
+            const [bytes, text] = a.p.heard;
+            const posted = bytes instanceof ArrayBuffer && new Uint8Array(bytes).join() == "7,6" && text === MERGE_FELL_BACK;
+            a.link.close();
+            const shut = a.p.closed == 1 && a.p.onmessage === null;
+            const b = linkOn(),
+              c = linkOn();
+            b.p.sendToShell({ type: "start", bytes: new Uint8Array([3, 4]).buffer });
+            c.p.sendToShell({ type: "start", bytes: null });
             await settle();
-            const postedText =
-              (p.heard[0] as { type?: string; data?: string })?.type == "text" && (p.heard[0] as { data?: string }).data == "hello";
-            const postedSub = p.heard[1] instanceof ArrayBuffer && [...new Uint8Array(p.heard[1])].join(",") == "7,6";
-            const postedBuf = p.heard[2] instanceof ArrayBuffer && [...new Uint8Array(p.heard[2])].join(",") == "5";
-            p.sendToShell({ type: "close", code: "bad", known: false });
-            // Binary frame arriving after remote close while port.onmessage is still attached must be dropped.
-            p.sendToShell(new Uint8Array([1, 2]).buffer);
-            p.sendToShell({ type: "close", code: 4409 });
-            s1.close();
-            p.heard.length = 0;
-            const s2 = relay.create();
-            const secondAttached = (p.heard[0] as { type?: string })?.type == "attach";
-            const evs2: string[] = [];
-            s2.onopen = (e) => evs2.push(e.type);
-            s2.onclose = (e) => evs2.push(`close:${e.code}`);
-            p.sendToShell({ type: "open" });
-            p.sendToShell({ type: "open" });
-            s2.close();
-            s2.close();
-            const detachCount = p.heard.filter((m) => (m as { type?: string })?.type == "detach").length;
-            const s3 = relay.create();
-            const s3Evs: string[] = [];
-            s3.onopen = (e) => s3Evs.push(e.type);
-            s3.onmessage = (e) => s3Evs.push(`msg:${e.data}`);
-            s3.onclose = (e) => s3Evs.push(`close:${e.code}`);
-            p.sendToShell({ type: "open" });
-            s3.send(PING);
-            p.sendToShell({ type: "close", code: 4409, known: true });
-            p.sendToShell({ type: "close", code: 4409 });
-            await settle();
-            // Separate relay verifies ArrayBuffer vs non-ArrayBuffer `start` payloads.
-            const pStart = new SyncPort();
-            const rStart = makePortSocket(pStart as unknown as MessagePort);
-            const sbT = track(rStart.start);
-            rStart.create();
-            pStart.sendToShell({ type: "start", bytes: new Uint8Array([3, 4]).buffer });
-            const pNull = new SyncPort();
-            const rNull = makePortSocket(pNull as unknown as MessagePort);
-            const snT = track(rNull.start);
-            rNull.create();
-            pNull.sendToShell({ type: "start", bytes: "bad" });
-            await settle();
-            const sbRes = sbT();
-            const snRes = snT();
+            // (The room's own messages say that no start is to be waited for.)
+            const starts = [a, b, c].map(({ start }) => {
+              const s = start();
+              return s.state != "ok" ? s.state : s.value && new Uint8Array(s.value).join();
+            });
             ok(
-              firstNoAttach &&
-                droppedBeforeOpen &&
-                startVal === null &&
-                evs.join("|") == "open|message:bin:9,8|message:bin:4|message:str:cmt|message:str:pong|close:1006:false" &&
-                postedText &&
-                postedSub &&
-                postedBuf &&
-                secondAttached &&
-                evs2.join("|") == "open" &&
-                detachCount == 1 &&
-                s3Evs.join("|") == "open|close:4409" &&
-                sbRes.state == "ok" &&
-                sbRes.value instanceof ArrayBuffer &&
-                new Uint8Array(sbRes.value).join(",") == "3,4" &&
-                snRes.state == "ok" &&
-                snRes.value === null,
-              `portSocket failed: evs=${evs.join("|")} txt=${postedText} sub=${postedSub} buf=${postedBuf} det=${detachCount} s3=${s3Evs.join("|")}`
+              a.heard.join("|") == "open:ep-1|message:9,8|comments|closed:again" &&
+                posted &&
+                shut &&
+                JSON.stringify(starts) == JSON.stringify([null, "3,4", null]),
+              `link wire failed: heard=${a.heard.join("|")} posted=${posted} shut=${shut} starts=${JSON.stringify(starts)}`
             );
           } else {
             const bridge = makeCommentBridge("https://app.example");

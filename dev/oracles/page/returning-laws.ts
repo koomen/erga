@@ -7,12 +7,7 @@
 // (case "synced") → its then: equal, as only `empty` has `kept`, and `room` gives the same state and no effects.
 
 import { Arbitrary, Schema } from "effect";
-import {
-  holdsState as realHoldsState,
-  replicaStep as realReplicaStep,
-  STARTING as REAL_STARTING,
-  type ReplicaEvent,
-} from "../../../page-runtime/room/replica-state.ts";
+import { replicaStep as realReplicaStep, STARTING as REAL_STARTING, type ReplicaEvent } from "../../../page-runtime/room/replica-state.ts";
 import { defineOracle, differs, type Observation, pass, violation } from "../index.ts";
 import { TOY_STARTING, toyHoldsState, toyReplicaStep } from "./toy.ts";
 import "./room-kept.ts";
@@ -48,8 +43,7 @@ function driveReplica(
   h: ReplicaHistory,
   observe: (checkpoint: string, value: unknown) => void,
   start: typeof REAL_STARTING,
-  stepFn: typeof realReplicaStep,
-  holdsFn: typeof realHoldsState
+  stepFn: typeof realReplicaStep
 ): void {
   let r = start;
   let readyCount = 0;
@@ -63,7 +57,7 @@ function driveReplica(
     if (r.at === "room") observe("reach", "room");
     if (prev.at === "starting" && prev.synced && (e.type === "synced" || (e.type === "started" && e.got)))
       observe("reach", "synced-then-second-ready-event");
-    return { state: r, effects: t.effects, holds: holdsFn(r) };
+    return { state: r, effects: t.effects, holds: toyHoldsState(r) };
   });
   observe("readyCount", readyCount);
   observe("steps", steps);
@@ -126,8 +120,8 @@ defineOracle({
     return { readyCount, steps };
   },
   targets: [
-    { name: "real", kind: "real", drive: (h, o) => driveReplica(h, o, REAL_STARTING, realReplicaStep, realHoldsState) },
-    { name: "toy", kind: "toy", drive: (h, o) => driveReplica(h, o, TOY_STARTING, toyReplicaStep, toyHoldsState) },
+    { name: "real", kind: "real", drive: (h, o) => driveReplica(h, o, REAL_STARTING, realReplicaStep) },
+    { name: "toy", kind: "toy", drive: (h, o) => driveReplica(h, o, TOY_STARTING, toyReplicaStep) },
   ],
   check: (_h, trace, exp) => {
     const readyCount = obsOf(trace, "readyCount") as number;

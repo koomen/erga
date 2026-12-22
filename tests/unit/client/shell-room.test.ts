@@ -62,9 +62,7 @@ afterEach(() => {
   (globalThis as unknown as { localStorage: Storage }).localStorage = origStorage;
 });
 
-function makeRoom(
-  opts: { early?: FakeSocket; keep?: string; onReload?: () => void; relay?: boolean; start?: Promise<ArrayBuffer | null> } = {}
-) {
+function makeRoom(opts: { early?: FakeSocket; keep?: string; onReload?: () => void; start?: Promise<ArrayBuffer | null> } = {}) {
   const sockets: FakeSocket[] = [];
   const events: SocketEvent[] = [];
   const statuses: RoomStatus[] = [];
@@ -74,7 +72,6 @@ function makeRoom(
     early: opts.early as unknown as EarlySocket | undefined,
     keep: opts.keep,
     start: opts.start,
-    relay: opts.relay ?? !!opts.start,
     onEvent: (m) => events.push(m),
     onPresence: () => presenceChanges++,
     onStatus: (s) => statuses.push(s),
@@ -88,14 +85,14 @@ function makeRoom(
   return { room, sockets, events, statuses, presenceChanges: () => presenceChanges };
 }
 
-test("early socket handoff delivers buffered hello and presence, and ignores binary frames and PONG", async () => {
+test("early socket handoff delivers buffered hello and presence, and ignores PONG", async () => {
   const early = new FakeSocket("ws://erga.test/d/doc1/api/room?events=1&shell=1");
   early.readyState = 1;
   const list: ShellPresence[] = [
     { client: 1, user: { user: "ada", name: "Ada", color: "#2f6fec", kind: "person" }, cursorPath: "index.html", activeAt: 10 },
     { client: 2, user: { user: "bo", name: "Bo", color: "#d6409f", kind: "person" }, cursorPath: "index.html", activeAt: 20 },
   ];
-  early.early = [JSON.stringify(HELLO), JSON.stringify({ type: "presence", list }), PONG, new ArrayBuffer(4)];
+  early.early = [JSON.stringify(HELLO), JSON.stringify({ type: "presence", list }), PONG];
 
   const { room, sockets, events, statuses, presenceChanges } = makeRoom({ early });
   expect(sockets.length).toBe(0);
@@ -169,11 +166,11 @@ test("4404 marks status gone and rejects hello; 4403 reloads; 4408 reconnects", 
 
 test("offline fallback resolves hello from localStorage cache and keeps retrying", async () => {
   store.set("erga:hello:/d/doc1", JSON.stringify(HELLO));
-  const { room, sockets } = makeRoom({ keep: "/d/doc1", relay: true });
+  const { room, sockets } = makeRoom({ keep: "/d/doc1" });
   const frame = framePortNow(room);
   // First connect fails while offline -> resolves hello from cache instead of refusing.
   sockets[0].close(1006);
-  expect(frame.heard).toEqual([START_NONE, { type: "close", code: 1006, known: true }]);
+  expect(frame.heard).toEqual([START_NONE, AGAIN]);
   expect(await room.hello).toEqual(HELLO);
   expect(room.status).toBe("down");
   await until(() => sockets.length == 2, 2000);
@@ -222,10 +219,14 @@ test("sendTitle sends JSON title frame, resolves on title-ack, and rejects pendi
   room.close();
 });
 
-// ------------------------------------------------------------------ the frame's editor, on the room's port (relay)
+// ------------------------------------------------------------------ the frame's editor, on its link to the room
 
 /** What a port hears first when the shell asked for no start, or its answer cannot be used. */
 const START_NONE = { type: "start", bytes: null };
+/** The socket closed, and the shell tries again. */
+const AGAIN = { type: "close", end: "again" };
+const OPEN = { type: "open", epoch: "ep1" };
+const bytesOf = (m: unknown) => (m instanceof ArrayBuffer ? [...new Uint8Array(m)] : m);
 
 /** The frame's end of the room's port, with no wait in it: what the shell says to the frame, and the frame's bytes to the shell. */
 function framePortNow(room: ShellRoom) {
@@ -235,15 +236,12 @@ function framePortNow(room: ShellRoom) {
   return {
     heard,
     send: (bytes: number[]) => port.onmessage?.({ data: new Uint8Array(bytes).buffer } as MessageEvent),
-    /** The frame's editor opens its next socket on the port, after a close and its own wait (page-runtime/room/port-socket.ts). */
-    attach: () => port.onmessage?.({ data: { type: "attach" } } as MessageEvent),
   };
 }
 
 test("a socket is the frame's only from its hello: the room's messages wait for it, and nothing of the frame goes to the room before", () => {
-  const { room, sockets } = makeRoom({ relay: true });
+  const { room, sockets } = makeRoom();
   const frame = framePortNow(room);
-  const bytesOf = (m: unknown) => (m instanceof ArrayBuffer ? [...new Uint8Array(m)] : m);
   const sent = () => sockets[0].sent.filter((m) => typeof m != "string").map((m) => [...new Uint8Array(m as ArrayBuffer)]);
   sockets[0].open();
   // The room's first messages come before its hello (document/room/participants.ts), and the frame has edits of its own.
@@ -252,8 +250,8 @@ test("a socket is the frame's only from its hello: the room's messages wait for 
   expect([frame.heard, sent()]).toEqual([[START_NONE], []]);
   // The hello says which history the socket is on: the frame hears that it is open, and then what had come.
   sockets[0].receive(JSON.stringify(HELLO));
-  expect(frame.heard.map(bytesOf)).toEqual([START_NONE, { type: "open" }, [0, 0, 7]]);
-  // (What the frame sent before never goes: it sends its state again when its socket opens.)
+  expect(frame.heard.map(bytesOf)).toEqual([START_NONE, OPEN, [0, 0, 7]]);
+  // (What the frame sent before never goes: it sends its state again when its link opens.)
   frame.send([0, 2, 2]);
   expect(sent()).toEqual([[0, 2, 2]]);
   // The next socket is held back the same way.
@@ -263,71 +261,10 @@ test("a socket is the frame's only from its hello: the room's messages wait for 
   room.close();
 });
 
-// Before, the frame heard only "close" of such a socket: its editor counted three of them as a refusal and gave up for
-// good, while the shell went on and joined.
-test("a socket that closed before its hello was open, to the frame too; what it said is not kept for the next socket", () => {
-  jest.useFakeTimers();
-  try {
-    const { room, sockets } = makeRoom({ relay: true });
-    const frame = framePortNow(room);
-    const bytesOf = (m: unknown) => (m instanceof ArrayBuffer ? [...new Uint8Array(m)] : m);
-    // The server lets the socket in, the room's first messages come, and it closes before its hello.
-    sockets[0].open();
-    sockets[0].receive(new Uint8Array([0, 0, 7]).buffer);
-    sockets[0].close(1006);
-    expect(frame.heard).toEqual([START_NONE, { type: "open" }, { type: "close", code: 1006, known: false }]);
-    // A socket that never opens is a failure, to the frame too: only its close.
-    frame.attach();
-    jest.advanceTimersByTime(3000);
-    sockets[1].close(1006);
-    expect(frame.heard.slice(3)).toEqual([{ type: "close", code: 1006, known: false }]);
-    // The next one says hello: the frame hears what came on it, and nothing of the first socket's.
-    frame.attach();
-    jest.advanceTimersByTime(3000);
-    sockets[2].open();
-    sockets[2].receive(new Uint8Array([0, 0, 8]).buffer);
-    sockets[2].receive(JSON.stringify(HELLO));
-    expect(frame.heard.slice(4).map(bytesOf)).toEqual([{ type: "open" }, [0, 0, 8]]);
-    // One that said hello closes: the frame hears the close alone.
-    sockets[2].close(1006);
-    expect(frame.heard.slice(6)).toEqual([{ type: "close", code: 1006, known: true }]);
-    room.close();
-  } finally {
-    jest.useRealTimers();
-  }
-});
-
-// Pete's words typed offline that never reached the file (2026-12-11): the frame's editor opens its next socket after a
-// wait of its own, which may end after the shell's next socket said hello. The room's messages then went to the
-// frame's closed socket: its ask for what the frame has among them, so the frame never sent its offline edits.
-test("after a close, the frame hears nothing of the room until it attaches again: then all that came since the hello", () => {
-  jest.useFakeTimers();
-  try {
-    const { room, sockets } = makeRoom({ relay: true });
-    const frame = framePortNow(room);
-    const bytesOf = (m: unknown) => (m instanceof ArrayBuffer ? [...new Uint8Array(m)] : m);
-    sockets[0].open();
-    sockets[0].receive(JSON.stringify(HELLO));
-    sockets[0].close(1006);
-    const before = frame.heard.length;
-    // The shell's next socket is in, and the room asks (sync step 1) before the frame's editor is back.
-    jest.advanceTimersByTime(3000);
-    sockets[1].open();
-    sockets[1].receive(new Uint8Array([0, 0, 9]).buffer);
-    sockets[1].receive(JSON.stringify(HELLO));
-    expect(frame.heard.slice(before)).toEqual([]);
-    frame.attach();
-    expect(frame.heard.slice(before).map(bytesOf)).toEqual([{ type: "open" }, [0, 0, 9]]);
-    room.close();
-  } finally {
-    jest.useRealTimers();
-  }
-});
-
 test("a socket that never says hello is given up at its first ping, and tried again", () => {
   jest.useFakeTimers();
   try {
-    const { room, sockets } = makeRoom({ relay: true });
+    const { room, sockets } = makeRoom();
     sockets[0].open();
     sockets[0].receive(PONG);
     jest.advanceTimersByTime(31_000);
@@ -411,7 +348,7 @@ test("a first socket on another history than the start's is refused as 4409: the
   sockets[0].open();
   sockets[0].receive(JSON.stringify({ ...HELLO, epoch: "ep2" }));
   expect([reloaded, events, sockets.length]).toEqual([1, [], 1]);
-  await until(() => frame.heard.some((m) => (m as { type?: string; code?: number }).code == 4409), 2000);
+  await until(() => frame.heard.some((m) => (m as { end?: string }).end == "stale"), 2000);
   frame.close();
   room.close();
 });
@@ -425,10 +362,9 @@ test("a socket that fails before its hello is opened again with the start's hist
   room.close();
 });
 
-test("a frame's editor that attaches again hears what the files hold of each doc: the tree's and each text's last stored message", () => {
-  const { room, sockets } = makeRoom({ relay: true });
-  const frame = framePortNow(room);
-  const bytesOf = (m: unknown) => (m instanceof ArrayBuffer ? [...new Uint8Array(m)] : m);
+test("a frame that loads again hears what the files hold of each doc: the tree's and each text's last stored message", () => {
+  const { room, sockets } = makeRoom();
+  framePortNow(room);
   sockets[0].open();
   sockets[0].receive(JSON.stringify(HELLO));
   // The tree's stored message (MSG_STORED, 4), two of text "ab"'s (MSG_DOC, 5, then its key, then 4), and a sync.
@@ -439,8 +375,6 @@ test("a frame's editor that attaches again hears what the files hold of each doc
     [0, 0, 9],
   ])
     sockets[0].receive(new Uint8Array(m).buffer);
-  const before = frame.heard.length;
-  frame.attach();
-  expect(frame.heard.slice(before).map(bytesOf)).toEqual([{ type: "open" }, [4, 1, 7, 1], [5, 2, 97, 98, 4, 1, 7, 3]]);
+  expect(framePortNow(room).heard.map(bytesOf)).toEqual([START_NONE, OPEN, [4, 1, 7, 1], [5, 2, 97, 98, 4, 1, 7, 3]]);
   room.close();
 });

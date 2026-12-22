@@ -27,8 +27,6 @@ export interface Kept {
   update: Uint8Array;
   /** Each doc's state vector in `update`, so a reload of the same epoch writes only the delta since what is already in IDB. */
   sv: Map<string, Uint8Array>;
-  /** What the replica's owner keeps beside it (the shell: the host's hello). */
-  extra?: unknown;
   /** Compact hash of each file's stored base text (`textHash`), so matching-epoch reloads skip reading or rewriting `bases`. */
   baseHashes?: Record<string, string>;
 }
@@ -118,7 +116,7 @@ const result = <T>(r: IDBRequest<T>) =>
     r.onerror = () => reject(r.error);
   });
 
-type Room = { name: string; epoch: string; extra?: unknown; at: number };
+type Room = { name: string; epoch: string; at: number };
 type Row = { name: string; update: Uint8Array; docs?: true };
 type BaseRow = { name: string; path: string; text?: string; hashes?: Record<string, string> };
 
@@ -152,7 +150,7 @@ export function readKept(name: string): Promise<Kept | null> {
       updates.add({ name, update, docs: true } satisfies Row);
     }
     await done(tx);
-    return { epoch: room.epoch, update, sv: docsVectors(update), extra: room.extra, baseHashes: indexRow?.hashes };
+    return { epoch: room.epoch, update, sv: docsVectors(update), baseHashes: indexRow?.hashes };
   });
 }
 
@@ -190,7 +188,7 @@ export interface Keeper {
  * `initialSv` when IDB already holds `epoch`), then coalesced updates as they come. A replica of another history kept
  * there before is replaced; if another replaces this one, it stops (keeper-state.ts).
  */
-export function keepReplica(name: string, set: DocSet, epoch: string, extra?: unknown, initialSv?: Map<string, Uint8Array>): Keeper {
+export function keepReplica(name: string, set: DocSet, epoch: string, initialSv?: Map<string, Uint8Array>): Keeper {
   let pending: [key: string, update: Uint8Array][] = [],
     pendingBase: Record<string, string | null> | null = null,
     state: Keeping = "fresh";
@@ -229,7 +227,7 @@ export function keepReplica(name: string, set: DocSet, epoch: string, extra?: un
           for (const k of await result(bases.index("name").getAllKeys(name))) bases.delete(k);
         }
         if (effect == "record") {
-          rooms.put({ name, epoch, extra, at: Date.now() });
+          rooms.put({ name, epoch, at: Date.now() });
           if (texts) {
             const bases = tx.objectStore(BASES);
             const idx = cleared ? undefined : ((await result(bases.get([name, HASH_PATH]))) as BaseRow | undefined);

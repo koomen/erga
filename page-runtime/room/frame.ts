@@ -29,7 +29,8 @@ import { changesBetween } from "../../document/model/changes";
 import { authors, textAt } from "../../document/model/content";
 import { colorFor, type Author } from "../../shared/author";
 import type { UploadsMessage } from "../../contracts/room/socket";
-import { makeCommentBridge, makePortSocket } from "./port-socket";
+import { makeCommentBridge } from "./comment-bridge";
+import { portLink } from "./room-link";
 import { mountMenus } from "./menus";
 import { caretContext } from "./context";
 import { GUARD_NOT_TEXT, sourceDigest } from "../../shared/page-html";
@@ -181,7 +182,6 @@ window.addEventListener("message", (e: MessageEvent) => {
     signedOut = true;
     drafts?.clear();
     drafts = null;
-    collab?.signedOut();
   } else if (e.data?.type == "erga-notes") setNotes(e.data.notes);
   else if (e.data?.type == "erga-corners") setCorners(e.data.corners);
   else if (e.data?.type == "erga-full") wasFull ||= e.data.on === true && !!page;
@@ -305,7 +305,7 @@ const typingAgent = (a: Author | null): TypingAgent | null =>
 
 /** Whether this origin holds nothing but this document: then the replica and the page are kept in this browser. */
 let own = false;
-/** The viewer says that this browser is signed out: the room's socket tries no more (collab.ts, signedOut). */
+/** The viewer says that this browser is signed out. */
 let signedOut = false;
 
 /** The page's own scripts have run: its modules run before DOMContentLoaded (which may be over when this script runs). */
@@ -360,20 +360,15 @@ const frameHandle = {
   },
 };
 
-/** The page's own replica, synced over the viewer shell's relayed MessagePort. */
+/** The page's own replica, on its link to the room. */
 function join(run: number) {
   const m = editing()!;
   if (own) pageCopy ??= keepPageViaShell(SHELL, m.path, () => collab?.current() ?? "");
-  const relayPort = window.__ergaReader?.roomPort ?? null;
-  // (With the start's answer, if the shell has it: the editor opens from the room's state before the socket is up.)
-  const relay = relayPort ? makePortSocket(relayPort) : null;
   drafts = own && !m.comment && !signedOut ? recovery(m.doc, m.me.user) : null;
   const c = (collab = new Collab({
-    ...(relay ? { createSocket: relay.create, start: relay.start } : {}),
-    url: () => "ws://erga-relay.invalid/room",
-    onEvent: (msg) => {
-      if (msg.type == "comments") void comments?.refresh();
-    },
+    // (The threads are read again each time the link opens: a "comments" said while it was down never came.)
+    link: portLink(window.__ergaReader!.roomPort!, () => void comments?.refresh()),
+    onOpen: () => void comments?.refresh(),
     // (Standing by, the page is the viewer's to show: it loads each change itself, client/viewer/live.ts.)
     onRemote: (changes, author) => {
       if (!page) return;
@@ -397,18 +392,12 @@ function join(run: number) {
       });
     },
     onPresence: () => queuePeers(),
-    // (Back after a drop: the "comments" said while it was down never came, so the threads are read again.)
-    onStatus: (status) => {
-      if (status == "up") void comments?.refresh();
-    },
-    // (Standing by, the page stays: it leaves the room, and the viewer's next word joins it afresh.)
-    onStale: () => (editing()?.mode == "edit" ? location.reload() : send({ type: "view" })),
+    onStale: () => location.reload(),
     // (Not a commenter's: their room has no file for editors only, and kept, it would go on lacking them once they may
     // edit. document/model/editors-only.ts)
     ...(own && !m.comment ? { keep: m.doc, fresh: carrying(m.path) } : {}),
     ...(drafts ? { onDraft: drafts.keep } : {}),
   }));
-  if (signedOut) c.signedOut();
   // (No presence yet: the editor brings it as it goes on the page.)
   c.join(m.me, m.path, null);
   // A text file beside the page, for the page's own script (ergaEditor.file: file-handle.ts). None while the editor is
@@ -778,7 +767,7 @@ function person(login: string) {
 }
 
 /**
- * Narrow shell bridge for comment list/resolve/reopen (port-socket.ts -> client/common/comment-box.ts), so the frame
+ * Narrow shell bridge for comment list/resolve/reopen (comment-bridge.ts -> client/common/comment-box.ts), so the frame
  * needs no edit key for comments. Comment writes (add, reply, edit) stay in the shell's comment box.
  */
 const commentBridge = makeCommentBridge(SHELL);

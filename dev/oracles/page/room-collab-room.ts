@@ -1,10 +1,10 @@
-// The room that the collab law (./room-collab.ts) plays against: a fake socket, the room's side of the wire, the host
+// The room that the collab law (./room-collab.ts) plays against: a fake link, the room's side of it, the host
 // of a tab (window, storage, timers), and a tab opened on it.
 
 import { ChangeSet, Text } from "@codemirror/state";
 import * as Y from "yjs";
 import type { Hello } from "../../../contracts/http/document.ts";
-import { encodeStart, PING, PONG } from "../../../contracts/room/socket.ts";
+import { encodeStart, type LinkEnd, MERGE_FELL_BACK } from "../../../contracts/room/socket.ts";
 import * as R from "../../../contracts/room/yjs.ts";
 import {
   DocSet,
@@ -19,6 +19,7 @@ import {
   texts,
 } from "../../../document/model/content.ts";
 import { Collab, type CollabOptions } from "../../../page-runtime/room/collab.ts";
+import type { LinkEvents, RoomLink } from "../../../page-runtime/room/room-link.ts";
 import type { Author } from "../../../shared/author.ts";
 import { flushMicrotasks, saveGlobals, withFakeTimers } from "./room-timers.ts";
 import { createFakeIndexedDB } from "../../../tests/helpers/fake-indexeddb.ts";
@@ -35,41 +36,50 @@ export async function settledOr<T, F>(p: Promise<T>, fallback: F, failed = fallb
 }
 export const refused = (p: Promise<unknown>) => settledOr<unknown, boolean>(p, false, true).then((v) => v === true);
 export const started = (c: Collab) => settledOr(c.ready(500), "not ready");
-export const epochOf = async (c: Collab) => (await settledOr(c.hello, null))?.epoch;
+/** The history that a tab holds. */
+export const epochOf = (c: Collab) => roomInfo(c.doc).get("epoch");
 
-export class FakeSocket {
-  binaryType = "";
-  bufferedAmount = 0;
-  onopen: (() => void) | null = null;
-  onmessage: ((e: { data: string | ArrayBuffer }) => void) | null = null;
-  onclose: ((e: { code: number }) => void) | null = null;
-  early?: (string | ArrayBuffer)[];
+/** A tab's link to the room (page-runtime/room/room-link.ts), which opens and closes as a script says. */
+export class FakeLink implements RoomLink {
+  up = false;
+  /** Whether the tab closed it (it hears no more), and all that it sent; `fresh`: since the link last opened. */
+  closed = false;
   sent: (Uint8Array | string)[] = [];
+  private from = 0;
   /** How many of `sent` the room has taken. */
   read = 0;
-  closedCount = 0;
+  private on!: LinkEvents;
 
-  constructor(
-    readonly url: string,
-    public readyState: number = WebSocket.CONNECTING
-  ) {}
-  send(data: Uint8Array | string) {
-    this.sent.push(typeof data == "string" ? data : new Uint8Array(data));
+  constructor(readonly start: Promise<ArrayBuffer | null>) {}
+  get fresh() {
+    return this.sent.slice(this.from);
+  }
+  listen(on: LinkEvents) {
+    this.on = on;
+  }
+  send(m: Uint8Array) {
+    this.sent.push(new Uint8Array(m));
+  }
+  fellBack() {
+    this.sent.push(MERGE_FELL_BACK);
   }
   close() {
-    this.closedCount++;
-    this.closes(1000);
+    this.closed = true;
+    this.up = false;
   }
-  opens() {
-    this.readyState = WebSocket.OPEN;
-    this.onopen?.();
+  opens(epoch = "ep-1") {
+    if (this.closed) return;
+    this.up = true;
+    this.from = this.sent.length;
+    this.on.opened(epoch);
   }
-  hears(data: string | ArrayBuffer) {
-    this.onmessage?.({ data });
+  hears(data: ArrayBuffer) {
+    if (this.up) this.on.message(data);
   }
-  closes(code: number) {
-    this.readyState = WebSocket.CLOSED;
-    this.onclose?.({ code });
+  closes(end: LinkEnd = "again") {
+    this.up = false;
+    if (this.closed) return;
+    this.on.closed(end);
   }
 }
 
@@ -96,14 +106,14 @@ const person = (name: string): Author => ({ user: `u-${name.toLowerCase()}`, nam
 export const [ADA, BOB, CAT] = ["Ada", "Bob", "Cat"].map(person);
 export const BOT: Author = { ...ADA, name: "Ada, via their agent", kind: "agent", via: "their agent" };
 
-/** The room as a tab's socket sees it (document/room/room.ts): one history, what its files hold, and another person. */
+/** The room as a tab's link has it (document/room/room.ts): one history, what its files hold, and another person. */
 export class Room {
   gen = 0;
   doc!: DocSet;
   other!: DocSet;
   filed = new Map<number, number>();
   private texts: Record<string, string> = {};
-  socks: FakeSocket[] = [];
+  links = new Set<FakeLink>();
   /** Who it knows is here; whose each transaction of a tab's was. */
   here = new Map<number, { user?: Author } | null>();
   by: (string | null)[] = [];
@@ -117,9 +127,10 @@ export class Room {
   text(path = PAGE) {
     return textAt(this.doc, path)?.toString() ?? "";
   }
-  /** A new history from the files' text: each socket of the one before is refused. */
+  /** A new history from the files' text: each link of the one before closes. */
   begin(texts = this.texts) {
-    const before = this.socks.splice(0);
+    const before = [...this.links];
+    this.links.clear();
     this.gen++;
     const doc = (this.doc = new DocSet()),
       other = (this.other = new DocSet());
@@ -127,10 +138,10 @@ export class Room {
     for (const [path, text] of Object.entries(texts)) putText(doc, path, new Y.Text(text));
     doc.tree.on("update", (u: Uint8Array, from: unknown) => {
       if (from != other.tree) Y.applyUpdate(other.tree, u, doc.tree);
-      for (const ws of this.socks) if (ws != from) ws.hears(updateFrame(u));
+      for (const link of this.links) if (link != from) link.hears(updateFrame(u));
     });
     doc.tree.on("afterTransaction", (tr: Y.Transaction) => {
-      if (tr.origin instanceof FakeSocket) this.by.push(authorOf(doc.tree, tr)?.name ?? null);
+      if (tr.origin instanceof FakeLink) this.by.push(authorOf(doc.tree, tr)?.name ?? null);
     });
     Y.applyUpdate(other.tree, Y.encodeStateAsUpdate(doc.tree), doc.tree);
     other.tree.on("update", (u: Uint8Array, from: unknown) => {
@@ -138,13 +149,13 @@ export class Room {
     });
     introduce(other.tree, BOB);
     this.store();
-    for (const ws of before) ws.closes(4409);
+    for (const link of before) link.closes("stale");
   }
   /** The files hold all of the history now, and the room says so. */
   store() {
     this.filed = Y.decodeStateVector(Y.encodeStateVector(this.doc.tree));
     this.texts = Object.fromEntries(texts(this.doc).map(([path, t]) => [path, t.toString()]));
-    for (const ws of this.socks) ws.hears(this.stored());
+    for (const link of this.links) link.hears(this.stored());
   }
   private stored() {
     return frame(R.MSG_STORED, (e) => R.writeVector(e, this.filed));
@@ -153,32 +164,33 @@ export class Room {
   start() {
     return toBuf(encodeStart(makeHello(this.epoch), ["", Y.encodeStateAsUpdate(this.doc.tree)]));
   }
-  /** A socket opens. One that names another history is closed (4409). */
-  accept(ws: FakeSocket) {
-    ws.opens();
-    const held = new URL(ws.url).searchParams.get("epoch");
-    if (held && held != this.epoch) return ws.closes(4409);
-    this.socks.push(ws);
-    const step1 = frame(R.MSG_SYNC, (e) => R.writeSyncStep1(e, this.doc.tree));
-    for (const m of [JSON.stringify(makeHello(this.epoch)), JSON.stringify({ type: "joined" }), step1, this.stored()]) ws.hears(m);
+  /** A tab's link opens (it stays closed if the tab holds another history), and says what each new tab hears. */
+  accept(link: FakeLink) {
+    link.opens(this.epoch);
+    if (!link.up) return;
+    this.links.add(link);
+    link.hears(frame(R.MSG_SYNC, (e) => R.writeSyncStep1(e, this.doc.tree)));
+    link.hears(this.stored());
     this.pump();
   }
   /** Takes what the tabs sent since. Whether there was any. */
   pump(): boolean {
     let any = false;
-    for (const ws of this.socks) for (; ws.read < ws.sent.length; any = true) this.take(ws, ws.sent[ws.read++]);
-    this.socks = this.socks.filter((ws) => ws.readyState == WebSocket.OPEN);
+    for (const link of this.links) {
+      for (; link.read < link.sent.length; any = true) this.take(link, link.sent[link.read++]);
+      if (!link.up) this.links.delete(link);
+    }
     return any;
   }
-  private take(ws: FakeSocket, m: Uint8Array | string) {
-    if (typeof m == "string") return m == PING ? ws.hears(PONG) : undefined;
+  private take(link: FakeLink, m: Uint8Array | string) {
+    if (typeof m == "string") return;
     const d = new R.Decoder(m),
       type = d.readUint();
     if (type == R.MSG_SYNC) {
       const reply = new R.Encoder();
       reply.writeUint(R.MSG_SYNC);
-      R.readSyncMessage(d, reply, this.doc.tree, ws);
-      if (reply.length > 1) ws.hears(toBuf(reply.toBytes()));
+      R.readSyncMessage(d, reply, this.doc.tree, link);
+      if (reply.length > 1) link.hears(toBuf(reply.toBytes()));
     } else if (type == R.MSG_AWARENESS) {
       const u = new R.Decoder(d.readBytes());
       for (let n = u.readUint(); n > 0; n--) {
@@ -212,11 +224,8 @@ export class Room {
 
 export function makeHost() {
   let win = new EventTarget();
-  const intervals: { fn: () => void; ms: number; cleared: boolean }[] = [];
   const idb = createFakeIndexedDB();
   const host = {
-    intervals,
-    reloaded: 0,
     focus: true,
     fire: (type: string) => void win.dispatchEvent(new Event(type)),
     /** The page went: nothing of it hears the window any more. */
@@ -228,20 +237,13 @@ export function makeHost() {
   };
   const addEventListener = (...a: Parameters<EventTarget["addEventListener"]>) => win.addEventListener(...a);
   const removeEventListener = (...a: Parameters<EventTarget["removeEventListener"]>) => win.removeEventListener(...a);
-  const setInterval = (fn: () => void, ms: number) => intervals.push({ fn, ms, cleared: false });
-  const clearInterval = (id: number) => {
-    if (intervals[id - 1]) intervals[id - 1].cleared = true;
-  };
   const document = { hidden: false, hasFocus: () => host.focus, addEventListener, removeEventListener };
   const setTimeout = (...args: Parameters<typeof globalThis.setTimeout>) => globalThis.setTimeout(...args);
   const globals = {
-    window: { document, setTimeout, setInterval, addEventListener, removeEventListener },
+    window: { document, setTimeout, addEventListener, removeEventListener },
     document,
-    location: { reload: () => host.reloaded++ },
     addEventListener,
     removeEventListener,
-    setInterval,
-    clearInterval,
     indexedDB: idb.indexedDB,
   };
   const saved = saveGlobals(Object.keys(globals));
@@ -251,26 +253,24 @@ export function makeHost() {
 export type Host = ReturnType<typeof makeHost>;
 
 /**
- * A tab's replica on fake sockets. `log`: its statuses, each remote edit and a stale history, in order. `editor`: the
+ * A tab's replica on a fake link. `log`: each time its link opened, each remote edit and a stale history, in order. `editor`: the
  * text an editor would hold (what it started from, with each change it was given).
  */
-export function openTab(log: string[], opts: Partial<CollabOptions> = {}) {
+export function openTab(
+  log: string[],
+  { start = Promise.resolve(null), ...opts }: Partial<CollabOptions> & { start?: Promise<ArrayBuffer | null> } = {}
+) {
+  const link = new FakeLink(start);
   const t = {
-    socks: [] as FakeSocket[],
+    link,
     editor: "",
-    events: [] as string[],
     by: [] as (string | null)[],
     files: [] as string[],
     presence: 0,
   };
   const c = new Collab({
-    url: (q) => `wss://room.example.com/ws?${q}`,
-    createSocket: (u) => {
-      const ws = new FakeSocket(u);
-      t.socks.push(ws);
-      return ws as unknown as WebSocket;
-    },
-    onEvent: (m) => t.events.push(m.type),
+    link,
+    onOpen: () => log.push("up"),
     onRemote: (changes, by) => {
       // (Text came and went while the tab was away: no change for the editor.)
       if (changes.empty) return;
@@ -280,7 +280,6 @@ export function openTab(log: string[], opts: Partial<CollabOptions> = {}) {
     },
     onFiles: (paths) => t.files.push([...paths].sort().join("+")),
     onPresence: () => t.presence++,
-    onStatus: (s) => log.push(s),
     onStale: () => log.push("stale"),
     ...opts,
   });

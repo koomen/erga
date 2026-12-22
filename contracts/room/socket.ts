@@ -22,6 +22,25 @@ export const PING = "ping",
  */
 export const MERGE_FELL_BACK = "merge-fell-back";
 
+/**
+ * How a page's link to its room ended (page-runtime/room/room-link.ts). again: the shell's socket closed, and the shell
+ * tries again. stale: the page must load again (the room lost the history that it holds, or what this person may see
+ * changed). over: the shell tries no more, and says why itself.
+ */
+export type LinkEnd = "again" | "stale" | "over";
+/**
+ * What the shell says to the page on the room's port, in order: one time the start's answer (null: it has none); then,
+ * for each socket that is in the room, `open`, the room's messages, and `close`.
+ */
+export type ToRoomPort =
+  | { type: "start"; bytes: ArrayBuffer | null }
+  | { type: "open"; epoch: string }
+  | ArrayBuffer
+  | { type: "comments" }
+  | { type: "close"; end: LinkEnd };
+/** What the page says to the room on that port: nothing else of the page's goes on the shell's socket. */
+export type FromRoomPort = ArrayBuffer | typeof MERGE_FELL_BACK;
+
 /** What a page says once its document's socket closed with 4404: the document was deleted, and it never comes back. */
 export const DELETED_NOTE = "This document was deleted.";
 

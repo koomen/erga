@@ -51,7 +51,6 @@ const KeptCaseSchema = Schema.Struct({
   edit1: Schema.Literals([" foo", " bar"]),
   edit2: Schema.Literals(["!", "?"]),
   timescale: Schema.Literals([1, 0.5]),
-  extraTag: Schema.Literals(["shell-v1", "page-v2"]),
 });
 
 function docText(doc: DocSet): string {
@@ -95,11 +94,11 @@ defineOracle({
           "kept-stop-discard-and-save",
           "kept-signout-blocks-and-undoes",
         ],
-        history: { room: "doc-a", initialText: "hello", edit1: " foo", edit2: "!", timescale: 1, extraTag: "shell-v1" },
+        history: { room: "doc-a", initialText: "hello", edit1: " foo", edit2: "!", timescale: 1 },
       },
       {
         name: "scaled-doc-b-full-lifecycle",
-        history: { room: "doc-b", initialText: "world", edit1: " bar", edit2: "?", timescale: 0.5, extraTag: "page-v2" },
+        history: { room: "doc-b", initialText: "world", edit1: " bar", edit2: "?", timescale: 0.5 },
       },
     ],
   },
@@ -130,7 +129,6 @@ defineOracle({
     },
     lifecycle: {
       freshText: h.initialText,
-      freshExtra: { tag: h.extraTag },
       freshBaseHashes: { "index.html": referenceTextHash(h.initialText), "keep.txt": referenceTextHash("k") },
       debounceDelay: COALESCE_DEBOUNCE_MS * h.timescale,
       maxWaitDelay: COALESCE_MAX_WAIT_MS * h.timescale,
@@ -266,7 +264,7 @@ defineOracle({
           const lifecycle = await withFakeTimers(async (timers) => {
             const doc1 = new DocSet();
             doc1.tree.getText("main").insert(0, h.initialText);
-            const k1 = keepReplica(h.room, doc1, "e1", { tag: h.extraTag });
+            const k1 = keepReplica(h.room, doc1, "e1");
             k1.base({ "index.html": h.initialText });
             k1.base({ "keep.txt": "k" });
             await flushMicrotasks(24);
@@ -312,7 +310,7 @@ defineOracle({
             // Reload same epoch with matching initialSv -> empty delta skipped (updateCount stays 1!)
             const beforeReloadRows = idb.updateCount(h.room);
             const docReload = setOf(mergedRead!.update);
-            const kReload = keepReplica(h.room, docReload, "e1", { tag: h.extraTag }, mergedRead!.sv);
+            const kReload = keepReplica(h.room, docReload, "e1", mergedRead!.sv);
             await flushMicrotasks(24);
             const sameEpochEmptyDeltaSkipped = idb.updateCount(h.room) === beforeReloadRows;
             observe("reach", "kept-empty-delta-skipped");
@@ -321,7 +319,7 @@ defineOracle({
             // Reload same epoch with extra unsaved local edit -> delta > 2 bytes IS added!
             const docDelta = setOf(mergedRead!.update);
             docDelta.tree.getText("main").insert(docDelta.tree.getText("main").length, "+d");
-            const kDelta = keepReplica(h.room, docDelta, "e1", { tag: h.extraTag }, mergedRead!.sv);
+            const kDelta = keepReplica(h.room, docDelta, "e1", mergedRead!.sv);
             await flushMicrotasks(24);
             const sameEpochNonEmptyDeltaAdded = idb.updateCount(h.room) === beforeReloadRows + 1;
 
@@ -375,7 +373,7 @@ defineOracle({
             const stopFalseDiscarded = Boolean(afterDrop && !applyUpdateToText(afterDrop.update).endsWith("+drop"));
 
             const docSave = setOf(afterDrop!.update);
-            const kSave = keepReplica(h.room, docSave, "e1", undefined, afterDrop!.sv);
+            const kSave = keepReplica(h.room, docSave, "e1", afterDrop!.sv);
             await flushMicrotasks(24);
             docSave.tree.getText("main").insert(docSave.tree.getText("main").length, "+saved");
             await kSave.stop(true);
@@ -385,7 +383,7 @@ defineOracle({
 
             // Epoch replacement clears old updates/bases + refuses older keeper
             const docOld = setOf(afterSave!.update);
-            keepReplica(h.room, docOld, "e1", undefined, afterSave!.sv);
+            keepReplica(h.room, docOld, "e1", afterSave!.sv);
             await flushMicrotasks(24);
 
             // The new history's document has the old one's edits in it, and comes with the old state vector: the
@@ -393,7 +391,7 @@ defineOracle({
             const docNew = setOf(afterSave!.update);
             docNew.tree.getText("main").insert(0, "epoch2-");
             const e2Text = docText(docNew);
-            const kNew = keepReplica(h.room, docNew, "e2", { tag: "e2" }, afterSave!.sv);
+            const kNew = keepReplica(h.room, docNew, "e2", afterSave!.sv);
             kNew.base({ "new.html": "<p>e2</p>" });
             await flushMicrotasks(24);
             const e2Read = await readKept(h.room);
@@ -472,7 +470,6 @@ defineOracle({
 
             return {
               freshText: freshRead ? applyUpdateToText(freshRead.update) : "",
-              freshExtra: freshRead?.extra,
               freshBaseHashes: freshRead?.baseHashes,
               debounceDelay,
               maxWaitDelay,

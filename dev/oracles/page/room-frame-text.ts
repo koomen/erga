@@ -379,9 +379,9 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
       h().flushRafs();
       shown.push(cards());
       // The room says that the comments changed (and not with any other word): the page asks again.
-      port.deliver({ type: "text", data: `{"type":"other"}` });
+      port.deliver({ type: "start", bytes: null });
       const again = [ops().length];
-      port.deliver({ type: "text", data: `{"type":"comments"}` });
+      port.deliver({ type: "comments" });
       again.push(ops().length);
       await list([thread(room, "t1", "bob", "Hello")]);
       again.push(cards().length);
@@ -484,7 +484,7 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
       // Out of the editor, the comments are off the page, and the room's word asks for nothing.
       await s.word({ mode: "standby" });
       const n = ops().length;
-      port.deliver({ type: "text", data: `{"type":"comments"}` });
+      port.deliver({ type: "comments" });
       s.say({ type: "erga-comments", show: false });
       const off = [h().html.children.filter((c) => c.localName.startsWith("erga-")).length, ops().length - n];
       // (Back in, they are hidden: the viewer's last word holds.)

@@ -225,7 +225,6 @@ export async function checkShellRoomDocCacheBoundaries(): Promise<string | null>
       url: () => "wss://erga.example/d/d1/api/room?events=1&shell=1",
       start: startP,
       keep: "d1",
-      relay: true,
       onEvent: (m) => events.push(m),
       onPresence: () => c.presCount++,
       onStatus: (s) => statuses.push(s),
@@ -267,7 +266,7 @@ export async function checkShellRoomDocCacheBoundaries(): Promise<string | null>
       return fail("started() sends start bytes with transfer to waiting roomPort");
 
     // Socket opens -> sends PING; buffers up to 128 early binary frames before hello (129th dropped); MSG_STORED saved (non-MSG_STORED does not overwrite); hello opens port & flushes 128 with transfers
-    if (ws1.binaryType !== "arraybuffer") return fail("relay sets binaryType=arraybuffer");
+    if (ws1.binaryType !== "arraybuffer") return fail("the socket's binaryType is arraybuffer");
     ws1.readyState = 1;
     ws1.onopen?.();
     if (room.status !== "up" || !room.connected || ws1.sent[0] !== PING || statuses.at(-1) !== "up")
@@ -295,37 +294,17 @@ export async function checkShellRoomDocCacheBoundaries(): Promise<string | null>
     if (!(portMsgs.at(-1) instanceof ArrayBuffer) || new Uint8Array(portMsgs.at(-1))[1] !== 42)
       return fail("live binary frame forwards immediately");
 
-    // Port binary frame relays to ws1; unknown control msg does NOT detach; detach pauses; attach re-sends lastStored (tag 4, NOT 0!) + MSG_QUERY_AWARENESS
+    // Port binary frame relays to ws1
     ch1.port2.postMessage({ type: "noop" });
     await flush();
     const clientBin = new Uint8Array([0, 7]).buffer;
     ch1.port2.postMessage(clientBin, [clientBin]);
     await flush();
     if (!ws1.sent.some((x) => x instanceof ArrayBuffer && new Uint8Array(x)[1] === 7)) return fail("port ArrayBuffer relays to ws");
-    ch1.port2.postMessage({ type: "detach" });
-    await flush();
-    const sentBeforeDetach = ws1.sent.length;
-    ch1.port2.postMessage(new Uint8Array([0, 9]).buffer);
-    await flush();
-    if (ws1.sent.length !== sentBeforeDetach) return fail("detached port must not relay");
-    const msgsBeforeReattach = portMsgs.length;
-    const xfersBefore = ch1.port1.transfers.length;
-    ch1.port2.postMessage({ type: "attach" });
-    await flush();
-    const reattachSlice = portMsgs.slice(msgsBeforeReattach);
-    const storedReply = reattachSlice.find((m) => m instanceof ArrayBuffer);
-    if (
-      !storedReply ||
-      new Uint8Array(storedReply)[0] !== 4 ||
-      !ch1.port1.transfers.slice(xfersBefore).some((x) => x && x.length === 1) ||
-      !ws1.sent.some((x) => x instanceof Uint8Array && x[0] === 3)
-    )
-      return fail("re-attach sends lastStored (tag 4) with transfer and MSG_QUERY_AWARENESS");
-
     // Comments text frame relays to port; presence + others/shown/hasCaret (including undefined activeAt & tie-break)
     ws1.onmessage?.({ data: JSON.stringify({ type: "comments", items: [] }) });
     await flush();
-    if (!portMsgs.some((m) => m?.type === "text")) return fail("comments relays to port");
+    if (!portMsgs.some((m) => m?.type === "comments")) return fail("comments relays to port");
     const list: ShellPresence[] = [
       { client: 1, user: { kind: "person", user: "ada", name: "Ada", color: "#111" }, activeAt: 10, cursorPath: "a.html" },
       { client: 2, user: { kind: "person", user: "bob", name: "Bob", color: "#222" }, activeAt: 5, cursorPath: "b.html" },
@@ -403,16 +382,14 @@ export async function checkShellRoomDocCacheBoundaries(): Promise<string | null>
     retryEntry[1].fn();
     if (sockets.length !== 2 || !sockets[1]!.url.includes("&epoch=ep1")) return fail("reconnect appends &epoch=");
 
-    // Stale ws1 events ignored after ws2 becomes active; replacing livePort closes ch1.port1; unheard offline drop sends open+close without redundant onPresence
+    // Stale ws1 events ignored after ws2 becomes active; a new port closes the one before; a drop before the hello says no presence again
     const eventsBeforeStale = events.length;
     ws1.onmessage?.({ data: JSON.stringify({ type: "tree" }) });
     ws1.onclose?.({ code: 4404 });
     if (events.length !== eventsBeforeStale || eq(room.status, "gone")) return fail("stale socket events ignored");
     const ch2 = makePortPair();
-    const port2Msgs: any[] = [];
-    ch2.port2.onmessage = (e) => port2Msgs.push(e.data);
     room.attachRoomPort(ch2.port1);
-    if (!ch1.port1.closed) return fail("attachRoomPort closes previous livePort");
+    if (!ch1.port1.closed) return fail("attachRoomPort closes the port before");
     const ws2 = sockets[1]!;
     ws2.readyState = 1;
     ws2.onopen?.();
@@ -422,11 +399,6 @@ export async function checkShellRoomDocCacheBoundaries(): Promise<string | null>
     const ptRes = await mustResolve(pendingTitle);
     if (!ptRes.ok || ptRes.val !== false) return fail("drop fails pending sendTitle");
     if (!eq(c.presCount, 2)) return fail("empty presence close does not fire onPresence");
-    if (
-      port2Msgs.findIndex((m) => m?.type === "open") < 0 ||
-      port2Msgs.findIndex((m) => m?.type === "close") <= port2Msgs.findIndex((m) => m?.type === "open")
-    )
-      return fail("unheard close sends open then close to roomPort");
 
     // Reconnect -> 4403 while open emits status "down" and awaits clearDocCache BEFORE onReload
     const retry2 = [...timers.entries()].find(([, t]) => !t.interval);
@@ -443,7 +415,7 @@ export async function checkShellRoomDocCacheBoundaries(): Promise<string | null>
     ch1.port2.close();
     ch2.port2.close();
 
-    // 2. Start epoch mismatch -> drops with 4409 -> clears doc cache + location.reload(); URL without `?` appends `?epoch=` on relay reconnect!
+    // 2. Start epoch mismatch -> drops with 4409 -> clears doc cache + location.reload(); URL without `?` appends `?epoch=` on reconnect!
     const mSockets: FakeWS[] = [];
     c.locReloads = 0;
     const mismatchRoom = new ShellRoom({
@@ -460,29 +432,18 @@ export async function checkShellRoomDocCacheBoundaries(): Promise<string | null>
     });
     const mh = await mustResolve(mismatchRoom.hello);
     if (!mh.ok || mh.val.epoch !== "epA") return fail("mismatchRoom start hello");
-    if (mSockets[0]!.binaryType !== "blob") return fail("non-relay leaves binaryType=blob");
-    // Binary received when !relay is ignored
-    const chNoRelay = makePortPair();
-    const nrMsgs: any[] = [];
-    chNoRelay.port2.onmessage = (e) => nrMsgs.push(e.data);
-    mismatchRoom.attachRoomPort(chNoRelay.port1);
     mSockets[0]!.readyState = 1;
     mSockets[0]!.onopen?.();
-    mSockets[0]!.onmessage?.({ data: new Uint8Array([4, 1]).buffer });
-    await flush();
-    if (nrMsgs.some((m) => m instanceof ArrayBuffer)) return fail("!relay ignores binary");
     mSockets[0]!.onmessage?.({ data: JSON.stringify(mkHello("epB", true)) });
     await flush();
     if (!eq(c.locReloads, 1) || !eq(c.clearCalls, 2)) return fail(`epoch mismatch 4409 reload=${c.locReloads} clear=${c.clearCalls}`);
     mismatchRoom.close();
-    chNoRelay.port2.close();
 
-    // Relay reconnect URL without `?` uses `?epoch=` + non-editable start sends null start bytes with empty transfer!
+    // Reconnect URL without `?` uses `?epoch=` + non-editable start sends null start bytes with empty transfer!
     const qSockets: FakeWS[] = [];
     const rQuery = new ShellRoom({
       url: () => "wss://erga.example/d/d1/api/room",
       start: Promise.resolve(encodeStart(mkHello("epNE", false), ["", new Uint8Array()]).slice().buffer),
-      relay: true,
       onEvent: () => {},
       onPresence: () => {},
       onStatus: () => {},
@@ -514,7 +475,7 @@ export async function checkShellRoomDocCacheBoundaries(): Promise<string | null>
     const rtQ2 = [...timers.entries()].find(([, t]) => !t.interval);
     timers.delete(rtQ2![0]);
     rtQ2![1].fn();
-    if (!qSockets[2]!.url.endsWith("?epoch=epQ")) return fail(`relay ?epoch= url=${qSockets[2]!.url}`);
+    if (!qSockets[2]!.url.endsWith("?epoch=epQ")) return fail(`?epoch= url=${qSockets[2]!.url}`);
     rQuery.close();
     chNE.port2.close();
 

@@ -1,5 +1,5 @@
 // The menus at the caret, in the frame's text editor: the "/" menu of blocks and the "@" list of people
-// (templates/shared/text/ui/slash.ts). The people come from the shell over the comment bridge (port-socket.ts).
+// (templates/shared/text/ui/slash.ts). The people come from the shell over the comment bridge (comment-bridge.ts).
 
 import type { People, Slash, TextEditor, TextRuntime } from "../../contracts/page/editor";
 

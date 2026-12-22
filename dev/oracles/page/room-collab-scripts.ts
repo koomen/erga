@@ -1,11 +1,11 @@
 // The collab law's scripts (./room-collab.ts): fixed runs of one tab against the room, each with what it must give.
-// What random sessions cannot reach is here: the socket's phases and close codes, the calls at a reload, presence
-// only once the replica says so, a start and a hello of two histories, two tabs on one kept replica.
+// What random sessions cannot reach is here: how the link ends, the calls at a reload, presence only once the replica
+// says so, a start and a link of two histories, two tabs on one kept replica.
 
 import { mock } from "bun:test";
 import { ChangeSet } from "@codemirror/state";
 import * as Y from "yjs";
-import { MERGE_FELL_BACK, PING, PONG } from "../../../contracts/room/socket.ts";
+import { MERGE_FELL_BACK } from "../../../contracts/room/socket.ts";
 import * as R from "../../../contracts/room/yjs.ts";
 import {
   DocSet,
@@ -19,7 +19,7 @@ import {
   textAt,
   texts,
 } from "../../../document/model/content.ts";
-import { type CollabOptions, type EarlySocket } from "../../../page-runtime/room/collab.ts";
+import { SLOW_MS } from "../../../page-runtime/room/replica-state.ts";
 import { flushMicrotasks } from "./room-timers.ts";
 import {
   Timers,
@@ -28,8 +28,6 @@ import {
   refused,
   started,
   epochOf,
-  FakeSocket,
-  makeHello,
   frame,
   updateFrame,
   awarenessFrame,
@@ -42,17 +40,16 @@ import {
   Room,
   Host,
   openTab,
-  Tab,
 } from "./room-collab-room.ts";
 
 export const MODES = [
   "sync",
   "paths",
   "standby",
-  "ping",
+  "presence-goes-with-the-link",
   "ends",
   "reload",
-  "stale-hello",
+  "slow-new-history",
   "two-tabs",
   "offline-draft",
   "offline-draft-sync",
@@ -63,11 +60,9 @@ export type Script = { mode: (typeof MODES)[number] };
 export const EXPECTED: Record<Script["mode"], unknown> = {
   sync: {
     hello: "ep-1",
-    binary: "arraybuffer",
     beforeReady: ["Ada", null, 0],
     text: "<p>Hello</p>",
     tag: "Ada",
-    events: ["hello", "joined", "ping-ev"],
     typed: ["<p>Hello!</p>", "<p>Hello</p>", 2, "<p>Hello</p>", "Ada", false],
     quiet: [0, 0],
     remote: ["<p>Hello world</p>", ["Bob"], 0],
@@ -76,15 +71,14 @@ export const EXPECTED: Record<Script["mode"], unknown> = {
     replaced: "<p>Fresh</p>",
     deleted: ["", 0, 0],
     asked: "Ada",
-    left: [true, true, true, true, 1],
+    left: [true, true, true, true, true],
   },
   paths: {
-    early: [true, "ep-1", null],
     page1: "<p>One</p>",
     tags: [null, "Ada"],
     moved: [null, "<p>Two</p>", "two.html", true],
-    closing: [1, 1, true],
-    waiting: ["down", true],
+    noStart: true,
+    waiting: [false, true],
   },
   // Never present, present before the first sync, present after it; each also with the replica absent at the end.
   standby: [
@@ -95,31 +89,15 @@ export const EXPECTED: Record<Script["mode"], unknown> = {
     ["Ada", "Ada"],
     ["Ada", null],
   ],
-  ping: {
-    log: ["up", "down", "up", "down", "up"],
-    connecting: [0, false],
-    answered: [1, true, 1],
-    unanswered: [false, 0, 100],
-    again: ["epoch=ep-1", 1, true],
-    present: [0, "Ada"],
-    offline: [false, 200],
-  },
-  ends: {
-    gone: [true, "gone", ["gone"]],
-    reload: [1, ["up", "down"]],
-    stale: ["up", "down", "stale"],
-    refused: [true, "down", [], 3],
-    greeted: ["ep-1", 4],
-    out: [1, 0, ["up", "down"]],
-    outWaiting: [1, ["up", "down"]],
-  },
+  "presence-goes-with-the-link": { log: ["up", "up", "up"], open: [true, 1], closed: [false, 0], absent: 0, present: "Ada" },
+  ends: { stale: ["up", "stale"], kept: ["waiting", "<p>Kept</p>"] },
   reload: {
     held: ["ep-1", true, true, true],
     merged: ["<p>Base</p>", "<p>Base+Held</p>", "<p>Base+Held</p>"],
     waited: [true, "waiting", true, "waiting", false],
-    flushed: ["waiting", true, "waiting", "waiting", true, false, false],
+    flushed: [true, "waiting", "waiting", true, false, false],
   },
-  "stale-hello": { log: ["up", "stale"], closed: 1, events: [] },
+  "slow-new-history": { slow: ["waiting", 0], log: ["up"], room: "<p>One two</p>", agreed: true },
   "offline-draft": [
     ...Array.from({ length: 4 }, () => ["<p>East!</p>", "<p>East!</p>", [" for the creek."], false]),
     ["<p>East</p>", "<p>East</p>", ["<p>East!</p><p>Bring boots for the creek.</p>"], false],
@@ -146,14 +124,15 @@ async function sync(host: Host) {
   putAsset(room.doc, "old.png", "h0");
   const log: string[] = [],
     t = openTab(log, { start: Promise.resolve(room.start()) }),
-    ws = t.socks[0],
+    link = t.link,
     c = t.c;
   const me = c.doc.clientID,
     here = () => (room.pump(), room.here.get(me)),
-    edits = () => ws.sent.filter(isUpdate).length;
-  // (The start's hello: the socket has said nothing yet.)
-  const hello = await epochOf(c);
-  room.accept(ws);
+    edits = () => link.sent.filter(isUpdate).length;
+  // (The start's: the link is not open yet.)
+  await idle();
+  const hello = epochOf(c);
+  room.accept(link);
   await idle();
   c.join(ADA, PAGE, {});
   // Before the first sync its presence is in the room; its name tag is not, and no file is announced.
@@ -161,7 +140,6 @@ async function sync(host: Host) {
   const text = (t.editor = await started(c));
   room.pump();
   const tag = authors(room.doc.tree).get(String(me))?.name;
-  for (const m of ["not-json{", PONG, JSON.stringify({ type: "ping-ev" })]) ws.hears(m);
 
   const type = (next: string) => {
     c.push(change(t.editor, next));
@@ -174,12 +152,12 @@ async function sync(host: Host) {
     typed = [type("<p>Hello!</p>"), type("<p>Hello</p>"), edits() - sent, room.text(), room.by.at(-1), log.includes("remote")];
   c.push(ChangeSet.empty(t.editor.length));
   c.present({});
-  const quiet = [ws.sent.length - (room.pump(), ws.read), edits() - sent - 2];
+  const quiet = [link.sent.length - (room.pump(), link.read), edits() - sent - 2];
 
   // The other person edits the page, another file (with a new asset), makes a file, makes the page anew, deletes it.
-  const echo = ws.sent.length;
+  const echo = link.sent.length;
   room.edit("<p>Hello world</p>");
-  const remote = [agreed(t), [...t.by], ws.sent.length - echo];
+  const remote = [agreed(t), [...t.by], link.sent.length - echo];
   room.other.transact(() => {
     textAt(room.other, "style.css")!.insert(0, "/*x*/");
     putAsset(room.other, "img.png", "hash1");
@@ -211,7 +189,7 @@ async function sync(host: Host) {
   const deleted = [c.current(), c.currentLength(), t.by.length - told];
 
   room.here.delete(me);
-  ws.hears(frame(R.MSG_QUERY_AWARENESS));
+  link.hears(frame(R.MSG_QUERY_AWARENESS));
   const asked = here()?.user?.name;
   host.fire("pagehide");
   const left = [here() === null, c.awareness.getLocalState() === null];
@@ -220,11 +198,9 @@ async function sync(host: Host) {
   left.push(here()?.user?.name == "Ada", (c.close(), here() === null));
   return {
     hello,
-    binary: ws.binaryType,
     beforeReady,
     text,
     tag,
-    events: t.events,
     typed,
     quiet,
     remote,
@@ -233,22 +209,17 @@ async function sync(host: Host) {
     replaced,
     deleted,
     asked,
-    left: [...left, ws.closedCount],
+    left: [...left, link.closed],
   };
 }
 
 async function paths(_host: Host, timers: Timers) {
   const room = new Room({ "one.html": "<p>One</p>", "two.html": "<p>Two</p>" });
-  const early = new FakeSocket("wss://early.example.com/ws", WebSocket.OPEN);
-  early.early = [JSON.stringify(makeHello("ep-1"))];
-  const a = openTab([], { early: early as unknown as EarlySocket }),
+  const a = openTab([]),
     c = a.c;
-  const adopted = a.socks.length == 0 && c.connected;
   await idle();
-  room.socks.push(early);
-  room.pump();
+  room.accept(a.link);
   c.join(ADA, "one.html", null);
-  const who = c.awareness.getLocalState()?.user ?? null;
   const page1 = await started(c);
   const tag = () => (room.pump(), authors(room.doc.tree).get(String(c.doc.clientID))?.name ?? null);
   const tags = [tag(), (c.present(), tag())];
@@ -256,34 +227,32 @@ async function paths(_host: Host, timers: Timers) {
   const moved = [c.setPath("nope.html"), c.setPath("two.html"), c.pagePath, c.awareness.getLocalState()?.cursor === null];
   c.close();
 
-  // An early socket that is closing is closed, and another opens; a start that does not decode brings nothing.
-  const closing = new FakeSocket("wss://early.example.com/ws", WebSocket.CLOSING);
-  const b = openTab([], { early: closing as unknown as EarlySocket, start: Promise.resolve(new Uint8Array([255, 255]).buffer) });
+  // A start that does not decode brings nothing: the first sync does. A page that the room has not is refused.
+  const b = openTab([], { start: Promise.resolve(new Uint8Array([255, 255]).buffer) });
   await idle();
-  room.accept(b.socks[0]);
+  room.accept(b.link);
   b.c.join(ADA, "missing.html", null);
-  const missing = await refused(b.c.ready(500));
+  const noStart = await refused(b.c.ready(500));
   b.c.close();
 
   // No answer to its first sync (another's edit is none): the editor waits, an edit does nothing, ready gives up.
   const w = openTab([]);
   w.c.join(ADA, "one.html", null);
   w.c.push(change("", "x"));
-  const down = w.c.status;
+  const down = w.c.connected;
   await idle();
-  w.socks[0].opens();
-  w.socks[0].hears(updateFrame(Y.encodeStateAsUpdate(room.doc.tree)));
+  w.link.opens();
+  w.link.hears(updateFrame(Y.encodeStateAsUpdate(room.doc.tree)));
   const ready = w.c.ready(250);
   await idle();
   timers.fireByDelay(250);
   const waiting = [down, await refused(ready)];
   w.c.close();
   return {
-    early: [adopted, await epochOf(c), who],
     page1,
     tags,
     moved,
-    closing: [closing.closedCount, b.socks.length, missing],
+    noStart,
     waiting,
   };
 }
@@ -300,7 +269,7 @@ async function standby() {
       t.c.join(ADA, PAGE, null);
       if (when == "before") t.c.present({ tab: 1 });
       await idle();
-      room.accept(t.socks[0]);
+      room.accept(t.link);
       await started(t.c);
       if (when == "after") t.c.present({ tab: 1 });
       if (leaves) t.c.absent();
@@ -312,118 +281,71 @@ async function standby() {
   return out;
 }
 
-async function ping(host: Host, timers: Timers) {
-  const room = new Room({ [PAGE]: "<p>Ping</p>" });
+// The presence of everyone else goes with the link. A link that opens is told the tab's presence, unless it is absent.
+async function presenceGoes() {
+  const room = new Room({ [PAGE]: "<p>Here</p>" });
   const log: string[] = [],
-    t = openTab(log),
-    c = t.c,
-    ws0 = t.socks[0];
-  const pings = (ws: FakeSocket) => ws.sent.filter((m) => m == PING).length;
-  const ping = () => host.intervals.find((e) => !e.cleared && e.ms == 15_000)!.fn();
-  const wait = (delay: number) => timers.pending().find((e) => e.delay == delay)?.delay ?? -1;
-  // The browser loses its network while the socket is on its way: the socket is left to fail by itself.
-  host.fire("offline");
-  const connecting = [ws0.closedCount, ws0.url.includes("epoch")];
-  room.accept(ws0);
+    { c, link } = openTab(log);
   await idle();
-  room.pump();
+  room.accept(link);
+  await idle();
   c.join(ADA, PAGE, {});
   await started(c);
   const bob = new R.Awareness(new Y.Doc());
   bob.setLocalState({ user: BOB, active: 10, cursor: null });
-  ws0.hears(awarenessFrame(bob));
-
-  ping();
-  room.pump();
-  timers.fireByDelay(8_000);
-  const answered = [pings(ws0), c.connected, (timers.fireByDelay(8_000), pings(ws0))];
-  // No answer: the socket is given up, the others' presence goes with it, and the next one opens after 0.1 s.
+  link.hears(awarenessFrame(bob));
+  const open = [c.connected, c.others().length];
   c.absent();
-  ping();
-  timers.fireByDelay(8_000);
-  const unanswered = [c.connected, c.others().length, wait(100)];
-  timers.fireByDelay(100);
-  const ws1 = t.socks[1];
-  ws1.opens();
-  // (A room that says nothing yet is asked too, not given up.)
-  ping();
-  const again = [/epoch=[^&]*/.exec(ws1.url)?.[0], pings(ws1), c.connected];
-  // A socket that opens is told the tab's presence, unless the tab is absent.
-  const told = ws1.sent.filter((m) => typeof m != "string" && m[0] == R.MSG_AWARENESS).length;
+  link.closes();
+  const closed = [c.connected, c.others().length];
+  link.opens();
+  const absent = link.fresh.filter((m) => typeof m != "string" && m[0] == R.MSG_AWARENESS).length;
   c.present();
+  link.closes();
   room.here.clear();
-  host.fire("offline");
-  const offline = [c.connected, wait(200)];
-  timers.fireByDelay(200);
-  room.accept(t.socks[2]);
-  const present = [told, room.here.get(c.doc.clientID)?.user?.name];
+  room.accept(link);
+  const present = room.here.get(c.doc.clientID)?.user?.name;
   c.close();
-  return { log, connecting, answered, unanswered, again, present, offline };
+  return { log, open, closed, absent, present };
 }
 
-async function ends(host: Host, timers: Timers) {
-  const mk = (opts?: Partial<CollabOptions>) => {
-    const log: string[] = [];
-    return Object.assign(openTab(log, opts), { log });
-  };
-  // 4404: the document was deleted.
-  const gone = mk();
-  gone.socks[0].closes(4404);
-  const goneOut = [await refused(gone.c.hello), gone.c.status, gone.log];
-  // 4403: no longer theirs: the page loads again.
-  const reload = mk();
-  reload.socks[0].opens();
-  reload.socks[0].closes(4403);
-  // 4409: a stale history.
-  const stale = mk();
-  stale.socks[0].opens();
-  stale.socks[0].closes(4409);
+async function ends(host: Host) {
+  // The room lost the history.
+  const log: string[] = [],
+    stale = openTab(log);
+  stale.link.opens();
+  stale.link.closes("stale");
   await idle();
-  // Never in: refused on the third failure. One that had a hello keeps trying.
-  const fail = async (t: Tab, greet: boolean) => {
-    for (let i = 0; i < 3; i++) {
-      if (greet && !i) t.socks[i].opens();
-      if (greet && !i) t.socks[i].hears(JSON.stringify(makeHello("ep-1")));
-      t.socks[i].closes(1006);
-      timers.fireNext();
-    }
-    return epochOf(t.c);
+  stale.c.close();
+  // While the shell tries again, a page that loads with no room opens from what the browser kept. Once it tries no more
+  // (the document was deleted, or is no longer theirs), the page stays closed.
+  const room = new Room({ [PAGE]: "<p>Kept</p>" });
+  const load = async (start: Promise<ArrayBuffer | null>) => {
+    const t = openTab([], { keep: "ends", start });
+    await idle();
+    t.c.join(ADA, PAGE, null);
+    return t;
   };
-  const never = mk(),
-    greeted = mk();
-  await fail(never, false);
-  const refusedOut = [await refused(never.c.hello), never.c.status, never.log, never.socks.length];
-  const greetedOut = [await fail(greeted, true), greeted.socks.length];
-  // Signed out: the open socket stays until it closes, no other is tried; one that waits for its try ends.
-  const out = mk();
-  out.socks[0].opens();
-  out.c.signedOut();
-  out.socks[0].closes(1006);
+  const was = await load(Promise.resolve(room.start()));
+  await started(was.c);
+  host.fire("pagehide");
   await idle();
-  const outOut = [out.socks.length, timers.pending().length, out.log];
-  const waits = mk();
-  waits.socks[0].opens();
-  waits.socks[0].closes(1006);
-  waits.c.signedOut();
-  timers.fireNext();
-  await idle();
-  for (const t of [gone, reload, stale, never, greeted, out, waits]) t.c.close();
-  return {
-    gone: goneOut,
-    reload: [host.reloaded, reload.log],
-    stale: stale.log,
-    refused: refusedOut,
-    greeted: greetedOut,
-    out: outOut,
-    outWaiting: [waits.socks.length, waits.log],
-  };
+  was.c.close();
+  const kept: unknown[] = [];
+  for (const end of ["over", "again"] as const) {
+    const t = await load(Promise.resolve(null));
+    t.link.closes(end);
+    kept.push(await settledOr(t.c.ready(500), "waiting"));
+    t.c.close();
+  }
+  return { stale: log, kept };
 }
 
 async function reload(_host: Host, timers: Timers) {
   const room = new Room({ [PAGE]: "<p>Base</p>" });
   const open = async (answer: boolean) => {
     const t = openTab([]);
-    if (answer) room.accept(t.socks[0]);
+    if (answer) room.accept(t.link);
     await idle();
     room.pump();
     t.c.join(ADA, PAGE, {});
@@ -432,8 +354,7 @@ async function reload(_host: Host, timers: Timers) {
   };
   const now = (p: Promise<boolean>) => settledOr(p, "waiting");
   const t = await open(true),
-    c = t.c,
-    ws = t.socks[0];
+    c = t.c;
   // What the page holds goes to the next one, unless it is too big: its size in base64 against the limit.
   const size = (docsUpdate(c.doc).length * 4) / 3;
   const held = [c.held()?.epoch, c.held(1) === null, c.held(size) !== null, c.held(size - 1) === null];
@@ -456,51 +377,66 @@ async function reload(_host: Host, timers: Timers) {
   const future = c.waitFor(stateVector(ahead), 500),
     late = c.waitFor(stateVector(never), 300);
   const waited: unknown[] = [await settledOr(c.waitFor(c.vector(), 100), false), await now(future)];
-  ws.hears(updateFrame(Y.encodeStateAsUpdate(ahead.tree)));
+  t.link.hears(updateFrame(Y.encodeStateAsUpdate(ahead.tree)));
   waited.push(await now(future), await now(late));
   timers.fireByDelay(300);
   waited.push(await now(late));
 
-  // flushed: waits while the socket's buffer has bytes, while a socket opens, until its first sync; false with no socket.
+  // flushed: once the link is open and its first sync is done; false when that takes too long, or the page left.
   const spin = async (f: Promise<boolean>) => {
     for (let i = 0; i < 3; i++) {
       for (const delay of [50, 150]) if (timers.fireByDelay(delay)) await flushMicrotasks(4);
     }
     return now(f);
   };
-  ws.bufferedAmount = 10;
-  const up = c.flushed(),
-    flushed: unknown[] = [await spin(up)];
-  ws.bufferedAmount = 0;
-  flushed.push(await spin(up));
+  const flushed: unknown[] = [await spin(c.flushed())];
   const o = await open(false),
     opening = o.c.flushed();
   flushed.push(await spin(opening));
-  o.socks[0].opens();
+  o.link.opens();
   flushed.push(await spin(opening));
-  room.accept(o.socks[0]);
+  room.accept(o.link);
   flushed.push(await spin(opening));
-  ws.bufferedAmount = 10;
-  const stuck = c.flushed();
-  for (let i = 0; i < 60; i++) if (timers.fireByDelay(50)) await flushMicrotasks(4);
-  flushed.push(await now(stuck));
+  o.link.closes();
+  flushed.push(await now(o.c.flushed()));
   c.close();
   o.c.close();
   flushed.push(await now(c.flushed()));
   return { held, merged, waited, flushed };
 }
 
-// The start is of one history, and the socket's hello of another (the room lost its own in between): never merged.
-async function staleHello() {
-  const room = new Room({ [PAGE]: "<p>X</p>" });
+// The page loads again at a room that lost its history and is slow to answer: what the browser kept is of the lost one.
+// The editor waits for the room, and what was typed goes in as edits.
+async function slowNewHistory(host: Host, timers: Timers) {
+  const room = new Room({ [PAGE]: "<p>One</p>" });
+  const was = openTab([], { keep: "doc", start: Promise.resolve(room.start()) });
+  await idle();
+  room.accept(was.link);
+  was.c.join(ADA, PAGE, null);
+  const text = await started(was.c);
+  room.pump();
+  was.link.closes();
+  was.c.push(change(text, "<p>One two</p>"));
+  host.fire("pagehide");
+  await idle();
+  host.clear();
+  for (const e of timers.pending()) e.cleared = true;
+  room.begin();
   const log: string[] = [],
-    t = openTab(log, { start: Promise.resolve(room.start()) });
+    t = openTab(log, { keep: "doc", fresh: true });
   await idle();
-  t.socks[0].opens();
-  t.socks[0].hears(JSON.stringify(makeHello("ep-other")));
-  await idle();
+  t.link.opens(room.epoch);
+  t.c.join(ADA, PAGE, null);
+  timers.fireByDelay(SLOW_MS);
+  const slow = [await settledOr(t.c.ready(500), "waiting"), t.link.sent.filter(isUpdate).length];
+  room.links.add(t.link);
+  do await idle();
+  while (room.pump());
+  t.editor = await started(t.c);
+  const out = { slow, log, room: room.text(), agreed: agreed(t) == room.text() };
   t.c.close();
-  return { log, closed: t.socks[0].closedCount, events: t.events };
+  await idle();
+  return out;
 }
 
 // Two tabs of one browser load on a new history at the same time: each has read what the browser kept of the lost
@@ -520,7 +456,7 @@ async function twoTabs(host: Host, timers: Timers) {
     const start = async () => {
       give(room.start());
       await idle();
-      room.accept(t.socks[0]);
+      room.accept(t.link);
       await settle();
       t.c.join(ADA, PAGE, null);
       t.editor = await started(t.c);
@@ -534,9 +470,9 @@ async function twoTabs(host: Host, timers: Timers) {
   putText(room.other, "new.html", new Y.Text("n"));
   room.edit("x!", "gone.html");
   await settle();
-  // The tab loses its socket, and types. Meanwhile the new file gets a letter more, the edited file is deleted, and
+  // The tab loses its link, and types. Meanwhile the new file gets a letter more, the edited file is deleted, and
   // the room writes its files.
-  a.socks[0].closes(1006);
+  a.link.closes();
   a.c.push(change(a.editor, "<p>one two</p>"));
   room.edit("n!", "new.html");
   dropFile(room.other, "gone.html");
@@ -560,22 +496,20 @@ const EDITS = "../../../page-runtime/room/offline-edits.ts";
 
 // Split the exchange so the author can type one word after the vector and one after
 // the deletions. A second exchange loses the connection before the deletions arrive.
-async function offlineDraftSync(_host: Host, timers: Timers) {
+async function offlineDraftSync() {
   const room = new Room({ [PAGE]: "<p>East</p><p>Boots</p>" });
   const kept: string[] = [];
   const t = openTab([], { start: Promise.resolve(room.start()), onDraft: (_path, text) => kept.push(text) });
   await idle();
-  room.accept(t.socks[0]);
+  const { link } = t;
+  room.accept(link);
   t.c.join(ADA, PAGE, null);
   t.editor = await started(t.c);
   room.pump();
-  const reconnect = (wait: number) => {
-    t.socks.at(-1)!.closes(1006);
-    timers.fireByDelay(wait);
-    const next = t.socks.at(-1)!;
-    next.opens();
-    next.hears(JSON.stringify(makeHello(room.epoch)));
-    return next;
+  const reconnect = () => {
+    link.closes();
+    room.pump();
+    link.opens(room.epoch);
   };
   const ask = () => frame(R.MSG_SYNC, (e) => R.writeSyncStep1(e, room.doc.tree));
   const answer = () =>
@@ -583,20 +517,20 @@ async function offlineDraftSync(_host: Host, timers: Timers) {
       e.writeUint(R.SYNC_STEP2);
       e.writeBytes(Y.encodeStateAsUpdate(room.doc.tree));
     });
-  const ws = reconnect(100);
+  reconnect();
   room.edit("<p>East</p>");
-  ws.hears(ask());
+  link.hears(ask());
   const type = (word: string, after: string) => {
     const next = t.editor.replace(after, after + word);
     t.c.push(change(t.editor, next));
     t.editor = next;
   };
   type(" creek", "Boots");
-  const during = ws.sent.filter(isUpdate).length;
-  ws.hears(answer());
+  const during = link.fresh.filter(isUpdate).length;
+  link.hears(answer());
   type("!", "East");
-  const after = ws.sent.filter(isUpdate).length;
-  room.socks.push(ws);
+  const after = link.fresh.filter(isUpdate).length;
+  room.links.add(link);
   room.pump();
   const placed = room.text();
 
@@ -616,11 +550,11 @@ async function offlineDraftSync(_host: Host, timers: Timers) {
     mock.module(EDITS, () => edits);
   }
 
-  const interrupted = reconnect(100);
-  interrupted.hears(ask());
-  const next = reconnect(200);
-  next.hears(answer());
-  const unsolicited = next.sent.filter((m) => typeof m !== "string" && m[0] === R.MSG_SYNC && m[1] === R.SYNC_STEP2).length;
+  reconnect();
+  link.hears(ask());
+  reconnect();
+  link.hears(answer());
+  const unsolicited = link.fresh.filter((m) => typeof m !== "string" && m[0] === R.MSG_SYNC && m[1] === R.SYNC_STEP2).length;
   t.c.close();
   const misplaced: string[] = [];
   const edges = ["a!bcd", "abc!d"].map((ours) =>
@@ -653,7 +587,7 @@ async function offlineDraft(host: Host, timers: Timers) {
         onDraft: (_path: string, text: string) => drafts.push(text),
       });
       await idle();
-      room.accept(t.socks[0]);
+      room.accept(t.link);
       await settle();
       t.c.join(ADA, PAGE, null);
       t.editor = await started(t.c);
@@ -661,7 +595,7 @@ async function offlineDraft(host: Host, timers: Timers) {
       return t;
     };
     let t = await load();
-    host.fire("offline");
+    t.link.closes();
     room.pump();
     const ours = "<p>East!</p><p>Bring boots for the creek.</p>";
     const east = t.editor.replace("East", "East!");
@@ -678,9 +612,7 @@ async function offlineDraft(host: Host, timers: Timers) {
       seen ||= room.text().includes("creek");
     });
     if (how === "reconnect") {
-      const retry = timers.pending().find((e) => [100, 200, 400, 800, 1600, 2500].includes(e.delay));
-      if (retry) timers.fireByDelay(retry.delay);
-      room.accept(t.socks.at(-1)!);
+      room.accept(t.link);
     } else if (how === "uncertain") {
       // The old history has been claimed when comparing the edits fails. Keep a private
       // copy of all the words and publish none, even the independent edit after East.
@@ -699,10 +631,9 @@ async function offlineDraft(host: Host, timers: Timers) {
     } else t = await load();
     if (held) t.c.merge(held);
     await settle();
-    for (const socket of t.socks)
-      for (const m of socket.sent) {
-        if (typeof m !== "string" && new TextDecoder().decode(m).includes("creek")) seen = true;
-      }
+    for (const m of t.link.sent) {
+      if (typeof m !== "string" && new TextDecoder().decode(m).includes("creek")) seen = true;
+    }
     out.push([room.text(), t.c.current(), drafts, seen]);
     await close();
   }
@@ -713,7 +644,7 @@ async function offlineDraft(host: Host, timers: Timers) {
  * The room lost its history while the tab was away, and the merge of what the tab kept (adopt) throws: put in for
  * this script (mock.module), so the safety net stays held whatever the real merge does (main's threw on paragraphs
  * joined by both, as these texts are). The tab's word goes in all the same, with the room's, by a plain merge by
- * lines; the page says once that it did so, and its socket tells the room once.
+ * lines; the page says once that it did so, and tells the room once.
  */
 async function mergeThrows(host: Host, timers: Timers) {
   const room = new Room({ [PAGE]: "<p>a b a b</p>\n<p>c a a</p>\n<p>b</p>\n" });
@@ -724,7 +655,7 @@ async function mergeThrows(host: Host, timers: Timers) {
   const load = async () => {
     const t = openTab([], { keep: "doc", start: Promise.resolve(room.start()) });
     await idle();
-    room.accept(t.socks[0]);
+    room.accept(t.link);
     await settle();
     t.c.join(ADA, PAGE, null);
     t.editor = await started(t.c);
@@ -733,7 +664,7 @@ async function mergeThrows(host: Host, timers: Timers) {
   };
   const a = await load();
   // Off the network she joins the first two paragraphs and types a word; the room puts a paragraph in, and stores.
-  a.socks[0].closes(1006);
+  a.link.closes();
   a.c.push(change(a.editor, "<p>a b a b c a a</p>\n<p>B0</p>\n"));
   room.edit("<p>a b a b</p>\n<p>R0x</p>\n<p>c a a</p>\n<p>b</p>\n");
   room.store();
@@ -755,12 +686,10 @@ async function mergeThrows(host: Host, timers: Timers) {
   try {
     const b = await load();
     // (A reconnect tells it no second time.)
-    b.socks.at(-1)!.closes(1006);
-    for (const e of timers.pending()) timers.fireByDelay(e.delay);
-    await idle();
-    if (b.socks.at(-1)!.readyState == WebSocket.CONNECTING) room.accept(b.socks.at(-1)!);
+    b.link.closes();
+    room.accept(b.link);
     await settle();
-    const told = b.socks.flatMap((ws) => ws.sent).filter((m) => m === MERGE_FELL_BACK).length;
+    const told = b.link.sent.filter((m) => m === MERGE_FELL_BACK).length;
     const out = { room: room.text(), agreed: agreed(b) == room.text(), said, told };
     b.c.close();
     await idle();
@@ -777,10 +706,10 @@ export const SCRIPTS: Record<Script["mode"], (host: Host, timers: Timers) => Pro
   sync,
   paths,
   standby,
-  ping,
+  "presence-goes-with-the-link": presenceGoes,
   ends,
   reload,
-  "stale-hello": staleHello,
+  "slow-new-history": slowNewHistory,
   "two-tabs": twoTabs,
   "offline-draft": offlineDraft,
   "offline-draft-sync": offlineDraftSync,

@@ -83,7 +83,7 @@ export interface PageFrameConfig {
   onLoad: () => void;
   /** The page shows its steps bar (a presentation), at the bottom centre. */
   onSteps: (on: boolean) => void;
-  /** Parent-fetch relay mode: receives port1 of the MessageChannel transferred to the frame editor for Yjs sync. */
+  /** Takes the shell's end of the link to the room; the page in the frame has the other (page-runtime/room/room-link.ts). */
   onRoomPort?: (port: MessagePort) => void;
   /** Parent-fetch offline snapshot: the frame asks the shell to cache the edited page text on the app origin. */
   onKeepPage?: (id: number, path: string, text: string) => void;
@@ -98,7 +98,7 @@ export function mountPageFrame(c: PageFrameConfig) {
   let notes = 0;
   /** How much of the window's bottom corners the agent's button takes, left and right, in px. */
   let corners: [number, number] = [0, 0];
-  /** This browser is signed out: each page that comes is told (its editor's socket tries no more: page-runtime/room/frame.ts). */
+  /** This browser is signed out: each page that comes is told (its editor keeps no drafts here: page-runtime/room/frame.ts). */
   let out = false;
   /** Guard against an editor frame asking for erga-reload in a loop (reload-state.ts). */
   let reloads = initialReload;
@@ -114,7 +114,7 @@ export function mountPageFrame(c: PageFrameConfig) {
         post({ type: "erga-reload-stop" });
       } else post({ type: "erga-reload-stop" });
   }
-  /** Whether the current frame document has already been handed its Yjs relay MessagePort. */
+  /** Whether the page in the frame has its end of the link to the room. */
   let roomPortSent = false;
   let roomPortByNav = false;
 

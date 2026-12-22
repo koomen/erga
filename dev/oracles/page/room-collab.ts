@@ -1,26 +1,6 @@
 // Erga Oracle for the page's side of the room (`page-runtime/room/collab.ts`). One law over random sessions (a model
-// of two paragraphs and their clocks), random presence, and scripts (./room-collab-scripts.ts) of the socket's phases,
+// of two paragraphs and their clocks), random presence, and scripts (./room-collab-scripts.ts) of how the link ends,
 // the calls at a reload and presence only once the replica says so. The room it plays against: ./room-collab-room.ts.
-//
-// Survivors: 484 of the 564 faults that gaps.ts plants in collab.ts are caught. Of the 82 in the groups below, the
-// frame's law (./room-frame.ts) catches two: `if (this.base)` (line 217), `this.opts.keep ? … : null` (line 257).
-//   - Names and texts (11): an origin's name, an error's or a warning's words. An origin is compared only with itself.
-//   - A return of nothing (5), undefined for null or "" (9): no caller reads the result; the room always names its
-//     history; `== null`, `> 0` and keepReplica take either (with no kept vector its first write is the whole state).
-//   - Guards that hold already (21): a socket let go has no handlers or is closed, so there is none outside the open
-//     phase, and the pinger stops with it; the start's hello names its state's history; the files hold only texts,
-//     each with its key; two seats never share a client; `local` is compared, not read; `answered` is set at each
-//     open; a settled wait ignores its listener; with no name readKept finds nothing; what a guard skips throws or
-//     returns the same a line later.
-//   - The base's bookkeeping (21): without keep nothing is stored; a base text written again or an empty patch
-//     stores the same; a write asked late is asked again at the next edit; a tab is ready before its first pause.
-//   - A stamp too many (5): adopt's when it changed nothing or also inserted (`deleted` begun as true, which
-//     gaps.ts shows at line 320; line 332), push's with an insert (line 737). It names the same person again.
-//   - Not reached, or the same end (8): a kept hello of another history, a question to the room with no socket or
-//     before the start is in, activate by a tab that has not joined or has no presence, the default WebSocket,
-//     stale() without stop (the page loads again, and its pagehide writes the same).
-//   - The timer cleared in every phase (2): a wait's timer is set after the clear, and while the socket waits no
-//     event comes but its timer's, a stop or a sign-out, which each leave the wait (shared/socket-phase.ts).
 
 import { Text } from "@codemirror/state";
 import { Arbitrary, Schema } from "effect";
@@ -65,7 +45,7 @@ const SessionSchema = Schema.Struct({
     Schema.Union([
       edit("tab"),
       edit("other"),
-      // The browser loses its network, or only this socket closes.
+      // The browser loses its network, or only the link closes.
       Schema.Struct({ op: Schema.Literal("drop"), how: Schema.Literals(["offline", "close"]) }),
       // back: the network returns. store: the room writes its files. reset: it loses its history. pause: the typing pauses,
       // and the tab writes what waits. away: the editor leaves the room (close: the page stays), the room loses its
@@ -74,9 +54,9 @@ const SessionSchema = Schema.Struct({
       // The room makes the page anew (deleted and made again on disk): in two transactions (deleted, then made:
       // document/room/room.ts) or in one; with the same text, a word more, or another text.
       Schema.Struct({ op: Schema.Literal("remake"), two: Schema.Boolean, text: Schema.Literals(["same", "more", "other"]) }),
-      // The page loads again. held: with what the page before held. start: its answer comes before the socket's, after
-      // it, later still (offline: when the socket has failed and its next try is on its way), or there is none.
-      Schema.Struct({ op: Schema.Literal("reload"), held: Schema.Boolean, start: Schema.Literals(["first", "last", "late", "none"]) }),
+      // The page loads again. held: with what the page before held. start: its answer comes before the link opens (offline:
+      // fails), after it, or there is none.
+      Schema.Struct({ op: Schema.Literal("reload"), held: Schema.Boolean, start: Schema.Literals(["first", "last", "none"]) }),
     ])
   ).check(Schema.isMaxLength(12)),
 });
@@ -115,9 +95,7 @@ function sessionModel(h: Session) {
     net = true,
     up = false,
     live = false,
-    keeping = false,
-    // The socket on its way was made before the replica held a history: it names none, so no room refuses it.
-    blind = false;
+    keeping = false;
   // The clocks of the room, its files and the tab; of the files as the tab heard, and of its base; its updates that wait.
   let at: Vec = {},
     filed: Vec = {},
@@ -162,7 +140,6 @@ function sessionModel(h: Session) {
   };
   const connect = () => {
     up = true;
-    blind = false;
     said.push("up");
     heard = both(heard, filed);
     settle();
@@ -185,12 +162,11 @@ function sessionModel(h: Session) {
     waits.push({ [`t${tabs}`]: 1 });
     tabAt = { ...tabAt, [`t${tabs}`]: 1 };
   };
-  const boot = (o: { held: boolean; start?: string }) => {
+  const boot = (o: { held: boolean }) => {
     const held = o.held ? { gen: tabGen, at: tabAt } : null,
       k = h.keep ? kept : null;
     tabs++;
     up = live = false;
-    blind = !net && o.start == "late";
     waits = [];
     heard = tabAt = {};
     baseAt = null;
@@ -243,23 +219,17 @@ function sessionModel(h: Session) {
       }
     } else if (o.op == "drop") {
       if (o.how == "offline") net = false;
-      if (up) said.push("down");
       up = false;
     } else if (o.op == "back") {
       net = true;
       if (!up && tabGen == gen) connect();
-      else if (!up) {
-        // (A socket that names the lost history is closed. One that names none hears the new history's hello.)
-        said.push(...(blind ? ["up"] : ["up", "down"]));
-        stale();
-      }
+      else if (!up) stale();
     } else if (o.op == "store") {
       filed = at;
       if (up) heard = both(heard, filed);
       if (up) settle();
     } else if (o.op == "reset") {
       begin(textAt(filed));
-      if (up) said.push("down");
       if (up) stale();
     } else if (o.op == "remake") {
       const n = (at[`o${gen}`] ?? 0) + 1;
@@ -283,8 +253,6 @@ function sessionModel(h: Session) {
   return { open: [textAt(tabAt), said.join(" ")], steps: [...h.ops, { op: "back" } as const].map(step), warned: 0 };
 }
 
-const BACKOFF = [100, 200, 400, 800, 1600, 2500];
-
 async function session(h: Session, host: Host, timers: Timers, reach: (state: string) => void) {
   const room = new Room({ [PAGE]: FIRST }),
     log: string[] = [];
@@ -294,46 +262,39 @@ async function session(h: Session, host: Host, timers: Timers, reach: (state: st
     do await idle();
     while (room.pump());
   };
-  const sock = () => tab!.socks[tab!.socks.length - 1];
   const pause = async () => {
     while (timers.fireByDelay(250) || timers.fireByDelay(1000)) await idle();
   };
-  const sent = () => tab!.socks.reduce((n, ws) => n + ws.sent.filter(isUpdate).length, 0);
-  /** The socket's wait for its next try ends, if it waits: another socket is on its way. */
-  const retry = () => {
-    const wait = timers.pending().find((e) => BACKOFF.includes(e.delay));
-    if (wait) timers.fireByDelay(wait.delay);
-  };
+  const sent = () => tab!.link.sent.filter(isUpdate).length;
   /** The page loads: the one before goes (and writes its kept replica), a new replica starts. */
-  const boot = async (o: { held: boolean; start: "first" | "last" | "late" | "none" }, hide = true) => {
+  const boot = async (o: { held: boolean; start: "first" | "last" | "none" }, hide = true) => {
     const held = o.held ? tab?.c.held() : null;
     if (tab && hide) {
       host.fire("pagehide");
       await idle();
       host.clear();
       for (const e of timers.pending()) e.cleared = true;
-      for (const ws of tab.socks) ws.onopen = ws.onmessage = ws.onclose = null;
+      tab.link.close();
     }
     let give: (answer: ArrayBuffer | null) => void = () => {};
     const start = o.start == "none" ? {} : { start: new Promise<ArrayBuffer | null>((r) => (give = r)) };
     const t = (tab = openTab(log, { ...start, ...(h.keep ? { keep: "doc" } : {}) }));
     const answer = net ? room.start() : null;
-    const socket = () => (net ? room.accept(sock()) : (reach("opened-offline"), sock().closes(1006)));
+    const opens = () => (net ? room.accept(t.link) : (reach("opened-offline"), t.link.closes()));
     if (o.start == "first" || o.start == "none") {
       give(answer);
       await idle();
-      socket();
+      opens();
     } else {
-      socket();
+      opens();
       await settle();
-      if (o.start == "late") retry();
       give(answer);
     }
     await settle();
     // (As frame.ts: no presence, what the page before held, then its presence.)
     t.c.join(ADA, PAGE, null);
     t.editor = await started(t.c);
-    log.push(`hello ${await epochOf(t.c)}`);
+    log.push(`hello ${epochOf(t.c)}`);
     t.c.merge(held ?? undefined);
     t.c.present({ tab: 1 });
     await settle();
@@ -352,14 +313,11 @@ async function session(h: Session, host: Host, timers: Timers, reach: (state: st
         t.editor = next;
       }
     } else if (o.op == "drop") {
-      if (o.how == "offline") {
-        net = false;
-        host.fire("offline");
-      } else if (t.c.connected) sock().closes(1006);
+      if (o.how == "offline") net = false;
+      if (t.c.connected) t.link.closes();
     } else if (o.op == "back") {
       net = true;
-      if (!t.c.connected) retry();
-      if (sock().readyState == WebSocket.CONNECTING) room.accept(sock());
+      if (!t.c.connected) room.accept(t.link);
     } else if (o.op == "store") room.store();
     else if (o.op == "reset") room.begin();
     else if (o.op == "pause") await pause();
@@ -457,9 +415,8 @@ async function presence(h: Presence, host: Host) {
   host.focus = h.focus;
   const room = new Room({ [PAGE]: "<p>Hello world</p>", "two.html": "<p>Two</p>" });
   const t = openTab([]),
-    ws = t.socks[0],
-    c = t.c;
-  room.accept(ws);
+    { c, link } = t;
+  room.accept(link);
   await idle();
   room.pump();
   if (h.joined) c.join(ADA, PAGE, {});
@@ -473,7 +430,7 @@ async function presence(h: Presence, host: Host) {
     stray: { path: PAGE, anchor: rel("two.html", 1), head: null },
   };
   const local = () => c.awareness.getLocalState(),
-    count = () => ws.sent.length,
+    count = () => link.sent.length,
     before = count();
   h.seats.forEach((s, i) => {
     const d = new Y.Doc();
@@ -486,9 +443,9 @@ async function presence(h: Presence, host: Host) {
       activity: "editing",
       ...(s.active < 0 ? {} : { active: s.active }),
     });
-    ws.hears(awarenessFrame(aw));
+    link.hears(awarenessFrame(aw));
     if (s.left) aw.setLocalState(null);
-    if (s.left) ws.hears(awarenessFrame(aw));
+    if (s.left) link.hears(awarenessFrame(aw));
   });
   const seat = (client: number) => IDS.indexOf(client);
   const activate = () => {
@@ -521,7 +478,7 @@ async function presence(h: Presence, host: Host) {
     ],
     closed: [0, 0],
   };
-  ws.closes(1006);
+  link.closes();
   out.closed = [c.others().length, t.presence];
   c.close();
   return out;
@@ -531,7 +488,7 @@ type History = Session | Presence | Script;
 
 /**
  * A session, written out. `tab+1`: the tab types a word at place 1 (`-`: takes the word there out, `~`: changes it);
- * `other+1`: the other person does. offline, close: the network goes, or only the socket. reload: the page loads again
+ * `other+1`: the other person does. offline, close: the network goes, or only the link. reload: the page loads again
  * (`reload+held`: with what the page before held), and after a colon when its start answers (else first).
  * `remake:more`: the room makes the page anew, with a word more (same, other); `delete+remake`: in two transactions.
  * The other words (back, store, pause, reset, away) are the schema's own.
@@ -556,13 +513,13 @@ const SESSIONS: [name: string, enters: string, keep: boolean, words: string][] =
   ["held-across-a-reload", "session", false, "close tab+0 tab~1 reload+held:last tab+0"],
   // The same edit is in what the page held and in what the browser kept: it goes in one time.
   ["held-and-kept-go-in-once", "session", true, "close tab+0 reload+held:none tab+1"],
-  // With no network the page opens from what the browser kept: whether its start answers after the socket failed,
-  // not at all, or when the socket's next try is on its way. Its edits reach the room when the network returns.
-  ["kept-opens-offline", "opened-offline", true, "offline tab+0 reload:last tab+2 reload:none tab+1 reload:late back store pause"],
+  // With no network the page opens from what the browser kept: whether its start answers after the link failed, or not at
+  // all. Its edits reach the room when the network returns.
+  ["kept-opens-offline", "opened-offline", true, "offline tab+0 reload:last tab+2 reload:none tab+1 back store pause"],
   // The room loses its history while the tab is away: what it kept goes into the new one as edits.
   ["kept-goes-into-a-new-history", "history-reset", true, "tab+0 store pause tab+1 close tab+2 other+0 reset back"],
-  // A socket made before the page opened from what it kept names no history: the new history's hello says it is stale.
-  ["kept-meets-a-new-history-by-its-hello", "history-reset", true, "tab+0 offline tab+1 reload:late reset back"],
+  // The page opened from what it kept, and the room lost that history meanwhile.
+  ["kept-meets-a-new-history", "history-reset", true, "tab+0 offline tab+1 reload:none reset back"],
   // The room loses its history under a tab that is connected, two times.
   ["new-history-while-connected", "history-reset", true, "other+0 tab+0 store tab+0 tab-1 reset tab+0 reset"],
   // The files took a word while the tab was away; it takes the word out, and the word stays out of the new history.
@@ -602,7 +559,7 @@ defineOracle<History>({
   law: {
     id: LAW,
     statement:
-      "Across reloads and lost connections the tab and room agree. On reconnect, wait for deletions before answering that connection. Publish each surviving edit once. Keep words with no clear place as private drafts. The editor gets each remote change and none of its own, and a session logs no warning or error. A replica is in the room for the others only once it is present; one presence shows per person, from the tab used last. Close codes end, reload or refuse as they say.",
+      "Across reloads and lost connections the tab and room agree. On reconnect, wait for deletions before answering that connection. Publish each surviving edit once. Keep words with no clear place as private drafts. The editor gets each remote change and none of its own, and a session logs no warning or error. A replica is in the room for the others only once it is present; one presence shows per person, from the tab used last. A link of another history than the tab's is refused.",
     authority: "page-runtime/room/collab.ts, page-runtime/room/offline-edits.ts",
   },
   arbitrary: Arbitrary.schema(Schema.Union([SessionSchema, PresenceSchema])) as Arbitrary.Arbitrary<History>,

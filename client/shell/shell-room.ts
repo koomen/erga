@@ -11,16 +11,11 @@
 //
 // Trap: the room's messages come on a socket before its hello, and only the hello says which history the socket is
 // on (a socket names the history of the last hello, and the first one names none: it opens before anything is known).
-// So a socket is the frame's only from its hello on: until then nothing of the room goes to the frame, and nothing of
-// the frame to the room. Else the frame could hold a history that this never heard the name of, or the start's, and a
-// room that lost its history in between would take the frame's old one in
-// (dev/oracles/client/editor-socket-laws.ts).
-//
-// Trap: the frame's editor judges its socket as this judges its own (shared/socket-phase.ts: three that never opened
-// refuse one who was never in). So the frame's socket goes through the same opens and closes as this one; only the
-// room's messages wait for the hello. A socket that the server let in and that closed before its hello was open: the
-// frame hears "open" and "close" of it then, with nothing between. (Not "close" alone: its editor would count a
-// refusal, and give up while this goes on. Not nothing: a socket that fails is how it falls back to its kept copy.)
+// So the frame's link (page-runtime/room/room-link.ts) opens at a socket's hello: until then nothing of the room goes to
+// the frame, and nothing of the frame to the room. Else the frame could hold a history that this never heard the name
+// of, or the start's, and a room that lost its history in between would take the frame's old one in
+// (dev/oracles/client/editor-socket-laws.ts). A socket that fails before its hello closes the link all the same: so the
+// frame hears that the room can't be reached, and opens from the copy that the browser kept.
 //
 // Trap: workerd's hibernatable WebSockets (ctx.acceptWebSocket) can drop server-initiated close frames (4403/4404/4408)
 // on a socket that has never sent a client frame. Sending PING when the socket opens primes it (answered by
@@ -29,7 +24,7 @@
 import type { Hello } from "../../contracts/http/document";
 import type { Author } from "../../shared/author";
 import { ms } from "../../shared/browser/timescale";
-import { decodeStart, MERGE_FELL_BACK, PING, PONG } from "../../contracts/room/socket";
+import { decodeStart, type FromRoomPort, MERGE_FELL_BACK, PING, PONG, type ToRoomPort } from "../../contracts/room/socket";
 import { SIGNED_OUT, socketStep, type PhaseEffect, type PhaseEvent, type SocketPhase } from "../../shared/socket-phase";
 import { keepWrite } from "../../shared/browser/offline";
 import { noteBytes } from "../../shared/browser/stalls";
@@ -73,12 +68,12 @@ export interface ShellRoomOptions {
   createSocket?: (url: string) => WebSocket;
   /** Optional reload handler on 4403 (defaults to location.reload()). */
   onReload?: () => void;
-  /** Parent-fetch relay mode: carry binary Yjs sync/awareness frames over this socket and relay to an attached MessagePort. */
-  relay?: boolean;
 }
 
-/** 4404: deleted. 4403: unshared (reload). 4409: stale epoch in relay mode (reload). 4408: role changed, 4500: no hello (reconnects). */
-const roomStep = socketStep({ final: { 4404: "gone", 4403: "reload", 4409: "reload" }, refuseAfter: 2 });
+/** The tab must load again: the room lost the history that it holds, or what this person may see changed (document/room/participants.ts). */
+const STALE = 4409;
+/** 4404: deleted. 4403: unshared (reload). 4409: stale epoch (reload). 4408: role changed, 4500: no hello (reconnects). */
+const roomStep = socketStep({ final: { 4404: "gone", 4403: "reload", [STALE]: "reload" }, refuseAfter: 2 });
 /** Wire tags (contracts/room/yjs.ts) kept as plain constants so the shell bundle stays free of yjs. */
 const MSG_QUERY_AWARENESS = 3;
 const MSG_STORED = 4;
@@ -118,8 +113,8 @@ export class ShellRoom {
   private cached: Hello | null = null;
   private titleSeq = 0;
   private titleWaits = new Map<number, (ok: boolean) => void>();
-  private livePort: MessagePort | null = null;
-  private roomPort: MessagePort | null = null;
+  /** The frame's end of its link to the room is the other end of this one. */
+  private port: MessagePort | null = null;
   private earlyBinary: ArrayBuffer[] = [];
   /** The last stored message of each doc, by its key: a frame that attaches hears them. */
   private readonly lastStored = new Map<string, ArrayBuffer>();
@@ -188,13 +183,17 @@ export class ShellRoom {
       this.greet(hello);
       if (this.canPersist) this.persist();
     }
-    if (this.livePort) this.sendStart(this.livePort);
+    this.sayStart();
   }
 
-  /** Tells a port of the start, one time: its bytes while they are the newest this has of the room, else that there is none. */
-  private sendStart(port: MessagePort): void {
+  private say(m: ToRoomPort, transfer: Transferable[] = m instanceof ArrayBuffer ? [m] : []): void {
+    this.port?.postMessage(m, transfer);
+  }
+
+  /** Tells the port of the start, one time: its bytes while they are the newest this has of the room, else that there is none. */
+  private sayStart(): void {
     const bytes = this.startBytes?.slice(0) ?? null;
-    port.postMessage({ type: "start", bytes }, bytes ? [bytes] : []);
+    this.say({ type: "start", bytes }, bytes ? [bytes] : []);
   }
 
   /** The socket is open and said its hello: it is the frame's (the trap above). */
@@ -202,17 +201,13 @@ export class ShellRoom {
     return this.ws?.readyState == 1 && this.phase.at == "open" && this.phase.ready;
   }
 
-  /** The socket is the frame's from now on: the port hears that it is open, and what came on it meanwhile. */
-  private openPort(port: MessagePort): void {
-    if (!this.joined || this.roomPort != port) return;
-    port.postMessage({ type: "open" });
-    if (this.earlyBinary.length) {
-      for (const buf of this.earlyBinary.splice(0)) port.postMessage(buf, [buf]);
-    } else {
-      for (const stored of this.lastStored.values()) {
-        const copy = stored.slice(0);
-        port.postMessage(copy, [copy]);
-      }
+  /** The frame's link opens, once the socket is in: the frame hears so, and what came on the socket meanwhile. */
+  private openLink(): void {
+    if (!this.joined || !this.port) return;
+    this.say({ type: "open", epoch: this.lastHello!.epoch });
+    if (this.earlyBinary.length) for (const buf of this.earlyBinary.splice(0)) this.say(buf);
+    else {
+      for (const stored of this.lastStored.values()) this.say(stored.slice(0));
       try {
         this.ws!.send(new Uint8Array([MSG_QUERY_AWARENESS]));
       } catch {}
@@ -263,50 +258,29 @@ export class ShellRoom {
   close(): void {
     this.listening.abort();
     this.failTitleWaits();
-    if (this.livePort) {
-      this.livePort.onmessage = null;
-      this.livePort.close();
-      this.livePort = this.roomPort = null;
-    }
+    this.dropPort();
     this.go({ type: "stop" });
   }
 
-  /** Attaches the frame editor's MessagePort so binary Yjs sync/awareness frames relay over this shell's socket. */
+  private dropPort(): void {
+    if (!this.port) return;
+    this.port.onmessage = null;
+    this.port.close();
+    this.port = null;
+  }
+
+  /** The frame's link to the room, from now on: the page's editor holds the other end of `port` (page-runtime/room/room-link.ts). */
   attachRoomPort(port: MessagePort): void {
-    if (this.livePort && this.livePort != port) {
-      this.livePort.onmessage = null;
-      this.livePort.close();
-    }
-    this.livePort = port;
-    this.roomPort = port;
-    if (this.startKnown) this.sendStart(port);
-    port.onmessage = (e) => {
-      if (this.livePort != port) return;
-      const d = e.data;
-      if (d instanceof ArrayBuffer) {
-        if (this.roomPort == port && this.joined) {
-          try {
-            this.ws!.send(d);
-          } catch {}
-        }
-        return;
-      }
-      // The one text the page's replica sends the room (its PING the port answers itself).
-      if (d?.type == "text" && d.data == MERGE_FELL_BACK) {
-        try {
-          this.ws?.send(d.data);
-        } catch {}
-        return;
-      }
-      if (d?.type == "attach") {
-        this.roomPort = port;
-        this.openPort(port);
-      } else if (d?.type == "detach") {
-        // Keep port.onmessage alive so a reconnecting frame (e.g. after browser `offline` or ping drop) can re-attach.
-        this.roomPort = null;
-      }
+    this.dropPort();
+    this.port = port;
+    if (this.startKnown) this.sayStart();
+    port.onmessage = ({ data }: MessageEvent<FromRoomPort>) => {
+      if (!this.joined || !(data instanceof ArrayBuffer || data === MERGE_FELL_BACK)) return;
+      try {
+        this.ws!.send(data);
+      } catch {}
     };
-    this.openPort(port);
+    this.openLink();
   }
 
   /** Sends a title rename over the shell socket (handled by document/room/participants.ts). */
@@ -445,12 +419,12 @@ export class ShellRoom {
   private connect(early?: EarlySocket): void {
     const adopted = !!early && early.readyState < 2;
     let url = this.opts.url();
-    if (!adopted && this.opts.relay && this.lastHello?.epoch) {
+    if (!adopted && this.lastHello?.epoch) {
       const sep = url.includes("?") ? "&" : "?";
       url += `${sep}epoch=${encodeURIComponent(this.lastHello.epoch)}`;
     }
     const ws: EarlySocket = adopted ? early! : (this.opts.createSocket ?? ((u) => new WebSocket(u)))(url);
-    if (this.opts.relay) ws.binaryType = "arraybuffer";
+    ws.binaryType = "arraybuffer";
     if (early && !adopted) {
       try {
         early.close();
@@ -474,28 +448,18 @@ export class ShellRoom {
   }
 
   private closed(code: number): void {
-    const unheard = this.phase.at == "open" && !this.phase.ready;
     this.ws = null;
     clearInterval(this.pinger);
     clearTimeout(this.ponger);
     this.failTitleWaits();
     this.earlyBinary = [];
     this.lastStored.clear();
-    // (It was open, and never the frame's: the trap above.)
-    if (this.roomPort && unheard) this.roomPort.postMessage({ type: "open" });
-    // The shell may have heard its hello and lost the socket before the frame attached. Without that news
-    // the frame counts three failed reconnects as a refusal and stops listening while the shell keeps trying.
-    const known = this.greeted || !!this.cached;
-    if (this.roomPort) this.roomPort.postMessage({ type: "close", code, known });
-    // (The frame's socket closed with it, and opens again after a wait of its own, which may end after the next
-    // socket's hello: the room's messages wait for its "attach", its ask for what the frame has among them. Else they
-    // went to the closed socket, and what was typed offline never reached the room.)
-    this.roomPort = null;
     if (this.presence.length) {
       this.presence = [];
       this.opts.onPresence();
     }
-    this.go({ type: "closed", code, known, out: this.out });
+    this.go({ type: "closed", code, known: this.greeted || !!this.cached, out: this.out });
+    this.say({ type: "close", end: code == STALE ? "stale" : this.phase.at == "backoff" ? "again" : "over" });
   }
 
   private ping(): void {
@@ -531,10 +495,9 @@ export class ShellRoom {
     this.answered = true;
     if (data instanceof ArrayBuffer) {
       noteBytes(data.byteLength);
-      if (!this.opts.relay) return;
       const stored = storedOf(new Uint8Array(data));
       if (stored != null) this.lastStored.set(stored, data.slice(0));
-      if (this.roomPort && this.joined) this.roomPort.postMessage(data, [data]);
+      if (this.port && this.joined) this.say(data);
       else if (this.earlyBinary.length < 128) this.earlyBinary.push(data);
       return;
     }
@@ -545,8 +508,8 @@ export class ShellRoom {
     } catch {
       return;
     }
-    if (this.opts.relay && msg?.type == "comments" && this.roomPort) {
-      this.roomPort.postMessage({ type: "text", data });
+    if (msg?.type == "comments" && this.port) {
+      this.say({ type: "comments" });
       return;
     }
     const list = (msg as { list?: unknown }).list;
@@ -567,15 +530,14 @@ export class ShellRoom {
     if (msg?.type == "hello") {
       const h = msg as Hello;
       // The room lost its history between the start's answer and this socket: as a socket on another history (4409).
-      if (this.startEpoch && h.epoch != this.startEpoch) return this.drop(4409);
+      if (this.startEpoch && h.epoch != this.startEpoch) return this.drop(STALE);
       this.startEpoch = this.startBytes = null;
       this.lastHello = h;
       this.greet(h);
       if (this.canPersist) this.persist();
       if (this.phase.at == "open" && !this.phase.ready) {
         this.go({ type: "ready" });
-        // The socket said which history it is on: the frame's from here.
-        if (this.roomPort) this.openPort(this.roomPort);
+        this.openLink();
       }
     }
     this.opts.onEvent(msg);

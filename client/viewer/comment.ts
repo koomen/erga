@@ -37,7 +37,6 @@ export function mountComment(base: string, me: Commenter): void {
     const r = new ShellRoom({
       url: () =>
         `${location.protocol == "https:" ? "wss:" : "ws:"}//${location.host}${asUser(`${base}/api/room?events=1&shell=1&relay=1&comments=1`)}`,
-      relay: true,
       onEvent(msg) {
         const name = msg.type == "hello" ? (msg as Hello).info.docName : msg.type == "name" ? (msg.name as DocName) : null;
         if (name) showDocumentTitle(name);

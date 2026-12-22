@@ -432,7 +432,6 @@ test("ShellRoom relay mode bridges binary Yjs frames over MessagePort and querie
 
   const room = new ShellRoom({
     url: () => "ws://localhost/d/abcd1234/api/room?events=1&shell=1&relay=1&comments=1",
-    relay: true,
     onEvent: () => {},
     onPresence: () => {},
     onStatus: () => {},
@@ -467,14 +466,14 @@ test("ShellRoom relay mode bridges binary Yjs frames over MessagePort and querie
   room.attachRoomPort(ch1.port1);
   await until(() => got1.length >= 3);
   expect(got1.length).toBe(3);
-  expect(got1[0]).toEqual({ type: "open" });
+  expect(got1[0]).toEqual({ type: "open", epoch: "ep1" });
   expect(new Uint8Array(got1[1] as ArrayBuffer)).toEqual(new Uint8Array([0, 0, 1, 0]));
   expect(new Uint8Array(got1[2] as ArrayBuffer)).toEqual(new Uint8Array([4, 0]));
 
   // Comments JSON event relays to frame over roomPort.
   wsHandler!.onmessage?.({ data: JSON.stringify({ type: "comments" }) });
   await until(() => got1.length >= 4);
-  expect(got1[3]).toEqual({ type: "text", data: JSON.stringify({ type: "comments" }) });
+  expect(got1[3]).toEqual({ type: "comments" });
 
   // Frame sends Yjs update over port -> forwarded to WebSocket.
   const out = new Uint8Array([0, 2, 9, 9]).buffer;
@@ -488,7 +487,7 @@ test("ShellRoom relay mode bridges binary Yjs frames over MessagePort and querie
   ch2.port2.onmessage = (e) => e.data?.type != "start" && got2.push(e.data);
   room.attachRoomPort(ch2.port1);
   await until(() => got2.length >= 2 && sent.some((m) => m instanceof Uint8Array && m.length == 1 && m[0] == 3));
-  expect(got2[0]).toEqual({ type: "open" });
+  expect(got2[0]).toEqual({ type: "open", epoch: "ep1" });
   expect(new Uint8Array(got2[1] as ArrayBuffer)).toEqual(new Uint8Array([4, 0]));
   expect(sent.some((m) => m instanceof Uint8Array && m.length == 1 && m[0] == 3)).toBe(true);
 

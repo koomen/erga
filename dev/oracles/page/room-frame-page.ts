@@ -72,20 +72,19 @@ export class FakePort {
   deliver(data: unknown) {
     this.onmessage?.({ data });
   }
-  /** The room's side: the edits the page sent go into the room's document, its presence into `aw`; the port's words are answered. */
-  take(room: DocSet, aw?: Awareness): string[] {
-    const words: string[] = [];
+  closed = false;
+  close() {
+    this.closed = true;
+  }
+  /** The room's side: the edits the page sent go into the room's document, its presence into `aw`. */
+  take(room: DocSet, aw?: Awareness) {
     for (const m of this.sent.splice(0)) {
-      if (!(m instanceof ArrayBuffer)) {
-        words.push((m as { type: string }).type);
-        continue;
-      }
+      if (!(m instanceof ArrayBuffer)) continue;
       const d = new Decoder(new Uint8Array(m));
       const kind = d.readUint();
       if (kind === MSG_SYNC) readSyncMessage(d, new Encoder(), room.tree, this);
       else if (kind === MSG_AWARENESS && aw) applyAwarenessUpdate(aw, d.readBytes(), this);
     }
-    return words;
   }
 }
 
@@ -94,7 +93,7 @@ export const textOf = (room: DocSet, path = PAGE) => textAt(room, path)!.toStrin
 /** The room's answer on the port: its start, then the first sync. */
 export function answer(port: FakePort, room: DocSet, epoch: string) {
   port.deliver({ type: "start", bytes: toBuf(encodeStart({ type: "hello", epoch } as Hello, ["", Y.encodeStateAsUpdate(room.tree)])) });
-  port.deliver({ type: "open" });
+  port.deliver({ type: "open", epoch });
   port.deliver(encodeStep2(room));
 }
 

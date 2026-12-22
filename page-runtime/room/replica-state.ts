@@ -35,8 +35,6 @@ export type ReplicaEvent =
 export type ReplicaDo =
   /** What this browser kept goes into the room's state: as it is, if it's of the same history; else as edits. */
   | "merge"
-  /** The start's hello is the document's first. */
-  | "greet"
   /** The replica opens from what this browser kept. */
   | "openKept"
   /** The first state is in: the editor can start. */
@@ -55,16 +53,13 @@ export const SLOW_MS = 1500;
 
 export const STARTING: Replica = { at: "starting", synced: false, failed: false };
 
-/** Whether the replica holds a state (the room's, or what this browser kept). */
-export const holdsState = (r: Replica) => r.at == "room" || r.at == "kept" || (r.at == "starting" && r.synced);
-
 export function replicaStep(r: Replica, e: ReplicaEvent): { state: Replica; effects: ReplicaDo[] } {
   const same = { state: r, effects: [] };
   switch (e.type) {
     case "started": {
       if (r.at != "starting") return same;
       const merge: ReplicaDo[] = e.kept ? ["merge"] : [];
-      if (e.got) return { state: { at: "room" }, effects: [...merge, "greet", ...(r.synced ? [] : (["ready"] as const)), "ask"] };
+      if (e.got) return { state: { at: "room" }, effects: [...merge, ...(r.synced ? [] : (["ready"] as const)), "ask"] };
       if (r.synced) return { state: { at: "room" }, effects: [...merge, "ask"] };
       // Nothing from the room, and the socket failed: the replica opens from what this browser kept.
       if (r.failed && e.kept && e.connecting) return { state: { at: "kept" }, effects: ["openKept", "ready"] };

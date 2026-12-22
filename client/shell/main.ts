@@ -154,7 +154,6 @@ const TITLE_NOT_SAVED = {
       `${location.protocol == "https:" ? "wss:" : "ws:"}//${location.host}${asUser(`${BASE}/api/room?events=1&shell=1&relay=1&comments=1`)}`,
     early,
     start,
-    relay: true,
     // (Kept in this browser, as this person: the shell opens from its cached hello with no connection.)
     keep: `${BASE}${as}`,
     onEvent: (msg) => {

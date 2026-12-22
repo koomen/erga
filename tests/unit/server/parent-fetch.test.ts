@@ -11,7 +11,7 @@ import { useAssets } from "../../../server/pages/index.ts";
 import { SETTINGS } from "../../../server/directory/index.ts";
 import type { Platform, Session } from "../../../server/platform.ts";
 import { decodeFromPage } from "../../../contracts/page/messages.ts";
-import { makeCommentBridge } from "../../../page-runtime/room/port-socket.ts";
+import { makeCommentBridge } from "../../../page-runtime/room/comment-bridge.ts";
 import { setGlobals } from "../../helpers/fake-browser.ts";
 
 const MANIFEST = {

@@ -1,7 +1,7 @@
 // The phase of a page's live connection (a WebSocket that connects again after a failure): one value, and what each
 // event does to it. Pure: the socket's owner does the effects it returns, and clears the backoff's timer each time the
 // phase leaves backoff, so a timer that fires in any other phase does nothing. Every live connection uses it. The
-// owners: the editor's room (client/shell/shell-room.ts, and the page's replica of it: page-runtime/room/collab.ts), and
+// owners: the editor's room (client/shell/shell-room.ts), and
 // client/live/socket.ts for the viewer's (client/viewer/live.ts), the live lists' (client/common/live-rows.ts) and the
 // agent panel's (client/agent/person-agent.ts). Each gives its rules: which close codes are final. It chooses the wait
 // before the next try.
@@ -26,7 +26,7 @@ export type SocketPhase =
   | { at: "stopped" }
   | { at: "connecting"; tries: number }
   /**
-   * `ready`: the owner's first exchange on this socket is done (the room: its hello, or its first sync; a socket
+   * `ready`: the owner's first exchange on this socket is done (the room: its hello; a socket
    * with none is ready as it opens). `tries`: the failures before this socket, until then.
    */
   | { at: "open"; ready: boolean; tries: number }

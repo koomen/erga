@@ -1,6 +1,5 @@
 // A page's tab in a document whose texts each have a doc (document/model/content.ts, DocSet): a real Collab
-// (page-runtime/room/collab.ts) on a socket of this file's, which carries each message to a real room on storage in
-// memory. The tab learns from the tree that the room is split, asks for its page's doc, opens each other as it is used,
+// (page-runtime/room/collab.ts) on a link to a real room on storage in memory. The tab learns from the tree that the room is split, asks for its page's doc, opens each other as it is used,
 // and syncs each one under its own key (contracts/room/yjs.ts, MSG_DOC); what the files hold comes per doc too, and is
 // its base.
 
@@ -8,10 +7,11 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import * as Scope from "effect/Scope";
 import { ChangeSet } from "@codemirror/state";
-import { Room, type Connection } from "../../../document/room/room";
+import { Room } from "../../../document/room/room";
 import { COMPACT, FileStore, fileStoreOf, KEYS, StateStore, stateStoreOf } from "../../../document/store/storage";
-import { connect, joinLocal, participant } from "../../helpers/join-local";
+import { joinLocal, participant } from "../../helpers/join-local";
 import { MemoryStorage } from "../../helpers/memory-store";
+import { TestLink } from "../../helpers/room-link";
 import { DocSet, dropFile, idAt, textAt } from "../../../document/model/content";
 import { Awareness, docMessage, docOfMessage, MSG_SYNC, roomMessage, writeUpdate } from "../../../contracts/room/yjs";
 import * as Y from "yjs";
@@ -23,38 +23,9 @@ const PAGE = "index.html",
   NOTES = "notes/a.html";
 const ada = { user: "ada", name: "Ada", color: "#2f6fec", kind: "person" as const };
 
-/** A page's socket, open at once: each message goes to `room`, and each that the page sends is kept in `sent`. */
-class Socket {
-  static room: Room;
-  /** While set, what the page sends goes nowhere (an answer that never comes). */
-  static lost = false;
-  readyState: number = WebSocket.OPEN;
-  early: ArrayBuffer[] = [];
-  onmessage: ((e: { data: ArrayBuffer }) => void) | null = null;
-  onopen: (() => void) | null = null;
-  onclose: ((e: { code: number }) => void) | null = null;
-  readonly sent: Uint8Array[] = [];
-  private conn: Connection;
-  constructor() {
-    this.conn = connect(Socket.room, participant("ada"), (m) => {
-      const data = m.slice().buffer;
-      if (this.onmessage) queueMicrotask(() => this.onmessage?.({ data }));
-      else this.early.push(data);
-    });
-  }
-  send(m: Uint8Array | string): void {
-    if (typeof m == "string") return;
-    this.sent.push(m);
-    if (!Socket.lost) queueMicrotask(() => this.conn.receive(m));
-  }
-  close(): void {}
-}
-
 const g = globalThis as Record<string, unknown>;
-const real = { WebSocket: g.WebSocket, window: g.window, document: g.document };
+const real = { window: g.window, document: g.document };
 beforeAll(() => {
-  Object.assign(Socket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
-  g.WebSocket = Socket;
   g.window = globalThis;
   g.document = { hidden: false, hasFocus: () => true, addEventListener() {}, removeEventListener() {} };
 });
@@ -77,42 +48,39 @@ test("a page's tab in a split room holds its page's text alone: a second file op
       Scope.provide(Effect.runSync(Scope.make()))
     )
   );
-  Socket.room = room;
   const page = idAt(room.doc, PAGE)!,
     notes = idAt(room.doc, NOTES)!;
 
-  // The start brings nothing: the socket's sync brings the tree, then the page's doc as the tab asks for it. (A text's
+  // The start brings nothing: the link's sync brings the tree, then the page's doc as the tab asks for it. (A text's
   // update that comes first, before the tree says the document is split, goes nowhere: never into the tree.)
-  const socket = new Socket();
-  socket.early.unshift(
-    docMessage(
-      notes,
-      roomMessage(MSG_SYNC, (e) => writeUpdate(e, Y.encodeStateAsUpdate(room.doc.doc(notes)!)))
-    ).slice().buffer
-  );
   const changed: string[][] = [];
+  const link = new TestLink(Promise.resolve(null));
   const collab = new Collab({
-    onEvent: () => {},
+    link,
+    onOpen: () => {},
     onRemote: () => {},
     onFiles: (paths) => changed.push(paths),
     onPresence: () => {},
-    onStatus: () => {},
     onStale: () => {},
-    url: () => "ws://room/",
-    early: socket as unknown as WebSocket,
-    start: Promise.resolve(null),
     keep: "page",
   });
   collab.join(ada, PAGE, null);
+  link.up(room);
+  link.hear(
+    docMessage(
+      notes,
+      roomMessage(MSG_SYNC, (e) => writeUpdate(e, Y.encodeStateAsUpdate(room.doc.doc(notes)!)))
+    )
+  );
   expect(await collab.ready()).toBe("<h1>Launch notes</h1>");
   expect([collab.doc.split, collab.doc.tree.getMap("file").size, collab.doc.doc(notes)]).toEqual([true, 0, undefined]);
 
   // Ada types in the page: one message, under the page's key.
-  socket.sent.length = 0;
+  link.sent.length = 0;
   const at = collab.current().indexOf("notes") + "notes".length;
   collab.push(ChangeSet.of({ from: at, insert: " today" }, collab.current().length));
   await until(() => room.text(PAGE) == "<h1>Launch notes today</h1>");
-  const synced = socket.sent.filter((m) => docOfMessage(m)[1][0] == MSG_SYNC).map((m) => docOfMessage(m)[0]);
+  const synced = link.sent.filter((m) => docOfMessage(m)[1][0] == MSG_SYNC).map((m) => docOfMessage(m)[0]);
   expect(new Set(synced)).toEqual(new Set([page]));
 
   // Bo edits the other file in the room: the tab, which never opened it, hears only that the file changed (a page that
@@ -145,11 +113,10 @@ test("a page's tab in a split room holds its page's text alone: a second file op
 
   // A file that goes as the tab opens it, before the room answers (here, its ask is lost): the wait ends as the tree
   // says the file went.
-  Socket.lost = true;
+  link.carries = false;
   const gone = collab.open("old.html");
   room.as(participant("bo"), () => dropFile(room.doc, "old.html"));
   await gone;
-  Socket.lost = false;
   expect(idAt(collab.doc, "old.html")).toBeUndefined();
   collab.close();
 });
