@@ -1,5 +1,5 @@
 // Erga Oracle: Document settings say each failed read where it shows, and stop saying it once a read works
-// (client/pages/settings.ts). It holds the fixes of two bugs:
+// (client/pages/settings.ts, client/pages/settings-versions.ts). It holds the fixes of two bugs:
 //   - An old "Couldn't load the versions: …" line stayed above a good list after a later read worked (render wrote the
 //     line only while there was no list, and nothing cleared it).
 //   - A failed read of the document (ls) hid Viewer settings and Publishing with no word (loadDoc swallowed the error).
@@ -72,12 +72,12 @@ const ACCESS = {
 let runs = 0;
 defineOracle<Reads>({
   id: "client.pages.settings-read-errors",
-  owns: ["client/pages/settings.ts"],
+  owns: ["client/pages/settings.ts", "client/pages/settings-versions.ts"],
   law: {
     id: "client-pages-settings-read-errors-show-and-clear",
     statement:
       "Document settings show a line for a read that failed (the versions', the document's), keep what they showed before it, and drop the line once a read of the same works; the document's line has Try again.",
-    authority: "client/pages/settings.ts",
+    authority: "client/pages/settings.ts, client/pages/settings-versions.ts",
   },
   arbitrary: Arbitrary.schema(ReadsSchema),
   states: ["versions-fail-then-ok", "doc-fail-then-retry"],

@@ -681,6 +681,11 @@ export async function sharingScene(h: { startTotal: number }, check: Check): Pro
     refuse = false;
     await turn();
     same("on again, and the refusal's line is gone", [false, true, false, true, ""]);
+    refuse = true;
+    await turn();
+    p.inst.toggle(false);
+    p.inst.toggle(true);
+    same("opened again, with no refusal from before", [false, true, false, true, ""]);
     // Turned off elsewhere (the Share card, another tab, an agent): the channel says so, and the panel reads it again.
     editorsShare = false;
     doc.access = access();

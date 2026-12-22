@@ -1,10 +1,12 @@
-// Erga Oracle for the Document settings panel (client/pages/settings.ts, client/pages/versions.ts): the Versions
-// list's window, and the rest of the panel: Viewer settings (with a toy), Page details, Restore and Undo, what it says
-// when a read fails, and the popover. The panel's histories are in ./pages-settings-panel.ts and
-// ./pages-settings-flows.ts. Imported by dev/oracles/client/pages-laws.ts.
+// Erga Oracle for the Document settings panel (client/pages/settings.ts and its parts, settings-versions.ts,
+// settings-access.ts and settings-template.ts; client/pages/versions.ts): the Versions list's window, and the rest of
+// the panel: Viewer settings (with a toy), Page details, Restore and Undo, what it says when a read fails, and the
+// popover. The panel's histories are in ./pages-settings-panel.ts and ./pages-settings-flows.ts. Imported by
+// dev/oracles/client/pages-laws.ts.
 //
-// Survivors: 378 of the 410 faults that gaps.ts plants in settings.ts are caught, by this law and the law of the
-// failed reads (./pages-settings-errors.ts) together.
+// Survivors: 378 of the 410 faults that gaps.ts planted in settings.ts, before settings-versions.ts and
+// settings-access.ts were apart from it, are caught, by this law and the law of the failed reads
+// (./pages-settings-errors.ts) together.
 //   - The style sheet, and the popover's tag and class names (7): no history reads the CSS, each one mounts on a new
 //     page (where there is no style sheet yet), and the fake page takes any tag.
 //   - `?? null` and `?? ""` where undefined does the same (5): the current version for Publish (`now != null`), the
@@ -86,12 +88,18 @@ type VersionsWindowHistory = typeof VersionsWindowSchema.Type;
 
 defineOracle({
   id: "client.pages.settings-versions-window",
-  owns: ["client/pages/settings.ts", "client/pages/settings-template.ts", "client/pages/versions.ts"],
+  owns: [
+    "client/pages/settings.ts",
+    "client/pages/settings-versions.ts",
+    "client/pages/settings-access.ts",
+    "client/pages/settings-template.ts",
+    "client/pages/versions.ts",
+  ],
   law: {
     id: "client-pages-settings-versions-bounded-window",
     statement:
       "Refreshes of Document settings (channel versions events and 2s pointerenter/focus pre-refreshes) never grow the Versions list on their own: shown count stays at RECENT (10) until Show older versions is pressed, grows by RECENT per press (staying contiguous and bounded across subsequent refreshes, concurrent loadOlder races, and large version jumps), keeps an apart published version at 5 latest + gap + 5 around + explicitly loaded older versions (collapsing cleanly without holes on publish), and preserves popover scroll position and sane focus on redraw. The rest of the panel holds too: each Viewer settings control sends only its own change, and then shows what the server answered or its refusal (the toy: viewerToy); Page details show the page open now, and Edit opens that page's; Restore sends that version, offers Undo for 10 seconds, and Undo restores the version from just before; a read that fails says so under the list, and a late answer never writes over a newer one; Escape or a press outside closes the popover. Advanced's Template box asks only while its row is open, sends its one change, is off while the answer is on its way, and shows the server's answer; a refusal is said and leaves the box as it was.",
-    authority: "client/pages/settings.ts, client/pages/versions.ts",
+    authority: "client/pages/settings.ts, client/pages/settings-versions.ts, client/pages/settings-access.ts, client/pages/versions.ts",
   },
   arbitrary: Arbitrary.schema(VersionsWindowSchema),
   histories: {
