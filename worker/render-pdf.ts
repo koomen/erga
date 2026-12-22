@@ -15,7 +15,7 @@ import { pagesOrigin } from "../server/documents/index.ts";
 import { cookieName, SIGNED_OUT, viewRequest } from "../server/identity/index.ts";
 import { inlineCall, loadAssets } from "../server/pages/index.ts";
 import type { PdfJob, PdfResult } from "../server/platform.ts";
-import { base64, fromBase64 } from "../shared/bytes.ts";
+import { atMost, base64, fromBase64 } from "../shared/bytes.ts";
 import { badRel } from "../shared/offline.ts";
 import { pageOf } from "../shared/page-html.ts";
 import { isOwn, type OwnAddresses } from "../shared/view-page.ts";
@@ -157,16 +157,8 @@ export function pdfRenderer(binding: BrowserBinding, server: RenderServer): (job
             const reqHeaders = new Headers(e.request.headers);
             for (const h of ["cookie", "authorization"]) reqHeaders.delete(h);
             const res = await server.erga(viewRequest(u.href, { method, headers: reqHeaders }, null));
-            const chunks: Uint8Array<ArrayBuffer>[] = [];
-            let size = 0;
-            for await (const chunk of (res.body ?? []) as AsyncIterable<Uint8Array<ArrayBuffer>>) {
-              if ((size += chunk.length) > MAX_ANSWER) {
-                await res.body?.cancel().catch(() => {});
-                return target.send("Fetch.failRequest", { requestId: e.requestId, errorReason: "Failed" });
-              }
-              chunks.push(chunk);
-            }
-            const body = new Uint8Array(await new Blob(chunks).arrayBuffer());
+            const body = await atMost(res.body, MAX_ANSWER);
+            if (!body) return target.send("Fetch.failRequest", { requestId: e.requestId, errorReason: "Failed" });
             const outHeaders = [...res.headers].filter(([name]) => name != "set-cookie" && name != ASK);
             return target.send("Fetch.fulfillRequest", { requestId: e.requestId, ...fulfil(res.status, outHeaders, body) });
           }

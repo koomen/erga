@@ -44,7 +44,7 @@ type Params = Record<string, any>;
 export class Browser {
   connected = true;
   private next = 1;
-  private calls = new Map<number, { ok: (v: any) => void; fail: (e: Error) => void }>();
+  private calls = new Map<number, { ok: (v: any) => void; fail: (e: Error) => void; onReply?: () => void }>();
   private listeners = new Set<(method: string, params: Params, session?: string) => void>();
 
   constructor(private readonly ws: WebSocket) {
@@ -56,6 +56,7 @@ export class Browser {
         this.calls.delete(m.id);
         if (m.error) call?.fail(new Error(`${m.error.message}${m.error.data ? ` ${m.error.data}` : ""}`));
         else call?.ok(m.result);
+        call?.onReply?.();
       }
     });
     ws.addEventListener("close", () => this.closed());
@@ -67,11 +68,11 @@ export class Browser {
     this.calls.clear();
   }
 
-  send(method: string, params: Params = {}, session?: string): Promise<any> {
+  send(method: string, params: Params = {}, session?: string, onReply?: () => void): Promise<any> {
     if (!this.connected) return Promise.reject(new Error("The browser's connection closed."));
     const id = this.next++;
     return new Promise((ok, fail) => {
-      this.calls.set(id, { ok, fail });
+      this.calls.set(id, { ok, fail, onReply });
       this.ws.send(JSON.stringify({ id, method, params, ...(session ? { sessionId: session } : {}) }));
     });
   }
@@ -126,6 +127,8 @@ function exceptionMessage(d: Params): string {
 const consoleText = (args: Params[]) =>
   args.map((a) => (a.objectId ? (a.description ?? a.type) : String(a.value ?? a.unserializableValue ?? a.description))).join(" ");
 
+export class NavigationTimeout extends Error {}
+
 export class Page {
   /** The loads that are done (their loaderId), and the one goto waits for. */
   private loads = new Set<string>();
@@ -146,8 +149,9 @@ export class Page {
     });
   }
 
-  send(method: string, params: Params = {}): Promise<any> {
-    return this.browser.send(method, params, this.session);
+  /** onReply runs inside the browser event itself, before the promise resumes (render.ts, turn). */
+  send(method: string, params: Params = {}, onReply?: () => void): Promise<any> {
+    return this.browser.send(method, params, this.session, onReply);
   }
 
   /** Each of this page's events, until the answer is called (or the page closes). */
@@ -221,7 +225,7 @@ export class Page {
         Effect.mapError((e) => e.cause),
         Effect.timeoutOrElse({
           duration: timeoutMs,
-          orElse: () => Effect.fail(new Error(`Navigation timeout of ${timeoutMs} ms exceeded`)),
+          orElse: () => Effect.fail(new NavigationTimeout(`Navigation timeout of ${timeoutMs} ms exceeded`)),
         }),
         Effect.ensuring(
           Effect.sync(() => {

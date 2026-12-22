@@ -45,7 +45,7 @@
 // (`inWindow`): a tall element, and each part of a tall capture (shared/picture.ts).
 //
 // Each render logs its time in the browser (Cloudflare bills Browser Rendering by the browser's time): one JSON line,
-// {"render": ...}.
+// {"render": ...}. Only timings, browser reuse and the kind of navigation failure, never the document or its address.
 //
 // Trap: a browser connection belongs to the Durable Object that opened it. Another object in the same isolate gets
 // "Cannot perform I/O on behalf of a different Durable Object". Keep it in the object (`browsers`), never in a module
@@ -56,7 +56,7 @@ import { ASK } from "../gate/core";
 import type { RenderJob } from "../document/life/document";
 import { addressOf } from "../document/model/names";
 import { encodePath, pageAddress } from "../document/model/pages";
-import { base64, fromBase64 } from "../shared/bytes";
+import { atMost, base64, fromBase64 } from "../shared/bytes";
 import { FETCHED } from "../shared/fetched";
 import {
   FRAMES,
@@ -79,7 +79,7 @@ import { cookieName, SIGNED_OUT, viewRequest } from "../server/identity/index";
 import { loadAssets } from "../server/pages/index";
 import type { Platform } from "../server/platform";
 import { browsers, closed } from "./browser";
-import type { BrowserBinding, Page } from "./cdp";
+import { NavigationTimeout, type BrowserBinding, type Page } from "./cdp";
 import { pageSockets } from "./render-sockets";
 import { renderTools, type Runner } from "./render-tools";
 
@@ -133,6 +133,8 @@ export interface RenderServer {
    * browser, which sees only the public internet.
    */
   allow: string[] | null;
+  /** On celld, keep the browser event alive while answering its viewer request. */
+  waitUntil?: (work: Promise<unknown>) => void;
 }
 
 /** A server's renderer, in the browser behind `binding` (one for each Durable Object: its own connection). */
@@ -153,6 +155,8 @@ interface Place {
   own: OwnAddresses;
   /** The addresses whose requests pause: Erga's own; for a browser of our own, all (a private address is refused). */
   patterns: string[];
+  navigation: AbortController;
+  failure?: "response" | "navigation" | "timeout";
 }
 
 /** A request of the browser's, paused before it goes out (CDP's Fetch.requestPaused). */
@@ -194,6 +198,7 @@ async function render(server: RenderServer, mine: ReturnType<typeof browsers>, j
     prefix,
     server,
     own,
+    navigation: new AbortController(),
     patterns: server.allow ? ["*"] : [`${app.origin}/*`, `${at.protocol}//*${own.domain}${at.port && `:${at.port}`}/*`],
   };
   /**
@@ -242,14 +247,14 @@ async function render(server: RenderServer, mine: ReturnType<typeof browsers>, j
       )
     );
   } finally {
+    place.navigation.abort();
     if (page) await closed(page);
     mine.done();
     const end = Date.now();
     console.log(
       JSON.stringify({
         render: {
-          doc: job.id,
-          page: job.path,
+          failure: place.failure,
           browser: how,
           start_ms: (opened || end) - t0,
           browser_ms: opened ? end - opened : 0,
@@ -330,21 +335,31 @@ async function renderIn(page: Page, place: Place, job: Job): Promise<ViewResult>
   /** AT_ONCE: an answer's turn, which the next in line gets when it is done. */
   let busy = 0;
   const waiting: (() => void)[] = [];
-  const turn = async <T>(make: () => Promise<T>): Promise<T> => {
-    if (busy < AT_ONCE) busy++;
-    else if (waiting.length < IN_LINE) await new Promise<void>((go) => waiting.push(go));
-    else throw new Error("too many requests at a time");
-    try {
-      if (over) throw new Error("the render is over");
-      return await make();
-    } finally {
-      const next = waiting.shift();
-      if (next) next();
-      else busy--;
-    }
-  };
+  // Trap: on celld, resuming a queued request after awaiting another event's reply stalls
+  // ASSETS.fetch. Start the next request synchronously in the event that frees a slot.
+  const turn = (make: (release: () => void) => Promise<void>) =>
+    new Promise<void>((resolve, reject) => {
+      const go = () => {
+        if (over) return reject(new Error("the render is over"));
+        let released = false;
+        const release = () => {
+          if (released) return;
+          released = true;
+          const next = waiting.shift();
+          if (next) next();
+          else busy--;
+        };
+        // Also release if the request ended without a browser reply.
+        make(release).finally(release).then(resolve, reject);
+      };
+      if (busy < AT_ONCE) {
+        busy++;
+        go();
+      } else if (waiting.length < IN_LINE) waiting.push(go);
+      else reject(new Error("too many requests at a time"));
+    });
   /** A paused request: Erga's own, answered here; one to a private address fails (our own browser); the rest go on. */
-  const answer = async (target: Page, e: Paused, top: boolean): Promise<unknown> => {
+  const answer = async (target: Page, e: Paused, top: boolean, signal?: AbortSignal): Promise<unknown> => {
     const url = new URL(e.request.url);
     if (isOwn(place.own, url)) {
       if (fromNetwork(e.request.method, url.pathname)) return target.send("Fetch.continueRequest", { requestId: e.requestId });
@@ -369,12 +384,19 @@ async function renderIn(page: Page, place: Place, job: Job): Promise<ViewResult>
       if (viewersPrefetch(e.request.headers, { theirs, goes }))
         return target.send("Fetch.failRequest", { requestId: e.requestId, errorReason: "Aborted" });
       // (Its turn lasts until the browser has the answer.)
-      return turn(async () => {
-        const made = await ergaAnswer(place, job, e, { window, person: theirs ? person : null, site, served });
-        await target.send(made ? "Fetch.fulfillRequest" : "Fetch.failRequest", {
-          requestId: e.requestId,
-          ...(made ?? { errorReason: "Failed" }),
-        });
+      return turn(async (release) => {
+        if (signal?.aborted) return;
+        const made = await ergaAnswer(place, job, e, { window, person: theirs ? person : null, site, served, signal }).catch(() => null);
+        if (signal?.aborted) return;
+        if (signal && !made) place.failure = "response";
+        await target.send(
+          made ? "Fetch.fulfillRequest" : "Fetch.failRequest",
+          {
+            requestId: e.requestId,
+            ...(made ?? { errorReason: "Failed" }),
+          },
+          release
+        );
         if (made && url.pathname.endsWith("/api/start")) start.answered = Date.now();
       });
     }
@@ -382,13 +404,21 @@ async function renderIn(page: Page, place: Place, job: Job): Promise<ViewResult>
       return target.send("Fetch.failRequest", { requestId: e.requestId, errorReason: "AddressUnreachable" });
     return target.send("Fetch.continueRequest", { requestId: e.requestId });
   };
+  // Trap: celld frees a browser event's HTMLRewriter when the event ends. Keep the viewer's
+  // response alive through delivery, at most until navigation fails or the render ends.
+  // A successful load can overlap another navigation. Its request still needs an answer.
+  const { signal } = place.navigation;
+  const ended = new Promise<void>((done) => signal.addEventListener("abort", () => done(), { once: true }));
   /** Pauses the requests of a target (the window, a frame of another site, a worker with requests of its own), and answers each. */
   const pause = (target: Page, top: boolean) => {
     target.on((method, e) => {
       if (method != "Fetch.requestPaused") return;
-      answer(target, e as Paused, top).catch(() =>
-        target.send("Fetch.failRequest", { requestId: e.requestId, errorReason: "Failed" }).catch(() => {})
-      );
+      const opening = !signal.aborted && top && e.frameId == viewer && e.resourceType == "Document" && new URL(e.request.url).origin == app;
+      const work = answer(target, e as Paused, top, opening ? signal : undefined).catch(() => {
+        if (opening && signal.aborted) return;
+        return target.send("Fetch.failRequest", { requestId: e.requestId, errorReason: "Failed" }).catch(() => {});
+      });
+      if (opening) place.server.waitUntil?.(Promise.race([work, ended]));
     });
     return target.send("Fetch.enable", { patterns: place.patterns.map((urlPattern) => ({ urlPattern, requestStage: "Request" })) });
   };
@@ -456,6 +486,7 @@ async function ergaAnswer(
     person: { login: string; doc: string } | null;
     site: string | null;
     served: { served: boolean };
+    signal?: AbortSignal;
   }
 ) {
   const url = new URL(e.request.url);
@@ -465,15 +496,6 @@ async function ergaAnswer(
     responseHeaders: responseHeaders.map(([name, value]) => ({ name, value })),
     body: base64(body),
   });
-  const readBytes = async (answer: Response): Promise<Uint8Array | null> => {
-    const read: Uint8Array<ArrayBuffer>[] = [];
-    let size = 0;
-    for await (const chunk of (answer.body ?? []) as AsyncIterable<Uint8Array<ArrayBuffer>>) {
-      if ((size += chunk.length) > MAX_ANSWER) return (await answer.body?.cancel().catch(() => {}), null);
-      read.push(chunk);
-    }
-    return new Uint8Array(await new Blob(read).arrayBuffer());
-  };
   const method = e.request.method;
   // Document files under this document's own pages-origin prefix: served directly through /d/<id>/files/<rel> as the
   // document-scoped person, with zero pass tokens, zero cookie jar, and no service worker required.
@@ -512,7 +534,7 @@ async function ergaAnswer(
           new Uint8Array()
         );
       }
-      let body = await readBytes(answer);
+      let body: Uint8Array | null = await atMost(answer.body, MAX_ANSWER, o.signal);
       if (!body) return null;
       const frameCsp = answer.headers.get("x-erga-frame-csp");
       let out = [...answer.headers].filter(
@@ -548,7 +570,7 @@ async function ergaAnswer(
   const answer = await place.server.erga(
     viewRequest(e.request.url, { method, headers, body: /^(GET|HEAD)$/.test(method) ? null : sent }, o.person)
   );
-  const body = await readBytes(answer);
+  const body = await atMost(answer.body, MAX_ANSWER, o.signal);
   if (!body) return null;
   // (No cookie of Erga's: the browser would send it only to the network. And nothing that the app asks of the gate.)
   const out = [...answer.headers].filter(([name]) => name != "set-cookie" && name != ASK);
@@ -569,8 +591,16 @@ async function shown(
   const first = steps[0]?.startsWith("#") ? steps[0] : "";
   try {
     await page.goto(place.shell + first, LOAD_MS);
-  } catch {
-    return { errors, error: `The page took more than ${LOAD_MS / 1000} s to load, so nothing ran in it.` };
+  } catch (e) {
+    place.navigation.abort();
+    if (e instanceof NavigationTimeout) {
+      place.failure = "timeout";
+      return { errors, error: `The page took more than ${LOAD_MS / 1000} s to load, so nothing ran in it.` };
+    }
+    place.failure ??= "navigation";
+    const why =
+      place.failure == "response" ? "Erga couldn't prepare the viewer page" : "The server's browser couldn't open the viewer page";
+    return { errors, error: `${why}, so nothing ran in it.` };
   }
   const shell: Runner = (expression) => page.evaluate(expression);
   const where = await shell<{ editing: boolean; bars: boolean; frame: boolean }>(

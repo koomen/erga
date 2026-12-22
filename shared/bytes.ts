@@ -72,3 +72,33 @@ export function sameText(a: string, b: string): boolean {
   for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return d == 0;
 }
+
+/** A body's bytes, if it has at most `max` of them: it reads no more than that. */
+export async function atMost(
+  body: ReadableStream<Uint8Array> | null,
+  max: number,
+  signal?: AbortSignal
+): Promise<Uint8Array<ArrayBuffer> | null> {
+  const parts: Uint8Array[] = [];
+  let n = 0;
+  const reader = body?.getReader();
+  if (!reader) return new Uint8Array();
+  const cancel = () => void reader.cancel().catch(() => {});
+  if (signal?.aborted) return (cancel(), null);
+  signal?.addEventListener("abort", cancel);
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if ((n += value.length) > max) return (cancel(), null);
+      parts.push(value);
+    }
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+    reader.releaseLock();
+  }
+  if (signal?.aborted) return null;
+  const out = new Uint8Array(n);
+  for (let i = 0, at = 0; i < parts.length; at += parts[i++].length) out.set(parts[i], at);
+  return out;
+}

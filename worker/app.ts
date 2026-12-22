@@ -42,13 +42,14 @@ export const ergaOf = (env: Env, p: Platform) => {
 };
 
 /** A document's renderer (one for each Durable Object: its own connection), or none where there's no browser. */
-export function renderer(env: Env) {
+export function renderer(env: Env, ctx: DurableObjectState) {
   const binding = browserBinding(env);
   if (!binding) return undefined;
   const p = platform(env);
   return rendering(binding, {
     platform: p,
     erga: ergaOf(env, p),
+    waitUntil: env.ERGA_CHROME ? (work) => ctx.waitUntil(work) : undefined,
     // Cloudflare's browser sees only the public internet. A browser of our own is on the server's machine: it may ask
     // no private address but these (a test's own).
     allow: env.BROWSER ? null : (env.ERGA_RENDER_ALLOW ?? "").split(",").filter(Boolean),

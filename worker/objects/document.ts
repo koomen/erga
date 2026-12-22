@@ -158,8 +158,8 @@ export class DocumentObject extends DurableObject<Env> {
       pageTemplate: TEMPLATE || undefined,
       // Each person's picture, as the app sent it (their users row: shared/avatars.ts); none: their initial shows.
       avatarOf: (person) => safeAvatar(person.avatar) ?? undefined,
-      // view_page's and eval_in_page's browser: Cloudflare's, or the dev server's Chrome (worker/render.ts).
-      render: renderer(env),
+      // Page previews in Cloudflare's browser or the server's own Chrome (worker/render.ts).
+      render: renderer(env, this.ctx),
       // Runtime problems attributed to an external writer: push to matching bridge room sockets and PersonAgent.
       onProblem: (problem) => {
         const frame = JSON.stringify({ type: "problem", ...problem });

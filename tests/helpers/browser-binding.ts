@@ -9,9 +9,12 @@ function socket(fail: string[], answer: (method: string, reply: () => void) => v
     addEventListener(type: string, f: (e: any) => void) {
       (listeners[type] ??= []).push(f);
     },
+    event(method: string, params: object) {
+      for (const f of listeners.message ?? []) f({ data: JSON.stringify({ method, params, sessionId: "s1" }) });
+    },
     send(text: string) {
       const m = JSON.parse(text);
-      const result = { targetId: "t1", sessionId: "s1", browserContextId: "c1", loaderId: "l1" };
+      const result = { targetId: "t1", sessionId: "s1", browserContextId: "c1", loaderId: "l1", frameTree: { frame: { id: "f1" } } };
       const reply = fail.includes(m.method) ? { id: m.id, error: { message: `no ${m.method}` } } : { id: m.id, result };
       answer(m.method, () => {
         for (const f of listeners.message ?? []) f({ data: JSON.stringify(reply) });

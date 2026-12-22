@@ -22,7 +22,7 @@
 import type { Packages } from "../directory/index.ts";
 import type { Platform } from "../platform.ts";
 import type { BlobStore } from "../../document/store/blobs.ts";
-import { sha256Hex } from "../../shared/bytes.ts";
+import { atMost, sha256Hex } from "../../shared/bytes.ts";
 import { once } from "./fetched.ts";
 
 export const REGISTRY = "https://packages.typst.org/preview/";
@@ -44,23 +44,6 @@ type Kept = { hash: string; size: number };
 /** The package that the shared path names ("typst/packages/preview/cetz-0.3.1.tar.gz"): "cetz-0.3.1", or null. */
 export const packageOf = (path: string): string | null =>
   /^typst\/packages\/preview\/([a-z][a-z0-9-]{0,63}-\d{1,5}\.\d{1,5}\.\d{1,5})\.tar\.gz$/.exec(path)?.[1] ?? null;
-
-/** A body's bytes, if it has at most `max` of them: it reads no more than that. */
-async function atMost(body: ReadableStream<Uint8Array> | null, max: number): Promise<Uint8Array<ArrayBuffer> | null> {
-  const parts: Uint8Array[] = [];
-  let n = 0;
-  const reader = body?.getReader();
-  for (let part = await reader?.read(); part && !part.done; part = await reader!.read()) {
-    if ((n += part.value.length) > max) {
-      void reader!.cancel().catch(() => {});
-      return null;
-    }
-    parts.push(part.value);
-  }
-  const out = new Uint8Array(n);
-  for (let i = 0, at = 0; i < parts.length; at += parts[i++].length) out.set(parts[i], at);
-  return out;
-}
 
 /** What is wrong with the unpacked archive `tar` as a package, or null: every entry is a file or a folder inside it. */
 export function wrongTar(tar: Uint8Array): string | null {
