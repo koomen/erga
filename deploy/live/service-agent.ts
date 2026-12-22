@@ -318,15 +318,16 @@ export async function checkServiceAgent(o: {
     const shown = (p: Page) =>
       p.evaluate(() => ({
         logo: !!document.querySelector<HTMLImageElement>("#agent-fab img.agent-logo"),
+        embedded: document.querySelector("#agent-menu .embedded .name")?.textContent,
         model: document.getElementById("agent-model")?.textContent?.trim() ?? "",
         send: document.getElementById("agent-send")?.title ?? "",
       }));
     const branded = (v: { logo: boolean; model: string; send: string }) =>
       v.logo && v.model.includes("Fake Quartermaster") && !v.send.includes("is disconnected");
     let brandReloads = 0;
-    const waitForBrand = async (p: Page) => {
+    const waitForBrand = async (p: Page, first = false) => {
       const reloads = await reloadUntil(
-        () => shown(p).then(branded),
+        () => shown(p).then((v) => (first ? v.logo && v.embedded === "Fake Quartermaster" : branded(v))),
         () => p.reload().then(() => {}),
         o.until
       );
@@ -335,7 +336,7 @@ export async function checkServiceAgent(o: {
         ? `the sidebar pane showed ${JSON.stringify(await shown(p).catch(() => null))} after ${BRAND_RELOADS} reloads (log: ${fakeLog.slice(-3).join(" | ")})`
         : null;
     };
-    const unbranded = await waitForBrand(tab);
+    const unbranded = await waitForBrand(tab, true);
     if (unbranded) return fail(`custom service logo or display name did not render in the sidebar pane: ${unbranded}`);
 
     const openPane = async (p: Page) => {
@@ -344,10 +345,16 @@ export async function checkServiceAgent(o: {
       await p.locator("#agent-input").waitFor({ state: "visible", timeout: 10_000 });
     };
     await openPane(tab);
+    // A previous bridge check can leave its disconnected agent selected. Choose the service
+    // as a person would, then require the reopened tab to remember the choice on its own.
+    if (!branded(await shown(tab))) {
+      await tab.locator("#agent-model-btn").click();
+      await tab.locator("#agent-menu .embedded .pick").click();
+    }
 
     const readyPlaceholder = await o.until(async () => {
       const ph = await tab!.locator("#agent-input").getAttribute("placeholder");
-      return ph == "Ask Fake Quartermaster…" ? ph : null;
+      return ph == "Ask Fake Quartermaster…" && branded(await shown(tab!)) ? ph : null;
     }, 6_000);
     if (!readyPlaceholder) {
       const ph = await tab.locator("#agent-input").getAttribute("placeholder");
@@ -356,7 +363,9 @@ export async function checkServiceAgent(o: {
           .locator("#agent-hint")
           .innerText()
           .catch(() => "")) ?? "";
-      return fail(`unexpected placeholder: ${JSON.stringify(ph)} (hint: ${JSON.stringify(hint)}; log: ${fakeLog.slice(-4).join(" | ")})`);
+      return fail(
+        `unexpected pane: ${JSON.stringify(await shown(tab))}, placeholder: ${JSON.stringify(ph)} (hint: ${JSON.stringify(hint)}; log: ${fakeLog.slice(-4).join(" | ")})`
+      );
     }
 
     await tab.locator("#agent-input").fill("Run background check");
