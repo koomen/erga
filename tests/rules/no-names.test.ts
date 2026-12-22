@@ -4,7 +4,7 @@
 // taken out (a comment may name erga.dev as an example). A name in a pattern (erga\.dev) is a name. The HMAC label
 // `erga-pages:` and the meta name `erga-pages` are not addresses (server/documents/pages-origin.ts,
 // server/documents/view.ts). One name is in the code: the repository that an instance tracks when its setup names none
-// (deploy/cli/config.ts, DEFAULT_REPO).
+// (shared/release-run.ts, ERGA_GITHUB_REPO).
 //
 // And no kind of instance but the two the code has (one on Cloudflare, one on AWS): no flag or value says that an
 // instance is "production" or "staging", and no instance names another one. Every instance takes one path, so no code
@@ -59,7 +59,7 @@ test("the names find what they are for, and skip comments and the HMAC label", (
 
 test("no instance's name in the code", () => {
   expect(sources().length).toBeGreaterThan(100);
-  expect(hitsOf(NAMES)).toEqual(['deploy/cli/config.ts: export const DEFAULT_REPO = "github.com/koomen/erga";']);
+  expect(hitsOf(NAMES)).toEqual(['shared/release-run.ts: export const ERGA_GITHUB_REPO = "koomen/erga";']);
 });
 
 /**

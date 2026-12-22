@@ -1,96 +1,218 @@
-# Erga on AWS (Terraform Module)
+# Install Erga on AWS
 
-Public, organization-agnostic Terraform module for deploying an AWS ALB SSO Erga instance. It creates the full AWS
-infrastructure (VPC, NAT gateway or NAT instance, KMS key, private S3 bucket with deny-non-machine policy, private
-ARM64 EC2 machine with IMDSv2 and SSM, internet-facing ALB with 6 declarative OIDC rules, origin-less CloudFront
-`PagesDistribution` with inline `GatePages`/`GatePagesSw` functions, optional AWS PrivateLink agent listener, and
-optional in-account Lambda auto-deployer) so organizations can audit, tag, and apply every AWS resource through their
-own Terraform repository.
+Terraform creates the AWS resources. The Erga command line prepares
+the server, deploys the app and opens a private page. The installer
+signs in on that page to become the first admin.
 
-## Usage
+## 1. Confirm the destination
 
-Pin the module to a specific commit SHA in your infrastructure repository:
+Use the hostname from the request. For https://example.com, use
+`example.com` in commands. Substitute the user's values in every
+example below. Ask one question at a time and skip answered questions.
+
+- Which AWS account, CLI profile, region and Terraform project should
+  hold Erga? Verify the account before planning. Check the hostname
+  for an existing service. Stop before changing anything already in use.
+- Which second domain can hold document pages? Both domains need Route 53
+  zones in this account. Use a separate site like example.net because
+  documents can run scripts. A subdomain of example.com won't work.
+- Which organization sign-in should the AWS load balancer use? Get the
+  OpenID Connect issuer, authorization, token and user info endpoints
+  and client ID. Register https://example.com/oauth2/idpresponse as
+  the callback. Have the installer configure the client secret through
+  their secret store. Keep secrets, private links and tokens out of chat.
+  Never create a token for the installer.
+- Which repository and branch should Erga follow? Confirm `koomen/erga`
+  on `main` or the chosen fork and branch. Ask whether the user wants
+  manual updates, automatic releases or every new commit.
+
+Check Git, Bun, Node.js, GitHub access, the AWS CLI, Terraform 1.11 or
+newer and AWS provider 6.0 or newer. Keep two folders straight.
+
+- In the Erga clone, run `bun install`. For a new default clone use
+  `git clone https://github.com/koomen/erga.git` and `cd erga` first.
+  The first deploy runs the tests. Install missing test browsers with
+  `bun run test:browsers` after `bun install`.
+- In the infrastructure repository, use the Terraform root for this
+  environment. Run Terraform commands there. Stop on any failed command.
+
+## 2. Prepare and review the infrastructure
+
+Before creating paid resources, check that the repository's release
+workflow has published a public build of the chosen branch's head to
+GitHub Container Registry. Check forks and custom branches in particular.
+A local build won't pass the audit.
+
+Review that commit and record its full SHA. Check it out in the Erga
+clone and use the same SHA for the Terraform module and first deploy.
+For a fork, also change the repository in the module source.
+
+Use the app's region for the default provider and us-east-1 for the
+pages certificate. Reuse existing
+provider definitions if the project already has them. Replace the example
+domains, zone IDs, region, stack name, commit and sign-in values below.
+
+Have the project supply `oidc_client_secret` as a sensitive input from
+its secret store. Protect Terraform state and saved plans. Never paste
+the secret into source, a command or an agent conversation. Set
+`enable_deployer` to true only if the user chose automatic updates.
 
 ```hcl
+variable "oidc_client_secret" {
+  type      = string
+  sensitive = true
+}
+
 provider "aws" {
   region = "us-west-2"
-  default_tags {
-    tags = {
-      environment = "production"
-      application = "erga"
-    }
-  }
 }
 
 provider "aws" {
   alias  = "us_east_1"
   region = "us-east-1"
-  default_tags {
-    tags = {
-      environment = "production"
-      application = "erga"
-    }
-  }
 }
 
 module "erga" {
   source = "github.com/koomen/erga//deploy/hosts/aws/terraform?ref=<commit-sha>"
-
   providers = {
     aws           = aws
     aws.us_east_1 = aws.us_east_1
   }
 
-  stack         = "erga-example-com"
-  app_host      = "erga.example.com"
-  app_zone_id   = aws_route53_zone.app.zone_id
-  pages_domain  = "erga-pages.example.net"
-  pages_zone_id = aws_route53_zone.pages.zone_id
+  stack         = "erga-example"
+  app_host      = "example.com"
+  app_zone_id   = "<app-zone-id>"
+  pages_domain  = "example.net"
+  pages_zone_id = "<pages-zone-id>"
 
   oidc = {
-    issuer                 = "https://idp.example.com"
-    authorization_endpoint = "https://idp.example.com/oauth2/authorize"
-    token_endpoint         = "https://idp.example.com/oauth2/token"
-    user_info_endpoint     = "https://idp.example.com/oauth2/userInfo"
-    client_id              = "your-client-id"
-    end_session_endpoint   = "https://idp.example.com/logout"
-    logout_param           = "logout_uri"
+    issuer                 = "https://idp.example.org"
+    authorization_endpoint = "https://idp.example.org/authorize"
+    token_endpoint         = "https://idp.example.org/token"
+    user_info_endpoint     = "https://idp.example.org/userinfo"
+    client_id              = "<client-id>"
   }
-  oidc_client_secret = data.aws_secretsmanager_secret_version.erga_oidc.secret_string
+  oidc_client_secret = var.oidc_client_secret
+  enable_deployer    = false
+}
 
-  # Optional: create the in-account auto-deployer Lambda (1-minute EventBridge schedule + fixed SSM document).
-  enable_deployer = true
+output "erga_bootstrap" {
+  value = module.erga.erga_bootstrap
+}
+
+output "auditor_policy_arn" {
+  value = module.erga.auditor_policy_arn
 }
 ```
 
-## Governing a Terraform-managed deployment with `bun erga`
+Use the project's normal review and apply process. For a local run
+with the selected AWS profile and secret input already configured:
 
-Terraform owns the AWS infrastructure (including the CloudFront edge functions and `/erga-gate/<stack>/installed`);
-`bun erga` owns machine bootstrap, deployer code upload, app deploys, rollbacks, status, and live audits:
+```sh
+terraform init
+terraform validate
+terraform plan
+```
 
-1. Apply Terraform and export the non-secret bootstrap descriptor:
-   ```sh
-   terraform output -json erga_bootstrap > erga-bootstrap.json
-   ```
-2. Register the instance and write its local audit bundle (add `--bootstrap` on a fresh machine — or after Terraform
-   replaces the EC2 instance — to install `celld`, headless Chrome, optional PrivateLink nginx, generate missing
-   `SESSION_SECRET`/`SECRETS_KEY` in Parameter Store and a missing `PRIVATE_AGENT_KEY` in its Secrets Manager secret,
-   and sync the Lambda deployer code/policy if `enable_deployer = true`):
-   ```sh
-   bun erga register erga.example.com --host aws --profile <profile> --terraform erga-bootstrap.json --bootstrap
-   ```
-3. Deploy releases, inspect status, and run end-to-end audits as usual:
-   ```sh
-   bun erga deploy erga.example.com
-   bun erga status
-   bun erga audit erga.example.com
-   ```
-4. The first admin: `bun erga setup erga.example.com` opens the server's setup page in your browser, with a link
-   that works one time. The page passes your organization's sign-in first; then one button makes you the admin.
-5. A reviewer audits with their own AWS access: attach the `auditor_policy_arn` output's policy to their role or user
-   (reads, and the `<stack>-audit` Systems Manager document on the machine; nothing that changes anything), and give
-   them `erga-bootstrap.json`. They run `bun erga register erga.example.com --host aws --profile <theirs> --terraform
-   erga-bootstrap.json` (without `--bootstrap`: it writes only their own disk) and `bun erga audit erga.example.com`.
+Show the user the account, region, DNS changes, sign-in, network,
+compute, storage, expected paid resources and update choice. Investigate
+unexpected replacements or deletions. Ask them to approve the plan.
+Only then apply it. With `terraform apply`, check the final plan still
+matches what they approved before accepting it.
+
+Export the project's non-secret output after the apply succeeds. Use
+a fresh file and keep its absolute path for the next step.
+
+```sh
+terraform output -json erga_bootstrap > erga-bootstrap.json
+```
+
+## 3. Prepare the machine and deploy Erga
+
+Return to the Erga clone. Replace PROFILE and the sample absolute path.
+For a fork or another branch, add `--repo github.com/OWNER/REPO` and
+`--branch BRANCH` to the registration command.
+
+```sh
+bun erga register example.com --host aws --profile PROFILE --terraform /path/to/erga-bootstrap.json --bootstrap
+```
+
+Registration records the server in this clone. Bootstrap prepares the
+machine and saves the information needed to open the first-admin page.
+Keep the clone's `.erga` folder private. If registration reports a changed
+machine or configuration, review the differences before following its
+NEXT instruction.
+
+On a fresh install, replace COMMIT with the SHA from step 2. Run each
+command in order. Stop on failure.
+
+```sh
+bun erga deploy COMMIT example.com
+bun erga status
+bun erga audit example.com
+```
+
+Check that this host runs the expected release, is healthy and passes
+the audit. Stop and report any failure. The installer still needs to
+claim the admin account.
+
+## 4. Make the installer the first admin
+
+If the installer is on another computer or there's no local browser,
+skip directly to the remote command below. Otherwise, run this from
+the Erga clone used in step 3 and check the output for errors.
+
+```sh
+bun erga setup example.com
+```
+
+If no page opens or the link is lost or expired, have the installer
+run the following command in their own interactive terminal in that
+clone.
+
+```sh
+bun erga setup example.com --remote
+```
+
+If the command says it lacks the local secret, check that this is the
+clone that prepared the machine. Don't ask anyone to send the secret.
+If the original clone is unavailable, stop and ask the operator about
+their backup.
+
+Ask the installer whether the page opened, even if the command printed
+DONE. Only the installer opens the full private link. It works once
+for 30 minutes. Agents must never open it. Keep it out of chat, files and logs.
+Typing `/setup` by itself won't start setup. Seeing that path after
+opening the link is normal.
+
+Have the installer sign in through their organization, check the
+account shown and choose “Become the admin”. Ask them to confirm
+they can open the admin settings. If Erga says it already has an admin,
+check who has access before reporting success.
+
+## 5. Enable updates if requested
+
+Terraform creates the optional deployer, but a new server starts with
+automatic updates off. If the installer chose automatic releases and
+enabled the deployer, run `bun erga track example.com --auto-deploy releases`.
+Use `commits` instead of `releases` only if they chose every commit.
+For manual updates, leave automatic updates off and use
+`bun erga deploy example.com` when requested.
+
+## Independent review
+
+Give the reviewer the non-secret `erga-bootstrap.json` and attach the
+policy named by the `auditor_policy_arn` output to their role or user.
+It allows reads and the audit document on the machine. The reviewer
+uses their own AWS profile and Erga clone. Fetch and check out the
+deployed commit in that clone. For a fork or custom branch, add the
+same `--repo` and `--branch` as in step 3. Omit `--bootstrap` so registration
+only writes to the reviewer's disk.
+
+```sh
+bun erga register example.com --host aws --profile REVIEWER --terraform /path/to/erga-bootstrap.json
+bun erga audit example.com
+```
 
 ## Handling EC2 replacements and Terraform output changes
 

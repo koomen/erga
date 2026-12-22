@@ -243,6 +243,9 @@ test("the command line: --help after a command prints the manual, and an argumen
     return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() };
   };
   const stopped = (out: string) => ({ code: 1, out: `FAIL  ${out}\nNEXT  bun erga --help\n` });
+  const setupHelp = run("setup", "--help");
+  expect(setupHelp.out).toContain("--team <name> [--aud <tag>]");
+  expect(run("setup", "erga.example.com", "--host", "cloudflare").out).toContain("README.md");
   const manual = run("status", "--help");
   expect(manual.code).toBe(0);
   expect(manual.out).toStartWith("Erga's command line: `bun erga <command>`.");
@@ -279,6 +282,52 @@ test("the command line: --help after a command prints the manual, and an argumen
     "FAIL  The command needs: --team goes with --sign-in sso only: leave it out."
   );
 }, 120_000);
+
+test("AWS setup requests a browser locally and requires a private terminal for remote delivery", () => {
+  // Run the actual CLI in a child because fail exits. No secret, signed URL or terminal is used.
+  const script = `
+    import { mock } from "bun:test";
+    import { setupMain } from "./deploy/own/cli";
+    const host = "erga.example.com";
+    mock.module("./deploy/cli/config", () => ({ readConfig: () => ({ instances: [{ host, aws: {} }] }) }));
+    mock.module("./deploy/own/store", () => ({ loadSecrets: () => ({ [host]: { SESSION_SECRET: "stub" } }) }));
+    mock.module("./server/identity/setup-link", () => ({ setupUrl: async () => "private-link-placeholder" }));
+    mock.module("./deploy/own/browser", () => ({
+      tellUser: text => {
+        if (process.env.TEST_TTY !== "1") return false;
+        if (text.includes("private-link-placeholder")) console.log("terminal received link");
+        return true;
+      },
+      openBrowser: url => { if (url === "private-link-placeholder") console.log("browser requested"); }
+    }));
+    await setupMain([host, ...Bun.argv.slice(1)]);
+  `;
+  const run = (terminal: boolean, ...args: string[]) => {
+    const r = Bun.spawnSync(["bun", "-e", script, "--", ...args], {
+      cwd: ROOT,
+      env: { ...process.env, SSH_CONNECTION: "", TEST_TTY: terminal ? "1" : "0" },
+    });
+    const out = r.stdout.toString() + r.stderr.toString();
+    expect(out).not.toContain("private-link-placeholder");
+    return { code: r.exitCode, out };
+  };
+  const remote = run(false, "--remote");
+  expect(remote.code).toBe(1);
+  expect(remote.out).toContain("FAIL  This shell has no terminal");
+  expect(remote.out).toContain("bun erga setup erga.example.com --remote");
+  expect(remote.out).not.toMatch(/browser requested|DONE/);
+  const delivered = run(true, "--remote");
+  expect(delivered.code).toBe(0);
+  expect(delivered.out).toContain("terminal received link");
+  expect(delivered.out).toContain("Wrote the private setup link to the terminal");
+  expect(delivered.out).toContain("DONE");
+  expect(delivered.out).not.toContain("browser requested");
+  const local = run(false);
+  expect(local.code).toBe(0);
+  expect(local.out).toContain("browser requested");
+  expect(local.out).toContain("Ask the installer whether they see it");
+  expect(local.out).not.toContain("open in their browser");
+});
 
 test("setup validates --embedded-agent and --agent-service-* options and writes deploy-locked SERVER_CONFIG", () => {
   const ok = readOptions("erga.example.com", [

@@ -221,6 +221,7 @@ test("one API for every grant: GET /api/tools and MCP's tools/list give the same
   // /llms.txt is a few lines, the same for anyone: it points to /mcp and /api/tools, and lists no tool.
   const llms = async (headers: HeadersInit) => respond(serverApi, new Request(`${ORIGIN}/llms.txt`, { headers }), platform);
   const pointer = await (await llms({})).text();
+  expect(pointer).toMatch(/https:\/\/github\.com\/koomen\/erga#setup[\s\S]*erga-bridge connect/);
   expect(pointer).toContain(`${ORIGIN}/mcp`);
   expect(pointer).toContain(`${ORIGIN}/api/tools`);
   expect(pointer.length).toBeLessThan(800);

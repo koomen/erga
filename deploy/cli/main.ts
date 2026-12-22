@@ -3,7 +3,10 @@
 // as one commit, and `release` tags main. An instance tracks one branch of one repository: `deploy` gives it that
 // branch's head, from this machine. A deployer in the instance's own account deploys by itself, by the instance's
 // auto-deploy mode (`track --auto-deploy`): each commit, or each release.
-// `bun erga skill` is the agents' manual.
+// Installing Erga for the first time?
+// Cloudflare — README.md, Setup. The setup command builds and deploys Erga.
+// AWS — deploy/hosts/aws/terraform/README.md. Use Terraform first. The setup command opens the first-admin page.
+// `bun erga skill` is the development manual.
 //
 // No command ignores an argument: it applies each one, or it stops before it does anything, and says why (flags.ts).
 //

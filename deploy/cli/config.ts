@@ -8,6 +8,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import * as Schema from "effect/Schema";
+import { ERGA_GITHUB_REPO } from "../../shared/release-run";
 import { forbidRealErga, sh } from "../root";
 
 /** The app's address: its workers.dev address, or a hostname on one of the account's zones (deploy/hosts/cloudflare/pipeline.ts, Target). */
@@ -74,7 +75,7 @@ export const AwsFacts = Schema.Struct({
 export type AwsFacts = typeof AwsFacts.Type;
 
 /** The repository and the branch of an instance that names none. */
-export const DEFAULT_REPO = "github.com/koomen/erga";
+export const DEFAULT_REPO = `github.com/${ERGA_GITHUB_REPO}`;
 export const DEFAULT_BRANCH = "main";
 
 const Own = {

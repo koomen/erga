@@ -39,7 +39,7 @@ import { blobPointer, serveBlob } from "../document/store/blobs.ts";
 import { RESOURCE } from "../gate/core.ts";
 import { bridgeInstallUrl } from "../shared/bridge-install.ts";
 import { formatProblemNotice, type PendingProblem } from "../shared/problem-hold.ts";
-import { githubRepo } from "../shared/release-run.ts";
+import { ERGA_GITHUB_REPO, githubRepo } from "../shared/release-run.ts";
 
 /** Who calls a tool here: the person signed in (their session, or an agent's token), the platform, and the server's origin. */
 type ToolContext = Caller & { readonly session: Session; readonly platform: Platform; readonly origin: string };
@@ -490,24 +490,27 @@ const rpc = Effect.fnUntraced(function* (raw: unknown, ctx: ToolContext) {
 /** /llms.txt: where a cold agent discovers how to connect (local bridge, remote MCP, or HTTP API). */
 const llmsTxt = (origin: string, installUrl: string, pastedTokens: boolean) => `# Erga
 
-Erga is a multiplayer HTML page editor.
+To run your own Erga on Cloudflare or AWS, start at
+https://github.com/${ERGA_GITHUB_REPO}#setup
+
+To connect to an existing Erga:
 
 ## 1. Local bridge (recommended with shell access)
-Given a document URL, install the bridge if needed, then connect to the chat pane.
+Install if needed, then connect to the document's chat pane.
 
 \`\`\`sh
 curl -fsSL ${installUrl} | sh
 erga-bridge connect <document-url>
 \`\`\`
 
-Each save syncs. Use \`--new\` for a new session.
+Saves sync. \`--new\` starts a new session.
 For files only, \`erga-bridge open <document-url>\` prints the folder.
 Sign in: \`erga-bridge login\`
 Stdio MCP tools: \`erga-bridge mcp\`
 
 ## 2. Remote MCP (no shell, no copy)
 Streamable HTTP: ${origin}/mcp
-Signs in via browser OAuth; its instructions and tools tell you the rest.${
+Sign in via browser OAuth.${
   pastedTokens
     ? `
 

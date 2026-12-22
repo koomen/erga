@@ -1,17 +1,13 @@
-// A new Erga instance, set up by a user with their coding agent: `bun erga setup <host>` (deploy/cli/main.ts). The
-// agent asks the user every question first (README.md, Setup), then runs this command with each answer as an option:
-// first with --dry-run (the checks and the plan; nothing is made), then, after the user's yes, without it. The
-// command does all the work in the account, in one run: it signs in, builds and deploys the server, and installs its
-// deployer. Then it opens the new server's setup page in the user's browser (/setup, server/identity/setup.ts), with a
-// link that works one time, and ends: it waits for nothing. The user finishes on the page: GitHub or Google sign-in,
-// the deployer's token, and their own sign-in, which makes them the admin. The agent never makes a token, and never
-// sees a secret or the link. The command never has the deployer's token either: the server hands it to the deployer.
+// Installing Erga for the first time?
+// Cloudflare — follow Setup in README.md. Preview the changes with --dry-run. After approval, run the same
+// command without --dry-run to build and deploy Erga.
+// AWS — follow deploy/hosts/aws/terraform/README.md. Use Terraform first, then register and deploy the app.
+//
+// Only the installer uses the private link. Never open it for them, request a secret or create a token.
+// DONE can mean the app is ready for sign-in. Ask the installer to confirm they can open the admin settings.
 //
 //   bun erga setup <host> --host cloudflare --deploys cloud|local [<options>] [--dry-run]
-//   bun erga setup <host> [--dry-run]         an AWS instance: Terraform makes it (deploy/hosts/aws/terraform/), and bun
-//                                             erga register --terraform its entry. Setup has one step there, the last:
-//                                             it opens the setup page, where the user becomes the first admin.
-//                                             It takes --dry-run and --remote only.
+//   bun erga setup <host> [--remote] [--dry-run]   AWS after registration. Only opens the first-admin page.
 //       --repo <repo>          the repository that the instance tracks (default: github.com/koomen/erga)
 //       --branch <branch>      the branch of it that the instance tracks (default: main): its first deploy, and each
 //                              deploy after, takes that branch's head. bun erga track <host> changes both later.
@@ -30,7 +26,7 @@
 //                              mode that it has, and a new one gets releases. Setup changes no mode by itself.
 //       --sign-in sso          the organization's single sign-on, at Erga's gate (gate/), in the place of GitHub
 //                              and Google sign-in:
-//         --team <name> --aud <tag>        Cloudflare Access is in front of the address, and Erga takes only a request
+//         --team <name> [--aud <tag>]      Cloudflare Access is in front of the address, and Erga takes only a request
 //                                          with its proof for that application
 //         --issuer <URL> --client <ID>     in place of Access: the organization's own sign-in (OpenID Connect). The
 //                                          user types the client's secret
@@ -221,23 +217,29 @@ const linkSecret = (host: string, o: Run): string =>
   loadSecrets(DIR)[host]?.SESSION_SECRET ||
   fail(
     `This machine does not hold the SESSION_SECRET of ${host} (.erga/secrets.json), so it can't make the setup page's link.`,
-    `Run the command on the machine that set ${host} up: ${o.again}`
+    `Run this in the Erga clone that prepared ${host}: ${o.again}`
   );
 
-/**
- * The page step: the command opens the new server's setup page in the user's browser, with a link that works one time
- * (server/identity/setup.ts). The user finishes there, and the command waits for nothing.
- */
+const noTerminal = (o: Run) =>
+  fail(
+    "This shell has no terminal for the installer's private step.",
+    `Ask the installer to run this in their own terminal in this clone: ${o.again}`
+  );
+
+/** Only the installer can confirm the browser opened the page and they became admin. */
 async function page(a: Pick<Answers, "host" | "remote">, o: Run) {
   const to = await setupUrl(a.host, linkSecret(a.host, o));
-  if (a.remote) tellUser(`Open this link in your browser. It works one time, for 30 minutes; never give it to your agent.\n${to}`);
-  else openBrowser(to);
-  pass(
-    a.remote
-      ? `The user's terminal shows the link to the setup page of ${a.host}. The user opens it in their browser.`
-      : `The command opened the setup page of ${a.host} in the user's browser.`
-  );
+  if (a.remote) {
+    if (!tellUser(`Open this link in your browser. It works once for 30 minutes. Never give it to your agent.\n${to}`)) noTerminal(o);
+    pass("Wrote the private setup link to the terminal. Ask the installer to open it in their browser.");
+  } else {
+    openBrowser(to);
+    pass("I asked the browser to open the setup page. Ask the installer whether they see it.");
+  }
 }
+
+const finishSetup =
+  "Only the installer may open the link. If the page didn't open or the link expired, have them run the same command with --remote in their own terminal in this clone. Ask them to confirm admin access.";
 
 /** Cloudflare: the instance's deployer, installed with no token, or removed (first.ts, setDeployer). */
 async function deployerOnCloudflare(a: Answers, seen: Seen, o: Run, to: "install" | "remove", worker: string) {
@@ -383,10 +385,7 @@ async function setUp(a: Answers, o: Run): Promise<"done" | "dry" | "wait" | "pag
       case "stop":
         return fail(state.why, `Ask the user, then: ${o.again}`);
       case "terminal":
-        return fail(
-          "The next step is the user's own, in their terminal (--remote), and this shell has no terminal.",
-          `Give the user this command, to run in their own terminal session, not through you: ${o.again}. Ask them to tell you only its last line.`
-        );
+        return noTerminal(o);
       case "login":
         if (again) return fail(state.why ?? "The sign-in did not finish.", o.again);
         login(a);
@@ -539,7 +538,12 @@ async function run(a: Answers, o: Run) {
   }
   const need = missing(a);
   if (need.length)
-    return fail(`The command needs: ${need.join(" ")}`, "Ask the user what the README's setup asks, then run the command again.");
+    return fail(
+      `The command needs: ${need.join(" ")}`,
+      a.where
+        ? "See Install on Cloudflare in README.md. Ask for any missing choices and retry."
+        : "See Setup in README.md for Cloudflare or deploy/hosts/aws/terraform/README.md for AWS."
+    );
   const end = await setUp(a, o);
   // --no-tests is for the build's tests: a run with no build says that it did nothing, and the dry run what it will do.
   if (o.noTests)
@@ -574,7 +578,7 @@ async function run(a: Answers, o: Run) {
   say(
     end == "done"
       ? `DONE  Tell the user: Erga is live at https://${a.host}, and it has its admin. ${rest}`
-      : `DONE  Tell the user: Erga runs at https://${a.host}. Its setup page is ${a.remote ? "behind the link on their terminal" : "open in their browser"}: they finish there. ${a.signIn == "sso" ? `The link passes their organization's sign-in first. Then the page names them, and one button makes them the admin${a.deploys == "cloud" ? "; before that, they paste the deployer's token there" : ""}.` : `They set up GitHub or Google sign-in${a.deploys == "cloud" ? ", paste the deployer's token" : ""}, then they sign in, and become the admin.`} The link works one time, for 30 minutes: when the page says that it works no more, run the same command again. Never open the page yourself. ${rest}`
+      : `DONE  Erga runs at https://${a.host}. ${a.signIn == "sso" ? "The installer signs in through their organization and chooses Become the admin." : "The installer sets up GitHub or Google sign-in and signs in to become admin."} ${finishSetup} ${rest}`
   );
   // A repository of the user's own (a fork): Erga's main is the upstream to compare it with. Setup sets none itself.
   if (repoName(repo) != DEFAULT_REPO)
@@ -699,7 +703,7 @@ async function onAws(host: string, remote: boolean, o: Run) {
     );
   await page({ host, remote }, o);
   say(
-    `DONE  Tell the user: the setup page of ${host} is ${remote ? "behind the link on their terminal" : "open in their browser"}. It passes their organization's sign-in first, where the instance has one; then they become its admin there. On a server that has an admin, the page says that the setup is done. The link works one time, for 30 minutes: when the page says that it works no more, run the same command again. Never open the page yourself.`
+    `DONE  The installer signs in to ${host} through their organization and chooses Become the admin. If setup is closed, check who has access. ${finishSetup}`
   );
 }
 

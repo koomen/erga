@@ -5,6 +5,12 @@ goes through a feature branch. `bun erga` is the only way onto `main`.
 There are no pull requests. Each registered instance tracks the repository,
 branch, and auto-deploy mode configured via `bun erga track`.
 
+## Installing Erga for the first time
+
+- Cloudflare — [README.md, Setup](../../README.md#setup). The setup command builds and deploys Erga.
+- AWS — [Install Erga on AWS](../../deploy/hosts/aws/terraform/README.md). Use Terraform first. The setup
+  command opens the first-admin page after the app is running.
+
 ## The workflow
 
 1. Start a feature branch for each project, in a work folder of its own:
@@ -278,14 +284,8 @@ branch, and auto-deploy mode configured via `bun erga track`.
   optional deployer Lambda (`ERGA_MACHINE` and IAM policy). Without
   `--terraform`, discovers an existing AWS instance by `erga:stack` tags. It
   asks the instance nothing, and there is no token. Only when Pete asks.
-- `bun erga setup <host> --host cloudflare --deploys ...`: a new Cloudflare
-  instance, from nothing to a registered one (AWS instances use the Terraform
-  module in `deploy/hosts/aws/terraform/` plus `bun erga register --host aws --terraform <file> --bootstrap`).
-  The agent asks the user the README's questions first; `--dry-run` checks the
-  answers and prints the plan; then the command does all the work in the
-  account, and opens the new server's setup page (`/setup`) in the user's
-  browser. The user finishes there: GitHub or Google sign-in, the deployer's
-  token, and their own sign-in, which makes them the admin (`bun erga setup --help`).
+- `bun erga setup --help` lists setup options. For the procedure, see
+  [Installing Erga for the first time](#installing-erga-for-the-first-time).
   `--repo <repo>` and `--branch <branch>` say what the instance tracks (the
   defaults: `github.com/koomen/erga`, `main`): its first deploy takes that
   branch's head. `--deploys cloud|local` says who deploys each new release: a

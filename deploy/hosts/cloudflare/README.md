@@ -1,5 +1,7 @@
 # Erga on Cloudflare
 
+For a new server, follow [Install on Cloudflare](../../../README.md#setup) through the first admin's sign-in.
+
 ## Auditing a deployment
 
 `bun erga audit <host> [--out <dir>]` answers one question for an outside reviewer: does this Cloudflare instance run

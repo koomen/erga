@@ -15,65 +15,78 @@ Try it at [erga.dev](https://erga.dev).
 
 ## Setup
 
-Run your own Erga on your own domain, on Cloudflare (the Workers Paid plan)
-or AWS (the domain in Route 53). You also need a GitHub account, Bun and
-git. Give your coding agent this prompt:
+To install Erga, give a coding agent this prompt. Add your preferred
+address, provider or repository if you already know them.
 
 > Set up my own Erga. Follow https://github.com/koomen/erga#setup.
+> Ask for any details I haven't given you before making changes.
 
-### For the agent
+### Choose where to run Erga
 
-Ask the user these questions, one at a time. Do not guess an answer, and
-do not choose for the user.
+Use the address in the request. For https://example.com, the hostname
+in commands is `example.com`. If no address was given, ask for one.
+Check what already uses it before proposing any DNS changes.
 
-1. **Which repository and branch does this Erga deploy from?** The default
-   is `koomen/erga` (`main`); a fork of the user's own is the other answer.
-   Then clone it, and run `bun install` (Bun is in `~/.bun/bin`).
-2. **Where does Erga run: Cloudflare or AWS?**
-   - **AWS:** Erga on AWS is provisioned with the public Terraform module
-     (`deploy/hosts/aws/terraform/`, see `deploy/hosts/aws/terraform/README.md`)
-     and governed with `bun erga register <address> --host aws --profile <profile>
-     --terraform erga-bootstrap.json --bootstrap`, then `bun erga deploy <address>`.
-     Stop here and follow `deploy/hosts/aws/terraform/README.md`.
-   - **Cloudflare:** Sign in if the CLI is not signed in (`bunx cf auth login`).
-     With several Cloudflare accounts, ask which one.
-3. **At which domain or subdomain does Erga live?** For example
-   `erga.example.com`.
-   - The domain is not in Cloudflare yet: offer to add it with the CLI. If the
-     user must buy a domain first, wait for them.
-   - An Erga runs at the address already: setup takes it over as it is,
-     with its database and its documents. Offer to deploy it again (`bun
-     erga deploy <address>`, after setup), or to replace it with a new one
-     (`bun erga setup <address> remove --yes` after setup, then setup
-     again). Ask which one. Remove nothing without the user's yes in those
-     words.
-   - Another Worker has the address: offer to take the address off that
-     Worker with the CLI, or ask for another address.
-4. **Do people sign in with GitHub or Google, or with the organization's
-   single sign-on?**
-   - GitHub or Google: no option. The user sets it up on the setup page.
-   - Single sign-on (`--sign-in sso`): only people who pass it reach Erga.
-     - Cloudflare Access (`--team <name> --aud <tag>`):
-       the Zero Trust team name, and optionally the Application Audience (AUD)
-       tag of an existing self-hosted Access application for the address. Setup
-       configures Managed OAuth and the Bypass application automatically.
-     - OIDC issuer (`--issuer <URL> --client <ID>`):
-       the OpenID Connect issuer URL, and Erga's client ID there (its
-       callback: `https://<address>/_edge/callback`). The issuer should
-       give the `email` claim with `email_verified`: Erga takes a person's
-       address only with the issuer's word that it verified it. A person
-       whose token has no such word still signs in, by the issuer's
-       subject alone and with no address, so Erga does not match them to
-       a person whom an admin added by address. The user types the
-       client's secret on a page that opens.
-       Where the issuer has a sign-out of its own (its discovery document
-       names an `end_session_endpoint`), Erga's sign-out goes on to it. The
-       user allows `https://<address>/auth/signed-out` for the client there
-       as its address after sign-out (post-logout redirect URI): setup
-       can't. Without it, a sign-out ends on the issuer's own page.
-5. **Which domain holds the documents' pages?** Use a second Cloudflare
-   domain by default (`--pages example-pages.com`). Each document gets its
-   own subdomain there.
+Ask one question at a time. Skip anything the user already answered.
+First ask which provider to use, if they haven't chosen one.
+
+- **AWS** needs Route 53 and an organization's OpenID Connect sign-in.
+  Follow [Install on AWS](deploy/hosts/aws/terraform/README.md).
+  That guide takes you through the first admin's sign-in.
+- **Cloudflare** needs the Workers Paid plan. Continue below.
+
+Use a separate domain for document pages. Documents can run scripts,
+so keep them on a separate site from the app. For `example.com`, use
+a domain like `example.net`. AWS requires this separation. Cloudflare
+has a limited exception described below.
+
+### Install on Cloudflare
+
+1. Confirm the source and account.
+
+   Ask whether to use `koomen/erga` on `main` or a fork and branch.
+   Check for Git, Bun, Node.js and GitHub access. Use the chosen clone or make
+   one. For the default source, run these commands.
+
+   ```sh
+   git clone https://github.com/koomen/erga.git
+   cd erga
+   bun install
+   ```
+
+   The first deploy runs the tests. If the test browsers are missing,
+   install them with `bun run test:browsers` after `bun install`.
+   Stop if a command fails. Run the remaining commands in this clone.
+   Keep the local `.erga` folder private. Never read out its secrets,
+   create tokens or ask for credentials in chat.
+
+   If needed, run `bunx cf auth login` and let the user sign in and
+   click Allow. Confirm which account holds both domains. Ask before
+   moving DNS or an existing Worker. If Erga already runs here, pause
+   and ask whether to manage that installation or choose another host.
+   Preserve its accounts and documents. Replacement needs a separate,
+   explicit request. If another Worker owns the address, offer to move
+   it with permission or ask for another address.
+
+2. Choose sign-in, the pages domain and updates.
+
+   Ask how people will sign in. Pick one option.
+
+   - GitHub or Google. Leave out sign-in flags. The installer sets up
+     at least one provider on the final page.
+   - Cloudflare Access. Add `--sign-in sso --team TEAM`. TEAM is the
+     name before `.cloudflareaccess.com`. Add `--aud TAG` for an existing
+     application if supplied. Setup configures Managed OAuth and the
+     bypass application. If setup asks for an Allow policy, have the
+     installer add one in Zero Trust that includes their account.
+   - Another OpenID Connect provider. Add
+     `--sign-in sso --issuer ISSUER_URL --client CLIENT_ID`. Register
+     `https://example.com/_edge/callback` for sign-in. If the provider
+     supports sign-out, allow `https://example.com/auth/signed-out`.
+     Ask for verified email claims if accounts must match by email.
+     The installer enters the client secret privately when prompted.
+
+   Confirm the separate pages domain in that same Cloudflare account.
 
    **Security warning** — With sibling hosts such as `erga.example.com` and
    `pages.example.com`, browsers treat requests from document scripts to
@@ -86,51 +99,73 @@ do not choose for the user.
    the actual setup. Cloudflare must show an active certificate for
    `*.pages.example.com` in the zone. The usual `*.example.com` certificate
    covers only the first level. Setup checks coverage and buys nothing.
-6. **Does Erga update by itself when a new release comes out?**
-   - Yes (`--deploys cloud`): a small deployer Worker in the user's own account
-     deploys each new release with a token for two Workers only (the server's
-     and its own), which the user makes and pastes on the setup page. An admin
-     turns the updates off and on later, and gives the deployer another token,
-     on the server's Deploy page. That page also shows the deployer's status:
-     its state, its last look, and the release that its own code is of. For a
-     server that runs already, the command changes no auto-deploy mode by
-     itself. Ask the user for a mode only when they want another one
-     (`--auto-deploy off|releases|commits`).
-   - No (`--deploys local`): no deploy credential stays in the cloud. The
-     user runs `bun erga deploy <address>` for each update.
 
-Then run the dry run. It makes nothing, and prints the plan:
+   Ask whether the user wants automatic updates. For manual updates,
+   use `--deploys local`. For automatic updates, use `--deploys cloud`.
+   The installer supplies the deployer token on the final page. By
+   default, new cloud deployments follow release tags from the chosen
+   repository. Its maintainers control those tags. On your own fork,
+   protect `v*` tags and check which tags the fork copies from upstream.
 
-    bun erga setup <address> --host cloudflare [--repo <repo>] [--branch <branch>] \
-      [--account <name>] --pages <domain> [--allow-same-site-pages] --deploys cloud|local \
-      [--auto-deploy off|releases|commits] \
-      [--sign-in sso --team <name> [--aud <tag>] | --sign-in sso --issuer <URL> --client <ID>] --dry-run
+3. Preview the installation.
 
-Show the user the plan, and ask if you may go on. On their yes, run the
-same command without `--dry-run`, in the background: the first build takes
-10 to 20 minutes. The last line of each run (DRY RUN, DONE, WAIT or FAIL)
-says what to do next. Do it. When it needs a choice, ask the user.
+   This example uses GitHub or Google, manual updates and the default
+   source. Substitute the chosen values. Add `--account NAME` when needed
+   and `--repo github.com/OWNER/REPO --branch BRANCH` for a different source.
+   If the installer is on another computer, add `--remote`. SSH selects
+   this automatically. Use the installer's own terminal for private steps.
 
-Rules:
+   ```sh
+   bun erga setup example.com --host cloudflare --pages example.net --deploys local --dry-run
+   ```
 
-- **Do for the user what you can do.** When you can solve a problem, offer
-  to solve it. Ask the user only for a decision, a sign-in, or a secret
-  that they type on a page.
-- **The user finishes on one page.** When the server runs, the command
-  opens its setup page (`https://<address>/setup`) in the user's browser,
-  with a link that works one time. There the user sets up GitHub or Google
-  sign-in, pastes the deployer's token if the page asks for it, and signs
-  in: they become the admin. With single sign-on the page has no GitHub or
-  Google step: the link passes the organization's sign-in first, and one
-  button on the page makes the user the admin. Tell the user to finish
-  there.
-- **No secret goes through you.** A secret goes only into the page, where
-  the user types it: never into the chat, a command or a file. You make no
-  token. Never open, read or repeat the setup page or its link.
-- **A remote shell.** When the user is at another computer (SSH), or no
-  browser can open on this machine, add `--remote`: no browser opens here.
-  A run that ends in WAIT or FAIL then names a command for the user to run
-  in their own terminal session, not through you: the link shows there.
+   If the preview says it checked nothing, finish Cloudflare sign-in
+   and repeat the preview. Show the user the account, hostnames, Worker,
+   database, storage, DNS, sign-in, source and update policy. Explain
+   any changes to existing resources. Wait for approval.
+
+4. Deploy the approved plan.
+
+   Remove `--dry-run` from the approved command.
+
+   - Locally, run it in the background. Leave it running while the
+     installer signs in or enters an OIDC secret on the page that opens.
+   - Over SSH or with `--remote`, have the installer run it in the
+     foreground in their own terminal in this clone. Private prompts
+     and the setup link appear there.
+
+   Check the last message before continuing.
+
+   - WAIT while running means someone has a step to finish. If the
+     command exited with WAIT, follow its retry instructions.
+   - FAIL means stop and address the reported problem. If it needs a
+     terminal, give the installer the command to run in their own.
+   - DONE can mean the server is ready for the installer. Check what
+     the message actually says. A running server can still need an admin.
+
+5. Have the installer finish in their browser.
+
+   Ask whether the setup page opened. Only the installer may use the
+   private link. Never open it for them or put it in chat, logs or files.
+   It works once for 30 minutes. If the page didn't open or the link
+   expired, have the installer run the same approved setup command in
+   their own terminal in this clone, with `--remote` and no `--dry-run`.
+   They open the full link shown there. Typing `/setup` alone won't
+   start setup. Seeing that path after the link opens is normal.
+
+   Ask the installer to set up GitHub or Google if they chose those
+   providers. If the page offers automatic updates, they can add the
+   deployer token there or skip it and finish later on the Deploy page.
+   They sign in to become admin. With SSO, they check the signed-in
+   identity and choose “Become the admin”.
+
+   Run `bun erga status` and check this host. Ask the installer to
+   confirm they can open the admin settings. If an admin already exists,
+   check who has access. Report app health, admin access and any pending
+   update steps separately. Have the installer back up `.erga/secrets.json`
+   privately. For manual updates, use `bun erga deploy example.com`.
+
+### What to deploy next
 
 A server tracks one branch of one repository (`bun erga track <address>`
 changes them later). A server that tracks the user's own fork can name
@@ -148,9 +183,9 @@ that you leave out changes nothing there.
 
 - **To single sign-on.** Run setup with `--sign-in sso` and its options,
   and with `--pages <domain>` when the pages share the `workers.dev`
-  address (that address stops). With Cloudflare Access, the user adds the
-  two Access applications first (question 4): the Audience tag is there
-  only then, and the application can go in front of a server that runs.
+  address (that address stops). For Cloudflare Access, use the team name
+  and, if the application already exists, its Audience tag (see
+  [Install on Cloudflare](#install-on-cloudflare)).
 - **Each person keeps their account.** With single sign-on, a person is
   known by their email address there. Ask the user for the address of each
   person who keeps an account, the admin first: `--keep

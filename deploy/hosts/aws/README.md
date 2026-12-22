@@ -1,7 +1,8 @@
 # Erga on AWS
 
-AWS deployments are provisioned with Terraform (`deploy/hosts/aws/terraform/`) and governed by `bun erga`:
-`register --terraform --bootstrap`, `deploy`, `rollback`, `status`, `audit`, `live`, and the ops page.
+For a new server, follow [Install Erga on AWS](terraform/README.md)
+through the first admin's sign-in. This reference describes the infrastructure
+and how to operate it.
 
 On AWS, [celld](https://github.com/denoland/celld) (Deno, Apache-2.0) runs Erga's own Cloudflare release, with no
 change to Erga's code: `deploy/hosts/aws/deployer/celld.ts` turns the release into a celld project. celld takes one
@@ -89,15 +90,6 @@ grouped by trust boundary. Notice that `gate/core.ts`, `gate/agents.ts`, `gate/m
 | Secrets | Worker secrets | Parameter Store (`/erga/<stack>/*`, KMS-encrypted); ALB OIDC client secret in Secrets Manager |
 
 ## Provisioning with Terraform
-
-See `deploy/hosts/aws/terraform/README.md` for full module usage. After `terraform apply`:
-
-```sh
-terraform output -json erga_bootstrap > erga-bootstrap.json
-bun erga register <host> --host aws --profile <profile> --terraform erga-bootstrap.json --bootstrap
-bun erga deploy <host>
-bun erga setup <host>     # opens the server's setup page: there you become its first admin
-```
 
 - **Domains.** Both `app_host` and `pages_domain` must be on Route 53 hosted zones in the AWS account, and
   `pages_domain` must be a separate registrable domain from `app_host` so untrusted document scripts never share the

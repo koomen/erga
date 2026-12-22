@@ -35,6 +35,9 @@ export const releaseFailed = (c: { release?: string; at: number }, now: number) 
 export const RELEASE_FAILED =
   "GitHub has no release of this commit, an hour after it: its build failed. Auto-deploy waits for a commit with a release.";
 
+/** The public setup guide and the default source for a new instance. */
+export const ERGA_GITHUB_REPO = "koomen/erga";
+
 /** "example/erga" of "github.com/example/erga"; null: the repository is at another host. */
 export const githubRepo = (repo: string) => /^github\.com\/([\w.-]+\/[\w.-]+)$/.exec(repo)?.[1] ?? null;
 
