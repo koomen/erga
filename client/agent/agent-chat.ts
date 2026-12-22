@@ -123,6 +123,8 @@ export interface Chat {
   awaiting(): boolean;
   /** Drops pending/failed outgoing bubbles when switching to a different thread. */
   clearPending(): void;
+  /** Park this service thread's outgoing rows until the same account and thread return. */
+  serviceScope(key: string | null): void;
 }
 
 const CACHE_MAX = 80;
@@ -757,17 +759,28 @@ export function chat(opts: ChatOptions): Chat {
   }
 
   // Outgoing messages shown dimmed until echoed by the host (sends.ts).
-  const sends = new Map<
+  let sends = new Map<
     string,
     { state: SendState; el: HTMLElement; resend: (recover: boolean) => void; steering?: () => boolean; session?: boolean }
   >();
+  const parked = new Map<string, typeof sends>();
+  let scope: string | null = null;
+  function serviceScope(key: string | null) {
+    if (key === scope) return;
+    if (scope && sends.size) parked.set(scope, sends);
+    sends = (key && parked.get(key)) || new Map();
+    if (key) parked.delete(key);
+    scope = key;
+    awaited = false;
+  }
   const sending = () => [...sends.values()].some((m) => m.state == "pending" && !m.steering?.());
   function step(id: string, ev: SendEvent) {
-    const m = sends.get(id);
-    if (!m) return;
+    const rows = sends.has(id) ? sends : [...parked.values()].find((group) => group.has(id));
+    const m = rows?.get(id);
+    if (!m || !rows || (ev.t === "retry" && rows !== sends)) return;
     const { state, effect } = sendStep(m.state, ev);
     m.state = state;
-    if (state == "echoed" || state == "dropped") sends.delete(id);
+    if (state == "echoed" || state == "dropped") rows.delete(id);
     if (effect?.t == "remove") m.el.remove();
     else if (effect?.t == "show-failed") {
       m.el.classList.remove("pending", "unconfirmed");
@@ -788,7 +801,9 @@ export function chat(opts: ChatOptions): Chat {
       const note = document.createElement("span");
       note.className = "send-unconfirmed";
       note.textContent =
-        "Delivery unconfirmed: the agent hasn't said it has this message. It may have it, even after this turn ends; it shows here as sent once it does, or Not sent if it refuses it.";
+        scope || rows !== sends
+          ? "Delivery unconfirmed. Check the conversation before sending again."
+          : "Delivery unconfirmed: the agent hasn't said it has this message. It may have it, even after this turn ends; it shows here as sent once it does, or Not sent if it refuses it.";
       m.el.append(note);
       pin();
     } else if (effect?.t == "resend") {
@@ -913,6 +928,7 @@ export function chat(opts: ChatOptions): Chat {
   function clearPending() {
     for (const m of sends.values()) m.el.remove();
     sends.clear();
+    parked.clear();
     awaited = false;
   }
 
@@ -945,5 +961,6 @@ export function chat(opts: ChatOptions): Chat {
     sending,
     awaiting: () => awaited || sending(),
     clearPending,
+    serviceScope,
   };
 }

@@ -18,6 +18,10 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
   // The thread as the pane names it, in the service's list once its run is over.
   let ref: string | null = null;
   let listed = false;
+  const history = Promise.withResolvers<void>();
+  let loading = false;
+  const followups: string[] = [];
+  const attempts: { threadRef: string; idempotencyKey: string }[] = [];
   const CONNECT = `${SERVICE}/connect/redeem/4f1c9a7e2b?p=google`;
   // The admin's connect address: the service's page that signs the person in and gives the service its access here.
   const FIRST = `${SERVICE}/keychain/team-docs/`;
@@ -31,7 +35,7 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
   });
   tab.page.on("requestfinished", (r) => out.delete(r));
   tab.page.on("requestfailed", (r) => out.delete(r));
-  await tab.page.context().route(`${SERVICE}/**`, (route) => {
+  await tab.page.context().route(`${SERVICE}/**`, async (route) => {
     if (at == "down") return route.abort("connectionrefused");
     const path = new URL(route.request().url()).pathname;
     const cors = {
@@ -52,9 +56,21 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
         body: `data: ${JSON.stringify({ type: "CUSTOM", name: "run", value: { status: "done", result: { status: "done", reply: "Added three meetings." } } })}\n\n`,
       });
     }
+    if (path == "/api/sessions/s1" && loading) await history.promise;
     if (path == "/api/turn") {
       asked = true;
       const turn = route.request().postDataJSON();
+      if (turn.text == "Refuse this") {
+        attempts.push({ threadRef: turn.threadRef, idempotencyKey: turn.idempotencyKey });
+        return attempts.length === 1
+          ? route.fulfill({ status: 403, headers: cors, json: { reason: "Refused" } })
+          : route.fulfill({ headers: cors, json: { status: "done", reply: "Retry received." } });
+      }
+      if (turn.text == "No receipt") return route.abort();
+      if (turn.text == "Which day?") {
+        followups.push(turn.threadRef);
+        return route.fulfill({ headers: cors, json: { status: "done", reply: "Friday." } });
+      }
       if (turn.text == "draft a poem") {
         briefing = turn.surfaceBriefing.instructions;
         return route.fulfill({
@@ -267,6 +283,67 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
     expect(briefing).toContain("sign_in");
     expect(briefing).not.toContain("/mcp");
 
+    // The same document in a second tab. A slow history read finishes after the new answer.
+    const original = ref!;
+    loading = true;
+    const other = await tab.page.context().newPage();
+    try {
+      const read = other.waitForRequest(`${SERVICE}/api/sessions/s1?tailTurns=30`);
+      await other.goto(tab.page.url().split("?")[0]);
+      await read;
+      await other.fill("#agent-input", "Which day?");
+      await other.click("#agent-send");
+      const log = other.locator("#agent-log");
+      await log.getByText("Friday.", { exact: true }).waitFor();
+      await other.fill("#agent-input", "Next question");
+      history.resolve();
+      await log.getByText("Add my meetings", { exact: true }).waitFor();
+      expect(await log.locator(".msg-user").allInnerTexts()).toEqual(["Add my meetings", "Which day?"]);
+      expect(await log.getByText("Friday.", { exact: true }).isVisible()).toBe(true);
+      expect(await other.inputValue("#agent-input")).toBe("Next question");
+      expect(followups).toEqual([original]);
+
+      // Refusal and missing confirmation have different actions. Neither follows a switch.
+      await other.fill("#agent-input", "Refuse this");
+      await other.press("#agent-input", "Enter");
+      await log.locator(".send-failed button").waitFor();
+      await other.fill("#agent-input", "No receipt");
+      await other.press("#agent-input", "Enter");
+      await log.locator(".send-unconfirmed").waitFor();
+      expect(await log.locator(".msg-user button").count()).toBe(1);
+      await other.fill("#agent-input", "Still drafting");
+      await pressOn(other, "#agent-reset");
+      await pressOn(other, "#agent-ask .go");
+      expect(await log.locator(".msg-user").count()).toBe(0);
+      expect(await other.inputValue("#agent-input")).toBe("");
+      await pressOn(other, "#agent-model button");
+      await pressOn(other, "#agent-menu .row[data-run] .pick");
+      await log.locator(".send-failed button").waitFor();
+      expect(await log.locator(".send-unconfirmed").count()).toBe(1);
+      expect(await other.inputValue("#agent-input")).toBe("Still drafting");
+      expect(attempts.length).toBe(1);
+      await pressOn(other, "#agent-log .send-failed button");
+      await log.getByText("Retry received.", { exact: true }).waitFor();
+      expect(attempts[0].threadRef).toBe(original);
+      expect(attempts[0].idempotencyKey).toBeTruthy();
+      expect(attempts).toEqual([attempts[0], attempts[0]]);
+    } finally {
+      history.resolve();
+      await other.close();
+    }
+
+    // Page context is gathered only in the editor. A failure here must leave the box intact.
+    await tab.page.evaluate(() => {
+      Object.assign(window.ergaPage!, {
+        agentContext() {
+          throw Error("Page unavailable");
+        },
+      });
+    });
+    await tab.page.fill("#agent-input", "Keep my draft");
+    await tab.page.click("#agent-send");
+    expect(await tab.page.inputValue("#agent-input")).toBe("Keep my draft");
+    expect(await tab.page.locator("#agent-hint").innerText()).toContain("Couldn’t prepare");
     // An admin's change to the service's settings shows on this open page when the person comes back to it.
     await owner(s, "set_setting", { key: "agent_service_name", value: "Helper" });
     await tab.page.evaluate(() => window.dispatchEvent(new Event("focus")));

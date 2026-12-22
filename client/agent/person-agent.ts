@@ -141,6 +141,7 @@ const sends = paneSends({
   resume: begin,
   forget() {
     pendingDrafts.clear();
+    service?.destroy();
     input.value = "";
     att.clear();
     savePanel({ drawn: null });
@@ -415,11 +416,18 @@ function ask(text: string, ctx: string | null, files: Attachment[] = []) {
   const id = crypto.randomUUID();
   if (service) {
     if (files.length) showHint("File attachments aren't sent to external agent services yet.");
-    const post = () =>
-      void service!.send(text, ctx, id).then((err) => {
-        if (err) talk.failed(id, err);
-        renderBusy();
-      });
+    const target = activeThread;
+    const post = () => {
+      if (target !== activeThread || !service) return talk.failed(id, "The conversation changed");
+      void service
+        .send(text, ctx, id)
+        .catch(() => undefined)
+        .then((err) => {
+          if (err === undefined) talk.unconfirmed(id);
+          else if (err) talk.failed(id, err);
+          renderBusy();
+        });
+    };
     talk.pending(id, text, undefined, post);
     post();
     renderBusy();
@@ -458,6 +466,14 @@ function sendPrompt(text: string, clearInput = false): boolean {
     } else showHint(why ?? "Type a message to send it.");
     return false;
   }
+  let ctx: string | null;
+  try {
+    ctx = context();
+  } catch {
+    showHint("Couldn’t prepare the message. Your draft is still here.", false, true);
+    return false;
+  }
+  if (service) ask(text, ctx, files);
   if (clearInput) {
     voice?.manualSend();
     input.value = "";
@@ -465,7 +481,8 @@ function sendPrompt(text: string, clearInput = false): boolean {
   draft({ t: "typed", text: input.value });
   att.clear();
   if (clearInput) sizeInput();
-  ask(text, context(), files);
+  if (!service) ask(text, ctx, files);
+  else renderSend();
   return true;
 }
 function sendNow() {
@@ -817,6 +834,7 @@ const loader = createAgentLoader({
     const nextKey = serviceKeyOf(a);
     if (!service || serviceKey != nextKey) {
       service?.destroy();
+      off = "Connecting to the agent…";
       serviceKey = nextKey;
       serviceSignIn = null;
       serviceRetry = false;
@@ -857,10 +875,18 @@ const loader = createAgentLoader({
             serviceRetry = retry;
             renderBusy();
           },
-          runs(list, current) {
+          runs(list, current, scope) {
             serviceRuns = list;
             serviceThread = current;
-            if (current) onThread(`service:${current}`);
+            talk.serviceScope(scope);
+            if (scope) onThread(`service:${scope}`);
+            else {
+              flushDrafts();
+              drafted = null;
+              onThread(null);
+              input.value = "";
+              sizeInput();
+            }
             renderServicePicker();
           },
           activeRun(runId) {
@@ -1020,7 +1046,12 @@ else
 // conversation, its panel shows the tab's copy, which stays as it is (client/common/agent-panel.ts).
 window.addEventListener("pagehide", () => {
   loader.dispose();
-  service?.destroy();
+  // A snapshot keyed by Erga login alone cannot prove the service account on the next page.
+  if (service) {
+    service.destroy();
+    savePanel({ drawn: null });
+    return;
+  }
   if (sends.locked()) return;
   const l = $("agent-log"),
     model = $("agent-model");

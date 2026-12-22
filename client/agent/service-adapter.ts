@@ -76,7 +76,7 @@ export interface AgentServiceStartInput {
 export type AgentServiceStartResult =
   | { readonly ok: true; readonly runId: string }
   | { readonly ok: true; readonly events: AgentServiceEvent[] }
-  | { readonly ok: false; readonly reason: string; readonly unauthorized?: boolean };
+  | { readonly ok: false; readonly reason: string; readonly unauthorized?: boolean; readonly unconfirmed?: true };
 
 /** Normalized AG-UI-aligned event stream emitted by any AgentServiceAdapter. */
 export type AgentServiceEvent =
@@ -446,7 +446,7 @@ export function qmHistoryToLogItems(all: readonly QmItem[], pendingApprovals: re
       case "SteeringMessage": {
         if (body.overheard === true) break;
         const text = str(body.display) || str(it.text);
-        if (text.trim()) items.push({ kind: "user", text });
+        if (text.trim()) items.push({ kind: "user", text, id: `history:${it.seq}` });
         break;
       }
       case "AgentMessage": {

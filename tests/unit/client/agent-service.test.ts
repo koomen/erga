@@ -198,7 +198,7 @@ describe("serviceRunStep AG-UI state machine and Quartermaster translators", () 
     ];
     const logItems = qmHistoryToLogItems(items, [{ requestId: "ap-1", command: "rm -rf /tmp/x" }]);
     expect(logItems).toEqual([
-      { kind: "user", text: "Fix the title" },
+      { kind: "user", text: "Fix the title", id: "history:1" },
       { kind: "assistant", text: "Working on it" },
       { kind: "tool", id: "t1", name: "edit", path: "index.html", status: "done", detail: undefined },
       { kind: "thinking", text: "Looks good" },
@@ -972,7 +972,12 @@ describe("quartermasterAdapter HTTP/SSE wire mapping", () => {
       expect(await qm.identify()).toEqual({ ok: true, user: "ada", displayName: "Ada" });
       expect(await qm.listRuns()).toEqual([{ id: "s1", threadRef: "web:ada:1", title: "Doc review" }]);
       const loaded = await qm.loadThread("web:ada:1");
-      expect(loaded).toEqual({ items: [{ kind: "user", text: "Hi" }], activeRunId: null, pendingApprovals: [], connections: [] });
+      expect(loaded).toEqual({
+        items: [{ kind: "user", text: "Hi", id: "history:1" }],
+        activeRunId: null,
+        pendingApprovals: [],
+        connections: [],
+      });
 
       const started = await qm.startRun({
         threadRef: "web:ada:1",

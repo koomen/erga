@@ -73,7 +73,8 @@ export function quartermasterAdapter(baseUrl: string, name: string): AgentServic
   };
 
   function turnResult(r: { status: number; body: QmTurn } | null): AgentServiceStartResult {
-    if (!r) return { ok: false, reason: `Couldn't reach ${name}` };
+    if (!r || r.status >= 500 || (r.status < 300 && !r.body?.status))
+      return { ok: false, unconfirmed: true, reason: `Couldn't reach ${name}` };
     if (r.status == 401) return { ok: false, reason: `Sign in to ${name}, then try again`, unauthorized: true };
     if (r.status >= 300) return { ok: false, reason: reasonOf(r.body, r.status) };
     if (r.body.status == "queued" && r.body.runId) return { ok: true, runId: r.body.runId };

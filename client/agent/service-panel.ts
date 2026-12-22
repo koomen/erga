@@ -3,7 +3,8 @@
 // Keeps one thread per (service, user, doc) in localStorage so closing and reopening a tab reattaches to background runs
 // or restores finished replies, and exposes past runs (`listRuns`) + thread switching + run cancellation.
 
-import type { LogEvent, LogItem } from "../../contracts/http/agent-log";
+import { historyStep, joinHistory, localMessage, type Reading, type HistoryEvent } from "./service-history";
+import { emptyLog, reduce, type LogEvent, type LogItem } from "../../contracts/http/agent-log";
 import type { AgentServiceKind } from "../../shared/agent-service";
 import { ms } from "../../shared/browser/timescale";
 import { quartermasterAdapter } from "./quartermaster";
@@ -42,7 +43,7 @@ export interface ServicePanelHooks {
    */
   off(reason: string | null, signIn: string | undefined, retry: boolean): void;
   /** Updates the list of past runs/conversations and which threadRef is currently active. */
-  runs(list: readonly AgentServiceThreadSummary[], current: string | null): void;
+  runs(list: readonly AgentServiceThreadSummary[], current: string | null, scope: string | null): void;
   /** Reports whether a remote run is currently active (enables the Stop button). */
   activeRun(runId: string | null): void;
   /** Opens a page of the service (its sign-in, a connect address) in a small window of its own; null if the browser opened none. */
@@ -87,7 +88,8 @@ export const CONNECT_POLL_MS = 1000;
 export interface ServicePanel {
   readonly adapter: AgentServiceAdapter;
   load(): Promise<void>;
-  send(text: string, page: string | null, id: string): Promise<string | null>;
+  /** null: accepted. A reason: refused. undefined: no confirmation, so do not retry. */
+  send(text: string, page: string | null, id: string): Promise<string | null | undefined>;
   cancel(): void;
   reset(): void;
   selectThread(threadRef: string): Promise<void>;
@@ -118,6 +120,19 @@ export function servicePanel(
   hooks: ServicePanelHooks,
   { emails, connect }: { readonly emails: readonly string[]; readonly connect: string }
 ): ServicePanel {
+  type Thread = {
+    scope: string;
+    log: ReturnType<typeof emptyLog>;
+    reading: Reading;
+    version: number;
+    run: { id: string; state: ServiceRunState } | null;
+    cards: Map<string, AgentServiceConnection>;
+  };
+  const threads = new Map<string, Thread>();
+  let current: Thread | null = null;
+  let generation = 0,
+    checking = 0,
+    listing = 0;
   let user: string | null = null;
   let threadRef: string | null = null;
   let activeRunId: string | null = null;
@@ -126,7 +141,7 @@ export function servicePanel(
   let conn: ConnectState = { at: "checking" };
   let win: ServiceWindow | null = null;
   /** The connection cards that the log shows, by their id. */
-  const cards = new Map<string, AgentServiceConnection>();
+  let cards = new Map<string, AgentServiceConnection>();
   const card = (c: AgentServiceConnection) => {
     const item = connectionCard(adapter.name, c, connect);
     cards.set(item.id, c);
@@ -162,80 +177,169 @@ export function servicePanel(
     setActiveRun(null);
   }
 
-  function applyEvents(run: ServiceRunState, events: readonly AgentServiceEvent[]): ServiceRunState {
+  // The visible pane and the conversation the POST belongs to can diverge while it is out.
+  function apply(thread: Thread, ev: LogEvent) {
+    reduce(thread.log, ev);
+    if (current === thread) hooks.apply(ev);
+  }
+
+  function applyEvents(thread: Thread, run: ServiceRunState, events: readonly AgentServiceEvent[]): ServiceRunState {
     let cur = run;
     for (const ev of events) {
-      if (ev.type == "CONNECT_REQUEST") hooks.apply(shown(card(ev.connection)));
+      if (ev.type == "CONNECT_REQUEST") {
+        const item = connectionCard(adapter.name, ev.connection, connect);
+        thread.cards.set(item.id, ev.connection);
+        apply(thread, shown(item));
+      }
       const next = serviceRunStep(cur, ev);
       cur = next.run;
-      for (const out of next.out) hooks.apply(out);
+      for (const out of next.out) apply(thread, out);
     }
     return cur;
   }
 
   function follow(runId: string) {
+    const thread = current!;
+    const run = thread.run?.id === runId ? thread.run : { id: runId, state: newServiceRun() };
+    thread.run = run;
     detach();
     setActiveRun(runId);
-    let run = newServiceRun();
-    hooks.apply({ t: "busy", busy: true });
+    apply(thread, { t: "busy", busy: true });
     let handle: AgentServiceStream | null = null;
     handle = adapter.streamRun(
       runId,
       (ev) => {
-        run = applyEvents(run, [ev]);
-        if (run.status == "done") {
-          if (stream == handle) stream = null;
-          if (activeRunId == runId) setActiveRun(null);
+        if (stream !== handle || current !== thread) return;
+        run.state = applyEvents(thread, run.state, [ev]);
+        if (run.state.status == "done") {
+          thread.run = null;
+          stream = null;
+          setActiveRun(null);
           void refreshRuns();
         }
       },
       (reason) => {
-        if (stream == handle) stream = null;
-        if (activeRunId == runId) setActiveRun(null);
-        if (run.status == "done") return;
-        if (reason) hooks.apply({ t: "error", text: reason });
-        hooks.apply({ t: "busy", busy: false });
+        if (stream !== handle || current !== thread) return;
+        thread.run = null;
+        stream = null;
+        setActiveRun(null);
+        if (run.state.status == "done") return;
+        if (reason) apply(thread, { t: "error", text: reason });
+        apply(thread, { t: "busy", busy: false });
       }
     );
     stream = handle;
   }
 
-  function handleStart(res: Extract<AgentServiceStartResult, { ok: true }>) {
-    if ("runId" in res) follow(res.runId);
-    else {
-      applyEvents(newServiceRun(), res.events);
-      void refreshRuns();
+  function handleStart(thread: Thread, res: Extract<AgentServiceStartResult, { ok: true }>) {
+    thread.version++;
+    if ("runId" in res) {
+      if (thread === current) follow(res.runId);
+    } else {
+      applyEvents(thread, newServiceRun(), res.events);
+      if (thread === current) void refreshRuns();
     }
   }
 
   async function refreshRuns() {
     if (!user) return;
-    cachedRuns = await adapter.listRuns(20).catch(() => cachedRuns);
-    hooks.runs(cachedRuns, threadRef);
+    const ticket = ++listing;
+    const runs = await adapter.listRuns(20).catch(() => cachedRuns);
+    if (ticket !== listing || !current) return;
+    cachedRuns = runs;
+    hooks.runs(cachedRuns, threadRef, current.scope);
   }
 
-  async function openThread(target: string) {
+  function paint(thread: Thread) {
+    // The pane's reducer edits streaming text in place.
+    hooks.items(
+      thread.log.items.map((m) => ({ ...m })),
+      thread.log.busy
+    );
+  }
+
+  function history(thread: Thread, event: HistoryEvent) {
+    if (event.t === "read" && event.snapshot.generation !== generation) return;
+    const { next, show } = historyStep(thread.reading, event);
+    thread.reading = next;
+    if (!show || thread !== current || show.generation !== generation) return;
+    const { state } = show;
+    const stale = show.version !== thread.version;
+    // The POST can settle on either side of the read. If its question also appears
+    // in the snapshot, take one more look after acceptance. Never repeat the POST.
+    const first = thread.log.items.find(localMessage);
+    if (stale && !show.checked && first?.kind === "user" && state.items.some((m) => m.kind === "user" && m.text === first.text)) {
+      void adapter
+        .loadThread(threadRef!)
+        .then((fresh) => history(thread, { t: "read", snapshot: { ...show, checked: true, state: fresh.items.length ? fresh : state } }));
+      return;
+    }
+    const items = joinHistory(thread.log.items, state.items);
+    if (state.items.length && !items.some(localMessage)) {
+      cards.clear();
+      items.push(...state.connections.map(card));
+    }
+    thread.log.items = items;
+    const run = stale ? activeRunId : state.activeRunId;
+    if (!run) thread.run = null;
+    thread.log.busy = !!run;
+    paint(thread);
+    if (run && !activeRunId) follow(run);
+  }
+
+  function select(target: string) {
+    generation++;
+    if (conn.at === "adding") {
+      conn = connectStep(conn, { t: "window-closed" }).state;
+      win = null;
+    }
     detach();
     threadRef = target;
     writeStored(target);
+    const scope = JSON.stringify([adapter.kind, adapter.baseUrl, user, target]);
+    const thread: Thread = threads.get(scope) ?? {
+      scope,
+      log: emptyLog(),
+      reading: { at: "ready" },
+      version: 0,
+      run: null,
+      cards: new Map(),
+    };
+    threads.set(scope, thread);
+    current = thread;
+    cards = thread.cards;
+    hooks.runs(cachedRuns, target, scope);
+    paint(thread);
+    return thread;
+  }
+
+  async function openThread(target: string) {
+    const thread = select(target);
+    const read = { generation, version: thread.version, checked: false };
     const state = await adapter.loadThread(target);
-    hooks.runs(cachedRuns, threadRef);
-    cards.clear();
-    hooks.items([...state.items, ...state.connections.map(card)], !!state.activeRunId);
-    if (state.activeRunId) follow(state.activeRunId);
+    history(thread, { t: "read", snapshot: { ...read, state } });
   }
 
   async function loadThreadOf(who: string) {
+    const target = user === who ? threadRef : null;
+    if (!target) cachedRuns = [];
     user = who;
-    threadRef = readStored() ?? `web:${user}:${crypto.randomUUID()}`;
-    writeStored(threadRef);
+    const read = openThread(target ?? readStored() ?? `web:${user}:${crypto.randomUUID()}`);
     hooks.off(null, undefined, false);
-    const [state, runs] = await Promise.all([adapter.loadThread(threadRef), adapter.listRuns(20).catch(() => [])]);
-    cachedRuns = runs;
-    hooks.runs(cachedRuns, threadRef);
-    cards.clear();
-    hooks.items([...state.items, ...state.connections.map(card)], !!state.activeRunId);
-    if (state.activeRunId) follow(state.activeRunId);
+    await Promise.all([read, refreshRuns()]);
+  }
+
+  function leave() {
+    generation++;
+    listing++;
+    checking++;
+    detach();
+    current = null;
+    cards = new Map();
+    user = threadRef = null;
+    cachedRuns = [];
+    hooks.runs([], null, null);
+    hooks.items([], false);
   }
 
   /** One event into the connection's state (service-connect.ts), and its effects done. */
@@ -255,7 +359,7 @@ export function servicePanel(
       } else if (conn.at == "connected") await loadThreadOf(conn.user);
     }
     if (conn == before || conn.at == "connected" || conn.at == "checking" || conn.at == "adding") return;
-    detach();
+    if (current) leave();
     hooks.off(conn.reason, conn.at == "unreachable" ? undefined : conn.signIn, conn.at == "unreachable");
     // Not signed in, with a page to sign in on: the Connect card is all the pane shows.
     if (conn.at == "signed-out" && conn.signIn && before.at != "connecting")
@@ -275,14 +379,16 @@ export function servicePanel(
       if (conn.at != "connecting") break;
       // The person closed the window: one more ask, as they may have signed in before they closed it.
       if (win?.closed) await step({ t: "window-closed" });
-      await step({ t: "identity", id: await identity() });
+      const ticket = ++checking;
+      const id = await identity();
+      if (ticket === checking) await step({ t: "identity", id });
     }
     return conn.at == "connected";
   }
 
   function settle(id: string, c: AgentServiceConnection, connected: boolean) {
     cards.delete(id);
-    hooks.apply(shown(connectionLine(id, c, connected)));
+    if (current) apply(current, shown(connectionLine(id, c, connected)));
   }
 
   /**
@@ -291,16 +397,18 @@ export function servicePanel(
    * window opened (a short run can start and end between two looks).
    */
   async function add(id: string, c: AgentServiceConnection) {
+    const ticket = generation;
     await step({ t: "card", url: c.url });
+    if (ticket !== generation) return false;
     const ref = threadRef;
     let was: string | null = null;
     while (conn.at == "adding" && ref) {
       const state = await adapter.loadThread(ref).catch(() => null);
-      if (conn.at != "adding") break;
+      if (conn.at != "adding" || ticket !== generation) break;
       const end = state && `${state.items.length} ${JSON.stringify(state.items.at(-1))}`;
       if (state?.activeRunId || (was != null && end != null && end != was)) {
         await step({ t: "went-on" });
-        if (state?.activeRunId) settle(id, c, true);
+        if (state?.activeRunId && ref === threadRef) settle(id, c, true);
         return true;
       }
       was ??= end;
@@ -314,26 +422,37 @@ export function servicePanel(
     adapter,
 
     async load() {
-      await step({ t: "identity", id: await identity() });
+      const ticket = ++checking;
+      const id = await identity();
+      if (ticket === checking) await step({ t: "identity", id });
     },
 
     async send(text, page, id) {
-      if (!threadRef) return `${adapter.name} isn't connected`;
-      const res = await adapter.startRun({
-        threadRef,
-        text,
-        page,
-        origin: location.origin,
-        connect,
-        idempotencyKey: crypto.randomUUID(),
-      });
-      if (!res.ok) {
-        if (res.unauthorized) void this.load();
-        return res.reason;
+      const thread = current;
+      if (!threadRef || !thread) return `${adapter.name} isn't connected`;
+      const who = user,
+        target = threadRef;
+      history(thread, { t: "post" });
+      try {
+        // The browser may have changed service accounts in another tab. This check
+        // covers an explicit retry too, which must never follow the new sign-in.
+        const account = await identity();
+        if (thread !== current) return "The conversation changed";
+        if (!account.ok || account.user !== who) {
+          if (account.ok || !account.unreachable) await step({ t: "identity", id: account });
+          return account.ok ? "The account changed" : account.reason;
+        }
+        const res = await adapter.startRun({ threadRef: target, text, page, origin: location.origin, connect, idempotencyKey: id });
+        if (!res.ok) {
+          if (res.unauthorized && current === thread) void this.load();
+          return res.unconfirmed ? undefined : res.reason;
+        }
+        apply(thread, { t: "user", text, id });
+        handleStart(thread, res);
+        return null;
+      } finally {
+        history(thread, { t: "settled" });
       }
-      hooks.apply({ t: "user", text, id });
-      handleStart(res);
-      return null;
     },
 
     cancel() {
@@ -341,13 +460,7 @@ export function servicePanel(
     },
 
     reset() {
-      detach();
-      if (!user) return;
-      threadRef = `web:${user}:${crypto.randomUUID()}`;
-      writeStored(threadRef);
-      hooks.runs(cachedRuns, threadRef);
-      cards.clear();
-      hooks.items([], false);
+      if (user) select(`web:${user}:${crypto.randomUUID()}`);
     },
 
     async selectThread(nextRef) {
@@ -365,12 +478,16 @@ export function servicePanel(
         settle(requestId, c, false);
         return null;
       }
+      const thread = current;
+      if (!thread) return "";
+      const ticket = generation;
       const res = await adapter.sendReply(requestId, approved, crypto.randomUUID());
+      if (ticket !== generation) return null;
       if (!res.ok) {
         if (res.unauthorized) void this.load();
         return res.reason;
       }
-      hooks.apply({
+      apply(thread, {
         t: "tool",
         id: requestId,
         name: "approval",
@@ -378,16 +495,16 @@ export function servicePanel(
         status: approved ? "done" : "error",
         detail: approved ? "Approved" : "Denied",
       });
-      handleStart(res);
+      handleStart(thread, res);
       return null;
     },
 
     destroy() {
-      detach();
+      leave();
+      threads.clear();
       // (A window left open is the person's: only a finished sign-in closes it.)
       win = null;
       conn = { at: "checking" };
-      cards.clear();
     },
   };
 }
