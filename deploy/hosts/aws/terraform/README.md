@@ -259,12 +259,18 @@ Try these steps with a test instance and its own client first:
 
 1. Add a second secret to the client (Cognito: `aws cognito-idp add-user-pool-client-secret`). Cognito shows a secret
    that it generates only in that answer. Save it straight to the secret store that supplies `oidc_client_secret`, and
-   keep it out of logs and chat. Keep the old secret in the store too, as an earlier version, until step 4.
-2. Plan and apply. The plan must change exactly the four listener rules. If it changes nothing, the new secret did not
+   keep it out of logs and chat. Keep the old secret in the store too, as an earlier version, until the end of step 5.
+2. Wait until the provider accepts the new secret. Cognito took two minutes in our test: an apply before that breaks
+   sign-in. To check, POST to the token endpoint with `grant_type=authorization_code`, the client's ID, the new secret,
+   `redirect_uri=https://<app host>/oauth2/idpresponse` and a made-up `code`. `invalid_client` means wait;
+   `invalid_grant` means that the secret works.
+3. Plan and apply. The plan must change exactly the four listener rules. If it changes nothing, the new secret did not
    reach Terraform: stop, because sign-in still uses the old one.
-3. Sign in from a private browser window. If that fails, supply the old secret again and apply.
-4. Delete the old secret, then sign in from a new private window. In Cognito it is the one with the earlier date in
-   `aws cognito-idp list-user-pool-client-secrets`; `delete-user-pool-client-secret` takes its ID.
+4. Sign in from a private browser window. If that fails, supply the old secret again and apply.
+5. Delete the old secret at the provider. In Cognito it is the one with the earlier date in
+   `aws cognito-idp list-user-pool-client-secrets`; `delete-user-pool-client-secret` takes its ID. Wait until the token
+   endpoint answers `invalid_client` for it (Cognito: two minutes again). Sign in from a new private window, then remove
+   the old secret from the store.
 
 With Cognito, don't take `oidc_client_secret` from Terraform's `aws_cognito_user_pool_client.client_secret` after this.
 AWS returns only the client's first secret there, and nothing once that secret is deleted.
