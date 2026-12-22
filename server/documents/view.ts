@@ -614,7 +614,7 @@ async function render(
   const meta =
     `<meta name="erga-address" content="${esc(address)}"><meta name="erga-page" content="${esc(d.file)}"><meta name="erga-pages" content="${esc(files)}">` +
     (session && !session.agent && !session.view ? `<meta name="erga-person" content="${esc(session.login.toLowerCase())}">` : "") +
-    (embedded === "service" && handle ? `<meta name="erga-agent-handle" content="${esc(handle)}">` : "") +
+    (embedded === "quartermaster" && handle ? `<meta name="erga-agent-handle" content="${esc(handle)}">` : "") +
     (llmToken ? `<meta name="erga-llm-token" content="${esc(llmToken)}">` : "") +
     (canEdit ? `<meta name="erga-base" content="/d/${d.id}">${accountMeta(session!, admin, feedback, feedbackContext)}` : "");
   const shell = viewerPage({

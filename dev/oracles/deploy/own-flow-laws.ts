@@ -25,7 +25,6 @@
 // by the plan parsers' law in ./own-facts-laws.ts (231); a fault counts as caught if either catches it.
 //   - agentsOf's "oauth" (1): only for no --agents, where the plan has no line for it, and allowedRedirect takes
 //     "" as it takes "oauth" (neither "off" nor "bridge").
-//   - the ", " between AGENT_SERVICE_KINDS, in the problem of --agent-service-kind (1): there is one kind.
 //   - parseKeep's `login ?? ""` and `email ?? ""` (2): split always gives a first part, and a missing address is
 //     tested as the text "undefined", which is no address either.
 //   - ssoAnswers' "null" for no setting (1): JSON.parse of "" throws, and the catch gives the same {}.

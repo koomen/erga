@@ -237,7 +237,7 @@ const ParseHistorySchema = Schema.Struct({
   logoutParam: Schema.Literals(["", "logout_uri"]),
   agents: Schema.Literals(["", "off", "bridge"]),
   redirects: Schema.Boolean,
-  embedded: Schema.Literals(["", "builtin", "service", "service-named"]),
+  embedded: Schema.Literals(["", "builtin", "quartermaster", "quartermaster-named"]),
   github: Schema.Boolean,
 });
 type ParseHistory = typeof ParseHistorySchema.Type;
@@ -284,18 +284,17 @@ function followsOf(h: ParseHistory): Follows {
       : h.embedded == "builtin"
         ? { embedded_agent: "builtin" }
         : {
-            embedded_agent: "service",
-            agent_service_kind: "quartermaster",
+            embedded_agent: "quartermaster",
             agent_service_url: "https://agents.example.com",
-            ...(h.embedded == "service-named" ? { agent_service_name: "Helper", agent_service_logo: "https://example.com/logo.png" } : {}),
+            ...(h.embedded == "quartermaster-named"
+              ? { agent_service_connector: "team-erga", agent_service_name: "Helper", agent_service_logo: "https://example.com/logo.png" }
+              : {}),
           };
   const vars = {
     GITHUB_CLIENT_ID: h.ssoMode == "none" && h.github ? "gh-1" : "",
     ...(setting ? { SSO: JSON.stringify(setting) } : {}),
     ...(h.agents ? { EXTERNAL_AGENTS: h.agents } : {}),
-    ...(h.redirects
-      ? { OAUTH_REDIRECTS: '["https://app.example.net/cb"]', OAUTH_TRUSTED_REDIRECTS: '["https://app.example.net/cb"]' }
-      : {}),
+    ...(h.redirects ? { OAUTH_REDIRECTS: '["https://app.example.net/cb"]' } : {}),
     ...(h.embedded ? { SERVER_CONFIG: JSON.stringify(embedded) } : {}),
     SERVER_DEFAULTS: h.ssoMode == "none" ? OPEN_DEFAULTS : SSO_DEFAULTS,
   };
@@ -373,7 +372,7 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           logoutParam: "",
           agents: "off",
           redirects: true,
-          embedded: "service",
+          embedded: "quartermaster",
           github: true,
         },
       },
@@ -394,7 +393,7 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           logoutParam: "logout_uri",
           agents: "",
           redirects: false,
-          embedded: "service-named",
+          embedded: "quartermaster-named",
           github: true,
         },
       },
@@ -457,7 +456,7 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           logoutParam: "logout_uri",
           agents: "off",
           redirects: true,
-          embedded: "service",
+          embedded: "quartermaster",
           github: false,
         },
       },
@@ -563,7 +562,7 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
 
         // The answers of the history, and what follows from them alone.
         const d = parseAnswer("signInDays", h.signInDays);
-        const service = h.embedded == "service" || h.embedded == "service-named";
+        const service = h.embedded == "quartermaster" || h.embedded == "quartermaster-named";
         const ans: Answers = {
           ...noAnswers(HOST),
           where: h.where,
@@ -577,11 +576,11 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           signInDays: "value" in d ? d.value : "",
           agents: h.agents,
           oauthRedirects: h.redirects ? ["https://app.example.net/cb"] : [],
-          trustedRedirects: h.redirects ? ["https://app.example.net/cb"] : [],
-          embeddedAgent: service ? "service" : h.embedded == "builtin" ? "builtin" : "",
+          embeddedAgent: service ? "quartermaster" : h.embedded == "builtin" ? "builtin" : "",
           agentServiceUrl: service ? "https://agents.example.com" : "",
-          agentServiceName: h.embedded == "service-named" ? "Helper" : "",
-          agentServiceLogo: h.embedded == "service-named" ? "https://example.com/logo.png" : "",
+          agentServiceConnector: h.embedded == "quartermaster-named" ? "team-erga" : "",
+          agentServiceName: h.embedded == "quartermaster-named" ? "Helper" : "",
+          agentServiceLogo: h.embedded == "quartermaster-named" ? "https://example.com/logo.png" : "",
           pages: h.pagesVal,
         };
         // The days of a sign-in at Access are in its setting as hours, and come back as the days that hold them.

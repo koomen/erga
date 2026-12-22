@@ -68,7 +68,7 @@ export interface AgentServiceStartInput {
   readonly text: string;
   readonly page: string | null;
   readonly origin: string;
-  readonly connect: string;
+  readonly connector: string;
   readonly idempotencyKey: string;
 }
 
@@ -284,16 +284,14 @@ export function serviceRunStep(run: ServiceRunState, ev: AgentServiceEvent): { r
 }
 
 /** Tell the service which page is open and which connector works as the person. */
-export function serviceBriefing(origin: string, page: string | null, connector?: string) {
+export function serviceBriefing(origin: string, page: string | null, connector: string) {
   return {
     name: "Erga agent panel",
     ...(page ? { state: page.slice(0, 20_000) } : {}),
     instructions: [
       `You are the agent panel of Erga, a collaborative document editor, at ${origin}. The person reads and edits documents there, and talks to you beside them.`,
       `"This" and "here" mean the page in the state above. Your edits appear live in the person's editor under their name.`,
-      connector
-        ? `For Erga documents use only MCP server "${connector}". Search for that server ID with tool_search. If it offers sign_in, call that first. Show any Connect link it returns and wait for the person to connect. Keep using the same server for every mcp_call.`
-        : `Read and change documents only with the Erga tools at ${origin}/mcp. If they are missing, ask an administrator to add that MCP connector.`,
+      `For Erga documents use only MCP server "${connector}". Search for that server ID with tool_search. If it offers sign_in, call that first. Show any Connect link it returns and wait for the person to connect. Keep using the same server for every mcp_call.`,
     ].join("\n"),
   };
 }

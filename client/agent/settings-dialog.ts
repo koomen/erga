@@ -52,7 +52,7 @@ function make(): HTMLDialogElement {
 <p class="sub">Your own API keys, for your agent only. A saved key is never shown again.</p>
 <ul class="rows"></ul></section>
 <section class="tokens" aria-labelledby="erga-settings-tokens"><h3 id="erga-settings-tokens">Tokens</h3>
-<p class="sub">A token lets an outside agent or script act as you, for 30 days at most.</p>
+<p class="sub">A token you make here lets an outside agent or script act as you, for 30 days at most.</p>
 <div class="made" hidden></div><ul class="rows"></ul>
 <p class="more" hidden><span></span> <button type="button" class="pill">Show 10 more</button></p>
 <form class="make"><label>Name <input name="label" maxlength="80" placeholder="Claude Code on my laptop" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore></label>
@@ -179,7 +179,7 @@ async function tokens() {
   const pasted = me.pastedTokens !== false;
   $<HTMLElement>("section.tokens form.make").hidden = !pasted;
   $("section.tokens p.sub").textContent = pasted
-    ? "A token lets an outside agent or script act as you, for 30 days at most."
+    ? "A token you make here lets an outside agent or script act as you, for 30 days at most."
     : "Outside agents and bridges signed in via OAuth. Revoke stops an agent at once.";
   const rows = me.tokens ?? [];
   list.innerHTML = rows.length ? "" : `<li class="none">${pasted ? "No tokens yet." : "No connected agents yet."}</li>`;
@@ -223,12 +223,12 @@ function addTokens(rows: readonly Token[]): HTMLElement | null {
   let first: HTMLElement | null = null;
   for (const t of rows) {
     const toggle =
-      viewerAdmin && (t.scope == "documents" || t.scope == "admin")
+      viewerAdmin && t.expires && (t.scope == "documents" || t.scope == "admin")
         ? `<button type="button" class="pill scope-btn" data-next="${t.scope == "admin" ? "documents" : "admin"}">${t.scope == "admin" ? "Documents only" : "Give admin"}</button>`
         : "";
     list.insertAdjacentHTML(
       "beforeend",
-      `<li data-id="${esc(t.id)}"><div class="what"><b>${esc(t.label)}</b> <span class="state">${esc(SCOPES[t.scope] ?? t.scope)} · expires ${esc(day(t.expires))} · last used ${esc(day(t.lastUsed))}</span></div>
+      `<li data-id="${esc(t.id)}"><div class="what"><b>${esc(t.label)}</b> <span class="state">${esc(SCOPES[t.scope] ?? t.scope)} · ${t.expires ? `expires ${esc(day(t.expires))}` : "connected until you revoke it"} · last used ${esc(day(t.lastUsed))}</span></div>
 ${toggle}<button type="button" class="pill revoke">Revoke</button></li>`
     );
     const li = list.lastElementChild as HTMLElement;

@@ -71,7 +71,7 @@ test("a queued send owns its run even when a late history knows another one, and
       activeRun() {},
       open: () => null,
     },
-    { emails: [], connect: "" }
+    { emails: [], connector: "erga" }
   );
   const opened = panel.load();
   await start.promise;

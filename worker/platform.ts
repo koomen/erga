@@ -69,9 +69,8 @@ const SETTINGS = Config.all({
   oidcSecret: text("OIDC_CLIENT_SECRET"),
   /** External agents switch ("off" | "bridge" | "oauth"); unset defaults to "oauth". */
   externalAgents: text("EXTERNAL_AGENTS"),
-  /** Extra allowed OAuth redirect URIs and deploy-trusted silent redirect URIs. */
+  /** Extra allowed OAuth redirect URIs. */
   oauthRedirects: text("OAUTH_REDIRECTS"),
-  oauthTrustedRedirects: text("OAUTH_TRUSTED_REDIRECTS"),
   /** Optional AWS PrivateLink agent listener host and proxy header key. */
   privateAgentHost: text("PRIVATE_AGENT_HOST"),
   privateAgentKey: text("PRIVATE_AGENT_KEY"),
@@ -173,7 +172,6 @@ export const platform = (env: Env, ctx?: ExecutionContext): Platform => {
   const signIn = signInOfEnv(env);
   const privateHost = allowsPrivateAgent(signIn) ? parsePrivateHost(settings.privateAgentHost) : null;
   const redirects = parseRedirectList(settings.oauthRedirects, "OAUTH_REDIRECTS");
-  const trustedRedirects = parseRedirectList(settings.oauthTrustedRedirects, "OAUTH_TRUSTED_REDIRECTS");
   const privateAgent = privateAgentOf(signIn, privateHost, settings.privateAgentKey, env.SESSION_SECRET);
   // The server's own storage: its object.
   const own = () => env.OWN.getByName("own");
@@ -199,7 +197,7 @@ export const platform = (env: Env, ctx?: ExecutionContext): Platform => {
     },
     signIn: { ...signIn, devLogin: settings.devLogin || null, encryptionKey: secretsKey(env) },
     agents: parseAgentMode(settings.externalAgents),
-    oauth: { redirects, trustedRedirects, privateHost },
+    oauth: { redirects, privateHost },
     privateAgent,
     own: { get: (k) => own().get(k), put: (k, v) => own().put(k, v), delete: (k) => own().delete(k) },
     site: (domain) => siteOf(env, domain),

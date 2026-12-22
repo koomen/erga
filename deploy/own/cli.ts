@@ -40,13 +40,14 @@
 //                                          and for agents, from 1 to 30 (default: the application's own)
 //       --agents off|bridge|oauth        external agents: off, bridge (local OAuth, hosted connectors off), or oauth
 //                                        (full MCP OAuth, default).
-//       --oauth-redirect <uri>           extra allowed OAuth redirect URI for an external agent service (repeatable)
-//       --trusted-redirect <uri>         deploy-trusted OAuth redirect URI for silent documents-only connect (repeatable; must also be allowed)
-//       --embedded-agent builtin|service sidebar pane agent: builtin (default) or an external agent service
-//         --agent-service-kind <kind>    with --embedded-agent service: protocol adapter (default: quartermaster)
-//         --agent-service-url <origin>   with --embedded-agent service: base origin of the external agent service
-//         --agent-service-name <name>    with --embedded-agent service: display name in the sidebar pane
-//         --agent-service-logo <url>     with --embedded-agent service: https:// or data:image/... button logo
+//       --oauth-redirect <uri>           extra allowed OAuth redirect URI for an agent that each person approves (repeatable)
+//       --embedded-agent builtin|quartermaster
+//                                        the default agent, in the sidebar: Erga's own (default), or Quartermaster,
+//                                        which this approves for everyone
+//         --agent-service-url <origin>   with --embedded-agent quartermaster: its address
+//         --agent-service-connector <id> with --embedded-agent quartermaster: Erga's ID there (default: erga)
+//         --agent-service-name <name>    with --embedded-agent quartermaster: display name in the sidebar pane
+//         --agent-service-logo <url>     with --embedded-agent quartermaster: https:// or data:image/... button logo
 //       --keep <username>=<address>      with --sign-in sso, for an instance that has accounts already (it can repeat):
 //                                        the person with that address at the organization's sign-in keeps that account,
 //                                        with its documents
@@ -623,9 +624,8 @@ export function readOptions(host: string, args: string[]): { answers: Answers; p
   const given: TextAnswer[] = [];
   const keep: Keep[] = [];
   const oauthRedirects: string[] = [];
-  const trustedRedirects: string[] = [];
   const flags = new Set<string>();
-  const REPEATABLE = new Set(["--keep", "--oauth-redirect", "--trusted-redirect"]);
+  const REPEATABLE = new Set(["--keep", "--oauth-redirect"]);
   for (let i = 0; i < args.length; i++) {
     const x = args[i];
     const key = Object.hasOwn(OPTIONS, x) ? OPTIONS[x] : undefined;
@@ -643,10 +643,6 @@ export function readOptions(host: string, args: string[]): { answers: Answers; p
         const r = parseRedirectUri(raw);
         if ("problem" in r) problems.push(`--oauth-redirect: ${r.problem}`);
         else if (!oauthRedirects.includes(r.value)) oauthRedirects.push(r.value);
-      } else if (x == "--trusted-redirect") {
-        const r = parseRedirectUri(raw);
-        if ("problem" in r) problems.push(`--trusted-redirect: ${r.problem}`);
-        else if (!trustedRedirects.includes(r.value)) trustedRedirects.push(r.value);
       } else if (given.includes(key!)) problems.push(`${x} is there 2 times: give it one time.`);
       else {
         given.push(key!);
@@ -660,7 +656,7 @@ export function readOptions(host: string, args: string[]): { answers: Answers; p
     else flags.add(x);
   }
   return {
-    answers: { ...answers, allowSameSitePages: flags.has("--allow-same-site-pages"), keep, oauthRedirects, trustedRedirects, given },
+    answers: { ...answers, allowSameSitePages: flags.has("--allow-same-site-pages"), keep, oauthRedirects, given },
     problems,
     rest,
   };

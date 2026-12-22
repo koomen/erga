@@ -263,26 +263,20 @@ export async function runAdminSettingsDeepChecks(): Promise<void> {
         fetched.push(input instanceof Request ? input.url : String(input));
         return new Response(null, { status: 401 });
       }) as typeof fetch;
-      const test = async (redirects: string[], trustedRedirects: string[]) =>
+      const test = async (redirects: string[]) =>
         (await runOperation(
           adminOp("test_connection"),
           {},
           {
             ...adaWeb,
-            platform: { ...s.platform, oauth: { redirects, trustedRedirects, privateHost: null } },
+            platform: { ...s.platform, oauth: { redirects, privateHost: null } },
           }
         )) as { reachable: boolean | null };
-      const wrong = await test(
-        [service + ".other.example.com/callback"],
-        [service + ":8443/callback", "http://agent.example.com/callback"]
-      );
+      const wrong = await test([service + ".other.example.com/callback", service + ":8443/callback", "http://agent.example.com/callback"]);
       assert(wrong.reachable === null && fetched.length === 0, "unrelated redirects authorize no fetch");
-      for (const trusted of [false, true]) {
-        const urls = [service + "/callback"];
-        const ok = await test(trusted ? [] : urls, trusted ? urls : []);
-        assert(ok.reachable === true, "a redirect on the configured origin authorizes the check");
-      }
-      assert(fetched.join(",") === [service + "/me", service + "/me"].join(","), "only the service identity endpoint was tested");
+      const ok = await test([service + "/callback"]);
+      assert(ok.reachable === true, "a redirect on the configured origin authorizes the check");
+      assert(fetched.join(",") === service + "/me", "only the service identity endpoint was tested");
     } finally {
       globalThis.fetch = net;
     }

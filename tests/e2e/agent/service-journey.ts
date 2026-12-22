@@ -1,5 +1,5 @@
 // The agent service's pane (client/agent/service-panel.ts) inside tests/e2e/agent/turn.e2e.ts: a service that can't
-// be reached and Try again, the Connect card and its window (at the admin's connect address, with no opener), a run
+// be reached and Try again, the Connect card and its window (at the service's page that starts its access, with no opener), a run
 // that needs a connection (its card, its window, and the run that goes on), then the admin's test of the connection
 // on /admin/agents. No service runs: the browser's requests to it are answered here.
 import { boxFocused, noteOf, theBox, threadsOf } from "../comments/comments";
@@ -26,8 +26,8 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
   const followups: string[] = [];
   const attempts: { threadRef: string; idempotencyKey: string }[] = [];
   const CONNECT = `${SERVICE}/connect/redeem/4f1c9a7e2b?p=google`;
-  // The admin's connect address: the service's page that signs the person in and gives the service its access here.
-  const FIRST = `${SERVICE}/keychain/team-docs/`;
+  // The service's page that signs the person in and starts its access here, at the ID that this Erga has there.
+  const FIRST = `${SERVICE}/connect/team-docs/self-connect`;
   let briefing = "";
   const REPLY = `I need your calendar. Open this link, tap Allow, then come back and tell me: ${CONNECT}`;
   // The asks out now: the service's, and Erga's answer to the pane's own look when the tab comes back (focus, online:
@@ -46,7 +46,7 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
       "access-control-allow-credentials": "true",
       "access-control-allow-headers": "content-type",
     };
-    if (path == "/auth/login" || path.startsWith("/connect/") || route.request().url() == FIRST)
+    if (path == "/auth/login" || path.startsWith("/connect/"))
       return route.fulfill({ status: 200, contentType: "text/html", body: "<title>The service</title>The service's own page" });
     if (path == "/api/runs/run-2/events") {
       // The run is over once its events are out: until then the thread has it (the pane asks once more as it goes on).
@@ -120,14 +120,14 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
     });
   });
   await owner(s, "set_setting", { key: "agent_service_url", value: SERVICE });
-  await owner(s, "set_setting", { key: "agent_service_connect", value: FIRST });
+  await owner(s, "set_setting", { key: "agent_service_connector", value: "team-docs" });
   await owner(s, "set_setting", { key: "agent_service_name", value: "Team Agent" });
   await owner(s, "set_setting", {
     key: "agent_service_logo",
     value: 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72"/>',
   });
   await owner(s, "set_setting", { key: "agent_service_handle", value: "@qm" });
-  await owner(s, "set_setting", { key: "embedded_agent", value: "service" });
+  await owner(s, "set_setting", { key: "embedded_agent", value: "quartermaster" });
   try {
     const ed = await openEditor(tab, s, "page");
     // (A service that is down or that knows nobody, and a thread with no session yet, are the browser's errors:
@@ -173,7 +173,7 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
     const CARD = { hint: "", box: "Connect to start", card: "To use Team Agent here, connect it once.", button: "Connect Team Agent" };
     await expect.poll(pane, { message: "not signed in at the service: one card, one button" }).toEqual(CARD);
 
-    // The card says what the press gives. Connect opens the connect address (not the service's plain sign-in page)
+    // The card says what the press gives. Connect opens the page that starts the access (not the service's plain sign-in page)
     // in a window of its own. Closed without a sign-in: the card's button works again.
     expect(
       await ed.eval<string>(`document.querySelector("#agent-log .msg-tool.asking").innerText`),
@@ -420,22 +420,34 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
       .poll(async () => (await pane()).box, { message: "the open pane takes the service's new name, with no reload" })
       .toBe("Ask Helper…");
 
-    // The admin's page tests the connection from this browser, in plain words, and names what is missing.
+    // The service's Connect asks Erga for access: no page asks again, and Settings lists it with no end and no admin.
+    // (A fetch: the answer goes to the service, where nothing listens.)
+    await tab.page.evaluate(async (redirect_uri) => {
+      const ask = { response_type: "code", client_id: "Helper.abc123", redirect_uri, code_challenge: "c".repeat(43) };
+      await fetch(`/oauth/authorize?${new URLSearchParams({ ...ask, code_challenge_method: "S256" })}`, { redirect: "manual" });
+    }, `${SERVICE}/v1/connectors/oauth/team-docs/callback`);
+    await tab.page.goto(`${s.root}/documents`);
+    await tab.page.click(".erga-account-btn");
+    await tab.page.click("#erga-account-menu >> text=Settings");
+    const access = tab.page.locator('#erga-settings .tokens li[data-id]:has-text("Helper")');
+    await expect
+      .poll(() => access.innerText().catch(() => ""), { message: "Settings: the service's access lasts until it is revoked" })
+      .toMatch(/documents · connected until you revoke it · last used never\s+Revoke$/i);
+
+    // The admin's page tests the connection from this browser, in plain words.
     await tab.page.goto(`${s.root}/admin/agents`);
     const tested = () => tab.page.locator(".service-test .hint").innerText();
     await tab.page.click("#service-test");
     await expect
-      .poll(tested, { message: "the service answers: the test says so, and names the deploy's missing trust" })
-      .toBe(
-        "Helper answers, allows this Erga, and knows you as ada. This Erga's deploy trusts no app, so Erga asks each person to approve Helper."
-      );
+      .poll(tested, { message: "the service answers: the test says so" })
+      .toBe("Helper answers, allows this Erga, and knows you as ada.");
   } finally {
     for (const key of [
       "embedded_agent",
       "agent_service_handle",
       "agent_service_logo",
       "agent_service_name",
-      "agent_service_connect",
+      "agent_service_connector",
       "agent_service_url",
     ])
       await resetSetting(s, key);

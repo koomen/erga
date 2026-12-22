@@ -988,7 +988,7 @@ function begin() {
   events.start();
 }
 /** The service's settings in `a`, as one text; "": no service. */
-const serviceKeyOf = (s: AgentState["service"]) => (s ? [s.kind, s.url, s.name, s.connect, s.handle, ...s.emails].join("\n") : "");
+const serviceKeyOf = (s: AgentState["service"]) => (s ? [s.kind, s.url, s.name, s.connector, s.handle, ...s.emails].join("\n") : "");
 // The person is back at the tab: an admin's change to the service's settings shows now, with no reload (asked only
 // of a service's pane, or one that is off); else a pane that waits for the service asks it again.
 const serviceAgain = async () => {

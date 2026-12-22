@@ -185,8 +185,9 @@ async function agent(platform: Platform, request: Request, who: Extract<Proven, 
       ...(grant.scope == "admin" ? { admin: true } : {}),
     };
   }
-  // The dev issuer's grants count on this machine only, as its sign-ins do.
-  const grant = ofDev(platform, who) && !platform.dev(url) ? null : await platform.grants.good(who).catch(() => null);
+  // The dev issuer's grants count on this machine only, as its sign-ins do. (A read that fails is the server's error, never
+  // "not good": the agent's app would drop its access for an outage.)
+  const grant = ofDev(platform, who) && !platform.dev(url) ? null : await platform.grants.good(who);
   if (!grant || !(platform.dev(url) || (await users.allowed(grant.login)))) return null;
   return {
     login: grant.login,

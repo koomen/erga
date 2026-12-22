@@ -188,10 +188,9 @@ export interface Platform {
   };
   /** External agents switch ("off" | "bridge" | "oauth"); defaults to "oauth" when omitted. */
   agents?: AgentMode;
-  /** External agent service OAuth settings (extra allowed redirects, deploy-trusted silent redirects, optional private MCP host). */
+  /** External agents' OAuth settings (extra allowed redirects, optional private MCP host). */
   oauth?: {
     redirects: string[];
-    trustedRedirects: string[];
     privateHost: string | null;
   };
   /** AWS PrivateLink agent listener config (only behind an AWS `front` or `alb` gate when PRIVATE_AGENT_HOST, PRIVATE_AGENT_KEY, and SESSION_SECRET are configured). */

@@ -26,7 +26,7 @@ import { entryOf, ergaDir, isAws, readConfig } from "../cli/config.ts";
 import { ROOT } from "../root.ts";
 import { checkAgentWrites } from "./agent-writes.ts";
 import { checkBridgeSync } from "./bridge-sync.ts";
-import { checkApprovalWords, checkGrantCap, checkSettings, checkTrustedSilentConnect } from "./agents.ts";
+import { checkApprovalWords, checkConnectedAgent, checkGrantCap, checkSettings } from "./agents.ts";
 import { type AttachWarmup, startAttachWarmup } from "./attach.ts";
 import { ALB_COOKIE_PREFIX } from "../../gate/alb.ts";
 import { checkAwsAlbCrossSiteBrowser, checkAwsPrivateAgent, isAlbAwsEntry, runAwsGateProbes } from "./aws.ts";
@@ -89,7 +89,7 @@ const ONCE_CHECKS = [
   "offline",
   "settings",
   "grant-cap",
-  "trusted-connect",
+  "connected-agent",
   "approval-words",
   "gate-answers",
   "cross-site",
@@ -424,25 +424,22 @@ async function once(
       until,
     };
 
-    const trustedConnectTask = () =>
-      check(
-        "trusted-connect",
-        "A deploy-trusted OAuth client connects silently without consent and receives strictly documents scope",
-        () =>
-          checkTrustedSilentConnect({
-            origin: run.origin,
-            adaPage,
-            aws: run.aws,
-            vars: run.entry?.vars,
-            tokens: run.tokens,
-            tool: (name, args) => tool(run, adaPage, name, args ?? {}),
-            until,
-          })
+    const connectedAgentTask = () =>
+      check("connected-agent", "The connected agent gets its access with no approval page, and strictly documents scope", () =>
+        checkConnectedAgent({
+          origin: run.origin,
+          adaPage,
+          aws: run.aws,
+          vars: run.entry?.vars,
+          tokens: run.tokens,
+          tool: (name, args) => tool(run, adaPage, name, args ?? {}),
+          until,
+        })
       );
 
-    // On AWS privateHost, trusted-connect diffs whoami().tokens before/after to identify its grant, so run it after
+    // On AWS privateHost, connected-agent diffs whoami().tokens before/after to identify its grant, so run it after
     // concurrent token-minting checks (settings, attach) finish and before grant-cap mutates sign_in_days.
-    const deferTrusted = !!run.aws?.aws.privateAgent;
+    const deferConnected = !!run.aws?.aws.privateAgent;
 
     const phase1Tasks: (() => Promise<void>)[] = [
       () =>
@@ -539,7 +536,14 @@ async function once(
         ),
       () =>
         check("approval-words", 'The approval pages say "An app that calls itself <name> wants to act for you"', () =>
-          withPage((p) => checkApprovalWords({ origin: run.origin, adaPage: p, vars: run.entry?.vars }))
+          withPage((p) =>
+            checkApprovalWords({
+              origin: run.origin,
+              adaPage: p,
+              vars: run.entry?.vars,
+              tool: (name, args) => tool(run, adaPage, name, args ?? {}),
+            })
+          )
         ),
       () =>
         check(
@@ -580,7 +584,7 @@ async function once(
         ),
     ];
 
-    if (!deferTrusted) phase1Tasks.push(trustedConnectTask);
+    if (!deferConnected) phase1Tasks.push(connectedAgentTask);
     if (isAlbAwsEntry(run.aws))
       phase1Tasks.push(() =>
         check(
@@ -641,7 +645,7 @@ async function once(
         : (doneOAuth(), doneDetach(), Promise.resolve());
 
     await Promise.all([runPool(phase1Tasks, coord.plan.phase1Concurrency), coord.browsersDone, attachOAuthDone]);
-    if (deferTrusted) await trustedConnectTask();
+    if (deferConnected) await connectedAgentTask();
 
     // Phase 2: `grant-cap` overlaps `attachLane` Steps 4–6; `service-agent` waits for Detach (overlaps Step 7 teardown).
     await Promise.all([

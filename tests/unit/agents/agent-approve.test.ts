@@ -38,6 +38,12 @@ test("the agent's tools ask for a delete, a share with everyone and a revoke, in
   expect(await asks("settings", { op: "set_setting", key: "public_sharing", value: false })).toBe(
     "Set the server's setting public_sharing to false: this deletes every share link"
   );
+  // Another default agent gives an outside service each connected person's documents: the question says so.
+  for (const change of [
+    { key: "agent_service_url", value: "https://agents.example.com" },
+    { key: "embedded_agent", reset: true },
+  ])
+    expect(await asks("settings", { op: "set_setting", ...change })).toContain("may read and edit the documents of each person");
   expect(await asks("people", { op: "set_access", action: "public", on: false })).toBe(
     "Turn link sharing off for the whole server: this deletes every share link"
   );

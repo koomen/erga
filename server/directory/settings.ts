@@ -25,13 +25,11 @@ import { SETTINGS_VERSION } from "./users.ts";
 import { NotAllowed, type Actor, type Users } from "./index.ts";
 import { isModelChoice, MODELS, MODELS_OFF_AT_FIRST } from "../../shared/models.ts";
 import {
-  AGENT_SERVICE_KINDS,
   EMBEDDED_AGENT_MODES,
-  validAgentServiceConnect,
+  validAgentServiceConnector,
   validAgentServiceLogo,
   validAgentServiceName,
   validAgentServiceUrl,
-  type AgentServiceKind,
   type EmbeddedAgentMode,
 } from "../../shared/agent-service.ts";
 import { SIGN_IN_DAYS, SIGN_IN_DAYS_MAX } from "../../gate/core.ts";
@@ -252,7 +250,7 @@ export const SETTINGS = {
     label: "A sign-in lasts",
     description:
       "How long a person stays signed in, and the longest that an agent's token lasts. A change applies to new sign-ins and new tokens. Behind Cloudflare Access and AWS's load balancer the deploy sets it, and it is locked here: the front's own session may ask a browser sooner.",
-    values: `Days, from 1 to ${SIGN_IN_DAYS_MAX}. A person who is signed in keeps the end they have. Agent grants are capped at this length too (at most 30 days).`,
+    values: `Days, from 1 to ${SIGN_IN_DAYS_MAX}. A person who is signed in keeps the end they have. Agent grants are capped at this length too (at most 30 days), but the default agent's (embedded_agent): its access lasts until it is revoked.`,
     default: SIGN_IN_DAYS,
     parse: integer(1, SIGN_IN_DAYS_MAX),
   }),
@@ -289,10 +287,10 @@ export const SETTINGS = {
     parse: modelList,
   }),
   embedded_agent: setting<EmbeddedAgentMode>({
-    label: "Who answers",
-    description: "Erga's own agent, or an agent service that your organization runs.",
+    label: "Default agent",
+    description: "Use Erga's built-in agent, or connect to an external service. Choosing Quartermaster approves it for everyone here.",
     values:
-      '"builtin": Erga\'s built-in agent (default). "service": an external agent service configured by agent_service_kind and agent_service_url.',
+      '"builtin": Erga\'s built-in agent (default). "quartermaster": the Quartermaster at agent_service_url. It may read and edit the documents of each person who presses Connect once, never with admin power, until they revoke it. A change of this setting, agent_service_url or agent_service_connector ends that access for everyone at once. Behind Cloudflare Access, its access has an end, like that of any other agent, and only a revoke or the Access policy ends it sooner.',
     default: "builtin",
     parse: (v) => {
       const s = typeof v == "string" ? v.trim().toLowerCase() : v;
@@ -301,21 +299,9 @@ export const SETTINGS = {
     },
     choices: [...EMBEDDED_AGENT_MODES],
   }),
-  agent_service_kind: setting<AgentServiceKind>({
-    label: "Kind of service",
-    description: "The product that runs the service.",
-    values: `One of: ${AGENT_SERVICE_KINDS.join(", ")}.`,
-    default: "quartermaster",
-    parse: (v) => {
-      const s = typeof v == "string" ? v.trim().toLowerCase() : v;
-      if ((AGENT_SERVICE_KINDS as readonly unknown[]).includes(s)) return s as AgentServiceKind;
-      throw new ConfigError({ message: `must be one of: ${AGENT_SERVICE_KINDS.join(", ")}` });
-    },
-    choices: [...AGENT_SERVICE_KINDS],
-  }),
   agent_service_url: setting<string>({
     label: "Address",
-    description: "Where the service lives. It must be on the same site as this Erga and must allow this Erga to call it.",
+    description: "Where the service lives. It must be on the same site as this Erga instance, and must allow this Erga to call it.",
     values: 'An https:// origin with no path (or http://localhost / http://127.0.0.1 for local testing), or "" for none.',
     placeholder: "https://agents.example.com",
     default: "",
@@ -327,17 +313,16 @@ export const SETTINGS = {
       return r.value;
     },
   }),
-  agent_service_connect: setting<string>({
-    label: "Connect address",
+  agent_service_connector: setting<string>({
+    label: "Erga's ID in Quartermaster",
     description:
-      "The service's page that signs a person in and gives the service its access to their documents here. The sidebar's Connect button opens it; with none, it opens the service's sign-in page.",
-    values: 'An https:// address of a page at the service\'s own address, or "" for none.',
-    placeholder: "https://agents.example.com/connect",
-    default: "",
+      "The ID that your Quartermaster admin gave Erga when they added it there. Change this only if they chose something other than erga.",
+    values: "2 to 40 lowercase letters, digits and hyphens, a letter first.",
+    placeholder: "erga",
+    default: "erga",
     parse: (v) => {
-      if (v === null) return "";
       if (typeof v != "string") throw new ConfigError({ message: "must be a string" });
-      const r = validAgentServiceConnect(v);
+      const r = validAgentServiceConnector(v);
       if ("problem" in r) throw new ConfigError({ message: r.problem });
       return r.value;
     },

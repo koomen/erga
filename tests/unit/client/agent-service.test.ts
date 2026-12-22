@@ -59,7 +59,7 @@ afterEach(() => {
 
 describe("shared/agent-service validators", () => {
   test("accepts valid origins, names, and logos and rejects invalid or unsafe inputs", () => {
-    expect(EMBEDDED_AGENT_MODES).toEqual(["builtin", "service"]);
+    expect(EMBEDDED_AGENT_MODES).toEqual(["builtin", "quartermaster"]);
     expect(AGENT_SERVICE_KINDS).toEqual(["quartermaster"]);
 
     expect(validAgentServiceUrl("")).toEqual({ value: "" });
@@ -209,8 +209,8 @@ describe("serviceRunStep AG-UI state machine and Quartermaster translators", () 
     ]);
 
     expect(qmTurnToServiceEvents({ status: "failed", reason: "timeout" })).toEqual([{ type: "RUN_ERROR", message: "timeout" }]);
-    const b = serviceBriefing("https://erga.example.com", "Open: Notes");
-    expect(b.instructions).toContain("https://erga.example.com/mcp");
+    const b = serviceBriefing("https://erga.example.com", "Open: Notes", "erga");
+    expect(b.instructions).toContain('use only MCP server "erga"');
     expect(b.state).toBe("Open: Notes");
   });
 });
@@ -306,12 +306,15 @@ describe("servicePanel adapter-agnostic controller", () => {
         activeRun: (runId) => (seen.activeRun = runId),
         open: () => null,
       },
-      { emails: [], connect: "" }
+      { emails: [], connector: "erga" }
     );
 
     // 1. Unauthenticated surfaces sign-in URL.
     await panel.load();
-    expect(seen.off).toEqual({ reason: "You are not signed in to Team Agent", signIn: "https://agents.example.com/auth/login" });
+    expect(seen.off).toEqual({
+      reason: "You are not signed in to Team Agent",
+      signIn: "https://agents.example.com/connect/erga/self-connect",
+    });
 
     // 2. Signed in loads thread and past runs.
     authed = true;
@@ -401,7 +404,7 @@ describe("an agent service that can't be reached", () => {
           activeRun: () => {},
           open: () => null,
         },
-        { emails: [], connect: "" }
+        { emails: [], connector: "erga" }
       );
       await panel.load();
       expect(offs.at(-1)).toEqual({ reason: "Couldn't reach Team Agent", signIn: undefined, retry: true });
@@ -410,7 +413,7 @@ describe("an agent service that can't be reached", () => {
       await panel.load();
       expect(offs.at(-1)).toEqual({
         reason: "You are not signed in to Team Agent",
-        signIn: "https://agents.example.com/auth/login",
+        signIn: "https://agents.example.com/connect/erga/self-connect",
         retry: false,
       });
       mode = "up";
@@ -511,10 +514,10 @@ describe("the Connect card and its sign-in window", () => {
           return win;
         },
       },
-      { emails: [], connect: "" }
+      { emails: [], connector: "erga" }
     );
     await panel.load();
-    expect(items).toEqual([connectCard("Team Agent", false)]);
+    expect(items).toEqual([connectCard("Team Agent")]);
     expect(items[0]).toMatchObject({ id: CONNECT_CARD, status: "asking", choices: [{ label: "Connect Team Agent" }] });
     expect(off).toBe(signedOut.reason);
 
@@ -522,12 +525,12 @@ describe("the Connect card and its sign-in window", () => {
     const waits: number[] = [];
     globalThis.setTimeout = ((f: () => void, t: number) => (waits.push(t), timer(f, t))) as typeof setTimeout;
     const first = panel.answer(CONNECT_CARD, true);
-    expect(opened).toEqual([signedOut.signInUrl]);
+    expect(opened).toEqual(["https://agents.example.com/connect/erga/self-connect"]);
     win.closed = true;
     expect(await first).toBe("");
     globalThis.setTimeout = timer;
     expect(waits).toEqual([1]);
-    expect(items).toEqual([connectCard("Team Agent", false)]);
+    expect(items).toEqual([connectCard("Team Agent")]);
 
     // They sign in in the window, after the panel asked twice in vain: it closes the window and shows their conversation.
     signsInAt = asked + 3;
@@ -697,7 +700,7 @@ describe("connection cards: a run that needs a connection", () => {
           return win;
         },
       },
-      { emails: [], connect: "" }
+      { emails: [], connector: "erga" }
     );
     // The thread's history ends on a connection: its card, after the answer.
     thread = { ...thread, connections: [google] };
@@ -838,7 +841,7 @@ describe("one person on both sides", () => {
           return win;
         },
       },
-      { emails: MINE, connect: "" }
+      { emails: MINE, connector: "erga" }
     );
     await panel.load();
     const card = switchCard("Team Agent", "carol@example.com", "ada@example.com");
@@ -904,10 +907,10 @@ describe("one person on both sides", () => {
         activeRun: () => {},
         open: () => win,
       },
-      { emails: MINE, connect: "" }
+      { emails: MINE, connector: "erga" }
     );
     await panel.load();
-    expect(items).toEqual([connectCard("Team Agent", false)]);
+    expect(items).toEqual([connectCard("Team Agent")]);
     // While the window is open and the service says Carol: not connected, the window not closed, nothing read.
     expect(await panel.answer(CONNECT_CARD, true)).toBe("");
     expect(during.slice(0, 2)).toEqual([
@@ -985,7 +988,7 @@ describe("quartermasterAdapter HTTP/SSE wire mapping", () => {
         text: "Hello",
         page: "Open: Notes",
         origin: "https://erga.example.com",
-        connect: "",
+        connector: "erga",
         idempotencyKey: "k1",
       });
       expect(started).toEqual({ ok: true, runId: "r99" });

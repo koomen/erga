@@ -153,12 +153,7 @@ function modelAlbFixture() {
 }
 
 /** Shared AWS ALB + PrivateLink (`fromAlb` + `fromPrivate`) harness for gate-model journeys and parity checks. */
-export async function makeAlbPrivateHarness(o: {
-  shell: string;
-  privateHost: string;
-  redirects: readonly string[];
-  trustedRedirects: readonly string[];
-}) {
+export async function makeAlbPrivateHarness(o: { shell: string; privateHost: string; service: string }) {
   const { alb, ask, sign } = await modelAlbFixture();
   const jwt = await sign();
   const upstream = async (request: Request): Promise<Response> => {
@@ -175,7 +170,7 @@ export async function makeAlbPrivateHarness(o: {
       request.method == "GET" &&
       caller.kind == "person" &&
       !/^(i?frame|object|embed|fencedframe)$/.test(request.headers.get("sec-fetch-dest") ?? "") &&
-      o.trustedRedirects.includes(url.searchParams.get("redirect_uri") ?? "")
+      url.searchParams.get("redirect_uri") == o.service
     )
       return ans(200, "code grant-priv");
     if (request.method == "POST" && url.pathname == "/oauth/authorize" && caller.kind == "person") {
@@ -192,8 +187,7 @@ export async function makeAlbPrivateHarness(o: {
         shell: o.shell,
         ask,
         privateHost: o.privateHost,
-        redirects: o.redirects,
-        trustedRedirects: o.trustedRedirects,
+        service: async () => o.service,
         edgeKey: () => MODEL_EDGE_KEY,
       },
       upstream
@@ -203,7 +197,7 @@ export async function makeAlbPrivateHarness(o: {
     headers.set(PRIVATE, MODEL_PRIV_KEY);
     return fromPrivate(
       new Request(request, { headers }),
-      { shell: o.shell, host: o.privateHost, key: MODEL_PRIV_KEY, edgeKey: () => MODEL_EDGE_KEY, redirects: o.redirects },
+      { shell: o.shell, host: o.privateHost, key: MODEL_PRIV_KEY, edgeKey: () => MODEL_EDGE_KEY, service: async () => o.service },
       upstream
     );
   };

@@ -1,11 +1,12 @@
 // Live checks for agent grant lifecycle and external agent services (checks.ts):
 //   - revoking a grant closes a live bridge WebSocket (/api/agent/bridge);
 //   - a grant (pasted token and OAuth refresh token) cannot outlive the server's sign_in_days setting;
-//   - a deploy-trusted OAuth client (OAUTH_TRUSTED_REDIRECTS) connects silently with strictly documents scope.
+//   - the connected agent (the setting embedded_agent) connects with no approval page and strictly documents scope.
 
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Page } from "playwright-core";
+import { quartermasterCallback } from "../../shared/agent-service.ts";
 import { parseRedirectList } from "../../shared/oauth-redirects.ts";
 import type { AwsEntry } from "../cli/config.ts";
 import { awsCli } from "../hosts/aws/cli.ts";
@@ -60,15 +61,18 @@ export function verifyGrantCapExpiry(o: {
   return null;
 }
 
-/** Parses configured deploy-trusted OAuth redirect URIs from an instance's entry vars (empty when unset). */
-export function trustedRedirectsOf(vars: Record<string, string> | null | undefined): string[] {
-  const raw = vars?.OAUTH_TRUSTED_REDIRECTS;
-  if (!raw?.trim()) return [];
-  return parseRedirectList(raw, "OAUTH_TRUSTED_REDIRECTS");
+type Tool = <T = Record<string, unknown>>(name: string, args: Record<string, unknown>) => Promise<T>;
+
+/** The connected agent's redirect URI, as an admin's `settings` tool says (null: Erga's built-in agent, or a service with no address). */
+export async function connectedAgentOf(tool: Tool): Promise<string | null> {
+  const { settings } = await tool<{ settings?: { key: string; value: unknown }[] }>("settings", {});
+  const value = (key: string) => String(settings?.find((r) => r.key == key)?.value ?? "");
+  const [mode, url, connector] = ["embedded_agent", "agent_service_url", "agent_service_connector"].map(value);
+  return mode && mode != "builtin" && url && connector ? quartermasterCallback(url, connector) : null;
 }
 
 /** Pure check: extracts the callback URL from a silent 3xx redirect off `authEndpoint` matching `redirectUri`. */
-export function trustedRedirectLocation(o: {
+export function silentRedirectLocation(o: {
   status: number;
   url: string;
   authEndpoint: string;
@@ -513,12 +517,12 @@ export async function checkPublicOffLockdown(
 }
 
 /**
- * Live check: a deploy-trusted OAuth redirect URI (`OAUTH_TRUSTED_REDIRECTS`) silently authorizes a signed-in admin
+ * Live check: the connected agent's OAuth redirect URI silently authorizes a signed-in admin
  * on top-level GET `/oauth/authorize` without showing consent, clamping scope strictly to `documents` even when
  * `?scope=admin` is requested. Works on public-OAuth instances (Cloudflare) and AWS `bridge` / `off` + `privateAgent`
- * instances (exchanging the CloudFront-sealed PKCE code on the EC2 private listener). Skips cleanly when unset.
+ * instances (exchanging the CloudFront-sealed PKCE code on the EC2 private listener). Skips cleanly with no connected agent.
  */
-export async function checkTrustedSilentConnect(o: {
+export async function checkConnectedAgent(o: {
   origin: string;
   adaPage: Page;
   aws: AwsEntry | null;
@@ -527,8 +531,8 @@ export async function checkTrustedSilentConnect(o: {
   tool: <T = Record<string, unknown>>(name: string, args: Record<string, unknown>) => Promise<T>;
   until: <T>(ready: () => T | Promise<T>, ms?: number) => Promise<T | null>;
 }): Promise<LiveOk> {
-  const trusted = trustedRedirectsOf(o.vars);
-  if (!trusted.length) return { ok: null, note: "no OAUTH_TRUSTED_REDIRECTS configured on this instance" };
+  const redirectUri = await connectedAgentOf(o.tool);
+  if (!redirectUri) return { ok: null, note: "no connected agent on this instance (the setting embedded_agent)" };
   const metaRes = await fetch(`${o.origin}/.well-known/oauth-authorization-server`, { redirect: "manual" });
   const privateHost = o.aws?.aws.privateAgent?.host ?? null;
   if (!metaRes.ok && !privateHost) return { ok: null, note: `public OAuth metadata unavailable (${metaRes.status})` };
@@ -539,11 +543,10 @@ export async function checkTrustedSilentConnect(o: {
     if (lockProblems.length) return fail(lockProblems.join("; "));
   }
 
-  const redirectUri = trusted[0]!;
   let authEndpoint = `${o.origin}/oauth/authorize`;
   let tokenEndpoint: string | null = null;
   let expectedIss = privateHost ? `https://${privateHost}` : o.origin;
-  let clientId = "Erga-live-trusted.a1b2c3";
+  let clientId = "Erga-live-agent.a1b2c3";
   if (metaRes.ok) {
     const meta = (await metaRes.json()) as Record<string, string>;
     authEndpoint = meta.authorization_endpoint;
@@ -552,10 +555,10 @@ export async function checkTrustedSilentConnect(o: {
     const reg = await fetch(meta.registration_endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ client_name: "Erga live trusted", redirect_uris: [redirectUri], token_endpoint_auth_method: "none" }),
+      body: JSON.stringify({ client_name: "Erga live agent", redirect_uris: [redirectUri], token_endpoint_auth_method: "none" }),
     });
     const registered = ((await reg.json().catch(() => ({}))) as { client_id?: string }).client_id;
-    if (!reg.ok || !registered) return fail(`DCR for trusted redirect ${redirectUri} failed (${reg.status})`);
+    if (!reg.ok || !registered) return fail(`DCR for the connected agent's redirect ${redirectUri} failed (${reg.status})`);
     clientId = registered;
   }
 
@@ -569,7 +572,7 @@ export async function checkTrustedSilentConnect(o: {
   let tokenId: string | null = null;
   try {
     page.on("response", (res) => {
-      const hit = trustedRedirectLocation({
+      const hit = silentRedirectLocation({
         status: res.status(),
         url: res.url(),
         authEndpoint,
@@ -582,7 +585,7 @@ export async function checkTrustedSilentConnect(o: {
       (url) => url.href.startsWith(redirectUri),
       (route) => {
         captured = new URL(route.request().url());
-        return route.fulfill({ status: 200, contentType: "text/html", body: "<h1>Trusted callback</h1>" });
+        return route.fulfill({ status: 200, contentType: "text/html", body: "<h1>Callback</h1>" });
       }
     );
     const q = new URLSearchParams({
@@ -592,7 +595,7 @@ export async function checkTrustedSilentConnect(o: {
       code_challenge: challenge,
       code_challenge_method: "S256",
       scope: "admin",
-      state: "live-trusted",
+      state: "live-agent",
       resource: `${expectedIss}/mcp`,
     });
     // Chromium may fail DNS lookup on the redirected test callback host before `page.route` intercepts it;
@@ -601,11 +604,11 @@ export async function checkTrustedSilentConnect(o: {
     const back = await o.until(() => captured, 10_000);
     if (!back) {
       const body = (await page.innerText("body").catch(() => "")).replace(/\s+/g, " ").slice(0, 140);
-      return fail(`trusted redirect did not authorize silently (ended at ${page.url()}: ${body})`);
+      return fail(`the connected agent did not authorize silently (ended at ${page.url()}: ${body})`);
     }
     const code = back.searchParams.get("code") ?? "";
-    if (!code) return fail(`trusted callback received no code (${back.searchParams.get("error") ?? "empty"})`);
-    if (back.searchParams.get("state") != "live-trusted") return fail(`state mismatch (${back.searchParams.get("state")})`);
+    if (!code) return fail(`the callback received no code (${back.searchParams.get("error") ?? "empty"})`);
+    if (back.searchParams.get("state") != "live-agent") return fail(`state mismatch (${back.searchParams.get("state")})`);
     if (back.searchParams.get("iss") != expectedIss) return fail(`iss mismatch (${back.searchParams.get("iss")} != ${expectedIss})`);
 
     let exchangeNote = "";
@@ -622,12 +625,12 @@ export async function checkTrustedSilentConnect(o: {
         }),
       });
       const tok = (await tokRes.json().catch(() => ({}))) as { access_token?: string };
-      if (!tok.access_token) return fail(`trusted code exchange failed (${tokRes.status})`);
+      if (!tok.access_token) return fail(`the code exchange failed (${tokRes.status})`);
       const who = await bearerWhoami(o.origin, tok.access_token);
-      if (who.status != 200 || !who.id) return fail(`whoami with trusted token answered ${who.status}`);
+      if (who.status != 200 || !who.id) return fail(`whoami with its token answered ${who.status}`);
       tokenId = who.id;
       o.tokens.push(tokenId);
-      if (who.adminPower !== false) return fail(`trusted silent grant received adminPower=${String(who.adminPower)}, expected false`);
+      if (who.adminPower !== false) return fail(`its grant received adminPower=${String(who.adminPower)}, expected false`);
       await o.tool("revoke", { token: tokenId });
       const stopped = await o.until(async () => ((await bearerWhoami(o.origin, tok.access_token!)).status == 401 ? true : null), 10_000);
       if (stopped) {
@@ -639,10 +642,10 @@ export async function checkTrustedSilentConnect(o: {
     } else {
       const afterWho = await o.tool<{ tokens?: { id: string; scope: string }[] }>("whoami", {});
       const made = (afterWho.tokens ?? []).find((t) => !beforeIds.has(t.id));
-      if (!made) return fail("trusted silent authorize returned a code, but whoami shows no new grant");
+      if (!made) return fail("the authorize returned a code, but whoami shows no new grant");
       tokenId = made.id;
       o.tokens.push(tokenId);
-      if (made.scope != "documents") return fail(`trusted silent grant scope was "${made.scope}", expected "documents"`);
+      if (made.scope != "documents") return fail(`its grant's scope was "${made.scope}", expected "documents"`);
       if (o.aws && privateHost) {
         const ex = await exchangePrivateCodeOnAws(o.aws, { privateHost, code, redirectUri, clientId, verifier });
         if (ex.tokenStatus != 200 || ex.mcpStatus != 200 || ex.adminPower !== false)
@@ -675,17 +678,17 @@ const APPROVAL_WANT = "An app that calls itself Erga live check wants to act for
 const INVALID_AUTH_REQUEST = "This authorization request isn't valid.";
 
 /**
- * Picks the redirect URI for `approval-words`: loopback by default, or an untrusted configured redirect when
- * `EXTERNAL_AGENTS=off` (a trusted redirect silently 302s without showing the approval page).
+ * Picks the redirect URI for `approval-words`: loopback by default, or a configured redirect when `EXTERNAL_AGENTS=off`
+ * (never the connected agent's, `service`: it gets its code with no approval page).
  */
-export function approvalRedirectOf(vars: Record<string, string> | null | undefined): { uri: string; configured: boolean } {
+export function approvalRedirectOf(
+  vars: Record<string, string> | null | undefined,
+  service: string | null
+): { uri: string; configured: boolean } {
   if (vars?.EXTERNAL_AGENTS == "off") {
     const raw = vars.OAUTH_REDIRECTS;
-    if (raw?.trim()) {
-      const trusted = new Set(trustedRedirectsOf(vars));
-      const untrusted = parseRedirectList(raw, "OAUTH_REDIRECTS").find((u) => !trusted.has(u));
-      if (untrusted) return { uri: untrusted, configured: true };
-    }
+    const uri = raw?.trim() ? parseRedirectList(raw, "OAUTH_REDIRECTS").find((u) => u != service) : undefined;
+    if (uri) return { uri, configured: true };
   }
   return { uri: APPROVAL_LOOPBACK, configured: false };
 }
@@ -717,8 +720,9 @@ export async function checkApprovalWords(o: {
   origin: string;
   adaPage: Page;
   vars: Record<string, string> | null | undefined;
+  tool: Tool;
 }): Promise<LiveOk> {
-  const { uri, configured } = approvalRedirectOf(o.vars);
+  const { uri, configured } = approvalRedirectOf(o.vars, await connectedAgentOf(o.tool));
   const q = new URLSearchParams({
     response_type: "code",
     client_id: "Erga-live-check.abc123",

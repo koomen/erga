@@ -260,7 +260,7 @@ function required(front: AuditFront): string[] {
     "front.forged-cookie",
   ];
   return front == "alb"
-    ? [...alb, "settings.no-oauth-redirects", "settings.no-oauth-trusted-redirects"]
+    ? [...alb, "settings.no-oauth-redirects"]
     : [...alb, "network.private-host-public-dns", "settings.PRIVATE_AGENT_HOST"];
 }
 

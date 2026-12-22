@@ -85,7 +85,7 @@ defineOracle({
       ghExpected: ghOk,
       reportExpected: `<page-report>\n${escapedReport}\n</page-report>`,
       service: {
-        modes: ["builtin", "service"],
+        modes: ["builtin", "quartermaster"],
         kinds: ["quartermaster"],
         urlEmpty: { value: "" },
         urlHttpsTrimmed: { value: "https://agent.example.com" },

@@ -1,11 +1,11 @@
 // End-to-end tests for external agent services and the AWS ALB + private agent listener:
-//   - Config.redirects + Config.trustedRedirects silent top-level GET /oauth/authorize (strictly documents scope,
-//     single-use handoff, framed refusal, untrusted consent, disallowed 400, agent 403 Rule 1, agents: "off" 404);
+//   - the connected agent's silent top-level GET /oauth/authorize (strictly documents scope,
+//     single-use handoff, framed refusal, any other agent's consent, disallowed 400, agent 403 Rule 1, agents: "off" 404);
 //   - AWS ALB + privateAgent listener (x-erga-private + EC2-derived edgeKey):
 //     EC2-sealed authorize code with privateHost `iss` exchanged on the private listener, MCP calls returning public
 //     shell URLs, refresh, revocation WWW-Authenticate pointing at privateHost, 404 on non-agent paths & missing/forged
 //     headers, and rejection of loopback/hosted redirects when agents: "off";
-//   - Env parsers (parseRedirectList, parsePrivateHost) and setup CLI flags (--oauth-redirect, --trusted-redirect).
+//   - Env parsers (parseRedirectList, parsePrivateHost) and setup CLI flags (--oauth-redirect).
 
 import { describe, expect, test } from "bun:test";
 import { readOptions } from "../../../deploy/own/cli.ts";
@@ -17,9 +17,8 @@ import { ASK, PRIVATE, RESOURCE, SERVER, open, seal } from "../../../gate/core.t
 import { webPort } from "../../../gate/port.ts";
 import { edgeKey } from "../../../server/identity/caller.ts";
 import { gated, parsePrivateHost, parseRedirectList } from "../../../server/identity/index.ts";
-import { APP_HOST, makeHttpsApp, PRIVATE_HOST } from "../../../dev/oracles/https-app.ts";
+import { APP_HOST, CONNECTED, CONNECTED_URI, makeHttpsApp, PRIVATE_HOST } from "../../../dev/oracles/https-app.ts";
 
-const TRUSTED_URI = "https://embedded-agent.example.org/oauth/callback";
 const ALLOWED_URI = "https://connector.example.org/oauth/callback";
 const DISALLOWED_URI = "https://evil.example.org/oauth/callback";
 const PRIVATE_KEY = "private-nginx-listener-secret-key-at-least-32-chars";
@@ -60,15 +59,15 @@ async function makeAlbSigner() {
   return { alb, ask, sign };
 }
 
-describe("external agent services: redirects, trusted silent authorize, and env/CLI parsing", () => {
+describe("external agent services: redirects, the connected agent's silent authorize, and env/CLI parsing", () => {
   test("parseRedirectList and parsePrivateHost accept valid inputs and reject fragments/http-non-loopback/bad hosts", () => {
     expect(parseRedirectList(undefined, "OAUTH_REDIRECTS")).toEqual([]);
-    expect(parseRedirectList(`["${TRUSTED_URI}", "http://localhost:8787/cb", "${TRUSTED_URI}"]`, "OAUTH_REDIRECTS")).toEqual([
-      TRUSTED_URI,
+    expect(parseRedirectList(`["${CONNECTED_URI}", "http://localhost:8787/cb", "${CONNECTED_URI}"]`, "OAUTH_REDIRECTS")).toEqual([
+      CONNECTED_URI,
       "http://localhost:8787/cb",
     ]);
-    expect(parseRedirectList(`${TRUSTED_URI}, ${ALLOWED_URI}`, "OAUTH_REDIRECTS")).toEqual([TRUSTED_URI, ALLOWED_URI]);
-    expect(() => parseRedirectList(`${TRUSTED_URI}#frag`, "OAUTH_REDIRECTS")).toThrow(/OAUTH_REDIRECTS/);
+    expect(parseRedirectList(`${CONNECTED_URI}, ${ALLOWED_URI}`, "OAUTH_REDIRECTS")).toEqual([CONNECTED_URI, ALLOWED_URI]);
+    expect(() => parseRedirectList(`${CONNECTED_URI}#frag`, "OAUTH_REDIRECTS")).toThrow(/OAUTH_REDIRECTS/);
     expect(() => parseRedirectList("http://example.org/cb", "OAUTH_REDIRECTS")).toThrow(/OAUTH_REDIRECTS/);
     expect(() => parseRedirectList("[not-json", "OAUTH_REDIRECTS")).toThrow(/OAUTH_REDIRECTS/);
 
@@ -77,7 +76,7 @@ describe("external agent services: redirects, trusted silent authorize, and env/
     expect(() => parsePrivateHost("https://mcp.example.com")).toThrow(/PRIVATE_AGENT_HOST/);
   });
 
-  test("setup CLI reads repeatable --oauth-redirect and --trusted-redirect, requires trusted to be allowed, and writes varsOf", () => {
+  test("setup CLI reads repeatable --oauth-redirect and writes varsOf", () => {
     const parsed = readOptions("erga.example.com", [
       "--host",
       "cloudflare",
@@ -86,73 +85,26 @@ describe("external agent services: redirects, trusted silent authorize, and env/
       "--deploys",
       "cloud",
       "--oauth-redirect",
-      TRUSTED_URI,
+      CONNECTED_URI,
       "--oauth-redirect",
       ALLOWED_URI,
-      "--trusted-redirect",
-      TRUSTED_URI,
-      "--trusted-redirect",
-      TRUSTED_URI,
+      "--oauth-redirect",
+      ALLOWED_URI,
     ]);
     expect(parsed.problems).toEqual([]);
-    expect(parsed.answers.oauthRedirects).toEqual([TRUSTED_URI, ALLOWED_URI]);
-    expect(parsed.answers.trustedRedirects).toEqual([TRUSTED_URI]);
+    expect(parsed.answers.oauthRedirects).toEqual([CONNECTED_URI, ALLOWED_URI]);
     expect(missing(parsed.answers)).toEqual([]);
     expect(varsOf(parsed.answers, "gh-id")).toMatchObject({
-      OAUTH_REDIRECTS: JSON.stringify([TRUSTED_URI, ALLOWED_URI]),
-      OAUTH_TRUSTED_REDIRECTS: JSON.stringify([TRUSTED_URI]),
+      OAUTH_REDIRECTS: JSON.stringify([CONNECTED_URI, ALLOWED_URI]),
     });
-
-    const untrustedMissing = readOptions("erga.example.com", [
-      "--host",
-      "cloudflare",
-      "--pages",
-      "example-pages.com",
-      "--deploys",
-      "cloud",
-      "--trusted-redirect",
-      DISALLOWED_URI,
-    ]);
-    expect(missing(untrustedMissing.answers)).toContain(
-      `--trusted-redirect ${DISALLOWED_URI} must also be an allowed redirect URI: pass --oauth-redirect ${DISALLOWED_URI} too.`
-    );
-
-    // When --agents off, loopback is NOT implicitly allowed, so --trusted-redirect http://127.0.0.1:... must also require --oauth-redirect.
-    const loopbackOff = readOptions("erga.example.com", [
-      "--host",
-      "aws",
-      "--profile",
-      "work",
-      "--pages",
-      "example-pages.com",
-      "--deploys",
-      "cloud",
-      "--sign-in",
-      "sso",
-      "--issuer",
-      "https://idp.example.com",
-      "--client",
-      "cid",
-      "--agents",
-      "off",
-      "--private-mcp",
-      "mcp.erga.example.com",
-      "--trusted-redirect",
-      "http://127.0.0.1:4100/cb",
-    ]);
-    expect(missing(loopbackOff.answers)).toContain(
-      "--trusted-redirect http://127.0.0.1:4100/cb must also be an allowed redirect URI: pass --oauth-redirect http://127.0.0.1:4100/cb too."
-    );
   });
 
-  test("Worker-mounted gate silently authorizes trusted top-level GET with documents scope only, blocks replays/frames/agents/disallowed", async () => {
+  test("Worker-mounted gate silently authorizes the connected agent's top-level GET with documents scope only, blocks replays/frames/agents/disallowed", async () => {
     const h = makeHttpsApp({
       signInMode: "gate",
       agents: "oauth",
-      oauth: {
-        redirects: [TRUSTED_URI, ALLOWED_URI],
-        trustedRedirects: [TRUSTED_URI, DISALLOWED_URI],
-      },
+      defaults: CONNECTED,
+      oauth: { redirects: [ALLOWED_URI] },
     });
     const ada = await h.seedUser("ada", { role: "admin", sub: "sub-ada" });
     const key = await webPort.hmac(`erga-edge-key:${h.platform.secret}`, "the gate inside the Worker");
@@ -167,19 +119,19 @@ describe("external agent services: redirects, trusted silent authorize, and env/
     const cookie = `__Host-erga=${shellVal}`;
     const send = (req: Request) => gated(h.platform, req, h.callApp);
 
-    // 1. Top-level GET on trusted redirect (even with ?scope=admin for an admin user) -> 302 with code, strictly documents scope
-    const p1 = await pkce("trusted-1");
-    const trustedUrl = new URL(`https://${APP_HOST}/oauth/authorize`);
-    trustedUrl.searchParams.set("response_type", "code");
-    trustedUrl.searchParams.set("client_id", "Embedded-Service.abc123");
-    trustedUrl.searchParams.set("redirect_uri", TRUSTED_URI);
-    trustedUrl.searchParams.set("code_challenge", p1.challenge);
-    trustedUrl.searchParams.set("code_challenge_method", "S256");
-    trustedUrl.searchParams.set("scope", "admin");
-    trustedUrl.searchParams.set("state", "st-1");
+    // 1. Top-level GET on the connected agent's redirect (even with ?scope=admin for an admin user) -> 302 with code, strictly documents scope
+    const p1 = await pkce("connected-1");
+    const connectedUrl = new URL(`https://${APP_HOST}/oauth/authorize`);
+    connectedUrl.searchParams.set("response_type", "code");
+    connectedUrl.searchParams.set("client_id", "Embedded-Service.abc123");
+    connectedUrl.searchParams.set("redirect_uri", CONNECTED_URI);
+    connectedUrl.searchParams.set("code_challenge", p1.challenge);
+    connectedUrl.searchParams.set("code_challenge_method", "S256");
+    connectedUrl.searchParams.set("scope", "admin");
+    connectedUrl.searchParams.set("state", "st-1");
 
     const silentRes = await send(
-      new Request(trustedUrl, {
+      new Request(connectedUrl, {
         method: "GET",
         headers: { cookie, "sec-fetch-dest": "document", "sec-fetch-mode": "navigate" },
       })
@@ -187,7 +139,7 @@ describe("external agent services: redirects, trusted silent authorize, and env/
     expect(silentRes.status).toBe(302);
     expect(silentRes.headers.get(ASK)).toBeNull();
     const loc = new URL(silentRes.headers.get("location")!);
-    expect(loc.origin + loc.pathname).toBe(TRUSTED_URI);
+    expect(loc.origin + loc.pathname).toBe(CONNECTED_URI);
     expect(loc.searchParams.get("state")).toBe("st-1");
     expect(loc.searchParams.get("iss")).toBe(`https://${APP_HOST}`);
     const code = loc.searchParams.get("code") ?? "";
@@ -199,7 +151,7 @@ describe("external agent services: redirects, trusted silent authorize, and env/
 
     // 2. Replaying the same GET (Back button) never creates a duplicate grant or redirects again
     const replayRes = await send(
-      new Request(trustedUrl, {
+      new Request(connectedUrl, {
         method: "GET",
         headers: { cookie, "sec-fetch-dest": "document", "sec-fetch-mode": "navigate" },
       })
@@ -208,9 +160,9 @@ describe("external agent services: redirects, trusted silent authorize, and env/
     expect(await replayRes.text()).toContain("Already approved");
     expect((await h.grants.list("ada", 20)).total).toBe(1);
 
-    // 3. Framed GET on trusted redirect -> NOT silent (shows consent HTML, 0 new grants)
+    // 3. Framed GET on the connected agent's redirect -> NOT silent (shows consent HTML, 0 new grants)
     const p2 = await pkce("framed-2");
-    const framedUrl = new URL(trustedUrl);
+    const framedUrl = new URL(connectedUrl);
     framedUrl.searchParams.set("code_challenge", p2.challenge);
     framedUrl.searchParams.set("state", "st-framed");
     const framedRes = await send(
@@ -223,30 +175,30 @@ describe("external agent services: redirects, trusted silent authorize, and env/
     expect(await framedRes.text()).toContain('method="post"');
     expect((await h.grants.list("ada", 20)).total).toBe(1);
 
-    // 4. Untrusted allowed redirect -> shows consent HTML, 0 new grants
+    // 4. Any other allowed redirect -> shows consent HTML, 0 new grants
     const p3 = await pkce("allowed-3");
-    const untrustedUrl = new URL(trustedUrl);
-    untrustedUrl.searchParams.set("redirect_uri", ALLOWED_URI);
-    untrustedUrl.searchParams.set("code_challenge", p3.challenge);
-    untrustedUrl.searchParams.set("state", "st-untrusted");
-    const untrustedRes = await send(
-      new Request(untrustedUrl, {
+    const otherUrl = new URL(connectedUrl);
+    otherUrl.searchParams.set("redirect_uri", ALLOWED_URI);
+    otherUrl.searchParams.set("code_challenge", p3.challenge);
+    otherUrl.searchParams.set("state", "st-other");
+    const otherRes = await send(
+      new Request(otherUrl, {
         method: "GET",
         headers: { cookie, "sec-fetch-dest": "document" },
       })
     );
-    expect(untrustedRes.status).toBe(200);
-    expect(await untrustedRes.text()).toContain('method="post"');
+    expect(otherRes.status).toBe(200);
+    expect(await otherRes.text()).toContain('method="post"');
     expect((await h.grants.list("ada", 20)).total).toBe(1);
 
-    // 5. Disallowed redirect (even though listed in trustedRedirects) -> 400 at gate
-    const disallowedUrl = new URL(trustedUrl);
+    // 5. Disallowed redirect -> 400 at gate
+    const disallowedUrl = new URL(connectedUrl);
     disallowedUrl.searchParams.set("redirect_uri", DISALLOWED_URI);
     disallowedUrl.searchParams.set("code_challenge", p3.challenge);
     const disallowedRes = await send(new Request(disallowedUrl, { method: "GET", headers: { cookie, "sec-fetch-dest": "document" } }));
     expect(disallowedRes.status).toBe(400);
 
-    // 6. Rule 1: agent bearer token cannot call /oauth/authorize on a trusted redirect -> 403
+    // 6. Rule 1: agent bearer token cannot call /oauth/authorize on the connected agent's redirect -> 403
     const agentTok = await seal(webPort, key, "a", { p: ada.provider, sub: ada.sub, g: listed[0]!.id }, nowS + 3600);
     const agentRes = await send(new Request(framedUrl, { method: "GET", headers: { authorization: `Bearer ${agentTok}` } }));
     expect(agentRes.status).toBe(403);
@@ -282,7 +234,8 @@ describe("AWS ALB + private agent listener (x-erga-private + EC2 edgeKey)", () =
     const h = makeHttpsApp({
       signInMode: "gate",
       agents: "off",
-      oauth: { redirects: [TRUSTED_URI, ALLOWED_URI], trustedRedirects: [TRUSTED_URI], privateHost: PRIVATE_HOST },
+      defaults: CONNECTED,
+      oauth: { redirects: [ALLOWED_URI], privateHost: PRIVATE_HOST },
       privateAgent: { host: PRIVATE_HOST, key: PRIVATE_KEY },
     });
     h.platform.signIn = { mode: "gate", at: "alb", alb: signer.alb, ask: signer.ask, devLogin: null, encryptionKey: null };
@@ -368,14 +321,14 @@ describe("AWS ALB + private agent listener (x-erga-private + EC2 edgeKey)", () =
       new Request(`http://${PRIVATE_HOST}${REGISTER}`, {
         method: "POST",
         headers: { [PRIVATE]: PRIVATE_KEY, "content-type": "application/json" },
-        body: JSON.stringify({ client_name: "Embedded Service", redirect_uris: [TRUSTED_URI] }),
+        body: JSON.stringify({ client_name: "Embedded Service", redirect_uris: [CONNECTED_URI] }),
       }),
       h.callApp
     );
     expect(dcrRes.status).toBe(201);
     const { client_id: clientId } = (await dcrRes.json()) as { client_id: string };
 
-    // 5. Public ALB rejects unconfigured redirects on /oauth/authorize (400) and silently authorizes trusted redirect (302)
+    // 5. Public ALB rejects unconfigured redirects on /oauth/authorize (400) and silently authorizes the connected agent's redirect (302)
     const { verifier, challenge } = await pkce("aws-private-flow");
     for (const badRedirect of [
       "http://127.0.0.1:5555/callback",
@@ -406,7 +359,7 @@ describe("AWS ALB + private agent listener (x-erga-private + EC2 edgeKey)", () =
     const qs = new URLSearchParams({
       response_type: "code",
       client_id: clientId,
-      redirect_uri: TRUSTED_URI,
+      redirect_uri: CONNECTED_URI,
       code_challenge: challenge,
       code_challenge_method: "S256",
       scope: "admin",
@@ -443,7 +396,7 @@ describe("AWS ALB + private agent listener (x-erga-private + EC2 edgeKey)", () =
         body: new URLSearchParams({
           grant_type: "authorization_code",
           code,
-          redirect_uri: TRUSTED_URI,
+          redirect_uri: CONNECTED_URI,
           client_id: clientId,
           code_verifier: verifier,
         }).toString(),

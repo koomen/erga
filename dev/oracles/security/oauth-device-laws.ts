@@ -336,6 +336,7 @@ defineOracle<AuthzPlan, AuthzPlan, AuthzStepObs[]>({
               isAdmin: async (login: string) => login === "ada",
               allowed: async () => true,
             },
+            connectedAgent: async () => null,
           },
           grants: {
             maxDays: async () => 30,

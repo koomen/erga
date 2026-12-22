@@ -124,10 +124,11 @@ bun erga setup <host>     # opens the server's setup page: there you become its 
     `20–22` `authenticate-oidc` deny on APIs/WebSockets/mutations, `30` `authenticate-oidc` authenticate on pages) and
     default fixed `404` — zero unauthenticated internet requests reach EC2 (`EXTERNAL_AGENTS=off`, pasted tokens disabled).
   - Optional private internal agents (`private_agent`) expose a separate PrivateLink internal NLB -> EC2 nginx `:8082`
-    -> `gate/private.ts` path restricted strictly to configured `OAUTH_REDIRECTS` (with optional silent document-scope
-    approval via `OAUTH_TRUSTED_REDIRECTS`).
+    -> `gate/private.ts` path restricted strictly to the default agent (see The default agent) and the agents of
+    `OAUTH_REDIRECTS`, which each person approves.
   - A sign-in lasts `oidc.session_hours` (1 to 168, default `168`: AWS ALB's `SessionTimeout` and its maximum). The
-    server shows it, in days, as "A sign-in lasts" on its Sign-in page, locked, and no agent's token lasts longer.
+    server shows it, in days, as "A sign-in lasts" on its Sign-in page, locked, and no agent's token lasts longer but
+    the default agent's.
 - **Isolated documents host (`*.<pages>`).** Origin-less `PagesDistribution` (`no-origin.invalid`, `NO_CACHE`) with
   two CloudFront Functions: `GatePages` (`*`, loader HTML + `/erga-clear` with `frame-ancestors https://<app>`) and
   `GatePagesSw` (`/erga-sw.js` with `Service-Worker-Allowed: /`). Zero cookies and zero document bytes ever touch the
@@ -142,6 +143,35 @@ bun erga setup <host>     # opens the server's setup page: there you become its 
   denies reads to any principal except EC2's `Role` and denies non-TLS transport. It is versioned: a changed or
   deleted object stays for 30 days, and `Role` has no right over versions (`terraform/README.md`, "Keeping what you
   can not get back").
+
+## The default agent
+
+The agent in the sidebar is Erga's own, or your organization's Quartermaster. An admin chooses it under Agents and
+models, or the deploy does, in `vars` of the instance's entry in `.erga/config.json`:
+
+```json
+"SERVER_CONFIG": "{\"embedded_agent\":\"quartermaster\",\"agent_service_url\":\"https://agents.example.com\",\"agent_service_connector\":\"erga\"}"
+```
+
+- **Set all three here.** They are then locked on the admin page. Whoever can change the address can send people's
+  document access to another service.
+- **What the choice gives.** It approves Quartermaster for everyone: each person presses Connect once, and it may read
+  and edit the documents they can, never with admin power. That access has no end of its own.
+- **`agent_service_connector`** is the ID that Quartermaster's admin gave Erga there (`erga` if you leave it out).
+  `agent_service_url` must be the address that Quartermaster signs people in at (its `PUBLIC_URL`): Erga accepts only
+  `<agent_service_url>/v1/connectors/oauth/<agent_service_connector>/callback`.
+- **What ends the access.** At once: the person revokes it in Settings; an admin removes the person
+  (`set_user`, `remove`; an admin stops being one first); an admin or a deploy changes one of the three values, which
+  ends it for everyone. Signing out of Erga does not end it, and neither does the end of a person's company sign-in.
+- **When someone leaves,** remove them from Erga as well. With single sign-on the Access page has no list of people, so
+  this is the operation `set_user` only, not a button.
+- **A deploy that puts back** the same three values gives back the access that an earlier deploy's change stopped, but
+  not what an admin's change or a revoke ended.
+- **From an earlier version,** take `OAUTH_TRUSTED_REDIRECTS` out of the entry, and `agent_service_kind` and
+  `agent_service_connect` out of `SERVER_CONFIG`; `"embedded_agent": "service"` is now `"quartermaster"`. A deploy with
+  one of the old values in `SERVER_CONFIG` stops and names it. Each person connects one more time. Access that
+  Quartermaster got before the upgrade keeps its end (30 days at most); until then only a revoke in Settings ends it
+  sooner.
 
 ## Auditing a deployment
 

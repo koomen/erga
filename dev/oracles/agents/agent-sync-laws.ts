@@ -179,7 +179,10 @@ async function runRealLoader(plan: LoaderHistory, observe?: (cp: string, v: unkn
         else if (act.outcome === "ok-nolog") f.resolve(jsonRes({ enabled: true, model: `m${f.id}` }));
         else if (act.outcome === "service")
           f.resolve(
-            jsonRes({ enabled: true, service: { kind: "qm", url: "https://example.com", name: `svc${f.id}`, emails: [], connect: "" } })
+            jsonRes({
+              enabled: true,
+              service: { kind: "qm", url: "https://example.com", name: `svc${f.id}`, emails: [], connector: "erga" },
+            })
           );
         else if (act.outcome === "err-json") f.resolve(jsonRes({ error: `denied ${f.id}.` }, 403));
         else if (act.outcome === "err-plain") f.resolve(new Response("oops", { status: 500 }));

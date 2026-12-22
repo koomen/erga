@@ -256,7 +256,7 @@ defineOracle<HeaderStripPlan, HeaderStripPlan, HeaderStripObs>({
                     deploy: { app: "app.example.com", pages: "pages.example.com", sites: [] },
                     pagesDomain: () => "pages.example.com",
                     secret: PRIV_EDGE_SECRET,
-                    oauth: { redirects: [], trustedRedirects: [] },
+                    oauth: { redirects: [] },
                     dev: () => false,
                   } as unknown as Platform,
                   req,

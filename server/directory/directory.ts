@@ -22,6 +22,7 @@ import { Lists } from "./lists.ts";
 import { Requests } from "./requests.ts";
 import { Identities, type SignInProvider, type Vouched, vouchedKeys } from "./identities.ts";
 import { emailKey, emailKeySql } from "./email-key.ts";
+import { CHOOSE_AGENT, connectedAgent, endConnected } from "./connected-agent.ts";
 import { sharee, unshared } from "./sharee.ts";
 import { SSO } from "../../shared/sign-in.ts";
 import { PROVIDERS } from "../../shared/models.ts";
@@ -166,11 +167,17 @@ export class Directory {
         await this.adminChanged([key, ...this.config.under(key)].map((k) => `setting:${k}`).concat(key == "sign_in" ? [SIGN_IN_KEY] : []));
       },
       // Sharing by link is switched, on or off: every link goes with it, so no switch brings one back.
-      also: (key) => (key == "public_sharing" ? this.links.noneLeft() : []),
+      // Another default agent, or the same at another address: the access that people gave the one before ends with it.
+      also: (key) => (key == "public_sharing" ? this.links.noneLeft() : CHOOSE_AGENT.includes(key) ? [endConnected(null)] : []),
       request: opts.request,
     });
     this.identities.signInRead = (stored) => this.config.remember("sign_in", stored);
     this.users.settingsRead = (n) => this.config.confirm(n);
+  }
+
+  /** The connected agent (./connected-agent.ts), or null: Erga's built-in one. */
+  connectedAgent(o: { fresh?: boolean } = {}): Promise<string | null> {
+    return connectedAgent(this.config, o);
   }
 
   /**

@@ -232,7 +232,7 @@ export interface ServiceSettingRow {
   locked?: boolean;
 }
 
-const KEYS = ["embedded_agent", "agent_service_kind", "agent_service_url", "agent_service_name", "agent_service_logo"] as const;
+const KEYS = ["embedded_agent", "agent_service_url", "agent_service_name", "agent_service_logo"] as const;
 
 /** Extracts the embedded-agent settings from the unwrapped `settings` tool response and builds restore payloads. */
 export function serviceSettingsFrom(listed: { settings?: readonly ServiceSettingRow[] } | null | undefined) {
@@ -286,6 +286,10 @@ export async function checkServiceAgent(o: {
     return { ok: null, note: "this server release does not have embedded_agent settings yet" };
   }
 
+  if (saved.get("embedded_agent")!.value != "builtin") {
+    return { ok: null, note: "this instance has a connected agent: a change of it would end the access that people gave it" };
+  }
+
   const fake = await startFakeQuartermaster(o.origin);
   const changed: string[] = [];
   const set = async (key: string, value: unknown) => {
@@ -296,12 +300,11 @@ export async function checkServiceAgent(o: {
   let tab: Page | null = null;
   try {
     await Promise.all([
-      set("agent_service_kind", "quartermaster"),
       set("agent_service_url", fake.url),
       set("agent_service_name", "Fake Quartermaster"),
       set("agent_service_logo", fake.logo),
     ]);
-    await set("embedded_agent", "service");
+    await set("embedded_agent", "quartermaster");
 
     // 1. Open /documents, verify custom logo, custom name, and live SSE streaming.
     // On multi-isolate deploys (Cloudflare Workers), another isolate answers GET /api/agent from the settings it read

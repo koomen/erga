@@ -57,7 +57,7 @@ const ControlModelOption = Schema.Struct({
   disconnected: Schema.optional(Schema.Boolean),
 });
 
-/** External agent service backing the sidebar pane when `embedded_agent` is `"service"`. */
+/** The external agent service behind the sidebar pane, when `embedded_agent` names one. */
 export const AgentServiceConfig = Schema.Struct({
   kind: Schema.Literals(AGENT_SERVICE_KINDS),
   handle: Schema.optional(Schema.String),
@@ -65,8 +65,8 @@ export const AgentServiceConfig = Schema.Struct({
   name: Schema.String,
   /** The signed-in person's verified addresses: the pane compares them with the account that the service knows. */
   emails: Schema.Array(Schema.String),
-  /** The service's page that signs a person in and gives the service its access to their documents here; "": none. */
-  connect: Schema.String,
+  /** The ID that the service has this Erga under: its access to a person's documents here starts from it. */
+  connector: Schema.String,
 });
 export type AgentServiceConfig = typeof AgentServiceConfig.Type;
 

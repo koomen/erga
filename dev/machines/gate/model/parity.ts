@@ -1,5 +1,5 @@
 // Parity (R16): the gate answers alike for the two ways to sign people in (OIDC and Access), parses query strings
-// consistently, handles privateHost + deploy-trusted redirects across agent modes, and matches GatePages on CloudFront
+// consistently, handles privateHost + the connected agent's redirect across agent modes, and matches GatePages on CloudFront
 // to the Worker's cookie-free pages-origin rules.
 
 import { createHash } from "node:crypto";
@@ -59,7 +59,7 @@ async function signIns(): Promise<Outcome> {
   };
 }
 
-const TRUSTED_CB = "https://agent.example.com/v1/connectors/oauth/erga/callback";
+const SERVICE_CB = "https://agent.example.com/v1/connectors/oauth/erga/callback";
 const PRIV_HOST = "mcp.erga.example.com";
 
 /** F3: query-string rules (duplicate encoded keys refused 400, same raw key first-value-wins, malformed % refused). */
@@ -125,15 +125,15 @@ async function queryParity(): Promise<Outcome> {
   return outcomeOf(cases, "query-string rules held in every case");
 }
 
-/** F8(d): deploy-trusted redirects across bridge/oauth (Worker gate) and AWS ALB + PrivateLink end-to-end code exchange. */
-async function privateTrustedParity(): Promise<Outcome> {
+/** F8(d): the connected agent's redirect across bridge/oauth (Worker gate) and AWS ALB + PrivateLink end-to-end code exchange. */
+async function privateServiceParity(): Promise<Outcome> {
   const m: Setup = { open: false, idp: "oidc", site: "cross" };
   const cases: [string, string][] = [];
-  const trustedQ = new URLSearchParams({ ...WHOLE, redirect_uri: TRUSTED_CB }).toString();
+  const serviceQ = new URLSearchParams({ ...WHOLE, redirect_uri: SERVICE_CB }).toString();
   const evilQ = new URLSearchParams({ ...WHOLE, redirect_uri: "https://evil.example.org/cb" }).toString();
 
-  // 1. Worker gate (`bridge` and `oauth`): deploy-trusted silent GET, framed GET, POST approve/deny, code exchange -> /mcp.
-  const cfg: Partial<Config> = { health: undefined, redirects: [TRUSTED_CB], trustedRedirects: [TRUSTED_CB] };
+  // 1. Worker gate (`bridge` and `oauth`): connected-agent silent GET, framed GET, POST approve/deny, code exchange -> /mcp.
+  const cfg: Partial<Config> = { health: undefined, service: SERVICE_CB };
   for (const agents of ["bridge", "oauth"] as AgentMode[]) {
     const w = await worldOf(m, { agents, config: cfg });
     const b = await signedIn(w);
@@ -145,27 +145,27 @@ async function privateTrustedParity(): Promise<Outcome> {
       cookie: ck,
     };
 
-    const silent = await w.fetch(new Request(`${w.origin()}/oauth/authorize?${trustedQ}`, { headers: { ...PAGE, cookie: ck } }));
+    const silent = await w.fetch(new Request(`${w.origin()}/oauth/authorize?${serviceQ}`, { headers: { ...PAGE, cookie: ck } }));
     const locUrl = silent.headers.get("location") ? new URL(silent.headers.get("location")!) : null;
     const code = locUrl?.searchParams.get("code") ?? "";
     const iss = locUrl?.searchParams.get("iss") ?? "";
     cases.push([
-      `${agents}: silent trusted GET /oauth/authorize carries code & shell iss`,
+      `${agents}: silent connected-agent GET /oauth/authorize carries code & shell iss`,
       silent.status == 302 && code.startsWith("c.") && iss == w.origin()
         ? ""
         : `status=${silent.status} iss=${iss} code=${code.slice(0, 8)}`,
     ]);
 
     const framed = await w.fetch(
-      new Request(`${w.origin()}/oauth/authorize?${trustedQ}`, { headers: { ...PAGE, "sec-fetch-dest": "iframe", cookie: ck } })
+      new Request(`${w.origin()}/oauth/authorize?${serviceQ}`, { headers: { ...PAGE, "sec-fetch-dest": "iframe", cookie: ck } })
     );
-    cases.push([`${agents}: framed trusted GET /oauth/authorize`, framed.status == 200 ? "" : `got ${framed.status}`]);
+    cases.push([`${agents}: framed connected-agent GET /oauth/authorize`, framed.status == 200 ? "" : `got ${framed.status}`]);
 
     const approve = await w.fetch(
-      new Request(`${w.origin()}/oauth/authorize?${trustedQ}`, { method: "POST", headers: postHdr, body: "approve=1" })
+      new Request(`${w.origin()}/oauth/authorize?${serviceQ}`, { method: "POST", headers: postHdr, body: "approve=1" })
     );
     const deny = await w.fetch(
-      new Request(`${w.origin()}/oauth/authorize?${trustedQ}`, { method: "POST", headers: postHdr, body: "deny=1" })
+      new Request(`${w.origin()}/oauth/authorize?${serviceQ}`, { method: "POST", headers: postHdr, body: "deny=1" })
     );
     cases.push([
       `${agents}: POST approve/deny carry shell iss`,
@@ -184,7 +184,7 @@ async function privateTrustedParity(): Promise<Outcome> {
       new Request(`${w.origin()}/oauth/token`, {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded" },
-        body: codeForm(WHOLE.client_id, code, { redirect_uri: TRUSTED_CB }),
+        body: codeForm(WHOLE.client_id, code, { redirect_uri: SERVICE_CB }),
       })
     );
     const tokJson = tokRes.status == 200 ? ((await tokRes.json()) as { access_token?: string }) : null;
@@ -205,14 +205,13 @@ async function privateTrustedParity(): Promise<Outcome> {
     ]);
   }
 
-  // 2. AWS ALB + PrivateLink (`fromAlb` + `fromPrivate`): silent trusted GET, framed GET, POST approve/deny, PrivateLink exchange & 404s.
+  // 2. AWS ALB + PrivateLink (`fromAlb` + `fromPrivate`): silent connected-agent GET, framed GET, POST approve/deny, PrivateLink exchange & 404s.
   const shell = "erga.example.com";
   const origin = `https://${shell}`;
   const { albFetch, privFetch, jwt, albHeader } = await makeAlbPrivateHarness({
     shell,
     privateHost: PRIV_HOST,
-    redirects: [TRUSTED_CB],
-    trustedRedirects: [TRUSTED_CB],
+    service: SERVICE_CB,
   });
   const albPostHdr = {
     "content-type": "application/x-www-form-urlencoded",
@@ -220,27 +219,27 @@ async function privateTrustedParity(): Promise<Outcome> {
     "sec-fetch-site": "same-origin",
     [albHeader]: jwt,
   };
-  const silent = await albFetch(new Request(`${origin}/oauth/authorize?${trustedQ}`, { headers: { ...PAGE, [albHeader]: jwt } }));
+  const silent = await albFetch(new Request(`${origin}/oauth/authorize?${serviceQ}`, { headers: { ...PAGE, [albHeader]: jwt } }));
   const locUrl = silent.headers.get("location") ? new URL(silent.headers.get("location")!) : null;
   const code = locUrl?.searchParams.get("code") ?? "";
   const iss = locUrl?.searchParams.get("iss") ?? "";
   cases.push([
-    "alb-private: silent trusted GET /oauth/authorize carries code & privateHost iss",
+    "alb-private: silent connected-agent GET /oauth/authorize carries code & privateHost iss",
     silent.status == 302 && code.startsWith("c.") && iss == `https://${PRIV_HOST}`
       ? ""
       : `status=${silent.status} iss=${iss} code=${code.slice(0, 8)}`,
   ]);
 
   const framed = await albFetch(
-    new Request(`${origin}/oauth/authorize?${trustedQ}`, { headers: { ...PAGE, "sec-fetch-dest": "iframe", [albHeader]: jwt } })
+    new Request(`${origin}/oauth/authorize?${serviceQ}`, { headers: { ...PAGE, "sec-fetch-dest": "iframe", [albHeader]: jwt } })
   );
-  cases.push(["alb-private: framed trusted GET /oauth/authorize", framed.status == 200 ? "" : `got ${framed.status}`]);
+  cases.push(["alb-private: framed connected-agent GET /oauth/authorize", framed.status == 200 ? "" : `got ${framed.status}`]);
 
   const approve = await albFetch(
-    new Request(`${origin}/oauth/authorize?${trustedQ}`, { method: "POST", headers: albPostHdr, body: "approve=1" })
+    new Request(`${origin}/oauth/authorize?${serviceQ}`, { method: "POST", headers: albPostHdr, body: "approve=1" })
   );
   const deny = await albFetch(
-    new Request(`${origin}/oauth/authorize?${trustedQ}`, { method: "POST", headers: albPostHdr, body: "deny=1" })
+    new Request(`${origin}/oauth/authorize?${serviceQ}`, { method: "POST", headers: albPostHdr, body: "deny=1" })
   );
   cases.push([
     "alb-private: POST approve/deny carry privateHost iss",
@@ -259,7 +258,7 @@ async function privateTrustedParity(): Promise<Outcome> {
     new Request(`https://${PRIV_HOST}/oauth/token`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: codeForm(WHOLE.client_id, code, { redirect_uri: TRUSTED_CB }),
+      body: codeForm(WHOLE.client_id, code, { redirect_uri: SERVICE_CB }),
     })
   );
   const tokJson = tokRes.status == 200 ? ((await tokRes.json()) as { access_token?: string }) : null;
@@ -283,7 +282,7 @@ async function privateTrustedParity(): Promise<Outcome> {
     const r = await privFetch(new Request(`https://${PRIV_HOST}${blocked}`, { headers: PAGE }));
     cases.push([`alb-private: privateHost blocks ${blocked}`, r.status == 404 ? "" : `got ${r.status}`]);
   }
-  return outcomeOf(cases, "privateHost & trustedRedirects held across all agent modes");
+  return outcomeOf(cases, "privateHost & the connected agent held across all agent modes");
 }
 
 /** F8(d): Parity between Worker pages-origin handlers and the built AWS GatePages + GatePagesSw CloudFront Functions. */
@@ -423,11 +422,11 @@ export const PARITY: Check[] = [
     run: queryParity,
   },
   {
-    id: "private-trusted",
+    id: "private-service",
     kind: "parity",
-    title: "privateHost and deploy-trusted redirects hold across all agent modes",
+    title: "privateHost and the connected agent's redirect hold across all agent modes",
     why: "R16, R11",
-    run: privateTrustedParity,
+    run: privateServiceParity,
   },
   {
     id: "pages",

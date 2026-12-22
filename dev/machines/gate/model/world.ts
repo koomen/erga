@@ -183,13 +183,14 @@ export class World {
     if (caller.kind == "agent" && this.revokedGrants.has(caller.c ?? caller.g)) return answer(401);
     if (url.pathname == REFRESH && request.method == "POST") return caller.kind == "agent" ? answer(200, "refresh") : answer(401);
     if (url.pathname == "/auth/sign-out") return answer(200, "out");
-    // Deploy-trusted redirect on top-level GET /oauth/authorize silently asks the gate for a code.
+    // The connected agent's redirect on top-level GET /oauth/authorize silently asks the gate for a code.
     if (
       url.pathname == "/oauth/authorize" &&
       request.method == "GET" &&
       caller.kind == "person" &&
       !/^(i?frame|object|embed|fencedframe)$/.test(request.headers.get("sec-fetch-dest") ?? "") &&
-      this.c.trustedRedirects?.includes(url.searchParams.get("redirect_uri") ?? "")
+      !!this.c.service &&
+      url.searchParams.get("redirect_uri") == this.c.service
     )
       return answer(200, `code ${this.grant}`);
     if (request.method != "POST" || caller.kind != "person") return answer(200);

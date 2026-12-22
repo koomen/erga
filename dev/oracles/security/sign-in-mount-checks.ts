@@ -42,7 +42,7 @@ export async function checkReAddAndMountBoundaries(failures: string[]): Promise<
   const privPlatform = {
     ...albPlatform,
     privateAgent: { host: privHost, key: privKey },
-    oauth: { redirects: [], trustedRedirects: [], privateHost: privHost },
+    oauth: { redirects: [], privateHost: privHost },
   };
   const privEdgeKey = await (async () => {
     const { edgeKey } = await import("../../../server/identity/caller.ts");

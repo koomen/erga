@@ -27,6 +27,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { ROLE_LABEL, USER_ROLES, type UserRole } from "../../contracts/tools/index.ts";
 import { changeLogEntry } from "../../shared/attribution.ts";
+import { endConnected } from "./connected-agent.ts";
 import type { Sql, Statement } from "./model.ts";
 import { safeAvatar } from "../../shared/avatars.ts";
 import { RESERVED_NAMES, reservedAs, reservedProblem } from "../../shared/reserved-names.ts";
@@ -455,7 +456,7 @@ export class Users {
     });
   }
 
-  /** Takes a user off the people's list: while only the listed people sign in, they can't any more. Their account and documents stay. Admins only. */
+  /** Takes a user off the people's list: while only the listed people sign in, they can't any more. The connected agent's access to their documents ends, however people sign in. Their account and documents stay. Admins only. */
   unlist(by: Actor, login: string): Effect.Effect<User, NotAllowed | NotFound> {
     return Effect.gen({ self: this }, function* () {
       yield* this.mustAdmin(by);
@@ -467,6 +468,7 @@ export class Users {
       yield* Effect.promise(() =>
         this.sql.batch([
           ["UPDATE users SET access = NULL WHERE login = ?1", login],
+          endConnected(login),
           this.logged(by, Date.now(), { login, event: "removed" }),
         ])
       );

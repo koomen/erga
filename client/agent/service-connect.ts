@@ -1,6 +1,6 @@
 // The service pane's connection to its agent service, as one state (AGENTS.md, rule 6): who the browser is at the
-// service, and the one window that the pane opens on a page of the service: its sign-in page, or the connect address
-// of a connection that a run asked for. Pure: client/agent/service-panel.ts keeps the state, opens and closes the
+// service, and the one window that the pane opens on a page of the service: the one that signs a person in and gives
+// the service its access here, or the one of a connection that a run asked for. Pure: client/agent/service-panel.ts keeps the state, opens and closes the
 // window, and asks the service again each second while the window is open.
 //
 // The person leaves Erga only for a question that is the service's to ask, in a small window; when the service has
@@ -92,60 +92,48 @@ export function asPerson(id: AgentServiceIdentity, emails: readonly string[], na
 }
 
 /**
- * First Connect gives access: with the admin's connect address (the service's page that signs a person in and gives
- * the service its access to their documents here), a person who is not signed in goes to it, not to the service's
- * plain sign-in page: one window for both.
+ * First Connect gives access: a person who is not signed in goes to the page that also starts the service's access to
+ * their documents here (`connect`: shared/agent-service.ts, quartermasterConnect), not to the service's plain sign-in
+ * page: one window for both.
  */
 export const viaConnect = (id: AgentServiceIdentity, connect: string): AgentServiceIdentity =>
-  id.ok || id.unreachable || !connect ? id : { ...id, signInUrl: connect };
+  id.ok || !id.signInUrl ? id : { ...id, signInUrl: connect };
+
+/**
+ * A run's ask for Erga itself (its row in the service's Keychain, `connector`) opens `connect`, which starts the access
+ * at once: the row has a second Connect to press.
+ */
+export const direct = (c: AgentServiceConnection, connector: string, connect: string): AgentServiceConnection =>
+  qmKeychain(new URL(c.url)) == connector ? { ...c, url: connect } : c;
 
 /**
  * The admin's test of the service (/admin/agents, client/admin/agents.ts), in words: what answered the admin's
- * browser (which asks as the pane does), then the one thing that is missing for the first Connect to give the
- * service its access. `site`: this Erga's address; `connectSet`: the admin set a connect address (`s.connect` is
- * the one the pane gets: none, when it is not a page of the service); `trusted`: the deploy trusts an app's return
- * address, so Erga's approval page can be skipped for it.
+ * browser, which asks as the pane does. `site`: this Erga's address.
  */
-export function serviceTestLine(
-  s: { readonly name: string; readonly url: string; readonly connect: string },
-  id: AgentServiceIdentity,
-  o: { readonly site: string; readonly connectSet: boolean; readonly trusted: boolean }
-): string {
+export function serviceTestLine(s: { readonly name: string; readonly url: string }, id: AgentServiceIdentity, site: string): string {
   if (!id.ok && id.unreachable)
-    return `No answer from ${s.url}. Either nothing answers there, or it does not allow ${o.site} to call it with a person's sign-in.`;
-  const answers = id.ok
+    return `No answer from ${s.url}. Either nothing answers there, or it does not allow ${site} to call it with a person's sign-in.`;
+  return id.ok
     ? `${s.name} answers, allows this Erga, and knows you as ${id.user}.`
     : id.signInUrl
       ? `${s.name} answers, allows this Erga, and signs people in.`
       : `${s.name} answers and allows this Erga, but it has a problem: ${id.reason}.`;
-  const missing = !o.connectSet
-    ? `No connect address is set: a person signs in first, and gives ${s.name} its access when a run asks.`
-    : !s.connect
-      ? "The connect address is not a page of the service, so the pane does not use it."
-      : !o.trusted
-        ? `This Erga's deploy trusts no app, so Erga asks each person to approve ${s.name}.`
-        : "";
-  return missing ? `${answers} ${missing}` : answers;
 }
 
 /** The Connect card's id in the pane's log: its button's answer is the person's press (service-panel.ts, connect). */
 export const CONNECT_CARD = "service-connect";
 
 /**
- * The card a person who is not signed in at the service sees, in place of a conversation: one button. `access`: its
- * window also gives the service its access (viaConnect), and the card says so: the press is the person's consent.
+ * The card a person who is not signed in at the service sees, in place of a conversation: one button. Its window also
+ * gives the service its access (viaConnect), and the card says so: the press is the person's consent.
  */
-export const connectCard = (name: string, access: boolean): LogItem => ({
+export const connectCard = (name: string): LogItem => ({
   kind: "tool",
   id: CONNECT_CARD,
   name: "connect",
   path: null,
   status: "asking",
-  detail: `To use ${name} here, connect it once.\nA window opens for you to sign in. ${
-    access
-      ? `This also lets ${name} read and edit your documents as you, until you end it in Settings.`
-      : `Then ${name} works in your documents as you.`
-  }`,
+  detail: `To use ${name} here, connect it once.\nA window opens for you to sign in. This also lets ${name} read and edit your documents as you, until you end it in Settings.`,
   choices: [{ id: "connect", label: `Connect ${name}`, kind: "allow" }],
 });
 
@@ -164,10 +152,7 @@ type ToolItem = Extract<LogItem, { kind: "tool" }>;
 
 /** The person may already be signed in to the service when it first asks for Erga access. */
 export function connectionCard(name: string, c: AgentServiceConnection, connect: string): ToolItem {
-  const configured = connect ? new URL(connect) : null;
-  const key = configured && qmKeychain(configured);
-  const link = new URL(c.url);
-  const erga = c.url == connect || (key && configured.origin == link.origin && key == qmKeychain(link));
+  const erga = c.url == connect;
   return {
     kind: "tool",
     id: `connect:${c.url}`,

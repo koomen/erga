@@ -4,6 +4,7 @@
 // a request that is whole (a client, a redirect it may use, a PKCE challenge). Here the person decides:
 //
 //   GET  /oauth/authorize?...   the approval page: which app asks, what it gets, and a countdown if a deadline was given
+//                               (the connected agent, which an admin or the deploy chose: approved at once, no page)
 //   POST /oauth/authorize?...   Approve: single-use handoff claim + a grant (grants.ts) + gate code redirect
 //                               Deny: single-use handoff claim + gate access_denied redirect
 //                               Late (past deadline) or second submit: stays on Erga with no grant and no redirect
@@ -100,6 +101,7 @@ export const authorize: Route = Effect.gen(function* () {
   const bridge = isBridgeClient(clientId, label);
   const challenge = url.searchParams.get("code_challenge") ?? "";
   const redirectUri = url.searchParams.get("redirect_uri") ?? "";
+  const service = yield* call(() => platform.directory.connectedAgent({ fresh: true }));
   const redirectAllowed =
     !!redirectUri &&
     !redirectUri.includes("#") &&
@@ -108,6 +110,7 @@ export const authorize: Route = Effect.gen(function* () {
       shell: url.host.toLowerCase(),
       agents,
       redirects: platform.oauth?.redirects,
+      ...(service ? { service } : {}),
     });
   if (agents != "oauth" && !redirectAllowed) return text("This authorization request isn't valid.", 400, NO_STORE);
   const state = url.searchParams.get("state") ?? "";
@@ -143,13 +146,10 @@ export const authorize: Route = Effect.gen(function* () {
   const done = (line: string) =>
     html(appPage("Approve an agent", inlineStyle("tokens"), `<main><p class="notice">${line}</p></main>`), 200, NO_STORE);
 
-  // Deploy-trusted OAuth clients (matched by redirect URI, which must also be allowed) authorize silently on a
-  // top-level GET for a signed-in person, strictly with documents scope (never admin).
-  const trusted = platform.oauth?.trustedRedirects ?? [];
+  // The connected agent (matched by its redirect URI): the admin's choice of it is the approval, so a top-level GET of
+  // a signed-in person gives it their access with no page, strictly with documents scope (never admin).
   const isFramed = /^(i?frame|object|embed|fencedframe)$/.test(request.headers.get("sec-fetch-dest") ?? "");
-  const silentTrusted =
-    !post && request.method == "GET" && !isFramed && !singleDocRequested && redirectAllowed && trusted.includes(redirectUri);
-  if (silentTrusted) {
+  if (service && redirectUri == service && request.method == "GET" && !isFramed && !singleDocRequested) {
     const claim = yield* call(() => platform.grants.claimHandoff(challenge, redirectUri, state, "approved", now));
     if (!claim.claimed) {
       return html(
@@ -158,7 +158,7 @@ export const authorize: Route = Effect.gen(function* () {
         NO_STORE
       );
     }
-    const made = yield* Effect.orDie(platform.grants.make(who, label, { scope: "documents" }));
+    const made = yield* Effect.orDie(platform.grants.make(who, label, { service }));
     return asking(done("Approved. Go back to the app."), `code ${made.id}`);
   }
 

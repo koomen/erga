@@ -14,7 +14,6 @@ import { HttpApiBuilder } from "effect/http-api";
 import { AgentApi, AGENT_SIGN_IN, routeFor, STREAM, type RouteRow } from "../../contracts/http/index.ts";
 import { apiHandler, call, ctx, fromWeb, json, toWeb, type Route } from "../../server/http.ts";
 import type { Platform } from "../../server/platform.ts";
-import { agentServiceConnect } from "../../shared/agent-service.ts";
 import { docOf } from "./sessions.ts";
 import { isLocalChoice, localChoice } from "../../contracts/bridge/protocol.ts";
 import { addressOf } from "../../document/model/names.ts";
@@ -61,13 +60,12 @@ const agentGroup = HttpApiBuilder.group(AgentApi, "panel", (h) =>
           const fresh = query.fresh !== undefined;
           const cfg = a.platform.directory?.config;
           const mode = cfg ? await cfg.get("embedded_agent", { fresh }) : "builtin";
-          if (cfg && mode == "service") {
-            const [kind, url, name, logo, connect, handle] = await Promise.all([
-              cfg.get("agent_service_kind", { fresh }),
+          if (cfg && mode != "builtin") {
+            const [url, name, logo, connector, handle] = await Promise.all([
               cfg.get("agent_service_url", { fresh }),
               cfg.get("agent_service_name", { fresh }),
               cfg.get("agent_service_logo", { fresh }),
-              cfg.get("agent_service_connect", { fresh }),
+              cfg.get("agent_service_connector", { fresh }),
               cfg.get("agent_service_handle", { fresh }),
             ]);
             const state = await a.h.agentState(a.me.login, docOf(a.url), a.url.origin, a.me.name, fresh);
@@ -80,7 +78,7 @@ const agentGroup = HttpApiBuilder.group(AgentApi, "panel", (h) =>
                 enabled: false as const,
                 ...(models.length ? { models } : {}),
                 ...account,
-                reason: "the embedded agent is set to an external service, but no service address is configured",
+                reason: "the default agent is Quartermaster, but no address is set for it",
                 ...(logo ? { logo } : {}),
               };
             return {
@@ -89,12 +87,12 @@ const agentGroup = HttpApiBuilder.group(AgentApi, "panel", (h) =>
               ...account,
               enabled: true as const,
               service: {
-                kind,
+                kind: mode,
                 url,
                 name: name || "Agent service",
                 ...(handle ? { handle } : {}),
                 emails: await a.platform.directory.identities.emailsOf(a.me.login),
-                connect: agentServiceConnect(url, connect),
+                connector,
               },
               ...(logo ? { logo } : {}),
             };

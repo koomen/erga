@@ -14,6 +14,7 @@ import { respond } from "../../server/http.ts";
 import { Grants, sessionOf } from "../../server/identity/index.ts";
 import { useAssets } from "../../server/pages/index.ts";
 import type { Platform } from "../../server/platform.ts";
+import { quartermasterCallback } from "../../shared/agent-service.ts";
 import { MANIFEST } from "../../tests/helpers/app.ts";
 import { memory, objectSql } from "../../tests/helpers/memory-sql.ts";
 import { MemoryBlobs, MemoryStorage } from "../../tests/helpers/memory-store.ts";
@@ -23,10 +24,9 @@ import { memorySite, type MemorySite } from "../../tests/helpers/sites.ts";
 
 export type AgentsMode = "off" | "bridge" | "oauth";
 
-/** Gate config with optional trusted-redirect and private-listener fields. */
-export type PlannedGateConfig = Config & {
-  trustedRedirects?: string[];
-};
+/** The connected agent's settings, for `defaults`, and its OAuth redirect (Directory.connectedAgent). */
+export const CONNECTED = { embedded_agent: "quartermaster", agent_service_url: "https://embedded-agent.example.org" };
+export const CONNECTED_URI = quartermasterCallback(CONNECTED.agent_service_url, "erga");
 
 export const PLAN_KEY = "plan-oracle-edge-secret-key-at-least-32-bytes-long";
 export const PLAN_SECRET = "plan-oracle-session-secret-0123456789abcdef";
@@ -52,7 +52,7 @@ export function planPort(denied?: (sub: string, p: string) => boolean): Port {
   };
 }
 
-export function planGateConfig(overrides: Partial<PlannedGateConfig> = {}): PlannedGateConfig {
+export function planGateConfig(overrides: Partial<Config> = {}): Config {
   return {
     key: PLAN_KEY,
     shell: APP_HOST,
@@ -100,12 +100,14 @@ export function makeHttpsApp(
     signInMode?: "oauth" | "gate";
     /** The deploy's defaults (SERVER_DEFAULTS), over the ones here. */
     defaults?: Record<string, unknown>;
+    /** The deploy's locks (SERVER_CONFIG). */
+    locked?: Record<string, unknown>;
     ssoExchange?: Sso["exchange"];
     onRevoked?: (login: string, id: string) => Promise<void>;
     appHost?: string;
     pagesDomain?: string;
     agents?: AgentsMode;
-    oauth?: { redirects?: string[]; trustedRedirects?: string[]; privateHost?: string | null };
+    oauth?: { redirects?: string[]; privateHost?: string | null };
     privateAgent?: { host: string; key: string } | null;
   } = {}
 ) {
@@ -117,6 +119,7 @@ export function makeHttpsApp(
   const dir = new Directory(sql, {
     admins: ["root"],
     defaults: { sign_in: "people", public_sharing: false, delete_docs_after_hours: null, ...opts.defaults },
+    ...(opts.locked ? { locked: opts.locked } : {}),
     providers: opts.signInMode == "gate" ? ["sso"] : ["github", "google"],
     changed: async (key) => {
       if (key == "public_sharing" || key == "sign_in") forgetDecisions();
@@ -221,7 +224,6 @@ export function makeHttpsApp(
       ? {
           oauth: {
             redirects: opts.oauth.redirects ?? [],
-            trustedRedirects: opts.oauth.trustedRedirects ?? [],
             privateHost: opts.oauth.privateHost ?? null,
           },
         }

@@ -22,14 +22,7 @@ export const PAGE_SETTINGS = {
   documents: ["delete_docs_after_hours", "max_file_mb", "max_project_gb"],
   /** Agents and models: the sidebar agent mode, external service settings, built-in limits, and Document LLM API. */
   embeddedAgent: ["embedded_agent"],
-  agentService: [
-    "agent_service_kind",
-    "agent_service_url",
-    "agent_service_connect",
-    "agent_service_name",
-    "agent_service_handle",
-    "agent_service_logo",
-  ],
+  agentService: ["agent_service_url", "agent_service_connector", "agent_service_name", "agent_service_handle", "agent_service_logo"],
   agents: ["agent_daily_tokens"],
   llmApi: ["document_llm_api"],
   llmApiOn: ["document_llm_guests", "document_llm_daily_usd", "document_llm_max_tokens"],
@@ -51,6 +44,9 @@ export const OWN = [
   "templates_off",
 ] as const;
 
+/** A choice's name on the page, where the value isn't one. */
+const CHOICE_NAMES: Record<string, string> = { builtin: "Built-in", quartermaster: "Quartermaster" };
+
 /**
  * The control a setting's value is set with: a boolean is a switch; a number that can also be null gets a choice in
  * front of it ("After [n] hours" or "Never", else "At most [n]" or "No limit"); other numbers get a numeric input.
@@ -65,7 +61,7 @@ function valueInput(e: ConfigEntry, never: boolean): string {
   }
   if (e.choices?.length) {
     return `<select class="mode" ${attrs} data-kind="choice">${e.choices
-      .map((c) => `<option value="${esc(c)}"${c == e.value ? " selected" : ""}>${esc(c)}</option>`)
+      .map((c) => `<option value="${esc(c)}"${c == e.value ? " selected" : ""}>${esc(CHOICE_NAMES[c] ?? c)}</option>`)
       .join("")}</select>`;
   }
   if (typeof e.default == "string") {

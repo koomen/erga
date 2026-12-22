@@ -1,5 +1,5 @@
 // Boundary & security checks for oauth-device-laws.ts:
-// server/identity/authorize.ts (single-doc scope lock, silent trusted redirect + clickjacking framing refusal,
+// server/identity/authorize.ts (single-doc scope lock, silent connected agent + clickjacking framing refusal,
 // privateHost, redirect fragment/protocol checks, whereBack, handoff claim races, countdown/UI) & route runner.
 
 import * as Effect from "effect/Effect";
@@ -63,7 +63,7 @@ export async function checkAuthorizeSecurityBoundaries(): Promise<void> {
     agents?: "off" | "bridge" | "oauth";
     privateHost?: string;
     redirects?: string[];
-    trustedRedirects?: string[];
+    service?: string;
     isAdmin?: boolean;
     maxDays?: number;
     claimRaceOutcome?: "approved" | "denied" | null;
@@ -82,7 +82,6 @@ export async function checkAuthorizeSecurityBoundaries(): Promise<void> {
       oauth: {
         privateHost: opts.privateHost,
         redirects: opts.redirects,
-        trustedRedirects: opts.trustedRedirects,
       },
       signIn: { mode: "oauth", apps: {}, origins: {} },
       sessionOf: async () => session,
@@ -91,6 +90,7 @@ export async function checkAuthorizeSecurityBoundaries(): Promise<void> {
           isAdmin: async (login: string) => (opts.isAdmin ?? true) && login === "ada",
           allowed: async () => true,
         },
+        connectedAgent: async () => opts.service ?? null,
         find: async (ref: string) => docs.get(ref) ?? null,
         access: async (who: { login?: string }, d: { id: string }) => (d.id === "secret01" ? null : who.login ? "editor" : null),
       },
@@ -109,9 +109,13 @@ export async function checkAuthorizeSecurityBoundaries(): Promise<void> {
           handoffs.set(k, outcome);
           return { claimed: true as const };
         },
-        make: (_who: unknown, label: string, ask: { scope: string; docId?: string }) =>
+        make: (_who: unknown, label: string, ask: { scope: string; docId?: string } | { service: string }) =>
           Effect.sync(() => {
-            const g = { id: `g-${grantsMade.length + 1}`, label, scope: ask.scope, docId: ask.docId };
+            const g = {
+              id: `g-${grantsMade.length + 1}`,
+              label,
+              ...("service" in ask ? { scope: "documents" } : { scope: ask.scope, docId: ask.docId }),
+            };
             grantsMade.push(g);
             return g;
           }),
@@ -378,46 +382,46 @@ export async function checkAuthorizeSecurityBoundaries(): Promise<void> {
     );
   }
 
-  // 6. Silent trusted redirect authorization + clickjacking sec-fetch-dest framing guards + HEAD + singleDoc + claimHandoff races
+  // 6. The connected agent's silent authorization + clickjacking sec-fetch-dest framing guards + HEAD + singleDoc + claimHandoff races
   {
-    const trustedUri = "https://claude.ai/api/mcp/auth_callback";
-    const h = makeHarness({ agents: "oauth", isAdmin: true, trustedRedirects: [trustedUri] });
+    const serviceUri = "https://agent.example.com/v1/connectors/oauth/erga/callback";
+    const h = makeHarness({ agents: "oauth", isAdmin: true, service: serviceUri });
 
     // Framed GETs MUST NOT authorize silently (clickjacking defense across all 5 framing destinations!)
     for (const dest of ["iframe", "frame", "object", "embed", "fencedframe"]) {
       const rFramed = await h.send(
-        { client_id: "Claude.x", code_challenge: CHALLENGE, redirect_uri: trustedUri, state: `fr-${dest}` },
+        { client_id: "Claude.x", code_challenge: CHALLENGE, redirect_uri: serviceUri, state: `fr-${dest}` },
         { secFetchDest: dest }
       );
       check(
         rFramed.status === 200 && rFramed.ask === null && rFramed.text.includes("wants to act for you"),
-        `sec-fetch-dest=${dest} must block silent trusted authorization`
+        `sec-fetch-dest=${dest} must block silent authorization`
       );
     }
     check(h.grantsMade.length === 0, "framed requests make 0 grants");
 
-    // HEAD on trusted redirect must NOT authorize silently
+    // HEAD on the connected agent's redirect must NOT authorize silently
     const rHead = await h.send(
-      { client_id: "Claude.x", code_challenge: CHALLENGE, redirect_uri: trustedUri, state: "tr-head" },
+      { client_id: "Claude.x", code_challenge: CHALLENGE, redirect_uri: serviceUri, state: "tr-head" },
       { method: "HEAD" }
     );
     check(rHead.status === 200 && rHead.ask === null && h.grantsMade.length === 0, "HEAD never authorizes silently");
 
-    // Single-document request on trusted redirect must NOT authorize silently
+    // Single-document request on the connected agent's redirect must NOT authorize silently
     const rSingle = await h.send({
       client_id: "Claude.x",
       code_challenge: CHALLENGE,
-      redirect_uri: trustedUri,
+      redirect_uri: serviceUri,
       state: "tr-sd",
       scope: "document:doc00001",
     });
     check(rSingle.status === 200 && rSingle.ask === null && h.grantsMade.length === 0, "single-doc never authorizes silently");
 
-    // Top-level GET on trusted redirect authorizes silently with strictly documents scope (NEVER admin even for admin!)
+    // Top-level GET on the connected agent's redirect authorizes silently with strictly documents scope (NEVER admin even for admin!)
     const authScript = inlineScript("authorize", {});
     const tokensStyle = inlineStyle("tokens");
     const rSilent = await h.send(
-      { client_id: "Claude.x", code_challenge: CHALLENGE, redirect_uri: trustedUri, state: "tr-ok" },
+      { client_id: "Claude.x", code_challenge: CHALLENGE, redirect_uri: serviceUri, state: "tr-ok" },
       { secFetchDest: "document" }
     );
     check(
@@ -429,33 +433,33 @@ export async function checkAuthorizeSecurityBoundaries(): Promise<void> {
         h.grantsMade.length === 1 &&
         h.grantsMade[0]!.scope === "documents" &&
         h.seenClaimArgs.at(-1)?.[3] === "approved",
-      "top-level GET on trusted redirect authorizes silently with documents scope, approved outcome, and done() page chrome"
+      "top-level GET on the connected agent's redirect authorizes silently with documents scope, approved outcome, and done() page chrome"
     );
 
-    // Untrusted redirect does NOT authorize silently and renders plural days ("30 days from now")
-    const rUntrusted = await h.send({
+    // Any other redirect does NOT authorize silently and renders plural days ("30 days from now")
+    const rOther = await h.send({
       client_id: "Erga-Bridge.x",
       code_challenge: CHALLENGE,
       redirect_uri: "http://127.0.0.1:9999/cb",
       state: "tr-no",
     });
     check(
-      rUntrusted.status === 200 && rUntrusted.ask === null && rUntrusted.text.includes("30 days from now") && h.grantsMade.length === 1,
-      "untrusted redirect shows form with plural daysText"
+      rOther.status === 200 && rOther.ask === null && rOther.text.includes("30 days from now") && h.grantsMade.length === 1,
+      "any other redirect shows form with plural daysText"
     );
 
-    // Concurrent claimHandoff race on silentTrusted GET: bridge gets authorize inlineScript, non-bridge does not
-    const hRaceGet = makeHarness({ agents: "oauth", isAdmin: true, trustedRedirects: [trustedUri], claimRaceOutcome: "approved" });
+    // Concurrent claimHandoff race on silent GET: bridge gets authorize inlineScript, non-bridge does not
+    const hRaceGet = makeHarness({ agents: "oauth", isAdmin: true, service: serviceUri, claimRaceOutcome: "approved" });
     const rRaceGetBridge = await hRaceGet.send({
       client_id: "Erga-Bridge.abc123",
       code_challenge: CHALLENGE,
-      redirect_uri: trustedUri,
+      redirect_uri: serviceUri,
       state: "rg-b",
     });
     const rRaceGetApp = await hRaceGet.send({
       client_id: "Claude.abc123",
       code_challenge: CHALLENGE,
-      redirect_uri: trustedUri,
+      redirect_uri: serviceUri,
       state: "rg-a",
     });
     check(
@@ -467,17 +471,17 @@ export async function checkAuthorizeSecurityBoundaries(): Promise<void> {
         rRaceGetApp.text.includes("Already approved") &&
         !rRaceGetApp.text.includes(authScript) &&
         hRaceGet.grantsMade.length === 0,
-      "silentTrusted claim race renders alreadyUsedCard with bridge-only script and 0 grants"
+      "silent claim race renders alreadyUsedCard with bridge-only script and 0 grants"
     );
 
     // Concurrent claimHandoff race on POST: bridge gets authorize inlineScript, non-bridge does not
     const hRacePost = makeHarness({ agents: "oauth", isAdmin: true, claimRaceOutcome: "denied" });
     const rRacePostApp = await hRacePost.send(
-      { client_id: "Claude.abc123", code_challenge: CHALLENGE, redirect_uri: trustedUri, state: "rp-a" },
+      { client_id: "Claude.abc123", code_challenge: CHALLENGE, redirect_uri: serviceUri, state: "rp-a" },
       { method: "POST", body: "answer=approve&scope=documents" }
     );
     const rRacePostBridge = await hRacePost.send(
-      { client_id: "Erga-Bridge.abc123", code_challenge: CHALLENGE, redirect_uri: trustedUri, state: "rp-b" },
+      { client_id: "Erga-Bridge.abc123", code_challenge: CHALLENGE, redirect_uri: serviceUri, state: "rp-b" },
       { method: "POST", body: "answer=approve&scope=documents" }
     );
     check(

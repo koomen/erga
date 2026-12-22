@@ -75,6 +75,7 @@ export async function gated(platform: Platform, request: Request, erga: (request
         key: priv.key,
         edgeKey: () => edgeKey(platform.secret),
         redirects: platform.oauth?.redirects,
+        service: () => platform.directory.connectedAgent({ fresh: true }),
       },
       erga
     );
@@ -90,7 +91,7 @@ export async function gated(platform: Platform, request: Request, erga: (request
           ? {
               privateHost: priv.host,
               redirects: platform.oauth?.redirects,
-              trustedRedirects: platform.oauth?.trustedRedirects,
+              service: () => platform.directory.connectedAgent({ fresh: true }),
               edgeKey: () => edgeKey(platform.secret),
               signInDays: () => platform.directory.config.get("sign_in_days", { fresh: true }),
               grantDays: GRANT_DAYS,

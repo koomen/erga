@@ -542,10 +542,10 @@ export function toyMissingCodes(a: Answers): string[] {
   if (!toySso(a) && (["team", "aud", "issuer", "client", "logoutParam"] as const).some(given)) codes.push("idle-sso");
   if (toyViaAccess(a) && given("logoutParam")) codes.push("logout-param-access");
   if (a.signInDays && !toyViaAccess(a)) codes.push("sign-in-days");
-  if (a.embeddedAgent === "service" && !a.agentServiceUrl) codes.push("agent-service-url");
+  if (a.embeddedAgent === "quartermaster" && !a.agentServiceUrl) codes.push("agent-service-url");
   if (
-    a.embeddedAgent !== "service" &&
-    (["agentServiceKind", "agentServiceUrl", "agentServiceName", "agentServiceLogo"] as const).some(given)
+    a.embeddedAgent !== "quartermaster" &&
+    (["agentServiceUrl", "agentServiceConnector", "agentServiceName", "agentServiceLogo"] as const).some(given)
   )
     codes.push("idle-agent-service");
   if (a.where && !a.deploys) codes.push("deploys");

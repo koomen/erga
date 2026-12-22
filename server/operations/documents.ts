@@ -210,6 +210,14 @@ export async function guideFor(caller: Caller): Promise<string> {
 
 /** How many tokens whoami lists, if not told. */
 const TOKENS_SHOWN = 20;
+/** An agent's token, as whoami says it (expires null: it works until it is revoked). */
+const tokenOf = (t: NonNullable<Caller["token"]>) => ({
+  id: t.id,
+  label: t.label,
+  scope: t.scope,
+  ...(t.docId ? { document: t.docId } : {}),
+  expires: t.noEnd ? null : iso(t.expires),
+});
 /**
  * The templates that are documents: the server's standard ones, which everyone has, then the caller's own that they may
  * open now and that are no standard one. Each with its page's description as it is: a template is live.
@@ -289,24 +297,14 @@ export const DOCUMENT_OPERATIONS = byContract([
         pastedTokens: pastedTokensOn(platform),
         ...(token
           ? {
-              token: {
-                id: token.id,
-                label: token.label,
-                scope: token.scope,
-                ...(token.docId ? { document: token.docId } : {}),
-                expires: iso(token.expires),
-              },
+              token: tokenOf(token),
             }
           : {}),
         ...(mine
           ? {
               // Newest first, `limit` of them (expired ones never); `moreTokens`: how many come after these.
               tokens: mine.grants.map((t) => ({
-                id: t.id,
-                label: t.label,
-                scope: t.scope,
-                ...(t.docId ? { document: t.docId } : {}),
-                expires: iso(t.expires),
+                ...tokenOf(t),
                 created: iso(t.created),
                 lastUsed: iso(t.lastUsed),
                 ...(t.id == token?.id ? { yours: true } : {}),

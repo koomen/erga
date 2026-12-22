@@ -373,10 +373,8 @@ export async function checkSettingsActivityListsDirectoryHardening(): Promise<st
     return fail("agent_daily_tokens bounds & message");
 
   if (
-    SETTINGS.embedded_agent.parse(" SERVICE ") !== "service" ||
+    SETTINGS.embedded_agent.parse(" QUARTERMASTER ") !== "quartermaster" ||
     !errMsg(() => SETTINGS.embedded_agent.parse("bad")) ||
-    SETTINGS.agent_service_kind.parse(" QUARTERMASTER ") !== "quartermaster" ||
-    !errMsg(() => SETTINGS.agent_service_kind.parse("bad")) ||
     SETTINGS.agent_service_url.parse(null) !== "" ||
     SETTINGS.agent_service_url.parse("https://agents.example.com") !== "https://agents.example.com" ||
     errMsg(() => SETTINGS.agent_service_url.parse(123))?.msg !== "must be a string" ||

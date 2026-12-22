@@ -119,7 +119,7 @@ test("setup's OIDC_PROVIDER is an issuer beside GitHub and Google, with the labe
   expect(CHECKS).toContain("bridge-sync");
   expect(CHECKS).toContain("offline");
   expect(CHECKS).toContain("grant-cap");
-  expect(CHECKS).toContain("trusted-connect");
+  expect(CHECKS).toContain("connected-agent");
   // Parallel browsers must use distinct test people so /auth/logout (users.endSessions) never revokes a sibling browser.
   const people = BROWSERS.map((b) => BROWSER_PERSON[b]);
   expect(new Set(people).size).toBe(BROWSERS.length);

@@ -20,7 +20,7 @@ import { webPort } from "../../../gate/port.ts";
 import { gated } from "../../../server/identity/index.ts";
 import { isAlbMode, signInOf } from "../../../server/identity/mode.ts";
 import { overHttps } from "../../../shared/http.ts";
-import { APP_HOST, makeHttpsApp, PRIVATE_HOST } from "../../../dev/oracles/https-app.ts";
+import { APP_HOST, CONNECTED, CONNECTED_URI, makeHttpsApp, PRIVATE_HOST } from "../../../dev/oracles/https-app.ts";
 
 const SIGNER = "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/erga-model-alb/0123456789abcdef";
 const ISSUER = "https://idp.example.com";
@@ -167,12 +167,12 @@ describe("gate model: AWS ALB front door", () => {
     const albCfg = parseAlbSetting(
       JSON.stringify({ alb: { signer: SIGNER, issuer: ISSUER, client: CLIENT, end: `${ISSUER}/logout`, logoutParam: "logout_uri" } })
     )!;
-    const trusted = "https://agent.example.org/callback";
     const privKey = "private-agent-listener-secret-key-at-least-32-chars";
     const h = makeHttpsApp({
       signInMode: "gate",
       agents: "off",
-      oauth: { redirects: [trusted], trustedRedirects: [trusted], privateHost: PRIVATE_HOST },
+      defaults: CONNECTED,
+      oauth: { privateHost: PRIVATE_HOST },
     });
     h.platform.signIn = { mode: "gate", at: "alb", alb: albCfg, ask, devLogin: null, encryptionKey: null };
     // Notice: NO edgeKey set — PrivateLink shares edgeKey(platform.secret) directly with the ALB in-process gate!
@@ -183,11 +183,11 @@ describe("gate model: AWS ALB front door", () => {
     const verifier = "alb-privatelink-pkce-verifier-0123456789abcdef";
     const challenge = await webPort.sha256(verifier);
 
-    // 1. Signed-in ALB browser silently authorizes trusted PrivateLink agent on /oauth/authorize -> 302 with code + privateHost iss
+    // 1. Signed-in ALB browser silently authorizes the connected agent on /oauth/authorize -> 302 with code + privateHost iss
     const authUrl = new URL(`https://${APP_HOST}/oauth/authorize`);
     authUrl.searchParams.set("response_type", "code");
     authUrl.searchParams.set("client_id", "Agent.abc123");
-    authUrl.searchParams.set("redirect_uri", trusted);
+    authUrl.searchParams.set("redirect_uri", CONNECTED_URI);
     authUrl.searchParams.set("code_challenge", challenge);
     authUrl.searchParams.set("code_challenge_method", "S256");
     authUrl.searchParams.set("state", "st-1");
@@ -212,7 +212,7 @@ describe("gate model: AWS ALB front door", () => {
           grant_type: "authorization_code",
           code,
           code_verifier: verifier,
-          redirect_uri: trusted,
+          redirect_uri: CONNECTED_URI,
           client_id: "Agent.abc123",
         }).toString(),
       }),
@@ -252,7 +252,7 @@ describe("gate model: AWS ALB front door", () => {
     const dupRes = await gated(
       h.platform,
       new Request(
-        `https://${APP_HOST}/oauth/authorize?response_type=code&client_id=Agent.1&client%5Fid=Evil&redirect_uri=${encodeURIComponent(trusted)}&code_challenge=${challenge}&code_challenge_method=S256`,
+        `https://${APP_HOST}/oauth/authorize?response_type=code&client_id=Agent.1&client%5Fid=Evil&redirect_uri=${encodeURIComponent(CONNECTED_URI)}&code_challenge=${challenge}&code_challenge_method=S256`,
         { headers: { [ALB_HEADER]: jwt } }
       ),
       h.callApp
@@ -331,7 +331,6 @@ describe("gate model: AWS ALB front door", () => {
     const ask = (async () => new Response(alb.pem, { status: 200 })) as unknown as typeof fetch;
     const albCfg = parseAlbSetting(JSON.stringify({ alb: { signer: SIGNER, issuer: ISSUER, client: CLIENT } }))!;
     const jwt = await signJwt(alb.privateKey, "sub-ada", "ada@example.com", "Ada");
-    const trusted = "https://agent.example.org/callback";
     const challenge = await webPort.sha256("alb-cross-site-pkce-verifier-0123456789abcdef");
 
     const reached: string[] = [];
@@ -343,8 +342,7 @@ describe("gate model: AWS ALB front door", () => {
           shell,
           ask,
           privateHost: PRIVATE_HOST,
-          redirects: [trusted],
-          trustedRedirects: [trusted],
+          service: async () => CONNECTED_URI,
           edgeKey: () => "edge-key-for-cross-site-test-0123456789",
         },
         async (r) => {
@@ -382,7 +380,7 @@ describe("gate model: AWS ALB front door", () => {
 
     // 2. Cross-site requests WITHOUT an Origin header (Sec-Fetch-Site: cross-site / same-site, not a top-level document navigation):
     //    blocks SameSite=None subresource XS-Leaks (<img>, <script>, <iframe>, no-cors fetch) and hidden <img> to silent /oauth/authorize.
-    const authPath = `/oauth/authorize?response_type=code&client_id=Agent.1&redirect_uri=${encodeURIComponent(trusted)}&code_challenge=${challenge}&code_challenge_method=S256`;
+    const authPath = `/oauth/authorize?response_type=code&client_id=Agent.1&redirect_uri=${encodeURIComponent(CONNECTED_URI)}&code_challenge=${challenge}&code_challenge_method=S256`;
     for (const [path, headers] of [
       [
         "/d/doc1/files/secret.png",

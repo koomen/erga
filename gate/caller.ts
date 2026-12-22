@@ -22,6 +22,9 @@ export type Proven =
 /** Who is calling, as Erga hears it: nobody, a person, or an agent. */
 export type Caller = Proven;
 
+/** The end (seconds: the last second of the year 9999) of the connected agent's access, which only a revoke ends (server/identity/grants.ts). */
+export const NO_END = 253_402_300_799;
+
 /** An unauthenticated caller. */
 export const NOBODY: Proven = { kind: "none" };
 

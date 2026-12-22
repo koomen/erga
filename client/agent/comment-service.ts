@@ -3,6 +3,7 @@
 import type { ToolResult } from "../../contracts/tools/index";
 import type { AgentState } from "../../contracts/http/agent";
 import type { AgentNote } from "../../shared/attribution";
+import { quartermasterConnect } from "../../shared/agent-service";
 import { asUser } from "../common/tools";
 import { asPerson, viaConnect } from "./service-connect";
 import { createServiceAdapter, openServiceWindow } from "./service-panel";
@@ -22,7 +23,12 @@ export async function askService(doc: string, thread: string, task: Request): Pr
     const cfg = state.service;
     if (!cfg || state.person?.toLowerCase() !== task.author || cfg.url !== task.address) return;
     const adapter = createServiceAdapter(cfg.kind, cfg.url, cfg.name, signal);
-    const identity = asPerson(viaConnect(await adapter.identify(), cfg.connect), cfg.emails, cfg.name, cfg.url);
+    const identity = asPerson(
+      viaConnect(await adapter.identify(), quartermasterConnect(cfg.url, cfg.connector)),
+      cfg.emails,
+      cfg.name,
+      cfg.url
+    );
     return { adapter, identity, cfg };
   };
   const found = await check().catch(() => null);
@@ -59,7 +65,7 @@ export async function askService(doc: string, thread: string, task: Request): Pr
       text: task.text,
       page: task.context,
       origin: location.origin,
-      connect: cfg.connect,
+      connector: cfg.connector,
       idempotencyKey: target + ":" + task.request,
     })
     .catch(() => null);

@@ -18,9 +18,15 @@
 // A grant ends after GRANT_DAYS at most (the gate's tokens end then too), or sooner if its maker chose. Only a person
 // signed in in a browser makes one: on the approval page of MCP's sign-in (authorize.ts), or as a token to paste
 // (tokens-page.ts). An agent never can, whatever its scope.
+//
+// The connected agent's grant (Directory.connectedAgent: the one agent that an admin or the deploy chose for everyone)
+// has no end: it is good while that agent is the connected one, until its person revokes it or is no user any more. It
+// is always of the documents scope. `agent_service` is that agent, by its OAuth redirect. A person has one: the first
+// use of a new one ends the one before.
 
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { NO_END } from "../../gate/caller.ts";
 import { changeLogEntry } from "../../shared/attribution.ts";
 import { randomString } from "../../shared/bytes.ts";
 import { ALPHABET, type Directory, type Sql } from "../directory/index.ts";
@@ -54,9 +60,14 @@ export interface Grant {
   docId: string | null;
   /** When it stops working (milliseconds since the epoch). */
   expires: number;
+  /** The connected agent's: it works until it is revoked, and `expires` is the year 9999. */
+  noEnd?: true;
   created: number;
   lastUsed: number | null;
 }
+
+/** The end that the connected agent's row keeps: none (the column takes no null). */
+const NO_END_MS = NO_END * 1000;
 
 /** What a grant is for, as its maker asks: its scope, a document grant's document, and when it ends (none: after GRANT_DAYS). */
 export interface Ask {
@@ -83,6 +94,8 @@ export const NOT_FOR_AGENTS = "An agent can't make a token: a user makes one, si
 
 /** How the changelog says that the server revoked a grant whose code was traded for tokens two times. */
 export const CODE_USED_TWICE = "the server (the grant's code was used two times)";
+/** How it says that the connected agent's new access took the place of the one before. */
+export const CONNECTED_AGAIN = "the server (the person connected the agent again)";
 
 const clip = (s: string | null | undefined) => (s ?? "").replace(/\s+/g, " ").trim().slice(0, LABEL_MAX) || "Agent";
 
@@ -100,6 +113,7 @@ interface Row {
   revoked: number | null;
   exchange: string | null;
   oauth_client_id?: string | null;
+  agent_service?: string | null;
 }
 const fromRow = (r: Row): Grant => ({
   id: r.id,
@@ -108,6 +122,7 @@ const fromRow = (r: Row): Grant => ({
   scope: r.scope as Scope,
   docId: r.doc_id,
   expires: Number(r.expires),
+  ...(r.agent_service == null ? {} : { noEnd: true as const }),
   created: Number(r.created),
   lastUsed: r.last_used == null ? null : Number(r.last_used),
 });
@@ -153,12 +168,17 @@ export class Grants {
     });
   }
 
-  /** A new grant of `who`'s, within `ask` (check). The gate makes its token: the server never holds one. */
-  make(who: Maker, label: string | null | undefined, ask: Ask): Effect.Effect<Grant, ScopeError> {
+  /**
+   * A new grant of `who`'s, within `ask` (check); or the connected agent's, `service` (Directory.connectedAgent). The
+   * gate makes its token: the server never holds one.
+   */
+  make(who: Maker, label: string | null | undefined, ask: Ask | { service: string }): Effect.Effect<Grant, ScopeError> {
     return Effect.gen({ self: this }, function* () {
       if (who.via) return yield* new ScopeError({ message: NOT_FOR_AGENTS });
       const now = Date.now();
-      const { scope, docId, expires } = yield* this.check(who, ask, now);
+      const service = "service" in ask ? ask.service : null;
+      const { scope, docId, expires } =
+        "service" in ask ? { scope: "documents" as const, docId: null, expires: NO_END_MS } : yield* this.check(who, ask, now);
       const grant: Grant = {
         id: randomString(16, ALPHABET),
         login: who.login.toLowerCase(),
@@ -166,12 +186,13 @@ export class Grants {
         scope,
         docId,
         expires,
+        ...(service == null ? {} : { noEnd: true as const }),
         created: now,
         lastUsed: null,
       };
       yield* Effect.promise(() =>
         this.sql.run(
-          "INSERT INTO agent_grants (id, login, provider, subject, label, scope, doc_id, expires, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+          "INSERT INTO agent_grants (id, login, provider, subject, label, scope, doc_id, expires, created, agent_service) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
           grant.id,
           grant.login,
           who.provider,
@@ -180,7 +201,8 @@ export class Grants {
           scope,
           docId,
           expires,
-          now
+          now,
+          service
         )
       );
       yield* Effect.promise(() => this.changed(grant.login, grant.id));
@@ -200,13 +222,23 @@ export class Grants {
 
   /** When the live grant `id` of `login` ends, as its row says now (a renewed one: later than before); null: it is not live. */
   async ends(login: string, id: string, now = Date.now()): Promise<number | null> {
-    const rows = await this.sql.all<{ expires: number }>(
-      `SELECT expires FROM agent_grants WHERE id = ?1 AND login = ?3 AND ${LIVE}`,
+    const [row] = await this.sql.all<Pick<Row, "expires" | "agent_service">>(
+      `SELECT expires, agent_service FROM agent_grants WHERE id = ?1 AND login = ?3 AND ${LIVE}`,
       id,
       now,
       login.toLowerCase()
     );
-    return rows.length ? Number(rows[0]!.expires) : null;
+    return row && (await this.connected(row)) ? Number(row.expires) : null;
+  }
+
+  /**
+   * Whether a grant's agent may still have it: any but one of a connected agent that is no longer the connected one. (A
+   * change by an admin revoked the row as well; this is for the deploy's. A no is asked afresh: another isolate may
+   * hold the settings from before.)
+   */
+  private async connected(row: Pick<Row, "agent_service">): Promise<boolean> {
+    const service = row.agent_service ?? null;
+    return service == null || service == (await this.dir.connectedAgent()) || service == (await this.dir.connectedAgent({ fresh: true }));
   }
 
   /**
@@ -217,6 +249,7 @@ export class Grants {
     const [row] = await this.sql.all<Row>(`SELECT * FROM agent_grants WHERE id = ?1 AND ${LIVE}`, agent.g, now);
     // A scope that this code does not know (a row of other code) gives nothing: never a wider scope in its place.
     if (!row || row.provider != agent.p || row.subject != agent.sub || !SCOPES.includes(row.scope as Scope)) return null;
+    if (!(await this.connected(row))) return null;
     // One exchange of its code only (see the top). The grant's first token says which: in one statement, so that of
     // two first tokens at once only one does.
     const x = agent.x ?? null;
@@ -231,6 +264,16 @@ export class Grants {
     if (first.exchange != x) {
       await this.revoke(row.login, row.id, CODE_USED_TWICE, now);
       return null;
+    }
+    if (row.exchange == null && row.agent_service != null) {
+      const before = await this.sql.all<{ id: string }>(
+        `SELECT id FROM agent_grants WHERE login = ?1 AND ${LIVE} AND agent_service = ?3 AND created < ?4`,
+        row.login,
+        now,
+        row.agent_service,
+        row.created
+      );
+      for (const { id } of before) await this.revoke(row.login, id, CONNECTED_AGAIN, now);
     }
     if (row.last_used == null || now - Number(row.last_used) > TOUCH_MS) {
       await this.sql.run("UPDATE agent_grants SET last_used = ?2 WHERE id = ?1", row.id, now).catch(() => {});
@@ -324,6 +367,8 @@ export class Grants {
       );
       if (!row) return null;
       if (row.scope == "document") return yield* new ScopeError({ message: "A one-document token can't be widened." });
+      if (row.agent_service != null)
+        return yield* new ScopeError({ message: "The connected agent has your documents only, never admin power." });
       if (row.scope == scope) return fromRow(row);
       yield* Effect.promise(() =>
         this.sql.batch([
@@ -344,16 +389,18 @@ export class Grants {
    * all. One that ended or was revoked works no more, and isn't listed.
    */
   async list(login: string, limit: number, offset = 0, now = Date.now()): Promise<{ grants: Grant[]; total: number }> {
-    const mine = `login = ?1 AND ${LIVE}`;
+    const service = await this.dir.connectedAgent();
+    const mine = `login = ?1 AND ${LIVE} AND (agent_service IS NULL OR agent_service = ?3)`;
     const [rows, [count]] = await Promise.all([
       this.sql.all<Row>(
-        `SELECT * FROM agent_grants WHERE ${mine} ORDER BY created DESC, rowid DESC LIMIT ?3 OFFSET ?4`,
+        `SELECT * FROM agent_grants WHERE ${mine} ORDER BY created DESC, rowid DESC LIMIT ?4 OFFSET ?5`,
         login.toLowerCase(),
         now,
+        service,
         limit,
         offset
       ),
-      this.sql.all<{ n: number }>(`SELECT COUNT(*) AS n FROM agent_grants WHERE ${mine}`, login.toLowerCase(), now),
+      this.sql.all<{ n: number }>(`SELECT COUNT(*) AS n FROM agent_grants WHERE ${mine}`, login.toLowerCase(), now, service),
     ]);
     return { grants: rows.map(fromRow), total: Number(count!.n) };
   }

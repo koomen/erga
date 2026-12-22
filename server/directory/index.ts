@@ -8,6 +8,7 @@
 
 export * from "./access.ts";
 export * from "./activity.ts";
+export { CHOOSE_AGENT } from "./connected-agent.ts";
 export * from "./api-keys.ts";
 export * from "./directory.ts";
 export * from "./deploys.ts";

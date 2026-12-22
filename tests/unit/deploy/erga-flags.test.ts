@@ -289,11 +289,11 @@ test("setup validates --embedded-agent and --agent-service-* options and writes 
     "--deploys",
     "cloud",
     "--embedded-agent",
-    "service",
-    "--agent-service-kind",
     "quartermaster",
     "--agent-service-url",
     "https://agents.example.com/",
+    "--agent-service-connector",
+    "team-erga",
     "--agent-service-name",
     "Team Agent",
     "--agent-service-logo",
@@ -302,14 +302,14 @@ test("setup validates --embedded-agent and --agent-service-* options and writes 
   expect(ok.problems).toEqual([]);
   expect(missing(ok.answers)).toEqual([]);
   expect(JSON.parse(varsOf(ok.answers, undefined).SERVER_CONFIG)).toEqual({
-    embedded_agent: "service",
-    agent_service_kind: "quartermaster",
+    embedded_agent: "quartermaster",
     agent_service_url: "https://agents.example.com",
+    agent_service_connector: "team-erga",
     agent_service_name: "Team Agent",
     agent_service_logo: "https://agents.example.com/logo.svg",
   });
 
-  // --embedded-agent service requires --agent-service-url.
+  // --embedded-agent quartermaster requires --agent-service-url.
   const noUrl = readOptions("erga.example.com", [
     "--host",
     "cloudflare",
@@ -318,13 +318,13 @@ test("setup validates --embedded-agent and --agent-service-* options and writes 
     "--deploys",
     "local",
     "--embedded-agent",
-    "service",
+    "quartermaster",
   ]);
   expect(missing(noUrl.answers)).toContain(
-    "--agent-service-url <origin>: base address of the external agent service (required with --embedded-agent service)."
+    "--agent-service-url <origin>: Quartermaster's address (required with --embedded-agent quartermaster)."
   );
 
-  // --agent-service-* flags are refused without --embedded-agent service.
+  // --agent-service-* flags are refused without --embedded-agent quartermaster.
   const idleService = readOptions("erga.example.com", [
     "--host",
     "cloudflare",
@@ -338,7 +338,7 @@ test("setup validates --embedded-agent and --agent-service-* options and writes 
     "Team Agent",
   ]);
   expect(missing(idleService.answers)).toContain(
-    "--agent-service-url, --agent-service-name go with --embedded-agent service only: leave them out."
+    "--agent-service-url, --agent-service-name go with --embedded-agent quartermaster only: leave them out."
   );
 
   // Invalid URLs and unsafe logos are refused on parse.

@@ -202,14 +202,14 @@ export default function adminAgents(): void {
   liveList(list, { wire: (row) => (wire(row), agentsFresh(), times()) }, window.ergaView?.signal);
   // The Document LLM API's models' row too: a key's change changes it, and the setting's own.
   liveList(llmModels, { wire: llmFresh }, window.ergaView?.signal);
-  // Sidebar agent mode: show external agent-service rows, and the test of the connection, only when embedded_agent is "service".
+  // Sidebar agent mode: show external agent-service rows, and the test of the connection, only when the default agent is an external service.
   const embeddedSection = document.querySelector<HTMLElement>("section.embedded-agent");
   const test = embeddedSection?.querySelector<HTMLElement>(".service-test");
   const syncServiceRows = () => {
     const sel = embeddedSection?.querySelector<HTMLSelectElement>("#set-embedded_agent");
     const rows = embeddedSection?.querySelector<HTMLElement>("ol.service-only");
-    if (sel && rows) rows.hidden = sel.value != "service";
-    if (sel && test) test.hidden = sel.value != "service";
+    if (sel && rows) rows.hidden = sel.value == "builtin";
+    if (sel && test) test.hidden = sel.value == "builtin";
   };
   // Test the connection: this browser asks the service who it is, as the sidebar does, with the settings as saved.
   test?.querySelector("button")?.addEventListener("click", async () => {
@@ -218,11 +218,7 @@ export default function adminAgents(): void {
     const state = (await fetch("/api/agent?fresh").then((r) => r.json())) as AgentState;
     const s = state.service;
     line.textContent = s
-      ? serviceTestLine(s, await createServiceAdapter(s.kind, s.url, s.name).identify(), {
-          site: location.origin,
-          connectSet: !!embeddedSection?.querySelector<HTMLInputElement>("#set-agent_service_connect")?.value.trim(),
-          trusted: test.dataset.trusted == "1",
-        })
+      ? serviceTestLine(s, await createServiceAdapter(s.kind, s.url, s.name).identify(), location.origin)
       : (state.reason ?? "No agent service is set.");
   });
   embeddedSection?.addEventListener("change", (e) => {

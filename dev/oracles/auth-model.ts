@@ -407,7 +407,7 @@ export function specGrantHistoryLine(login: string, label: string): string {
 }
 
 // ============================================================================
-// 5. Trusted Client & Rule 1 Spec Model (Phase 0 / Phase 4)
+// 5. Connected Agent & Rule 1 Spec Model (Phase 0 / Phase 4)
 // ============================================================================
 
 export interface SpecAuthorizeInput {
@@ -416,7 +416,8 @@ export interface SpecAuthorizeInput {
   readonly method: "GET" | "POST";
   readonly redirectUri: string;
   readonly allowedRedirects: readonly string[];
-  readonly trustedRedirects: readonly string[];
+  /** The connected agent's redirect (Directory.connectedAgent). */
+  readonly service?: string;
   readonly requestedScope: "documents" | "admin";
   readonly agents?: AgentsMode;
 }
@@ -449,26 +450,26 @@ export function specIsAllowedRedirect(uri: string, extraAllowed: readonly string
 }
 
 /**
- * Target trusted-client + Rule 1 law:
- * - Rule 1 first: an agent caller NEVER authorizes or mints a token (403/401), even for a trusted redirect.
- * - Unallowed redirect is ALWAYS 400 (even if accidentally placed in trustedRedirects); when agents is `off`,
+ * Target connected-agent + Rule 1 law:
+ * - Rule 1 first: an agent caller NEVER authorizes or mints a token (403/401), even for the connected agent's redirect.
+ * - A redirect that is neither allowed nor the connected agent's is ALWAYS 400; when agents is `off`,
  *   loopback and built-in hosted-connector redirects are disallowed unless explicitly on `allowedRedirects`.
- * - Allowed + trusted redirect on GET by signed-in person silently grants STRICTLY `documents` scope (never `admin`).
- * - Allowed + untrusted redirect on GET renders the consent page (200) and creates zero grants until explicit POST.
+ * - The connected agent's redirect on GET by signed-in person silently grants STRICTLY `documents` scope (never `admin`).
+ * - Any other allowed redirect on GET renders the consent page (200) and creates zero grants until explicit POST.
  */
-export function specTrustedAuthorize(input: SpecAuthorizeInput): SpecAuthorizeDecision {
+export function specAuthorize(input: SpecAuthorizeInput): SpecAuthorizeDecision {
   if (input.callerKind === "agent") {
     return { outcome: "refused-agent-403", createsGrant: false, grantedScope: null };
   }
   if (input.callerKind === "none") {
     return { outcome: "unauth-signin", createsGrant: false, grantedScope: null };
   }
-  if (!specIsAllowedRedirect(input.redirectUri, input.allowedRedirects, input.agents)) {
+  const isService = input.redirectUri === input.service;
+  if (!isService && !specIsAllowedRedirect(input.redirectUri, input.allowedRedirects, input.agents)) {
     return { outcome: "refused-redirect-400", createsGrant: false, grantedScope: null };
   }
-  const isTrusted = input.trustedRedirects.includes(input.redirectUri);
   if (input.method === "GET") {
-    if (isTrusted) {
+    if (isService) {
       return { outcome: "silent-code-documents", createsGrant: true, grantedScope: "documents" };
     }
     return { outcome: "consent-page-200", createsGrant: false, grantedScope: null };

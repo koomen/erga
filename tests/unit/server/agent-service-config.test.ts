@@ -20,20 +20,20 @@ test("GET /api/agent defaults to builtin, refuses missing URL in service mode, a
   const def = (await (await s.fetch("http://127.0.0.1/api/agent")).json()) as Record<string, unknown>;
   expect(def).toEqual({ enabled: false, reason: "no API key" });
 
-  // Switching to service without a URL reports a clear disabled reason (no built-in API key prompt).
-  await Effect.runPromise(s.dir.config.set(ADMIN, "embedded_agent", "service"));
+  // Switching to Quartermaster without a URL reports a clear disabled reason (no built-in API key prompt).
+  await Effect.runPromise(s.dir.config.set(ADMIN, "embedded_agent", "quartermaster"));
   const missing = (await (await s.fetch("http://127.0.0.1/api/agent")).json()) as Record<string, unknown>;
   expect(missing).toEqual({
     enabled: false,
-    reason: "the embedded agent is set to an external service, but no service address is configured",
+    reason: "the default agent is Quartermaster, but no address is set for it",
   });
 
-  // Configuring URL alone uses default kind "quartermaster" and default display name "Agent service".
+  // Configuring URL alone uses the ID "erga" and the default display name "Agent service".
   await Effect.runPromise(s.dir.config.set(ADMIN, "agent_service_url", "https://agents.example.com/"));
   const minimal = (await (await s.fetch("http://127.0.0.1/api/agent")).json()) as Record<string, unknown>;
   expect(minimal).toEqual({
     enabled: true,
-    service: { kind: "quartermaster", url: "https://agents.example.com", name: "Agent service", emails: [], connect: "" },
+    service: { kind: "quartermaster", url: "https://agents.example.com", name: "Agent service", emails: [], connector: "erga" },
   });
 
   const builtin = s.platform.personAgent;
@@ -81,39 +81,32 @@ test("GET /api/agent defaults to builtin, refuses missing URL in service mode, a
       url: "https://agents.example.com",
       name: "Team Quartermaster",
       emails: ["tester@example.com"],
-      connect: "",
+      connector: "erga",
     },
     logo: "data:image/svg+xml,<svg/>",
   });
 
-  // The connect address (the service's page that signs a person in and gives the service its access here) goes to
-  // the pane only when it is a page of the service; an address that is no https page is refused.
-  const connectOf = async () =>
-    ((await (await s.fetch("http://127.0.0.1/api/agent")).json()) as { service: { connect: string } }).service.connect;
-  await Effect.runPromise(s.dir.config.set(ADMIN, "agent_service_connect", "https://agents.example.com/keychain/erga"));
-  expect(await connectOf()).toBe("https://agents.example.com/keychain/erga");
-  await Effect.runPromise(s.dir.config.set(ADMIN, "agent_service_connect", "https://elsewhere.example.com/keychain/erga"));
-  expect(await connectOf()).toBe("");
-  expect(Effect.runPromise(s.dir.config.set(ADMIN, "agent_service_connect", "javascript:alert(1)"))).rejects.toThrow();
-  await Effect.runPromise(s.dir.config.set(ADMIN, "agent_service_connect", ""));
+  // Erga's ID there goes with it.
+  await Effect.runPromise(s.dir.config.set(ADMIN, "agent_service_connector", "team-erga"));
+  const other = (await (await s.fetch("http://127.0.0.1/api/agent")).json()) as { service: { connector: string } };
+  expect(other.service.connector).toBe("team-erga");
 
   // /admin/agents and live row endpoints render the sidebar agent settings cleanly.
   const pageHtml = await (await s.fetch("http://127.0.0.1/admin/agents")).text();
-  expect(pageHtml).toContain("Sidebar agent");
+  expect(pageHtml).toContain("Embedded agent");
   // Plain words, and a test of the connection for the admin to press.
-  expect(pageHtml).toContain("The agent in the sidebar: Erga's own, or your organization's agent service.");
+  expect(pageHtml).toContain("Erga's embedded sidebar agent");
   for (const words of [
-    "Who answers",
-    "Kind of service",
-    "Where the service lives. It must be on the same site as this Erga and must allow this Erga to call it.",
+    "Default agent",
+    "Erga's ID in Quartermaster",
+    "Where the service lives. It must be on the same site as this Erga instance, and must allow this Erga to call it.",
     "What people see in the sidebar.",
     "The picture on the sidebar's round button.",
   ])
     expect(pageHtml).toContain(esc(words));
-  expect(pageHtml).toMatch(
-    /<p class="service-test" data-trusted="0"><button type="button" class="pill" id="service-test">Test the connection<\/button>/
-  );
+  expect(pageHtml).toMatch(/<p class="service-test"><button type="button" class="pill" id="service-test">Test the connection<\/button>/);
   expect(pageHtml).toContain('id="set-embedded_agent"');
+  for (const name of ["Built-in", "Quartermaster"]) expect(pageHtml).toContain(`>${name}</option>`);
   expect(pageHtml).toContain("https://agents.example.com");
   expect(pageHtml).toContain("Team Quartermaster");
 
@@ -127,8 +120,7 @@ test("GET /api/agent defaults to builtin, refuses missing URL in service mode, a
 test("deploy-locked embedded agent settings (SERVER_CONFIG) win over DB changes and show Locked on /admin/agents", async () => {
   const s = server({
     locked: {
-      embedded_agent: "service",
-      agent_service_kind: "quartermaster",
+      embedded_agent: "quartermaster",
       agent_service_url: "https://locked-agents.example.com",
       agent_service_name: "Locked Agent",
       agent_service_logo: "https://locked-agents.example.com/logo.svg",
@@ -140,7 +132,7 @@ test("deploy-locked embedded agent settings (SERVER_CONFIG) win over DB changes 
   const state = (await (await s.fetch("http://127.0.0.1/api/agent")).json()) as Record<string, unknown>;
   expect(state).toEqual({
     enabled: true,
-    service: { kind: "quartermaster", url: "https://locked-agents.example.com", name: "Locked Agent", emails: [], connect: "" },
+    service: { kind: "quartermaster", url: "https://locked-agents.example.com", name: "Locked Agent", emails: [], connector: "erga" },
     logo: "https://locked-agents.example.com/logo.svg",
   });
 

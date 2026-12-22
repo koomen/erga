@@ -643,13 +643,13 @@ defineOracle<string>({
             personCaller
           ),
         ]);
-        const TRUSTED = "https://trusted.example.com/cb";
-        const UNTRUSTED = "https://other.example.com/cb";
-        const silentOauthCfg = makeCfg({ agents: "oauth", redirects: [TRUSTED, UNTRUSTED], trustedRedirects: [TRUSTED] });
-        const silentBridgeCfg = makeCfg({ agents: "bridge", redirects: [TRUSTED, UNTRUSTED], trustedRedirects: [TRUSTED] });
-        const silentOffCfg = makeCfg({ agents: "off", redirects: [TRUSTED], trustedRedirects: [TRUSTED] });
-        const silentNoTrustBridgeCfg = makeCfg({ agents: "bridge", redirects: [TRUSTED], trustedRedirects: [] });
-        const silentAccessCfg = makeCfg({ idp: "access", agents: "oauth", redirects: [TRUSTED], trustedRedirects: [TRUSTED] });
+        const SERVICE = "https://trusted.example.com/cb";
+        const OTHER = "https://other.example.com/cb";
+        const silentOauthCfg = makeCfg({ agents: "oauth", redirects: [OTHER], service: SERVICE });
+        const silentBridgeCfg = makeCfg({ agents: "bridge", redirects: [OTHER], service: SERVICE });
+        const silentOffCfg = makeCfg({ agents: "off", service: SERVICE });
+        const silentNoServiceCfg = makeCfg({ agents: "bridge", redirects: [SERVICE] });
+        const silentAccessCfg = makeCfg({ idp: "access", agents: "oauth", service: SERVICE });
         const silentReq = (uri: string, extra: Partial<Req> = {}) =>
           makeReq({
             method: "GET",
@@ -669,8 +669,8 @@ defineOracle<string>({
           silentOauth,
           silentBridge,
           silentOffNoPriv,
-          silentUntrusted,
-          silentEmptyTrusted,
+          silentOther,
+          silentNoService,
           silentFramed,
           silentDeny,
           silentTokVerb,
@@ -679,19 +679,19 @@ defineOracle<string>({
           silentAccess,
           silentPostOffNoPriv,
         ] = await Promise.all([
-          after(silentReq(TRUSTED), silentOauthCfg, port, "code g1", personCaller),
-          after(silentReq(TRUSTED), silentBridgeCfg, port, "code g1", personCaller),
-          after(silentReq(TRUSTED), silentOffCfg, port, "code g1", personCaller),
-          after(silentReq(UNTRUSTED), silentBridgeCfg, port, "code g1", personCaller),
-          after(silentReq(TRUSTED), silentNoTrustBridgeCfg, port, "code g1", personCaller),
-          after(silentReq(TRUSTED, { headers: { "sec-fetch-dest": "iframe" } }), silentBridgeCfg, port, "code g1", personCaller),
-          after(silentReq(TRUSTED), silentBridgeCfg, port, "deny", personCaller),
-          after(silentReq(TRUSTED), silentBridgeCfg, port, `token g1 ${now + 3600}`, personCaller),
-          after(silentReq(TRUSTED), silentBridgeCfg, port, "code g1", agentCaller),
-          after(silentReq(TRUSTED), silentBridgeCfg, port, "code g1", { ...personCaller, i: null as unknown as number }),
-          after(silentReq(TRUSTED), silentAccessCfg, port, "code g1", personCaller),
+          after(silentReq(SERVICE), silentOauthCfg, port, "code g1", personCaller),
+          after(silentReq(SERVICE), silentBridgeCfg, port, "code g1", personCaller),
+          after(silentReq(SERVICE), silentOffCfg, port, "code g1", personCaller),
+          after(silentReq(OTHER), silentBridgeCfg, port, "code g1", personCaller),
+          after(silentReq(SERVICE), silentNoServiceCfg, port, "code g1", personCaller),
+          after(silentReq(SERVICE, { headers: { "sec-fetch-dest": "iframe" } }), silentBridgeCfg, port, "code g1", personCaller),
+          after(silentReq(SERVICE), silentBridgeCfg, port, "deny", personCaller),
+          after(silentReq(SERVICE), silentBridgeCfg, port, `token g1 ${now + 3600}`, personCaller),
+          after(silentReq(SERVICE), silentBridgeCfg, port, "code g1", agentCaller),
+          after(silentReq(SERVICE), silentBridgeCfg, port, "code g1", { ...personCaller, i: null as unknown as number }),
+          after(silentReq(SERVICE), silentAccessCfg, port, "code g1", personCaller),
           after(
-            silentReq(TRUSTED, { method: "POST", headers: { "sec-fetch-site": "same-origin" } }),
+            silentReq(SERVICE, { method: "POST", headers: { "sec-fetch-site": "same-origin" } }),
             silentOffCfg,
             port,
             "code g1",
@@ -702,7 +702,7 @@ defineOracle<string>({
           if (r?.status !== 302) return false;
           const u = new URL(r.headers.location);
           return (
-            `${u.origin}${u.pathname}` === TRUSTED &&
+            `${u.origin}${u.pathname}` === SERVICE &&
             Boolean(u.searchParams.get("code")) &&
             u.searchParams.get("state") === "s1" &&
             u.searchParams.get("iss") === iss
@@ -779,12 +779,12 @@ defineOracle<string>({
             afterRefOff === null &&
             afterCodeBridge?.status === 302 &&
             afterTokOff === null,
-          silentTrustedExact:
+          silentServiceExact:
             isSilentCode(silentOauth, `https://${cfg.shell}`) &&
             isSilentCode(silentBridge, `https://${cfg.shell}`) &&
             silentOffNoPriv === null &&
-            silentUntrusted === null &&
-            silentEmptyTrusted === null &&
+            silentOther === null &&
+            silentNoService === null &&
             silentFramed === null &&
             silentDeny === null &&
             silentTokVerb === null &&
@@ -833,7 +833,7 @@ defineOracle<string>({
       badSignedIn400: true,
       openFwdNoCookies: true,
       agentModesExact: true,
-      silentTrustedExact: true,
+      silentServiceExact: true,
     },
   }),
   check: (_h, trace, expected) => {

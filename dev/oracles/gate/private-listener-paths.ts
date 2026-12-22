@@ -6,7 +6,7 @@
 
 import { Arbitrary, Schema } from "effect";
 import { ALB_HEADERS, ALB_STRIP_HEADERS } from "../../../gate/alb.ts";
-import { callerOf, type Proven } from "../../../gate/caller.ts";
+import { callerOf, NO_END, type Proven } from "../../../gate/caller.ts";
 import { ASK, open, RESOURCE, seal, SERVER } from "../../../gate/core.ts";
 import { webPort } from "../../../gate/port.ts";
 import {
@@ -25,7 +25,7 @@ import { PLAN_KEY } from "../https-app.ts";
 const PRIV_KEY = "private-agent-listener-secret-key-32-chars-abcdef";
 const CONFIGURED = "https://embedded-agent.example.org/callback";
 const CONFIGURED_WITH_QUERY = "https://embedded-agent.example.org/callback?mode=1";
-const UNTRUSTED_CONFIGURED = "https://other-agent.example.org/callback";
+const OTHER_CONFIGURED = "https://other-agent.example.org/callback";
 const NOW_MS = 1_760_000_000_000;
 const NOW_S = Math.floor(NOW_MS / 1000);
 
@@ -80,7 +80,7 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
   law: {
     id: "GATE.PRIVATE_LISTENER.PATHS_AND_METADATA",
     statement:
-      "The standalone PrivateLink handler (`gate/private.ts`) enforces constant-time `>=32`-char `x-erga-private` verification, exact host and non-empty shell checks, duplicate-encoded query rejection (400), strict path allowlist (`/.well-known/oauth-*`, `/oauth/register`, `/oauth/token`, `/mcp`; 404 everywhere else including `/oauth/refresh`), configured-only redirects (never loopback/hosted or trusted-only bypass), PKCE S256 code exchange and live upstream refresh checks, Bearer `/mcp` forwarding with full gate/ALB/Access/Authorization/Cookie scrubbing, and browser `/oauth/authorize` code/deny signing.",
+      "The standalone PrivateLink handler (`gate/private.ts`) enforces constant-time `>=32`-char `x-erga-private` verification, exact host and non-empty shell checks, duplicate-encoded query rejection (400), strict path allowlist (`/.well-known/oauth-*`, `/oauth/register`, `/oauth/token`, `/mcp`; 404 everywhere else including `/oauth/refresh`), redirects only of the configuration and of the connected agent, whose tokens have no end of their own (never loopback/hosted), PKCE S256 code exchange and live upstream refresh checks, Bearer `/mcp` forwarding with full gate/ALB/Access/Authorization/Cookie scrubbing, and browser `/oauth/authorize` code/deny signing.",
     authority: "gate/private.ts",
   },
   arbitrary: Arbitrary.schema(PrivateListenerSchema),
@@ -157,7 +157,7 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
         const shell = `${plan.subLabel}.example.com`;
         const priv = `mcp.${shell}`;
         const expectedMeta = specPrivateMetadata(shell, priv);
-        const redirects = [CONFIGURED, CONFIGURED_WITH_QUERY, UNTRUSTED_CONFIGURED];
+        const redirects = [CONFIGURED, CONFIGURED_WITH_QUERY, OTHER_CONFIGURED];
         const baseMount: PrivateMount = { shell, host: priv, key: PRIV_KEY, edgeKey: () => PLAN_KEY, redirects, now: NOW_MS };
         const noop = async () => new Response("nope", { status: 500 });
         const send = (
@@ -489,7 +489,7 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
             authReq: extra.authReq ?? authReq!,
             caller,
             privateHost: priv,
-            trustedRedirects: extra.trustedRedirects,
+            service: extra.service,
             edgeKey: () => PLAN_KEY,
             maxDays: () => 7,
             nowSec: NOW_S,
@@ -498,7 +498,7 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
           silentRes,
           framedRes,
           frameDestRes,
-          untrustedGetRes,
+          otherGetRes,
           getDenyRes,
           headSilentRes,
           postDenyRes,
@@ -513,13 +513,13 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
                 fin("GET", "code g9", {
                   dest: "document",
                   answer: makeAnswer(() => (silentCancelled = true)),
-                  trustedRedirects: [CONFIGURED],
+                  service: CONFIGURED,
                 }),
-                fin("GET", "code g9", { dest: plan.framedDest, trustedRedirects: [CONFIGURED] }),
-                fin("GET", "code g9", { dest: "frame", trustedRedirects: [CONFIGURED] }),
-                fin("GET", "code g9", { trustedRedirects: [UNTRUSTED_CONFIGURED] }),
-                fin("GET", "deny", { trustedRedirects: [CONFIGURED] }),
-                fin("HEAD", "code g9", { trustedRedirects: [CONFIGURED] }),
+                fin("GET", "code g9", { dest: plan.framedDest, service: CONFIGURED }),
+                fin("GET", "code g9", { dest: "frame", service: CONFIGURED }),
+                fin("GET", "code g9", { service: OTHER_CONFIGURED }),
+                fin("GET", "deny", { service: CONFIGURED }),
+                fin("HEAD", "code g9", { service: CONFIGURED }),
                 fin("POST", "deny", { answer: makeAnswer(() => (denyCancelled = true)) }),
                 fin("POST", `code ${"g".repeat(64)}`, { authReq: authReqWithQuery }),
                 fin("POST", `code ${"g".repeat(65)}`),
@@ -567,7 +567,7 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
           code.startsWith("c.") &&
           framedRes === null &&
           frameDestRes === null &&
-          untrustedGetRes === null &&
+          otherGetRes === null &&
           getDenyRes === null &&
           headSilentRes === null &&
           postDenyRes?.status === 302 &&
@@ -668,8 +668,8 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
           tokPost(authForm({ code_verifier: "w".repeat(129) })),
           tokPost({ grant_type: "authorization_code", code, redirect_uri: CONFIGURED, client_id: "Embedded.abc123" }),
           tokPost(authForm({ client_id: "Other.123456" })),
-          tokPost(authForm({ redirect_uri: UNTRUSTED_CONFIGURED })),
-          tokPost(authForm(), { redirects: [UNTRUSTED_CONFIGURED] }),
+          tokPost(authForm({ redirect_uri: OTHER_CONFIGURED })),
+          tokPost(authForm(), { redirects: [OTHER_CONFIGURED] }),
           tokPost(authForm({ code: `${code.slice(0, -1)}${code.endsWith("A") ? "B" : "A"}` })),
           tokPost(authForm({ code: `${code}.extra` })),
           tokPost(authForm({ code: paddedB64Code })),
@@ -763,8 +763,8 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
           typeof openedAccess.x === "string" &&
           openedAccess.x.length === 16 &&
           openedRefresh?.k === "Embedded.abc123" &&
-          openedRefresh.u === NOW_S + 7 * 86400 &&
-          openedRefresh.e === NOW_S + 7 * 86400 &&
+          openedRefresh.u === NO_END &&
+          openedRefresh.e === NO_END &&
           tokShortGrant.status === 200 &&
           tokShortJson.expires_in === 600 &&
           code4096.length === 4096 &&

@@ -156,7 +156,7 @@ const nextIsOwn: Journey = async (w) => {
 };
 
 const PRIVATE_HOST = "mcp.erga.example.com";
-const PRIVATE_TRUSTED = "https://service.example.org/callback";
+const PRIVATE_SERVICE = "https://service.example.org/callback";
 
 /** AWS ALB + PrivateLink (`fromAlb` + `fromPrivate`): public edge blocks external agents & loopback/hosted redirects while privateHost serves configured OAuth + /mcp. */
 async function privateOffAgent(): Promise<string> {
@@ -165,8 +165,7 @@ async function privateOffAgent(): Promise<string> {
   const { albFetch, privFetch, jwt, albHeader } = await makeAlbPrivateHarness({
     shell,
     privateHost: PRIVATE_HOST,
-    redirects: [PRIVATE_TRUSTED],
-    trustedRedirects: [PRIVATE_TRUSTED],
+    service: PRIVATE_SERVICE,
   });
   const navHeaders = { [albHeader]: jwt, accept: "text/html", "sec-fetch-dest": "document", "sec-fetch-mode": "navigate" };
   // 1. Public ALB refuses /mcp, /tokens/new, /api/agent/bridge, and OAuth AS metadata/register/token.
@@ -210,19 +209,19 @@ async function privateOffAgent(): Promise<string> {
     new Request(`https://${PRIVATE_HOST}/oauth/register`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ client_name: "Private Service", redirect_uris: [PRIVATE_TRUSTED] }),
+      body: JSON.stringify({ client_name: "Private Service", redirect_uris: [PRIVATE_SERVICE] }),
     })
   );
   if (reg.status != 201) return `private register answered ${reg.status}`;
   const client = ((await reg.json()) as { client_id: string }).client_id;
   // 4. Browser top-level GET /oauth/authorize on shell silently redirects with code and iss=https://<privateHost>.
   const auth = await albFetch(
-    new Request(`${origin}/oauth/authorize?${new URLSearchParams({ ...WHOLE, client_id: client, redirect_uri: PRIVATE_TRUSTED })}`, {
+    new Request(`${origin}/oauth/authorize?${new URLSearchParams({ ...WHOLE, client_id: client, redirect_uri: PRIVATE_SERVICE })}`, {
       headers: navHeaders,
     })
   );
   const next = auth.headers.get("location");
-  if (auth.status != 302 || !next?.startsWith(PRIVATE_TRUSTED)) return `silent authorize gave ${auth.status} (${next ?? "none"})`;
+  if (auth.status != 302 || !next?.startsWith(PRIVATE_SERVICE)) return `silent authorize gave ${auth.status} (${next ?? "none"})`;
   const back = new URL(next);
   if (back.searchParams.get("iss") != `https://${PRIVATE_HOST}`) return `silent authorize iss=${back.searchParams.get("iss")}`;
   const code = back.searchParams.get("code") ?? "";
@@ -232,7 +231,7 @@ async function privateOffAgent(): Promise<string> {
     new Request(`https://${PRIVATE_HOST}/oauth/token`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: codeForm(client, code, { redirect_uri: PRIVATE_TRUSTED }),
+      body: codeForm(client, code, { redirect_uri: PRIVATE_SERVICE }),
     })
   );
   if (tokRes.status != 200) return `private token exchange answered ${tokRes.status}`;

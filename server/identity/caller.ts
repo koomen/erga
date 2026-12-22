@@ -11,12 +11,12 @@
 // HTTP header or cookie can forge a caller. worker/index.ts passes every request through `gated` (mount.ts), and
 // nothing else may call the app with an outside request.
 // Trap: the gate's settings (gateConfig) read the database only where the gate signs a session or agent credential
-// (the callback, /oauth/authorize, and /tokens/new). Each request passes here before the app, and a new server's first
+// (the callback, /oauth/authorize, and /tokens/new) or takes an agent's app's redirect (/oauth/register, /oauth/token). Each request passes here before the app, and a new server's first
 // ones come before its database has a table (worker/dev.ts, /__erga/migrate): a read on every path stops them all.
 
 import { albEndUrl } from "../../gate/alb.ts";
 import { callerOf, type Identity } from "../../gate/caller.ts";
-import { ASK, CALLBACK, type Config, HEALTH, SIGN_IN, SIGNED_OUT_AT, signInCookies } from "../../gate/core.ts";
+import { ASK, CALLBACK, type Config, HEALTH, REGISTER, SIGN_IN, SIGNED_OUT_AT, signInCookies, TOKEN_PATH } from "../../gate/core.ts";
 import { webPort } from "../../gate/port.ts";
 import { HttpServerResponse } from "effect/http";
 import { isLocal, overHttps } from "../../shared/http.ts";
@@ -127,6 +127,9 @@ export async function gateConfig(platform: Platform, url: URL): Promise<Config> 
   if (asked == OIDC && issuer) Object.assign(idp, issuer.idp);
   const app = platform.deploy.app ? platform.deploy.app + portOf(url) : "";
   const needsHours = url.pathname == CALLBACK || url.pathname == "/oauth/authorize" || url.pathname == "/tokens/new";
+  const service = ["/oauth/authorize", REGISTER, TOKEN_PATH].includes(url.pathname)
+    ? await platform.directory.connectedAgent({ fresh: true })
+    : null;
   return {
     key: await edgeKey(platform.secret),
     shell: apart ? app : app || host,
@@ -140,7 +143,7 @@ export async function gateConfig(platform: Platform, url: URL): Promise<Config> 
     ...(sso ? { health: HEALTH } : { chooser: "/auth/sign-in" }),
     agents: agentModeOf(platform),
     ...(platform.oauth?.redirects.length ? { redirects: platform.oauth.redirects } : {}),
-    ...(platform.oauth?.trustedRedirects.length ? { trustedRedirects: platform.oauth.trustedRedirects } : {}),
+    ...(service ? { service } : {}),
     ...(needsHours ? { hours: (await platform.directory.config.get("sign_in_days", { fresh: true })) * 24 } : {}),
     grantDays: GRANT_DAYS,
     tag: portOf(url).replace(":", "_"),

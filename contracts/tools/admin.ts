@@ -390,7 +390,7 @@ export const ADMIN_TOOL_SPECS = {
     parameters: Schema.Struct({
       action: Schema.Literals(["add", "role", "remove"]).annotate({
         description:
-          "add (provider, handle, role; before they ever signed in too), role (role), remove (person: deletes a waiting invite; login: takes a user off the list of people who can sign in, their account stays)",
+          "add (provider, handle, role; before they ever signed in too), role (role), remove (person: deletes a waiting invite; login: takes a user off the list of people who can sign in and ends the default agent's access to their documents, which behind Cloudflare Access only its policy does; their account stays)",
       }),
       provider: Schema.optionalKey(ACCOUNT_PROVIDER),
       handle: Schema.optionalKey(

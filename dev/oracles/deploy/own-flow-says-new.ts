@@ -120,10 +120,9 @@ const NOTHING: Answers = {
   signInDays: "",
   agents: "",
   oauthRedirects: [],
-  trustedRedirects: [],
   embeddedAgent: "",
-  agentServiceKind: "",
   agentServiceUrl: "",
+  agentServiceConnector: "",
   agentServiceName: "",
   agentServiceLogo: "",
   pages: "",
@@ -152,11 +151,11 @@ export const NEW_SITUATIONS: Situation[] = [
     args: [
       ...["--host", "Cloudflare", "--sign-in", "SSO", "--team", "Acme.cloudflareaccess.com", "--aud", AUD.toUpperCase()],
       ...["--sign-in-days", "7", "--account", ORG.toUpperCase(), "--repo", "https://example.com/team/erga.git", "--branch", "release/v1.0"],
-      ...["--agents", "Bridge", "--embedded-agent", "Service", "--agent-service-kind", "Quartermaster"],
+      ...["--agents", "Bridge", "--embedded-agent", "Quartermaster", "--agent-service-connector", "team-erga"],
       ...["--agent-service-url", "https://agents.example.com/", "--agent-service-name", " Helper ", "--agent-service-logo"],
       ...["https://example.com/logo.png", "--pages", "Example-Pages.com", "--deploys", "Cloud", "--auto-deploy", "Commits"],
       ...["--keep", "Ada=Ada@Example.com", "--keep", "bo=bo@example.com", "--oauth-redirect", "https://app.example.net/cb"],
-      ...["--oauth-redirect", "https://app.example.net/cb", "--trusted-redirect", "https://app.example.net/cb", "--dry-run"],
+      ...["--oauth-redirect", "https://app.example.net/cb", "--dry-run"],
     ],
     says: {
       problems: [],
@@ -173,10 +172,9 @@ export const NEW_SITUATIONS: Situation[] = [
         signInDays: "7",
         agents: "bridge",
         oauthRedirects: ["https://app.example.net/cb"],
-        trustedRedirects: ["https://app.example.net/cb"],
-        embeddedAgent: "service",
-        agentServiceKind: "quartermaster",
+        embeddedAgent: "quartermaster",
         agentServiceUrl: "https://agents.example.com",
+        agentServiceConnector: "team-erga",
         agentServiceName: "Helper",
         agentServiceLogo: "https://example.com/logo.png",
         pages: "example-pages.com",
@@ -197,7 +195,7 @@ export const NEW_SITUATIONS: Situation[] = [
           "branch",
           "agents",
           "embeddedAgent",
-          "agentServiceKind",
+          "agentServiceConnector",
           "agentServiceUrl",
           "agentServiceName",
           "agentServiceLogo",
@@ -239,10 +237,9 @@ export const NEW_SITUATIONS: Situation[] = [
     args: [
       ...["--host", "azure", "--sign-in", "github", "--repo", "-x", "--branch", "a..b", "--account", "", "--team", "-acme"],
       ...["--aud", "short", "--issuer", "http://idp.example.com", "--client", "erga client", "--logout-param", "client_id"],
-      ...["--sign-in-days", "31", "--agents", "on", "--embedded-agent", "remote", "--agent-service-kind", "agui"],
+      ...["--sign-in-days", "31", "--agents", "on", "--embedded-agent", "service", "--agent-service-connector", "/keychain/erga"],
       ...["--agent-service-url", "", "--agent-service-name", "", "--agent-service-logo", "", "--pages", "shared"],
       ...["--deploys", "manual", "--auto-deploy", "all", "--keep", "ada", "--oauth-redirect", "http://app.example.net/cb"],
-      ...["--trusted-redirect", "https://app.example.net/cb#token"],
     ],
     says: {
       problems: [
@@ -258,8 +255,8 @@ export const NEW_SITUATIONS: Situation[] = [
         '--logout-param: "client_id" isn\'t a sign-out query parameter name (e.g. logout_uri).',
         '--sign-in-days: "31" isn\'t a whole number of days from 1 to 30.',
         "--agents: agents is off, bridge, or oauth.",
-        "--embedded-agent: embedded-agent is builtin or service.",
-        "--agent-service-kind: agent-service-kind is quartermaster.",
+        "--embedded-agent: embedded-agent is builtin or quartermaster.",
+        "--agent-service-connector: must be only the ID, such as erga: 2 to 40 lowercase letters, digits and hyphens, a letter first",
         "--agent-service-url: agent-service-url must be an origin like https://agents.example.com.",
         "--agent-service-name: agent-service-name must be a non-empty display name.",
         "--agent-service-logo: agent-service-logo must be an https:// image URL or data:image/... URL.",
@@ -268,7 +265,6 @@ export const NEW_SITUATIONS: Situation[] = [
         "--auto-deploy: auto-deploy is off, releases or commits.",
         "--keep: \"ada\" isn't <username>=<address>: an account's username on the server, and its person's email address at the organization's sign-in.",
         '--oauth-redirect: "http://app.example.net/cb" isn\'t a valid OAuth redirect URI (use https:// or http://localhost, with no # fragment).',
-        '--trusted-redirect: "https://app.example.net/cb#token" isn\'t a valid OAuth redirect URI (use https:// or http://localhost, with no # fragment).',
       ],
       answers: {
         ...NOTHING,
@@ -286,7 +282,7 @@ export const NEW_SITUATIONS: Situation[] = [
           "signInDays",
           "agents",
           "embeddedAgent",
-          "agentServiceKind",
+          "agentServiceConnector",
           "agentServiceUrl",
           "agentServiceName",
           "agentServiceLogo",
@@ -375,26 +371,26 @@ export const NEW_SITUATIONS: Situation[] = [
     },
   },
   {
-    name: "an agent service needs its address",
-    args: [...NEW, "--embedded-agent", "service"],
+    name: "Quartermaster needs its address",
+    args: [...NEW, "--embedded-agent", "quartermaster"],
     says: {
-      missing: ["--agent-service-url <origin>: base address of the external agent service (required with --embedded-agent service)."],
+      missing: ["--agent-service-url <origin>: Quartermaster's address (required with --embedded-agent quartermaster)."],
     },
   },
   {
-    name: "one option of the agent service without --embedded-agent service does nothing",
+    name: "one option of the agent service without --embedded-agent quartermaster does nothing",
     args: [...NEW, "--agent-service-name", "Helper"],
-    says: { missing: ["--agent-service-name goes with --embedded-agent service only: leave it out."] },
+    says: { missing: ["--agent-service-name goes with --embedded-agent quartermaster only: leave it out."] },
   },
   {
     name: "each option of the agent service with the built-in agent does nothing",
     args: [
       ...[...NEW, "--embedded-agent", "builtin", "--agent-service-logo", "https://example.com/logo.png", "--agent-service-name", "Helper"],
-      ...["--agent-service-url", "https://agents.example.com", "--agent-service-kind", "quartermaster"],
+      ...["--agent-service-url", "https://agents.example.com", "--agent-service-connector", "erga"],
     ],
     says: {
       missing: [
-        "--agent-service-kind, --agent-service-url, --agent-service-name, --agent-service-logo go with --embedded-agent service only: leave them out.",
+        "--agent-service-url, --agent-service-connector, --agent-service-name, --agent-service-logo go with --embedded-agent quartermaster only: leave them out.",
       ],
     },
   },
@@ -404,41 +400,6 @@ export const NEW_SITUATIONS: Situation[] = [
     says: {
       missing: [
         "--auto-deploy goes with --deploys cloud only: leave it out. (bun erga track <host> --auto-deploy sets the mode of an instance that deploys from a machine.)",
-      ],
-    },
-  },
-  {
-    name: "a trusted redirect must be an allowed one too",
-    args: [...NEW, "--trusted-redirect", "https://app.example.net/cb", "--trusted-redirect", "https://claude.ai/api/mcp/auth_callback"],
-    says: {
-      missing: [
-        "--trusted-redirect https://app.example.net/cb must also be an allowed redirect URI: pass --oauth-redirect https://app.example.net/cb too.",
-      ],
-    },
-  },
-  {
-    name: "a trusted redirect that an agent's app may have anyway, or the server's own, needs no --oauth-redirect",
-    args: [
-      ...[...NEW, "--trusted-redirect", "http://localhost:8080/cb", "--trusted-redirect", `https://${HOST}/oauth/device/done`],
-      ...["--trusted-redirect", "https://app.example.net/cb", "--oauth-redirect", "https://app.example.net/cb"],
-    ],
-    says: { missing: [] },
-  },
-  {
-    name: "with --agents off no agent's app has a redirect, and with bridge no hosted app has one",
-    args: [...NEW, "--agents", "off", "--trusted-redirect", "http://localhost:8080/cb"],
-    says: {
-      missing: [
-        "--trusted-redirect http://localhost:8080/cb must also be an allowed redirect URI: pass --oauth-redirect http://localhost:8080/cb too.",
-      ],
-    },
-  },
-  {
-    name: "with --agents bridge a hosted app's redirect is not allowed by itself",
-    args: [...NEW, "--agents", "bridge", "--trusted-redirect", "https://claude.ai/api/mcp/auth_callback"],
-    says: {
-      missing: [
-        "--trusted-redirect https://claude.ai/api/mcp/auth_callback must also be an allowed redirect URI: pass --oauth-redirect https://claude.ai/api/mcp/auth_callback too.",
       ],
     },
   },
@@ -777,9 +738,9 @@ export const NEW_SITUATIONS: Situation[] = [
   },
   {
     name: "a run again with other answers writes each setting that differs, and deploys again",
-    args: [...NEW, "--agents", "off", "--oauth-redirect", "https://app.example.net/cb", "--trusted-redirect", "https://app.example.net/cb"],
+    args: [...NEW, "--agents", "off", "--oauth-redirect", "https://app.example.net/cb"],
     seen: { ...RUNS, ...entry(), github: "gh-app-1" },
-    says: { state: { at: "update", vars: ["GITHUB_CLIENT_ID", "EXTERNAL_AGENTS", "OAUTH_REDIRECTS", "OAUTH_TRUSTED_REDIRECTS"] } },
+    says: { state: { at: "update", vars: ["GITHUB_CLIENT_ID", "EXTERNAL_AGENTS", "OAUTH_REDIRECTS"] } },
   },
   {
     name: "a run again with single sign-on changes the sign-in and the settings' defaults",

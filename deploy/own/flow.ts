@@ -45,7 +45,7 @@
 // observes again; a run again goes on from where the last one stopped. A dry run stops before the first step that
 // makes something, and prints the plan.
 
-import { ACCESS_OPEN, allowedRedirect } from "../../gate/core.ts";
+import { ACCESS_OPEN } from "../../gate/core.ts";
 import { parseRedirectList } from "../../shared/oauth-redirects.ts";
 import type { AutoMode } from "../deployer/tags";
 import {
@@ -217,8 +217,8 @@ export const OPTION_NAMES: Record<TextAnswer, string> = {
   signInDays: "--sign-in-days",
   agents: "--agents",
   embeddedAgent: "--embedded-agent",
-  agentServiceKind: "--agent-service-kind",
   agentServiceUrl: "--agent-service-url",
+  agentServiceConnector: "--agent-service-connector",
   agentServiceName: "--agent-service-name",
   agentServiceLogo: "--agent-service-logo",
   pages: "--pages",
@@ -251,10 +251,6 @@ export function missing(a: Answers): string[] {
   if (sso(a) && !issuer && !a.team) need.push(`For Cloudflare Access: ${accessSteps(a.host)}`);
   if (issuer && !access && !a.issuer) need.push("--issuer <URL>: the issuer URL of the organization's sign-in (OpenID Connect).");
   if (issuer && !access && !a.client) need.push("--client <ID>: Erga's client ID at the organization's sign-in.");
-  for (const uri of a.trustedRedirects) {
-    if (!allowedRedirect(uri, { https: true, shell: a.host, agents: agentsOf(a), redirects: a.oauthRedirects }))
-      need.push(`--trusted-redirect ${uri} must also be an allowed redirect URI: pass --oauth-redirect ${uri} too.`);
-  }
   if (a.where == "cloudflare" && !pagesOf(a))
     need.push("--pages <domain>: a separate domain of the Cloudflare account, for the documents' pages.");
   // An option that does nothing with the other answers stops the command: it is never left out silently.
@@ -271,10 +267,10 @@ export function missing(a: Answers): string[] {
     need.push(
       "--sign-in-days is only where Cloudflare Access holds the session (--sign-in sso --team): leave it out. Elsewhere an admin sets how long a sign-in lasts on the server's Sign-in page."
     );
-  if (a.embeddedAgent == "service" && !a.agentServiceUrl)
-    need.push("--agent-service-url <origin>: base address of the external agent service (required with --embedded-agent service).");
-  if (a.embeddedAgent != "service")
-    idle(["agentServiceKind", "agentServiceUrl", "agentServiceName", "agentServiceLogo"], "with --embedded-agent service only");
+  if (a.embeddedAgent == "quartermaster" && !a.agentServiceUrl)
+    need.push("--agent-service-url <origin>: Quartermaster's address (required with --embedded-agent quartermaster).");
+  if (a.embeddedAgent != "quartermaster")
+    idle(["agentServiceUrl", "agentServiceConnector", "agentServiceName", "agentServiceLogo"], "with --embedded-agent quartermaster only");
   if (a.where && !a.deploys)
     need.push("--deploys cloud or --deploys local: who deploys each new release: a deployer in your account, or you with bun erga deploy.");
   if (a.auto && a.deploys == "local")
@@ -312,21 +308,15 @@ function filled(a: Answers, s: Seen): Partial<Answers> {
     for (const [k, v] of Object.entries(was) as [TextAnswer, string][]) if (a[k] != v) (fill as Record<string, string>)[k] = v;
     // (A list that is none fills nothing: withAdmin stops there.)
     const saved = savedRedirects(a, s);
-    if (!("problem" in saved)) {
-      if (!a.oauthRedirects.length && saved.allowed.length) fill.oauthRedirects = saved.allowed;
-      if (!a.trustedRedirects.length && saved.trusted.length) fill.trustedRedirects = saved.trusted;
-    }
+    if (!("problem" in saved) && !a.oauthRedirects.length && saved.allowed.length) fill.oauthRedirects = saved.allowed;
   }
   return fill;
 }
 
-/** The redirect URIs of the instance's entry: the allowed ones and the trusted ones; or why a setting of them is no list. */
-function savedRedirects(a: Answers, s: Seen): { allowed: string[]; trusted: string[] } | { problem: string } {
+/** The allowed redirect URIs of the instance's entry; or why the setting of them is no list. */
+function savedRedirects(a: Answers, s: Seen): { allowed: string[] } | { problem: string } {
   try {
-    return {
-      allowed: parseRedirectList(s.vars?.OAUTH_REDIRECTS, "OAUTH_REDIRECTS"),
-      trusted: parseRedirectList(s.vars?.OAUTH_TRUSTED_REDIRECTS, "OAUTH_TRUSTED_REDIRECTS"),
-    };
+    return { allowed: parseRedirectList(s.vars?.OAUTH_REDIRECTS, "OAUTH_REDIRECTS") };
   } catch (e) {
     return {
       problem: `This clone's entry of ${a.host} has a setting that setup can't read: ${(e as Error).message} Correct it in .erga/config.json, then run this again.`,

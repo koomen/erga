@@ -5,6 +5,7 @@
 
 import * as Effect from "effect/Effect";
 import {
+  CHOOSE_AGENT,
   type AccessRule,
   type ConfigEntry,
   ConfigError,
@@ -51,6 +52,9 @@ const OAUTH = Object.keys(PROVIDERS) as Provider[];
 const LINKS_GO = ": this deletes every share link";
 /** The same for a reset: the default is off, unless the deploy gave another. */
 const LINKS_MAY_GO = `: if that turns it off, ${LINKS_GO.slice(2)}`;
+/** What another choice of the default agent does besides (connected-agent.ts), in the same question. */
+const AGENT_CHANGES =
+  ": this ends the default agent's access for everyone who connected it, and an outside agent chosen here may read and edit the documents of each person who connects it";
 /** A stricter sign-in rule: where anyone signed in before, a share with "*" was kept and counted for nothing (Directory.org). */
 const KEPT_COUNT = ": a share with everyone that a document kept while anyone could sign in counts again";
 const proceeds = (args: Record<string, unknown>) =>
@@ -166,10 +170,7 @@ export const ADMIN_OPERATIONS = byContract([
       const url = String(entry.value);
       if (!url) return { reachable: null, message: "No agent service address is set on /admin/agents." };
       // Settings are writable by agents. The server only contacts origins specified by the deploy.
-      const oauth = platform?.oauth;
-      const listed = [...(oauth?.redirects ?? []), ...(oauth?.trustedRedirects ?? [])].some(
-        (uri) => URL.canParse(uri) && new URL(uri).origin === url
-      );
+      const listed = (platform?.oauth?.redirects ?? []).some((uri) => URL.canParse(uri) && new URL(uri).origin === url);
       if (!entry.locked && url !== entry.default && !listed)
         return {
           reachable: null,
@@ -222,6 +223,7 @@ export const ADMIN_OPERATIONS = byContract([
       (args.reset === true
         ? `Put the server's setting ${said(args.key)} back to its default${args.key == "public_sharing" ? LINKS_MAY_GO : ""}${proceeds(args)}`
         : `Set the server's setting ${said(args.key)} to ${said(args.value)}${args.key == "public_sharing" && args.value === false ? LINKS_GO : ""}${proceeds(args)}`) +
+      (CHOOSE_AGENT.includes(String(args.key)) ? AGENT_CHANGES : "") +
       (typeof args.used === "number"
         ? `. You've already used ${args.used.toLocaleString("en-US")} tokens on server keys today. Your agent will stop on those keys until midnight UTC.`
         : ""),

@@ -6,7 +6,6 @@ import { checkServiceAgent, reloadUntil, restoreSettingArgs, serviceSettingsFrom
 test("service-agent live check reads unwrapped tool() settings, skips only when locked/missing, and restores changed settings on failure", async () => {
   const rows = [
     { key: "embedded_agent", value: "builtin", default: "builtin", source: "default", locked: false },
-    { key: "agent_service_kind", value: "quartermaster", default: "quartermaster", source: "default", locked: false },
     { key: "agent_service_url", value: "https://prior.example.com", default: "", source: "set", locked: false },
     { key: "agent_service_name", value: "Prior Agent", default: "", source: "set", locked: false },
     { key: "agent_service_logo", value: "", default: "", source: "default", locked: false },
@@ -38,20 +37,18 @@ test("service-agent live check reads unwrapped tool() settings, skips only when 
   });
   expect(res).toEqual({ ok: false, note: "simulated browser error" });
   const setCalls = calls.filter((c) => c.name == "set_setting").map((c) => c.args);
-  // First 5 calls configure the fake service; last 5 restore in reverse order (embedded_agent first).
-  expect(setCalls.slice(0, 5).map((a) => a.key)).toEqual([
-    "agent_service_kind",
+  // First 4 calls configure the fake service; last 4 restore in reverse order (embedded_agent first).
+  expect(setCalls.slice(0, 4).map((a) => a.key)).toEqual([
     "agent_service_url",
     "agent_service_name",
     "agent_service_logo",
     "embedded_agent",
   ]);
-  expect(setCalls.slice(5)).toEqual([
+  expect(setCalls.slice(4)).toEqual([
     { key: "embedded_agent", reset: true },
     { key: "agent_service_logo", reset: true },
     { key: "agent_service_name", value: "Prior Agent" },
     { key: "agent_service_url", value: "https://prior.example.com" },
-    { key: "agent_service_kind", reset: true },
   ]);
 });
 

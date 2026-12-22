@@ -1,7 +1,7 @@
 // OAuth mode end-to-end flow and redirect allowlist + Rule 1 oracles,
 // imported by dev/oracles/gate/agents-core-laws.ts.
 //   1. OAuth mode end-to-end flow on `gate/mounts/web.ts`.
-//   2. Allowed/disallowed redirects, consent page on untrusted redirects, and AGENTS.md Rule 1 (no agent authorizes or mints tokens).
+//   2. Allowed/disallowed redirects, consent page on every redirect but the connected agent's, and AGENTS.md Rule 1 (no agent authorizes or mints tokens).
 
 import { Arbitrary, Effect, Schema } from "effect";
 import { after, gate, RESOURCE, seal, SERVER, TOKEN } from "../../../gate/core.ts";
@@ -21,7 +21,7 @@ import {
   planReq,
   withCaller,
 } from "../https-app.ts";
-import { specIsAllowedRedirect, specTrustedAuthorize } from "../auth-model.ts";
+import { specIsAllowedRedirect, specAuthorize } from "../auth-model.ts";
 
 let cachedOauthWorker: World | null = null;
 let cachedOauthPeer: World | null = null;
@@ -288,7 +288,7 @@ function redirectUriOf(plan: RedirectRule1): string {
     case "loopback":
       return `http://127.0.0.1:${plan.portNum}/cb`;
     case "unlisted-https":
-      return "https://untrusted.example.org/callback";
+      return "https://unlisted.example.org/callback";
     case "fragment":
       return `http://127.0.0.1:${plan.portNum}/cb#frag`;
     case "javascript":
@@ -301,12 +301,12 @@ function redirectUriOf(plan: RedirectRule1): string {
 }
 
 defineOracle<RedirectRule1, RedirectRule1, RedirectRule1Obs>({
-  id: "gate.trusted-client.allowed-redirects-and-rule1",
+  id: "gate.connected-agent.allowed-redirects-and-rule1",
   owns: ["gate/core.ts", "gate/agents.ts", "server/identity/authorize.ts", "server/identity/tokens-page.ts", "server/identity/grants.ts"],
   law: {
-    id: "GATE.TRUSTED_CLIENT.REDIRECTS_AND_RULE1",
+    id: "GATE.CONNECTED_AGENT.REDIRECTS_AND_RULE1",
     statement:
-      "Disallowed redirect URIs are refused (400) on /oauth/register and /oauth/authorize; allowed untrusted redirects (including Config.redirects) render the consent page (200) without creating a grant; agents of any scope are always refused on /oauth/authorize, /tokens/new, Grants.make, and after() (Rule 1).",
+      "Disallowed redirect URIs are refused (400) on /oauth/register and /oauth/authorize; allowed redirects of other than the connected agent (including Config.redirects) render the consent page (200) without creating a grant; agents of any scope are always refused on /oauth/authorize, /tokens/new, Grants.make, and after() (Rule 1).",
     authority:
       "AGENTS.md Rule 1; gate/core.ts; gate/agents.ts; server/identity/authorize.ts; server/identity/tokens-page.ts; server/identity/grants.ts",
   },
@@ -344,22 +344,20 @@ defineOracle<RedirectRule1, RedirectRule1, RedirectRule1Obs>({
   model: (plan) => {
     const uri = redirectUriOf(plan);
     const allowed = specIsAllowedRedirect(uri, [EXTRA_REDIRECT]);
-    const auth = specTrustedAuthorize({
+    const auth = specAuthorize({
       callerKind: "person",
       callerIsAdmin: true,
       method: "GET",
       redirectUri: uri,
       allowedRedirects: [EXTRA_REDIRECT],
-      trustedRedirects: [],
       requestedScope: "documents",
     });
-    const agentAuth = specTrustedAuthorize({
+    const agentAuth = specAuthorize({
       callerKind: "agent",
       callerIsAdmin: true,
       method: "GET",
       redirectUri: EXTRA_REDIRECT,
       allowedRedirects: [EXTRA_REDIRECT],
-      trustedRedirects: [],
       requestedScope: "documents",
     });
     return {
@@ -532,22 +530,20 @@ defineOracle<RedirectRule1, RedirectRule1, RedirectRule1Obs>({
       drive(plan, observe) {
         const uri = redirectUriOf(plan);
         const allowed = specIsAllowedRedirect(uri, [EXTRA_REDIRECT]);
-        const auth = specTrustedAuthorize({
+        const auth = specAuthorize({
           callerKind: "person",
           callerIsAdmin: true,
           method: "GET",
           redirectUri: uri,
           allowedRedirects: [EXTRA_REDIRECT],
-          trustedRedirects: [],
           requestedScope: "documents",
         });
-        const agentAuth = specTrustedAuthorize({
+        const agentAuth = specAuthorize({
           callerKind: "agent",
           callerIsAdmin: true,
           method: "GET",
           redirectUri: EXTRA_REDIRECT,
           allowedRedirects: [EXTRA_REDIRECT],
-          trustedRedirects: [],
           requestedScope: "documents",
         });
         observe("obs", {
@@ -567,18 +563,18 @@ defineOracle<RedirectRule1, RedirectRule1, RedirectRule1Obs>({
     project: (trace) => trace.find((o) => o.checkpoint === "obs")?.value,
   },
   check: (_plan, trace, expected) =>
-    differs("GATE.TRUSTED_CLIENT.REDIRECTS_AND_RULE1", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
+    differs("GATE.CONNECTED_AGENT.REDIRECTS_AND_RULE1", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
   calibrations: [
     {
       name: "catches-unlisted-redirect-accepted",
-      law: "GATE.TRUSTED_CLIENT.REDIRECTS_AND_RULE1",
+      law: "GATE.CONNECTED_AGENT.REDIRECTS_AND_RULE1",
       history: "unlisted-https-refused",
       corrupt: (trace) =>
         trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as RedirectRule1Obs), authorizeStatus: 200 } } : o)),
     },
     {
       name: "catches-agent-minting-token-rule1",
-      law: "GATE.TRUSTED_CLIENT.REDIRECTS_AND_RULE1",
+      law: "GATE.CONNECTED_AGENT.REDIRECTS_AND_RULE1",
       history: "configured-extra-redirect-shows-consent",
       corrupt: (trace) =>
         trace.map((o) =>

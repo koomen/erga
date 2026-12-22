@@ -676,7 +676,7 @@ function makeGrantsEnv(opts: { isAdmin: boolean; docReadable: boolean }) {
       id TEXT PRIMARY KEY, login TEXT NOT NULL, provider TEXT NOT NULL, subject TEXT NOT NULL,
       label TEXT NOT NULL, scope TEXT NOT NULL, doc_id TEXT,
       expires INTEGER NOT NULL, created INTEGER NOT NULL, last_used INTEGER, revoked INTEGER,
-      exchange TEXT, oauth_client_id TEXT
+      exchange TEXT, oauth_client_id TEXT, agent_service TEXT
     );
     CREATE UNIQUE INDEX agent_grants_oauth_client ON agent_grants (provider, subject, oauth_client_id) WHERE oauth_client_id IS NOT NULL;
     CREATE TABLE device_codes (
@@ -705,6 +705,7 @@ function makeGrantsEnv(opts: { isAdmin: boolean; docReadable: boolean }) {
       },
     },
     config: { get: async () => GRANT_DAYS },
+    connectedAgent: async () => null,
     find: async (id: string) => (id === "doc-1" ? { id: "doc-1" } : null),
     access: async () => opts.docReadable,
     publish: async (items: { key: string }[]) => {

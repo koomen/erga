@@ -379,11 +379,11 @@ export const COMMENT_OPERATIONS = byContract([
       if (!via && (call.op === "add" || call.op === "reply" || call.op === "edit")) {
         const cfg = caller.dir.config;
         const mode = yield* Effect.promise(() => cfg.get("embedded_agent"));
-        if (mode === "service") {
+        if (mode === "quartermaster") {
           [address, handle] = yield* Effect.promise(() => Promise.all([cfg.get("agent_service_url"), cfg.get("agent_service_handle")]));
         }
         const tag = tagged(call.text, handle);
-        if (tag && mode === "service") {
+        if (tag && mode === "quartermaster") {
           if (call.op === "edit") call.triggers = ["@agent", handle];
           // The generic tag follows a connected session if selected. An explicit handle always wins.
           const platform = yield* platformOf(caller);

@@ -553,7 +553,7 @@ defineOracle<
         );
 
         let sawUpstream: { caller: { kind: string; p?: string; sub?: string; email?: string }; headers: Headers } | null = null;
-        const trusted = "https://agent.example.org/cb";
+        const service = "https://agent.example.org/cb";
         const challenge = "a".repeat(43);
         const cookieHeader = `${ALB_COOKIE_PREFIX}-0=abc; ${ALB_COOKIE_PREFIX}-1=def; ${ALB_NONCE_COOKIE}=xyz; theme=dark`;
         let req: Request;
@@ -668,7 +668,7 @@ defineOracle<
             break;
           case "privateAuthDupKey":
             req = new Request(
-              `https://erga.example.com/oauth/authorize?response_type=code&client_id=A&client%5Fid=B&redirect_uri=${encodeURIComponent(trusted)}&code_challenge=${challenge}&code_challenge_method=S256`,
+              `https://erga.example.com/oauth/authorize?response_type=code&client_id=A&client%5Fid=B&redirect_uri=${encodeURIComponent(service)}&code_challenge=${challenge}&code_challenge_method=S256`,
               { headers: { [ALB_HEADER]: validJwt } }
             );
             break;
@@ -680,7 +680,7 @@ defineOracle<
             break;
           case "privateAuthSilentCode":
             req = new Request(
-              `https://erga.example.com/oauth/authorize?response_type=code&client_id=Agent.1&redirect_uri=${encodeURIComponent(trusted)}&code_challenge=${challenge}&code_challenge_method=S256&state=s1`,
+              `https://erga.example.com/oauth/authorize?response_type=code&client_id=Agent.1&redirect_uri=${encodeURIComponent(service)}&code_challenge=${challenge}&code_challenge_method=S256&state=s1`,
               {
                 headers: {
                   [ALB_HEADER]: validJwt,
@@ -693,7 +693,7 @@ defineOracle<
             break;
           case "privateAuthCrossSiteImg":
             req = new Request(
-              `https://erga.example.com/oauth/authorize?response_type=code&client_id=Agent.1&redirect_uri=${encodeURIComponent(trusted)}&code_challenge=${challenge}&code_challenge_method=S256&state=s1`,
+              `https://erga.example.com/oauth/authorize?response_type=code&client_id=Agent.1&redirect_uri=${encodeURIComponent(service)}&code_challenge=${challenge}&code_challenge_method=S256&state=s1`,
               {
                 headers: {
                   [ALB_HEADER]: validJwt,
@@ -716,8 +716,7 @@ defineOracle<
             ...(withPrivate
               ? {
                   privateHost: "mcp.erga.example.com",
-                  redirects: [trusted],
-                  trustedRedirects: [trusted],
+                  service: async () => service,
                   edgeKey: () => "edge-key-for-alb-boundary-test-0123456789",
                 }
               : {}),

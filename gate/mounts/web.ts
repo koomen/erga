@@ -136,8 +136,10 @@ export async function handle(request: Request, m: Mount): Promise<Response> {
       q.headers[EXCHANGE] = await seal(m.port, c.key, "v", a.agent, Math.floor(q.now / 1000) + 60);
       a = await gate(q, c, m.port);
     } else {
-      return new Response(JSON.stringify({ error: "invalid_grant" }), {
-        status: 400,
+      // Erga gave no answer about the grant (an outage): the app keeps its refresh token, and tries again.
+      const down = verified.status >= 500;
+      return new Response(JSON.stringify({ error: down ? "temporarily_unavailable" : "invalid_grant" }), {
+        status: down ? 503 : 400,
         headers: {
           "content-type": "application/json",
           "cache-control": "no-store",

@@ -103,7 +103,7 @@ export async function agentsPage(platform: Platform, session: Session) {
     config
       .get("embedded_agent")
       .then((m) =>
-        settingsSection(platform, session, PAGE_SETTINGS.agentService, "agents-service", { more: "service-only", hidden: m != "service" })
+        settingsSection(platform, session, PAGE_SETTINGS.agentService, "agents-service", { more: "service-only", hidden: m == "builtin" })
       ),
     config
       .get("agent_keys")
@@ -122,11 +122,11 @@ export async function agentsPage(platform: Platform, session: Session) {
     here: "agents",
     body: `
   <section class="embedded-agent" aria-labelledby="embedded-agent-head" data-mode="${esc(embeddedMode)}">
-    <h3 class="sub-head" id="embedded-agent-head">Sidebar agent</h3>
-    <p class="lede">The agent in the sidebar: Erga's own, or your organization's agent service.</p>
+    <h3 class="sub-head" id="embedded-agent-head">Embedded agent</h3>
+    <p class="lede">Erga's embedded sidebar agent</p>
     ${embeddedAgent}
     ${agentService}
-    <p class="service-test" data-trusted="${platform.oauth?.trustedRedirects.length ? 1 : 0}"${embeddedMode == "service" ? "" : " hidden"}><button type="button" class="pill" id="service-test">Test the connection</button> <span class="hint" role="status"></span></p>
+    <p class="service-test"${embeddedMode == "builtin" ? " hidden" : ""}><button type="button" class="pill" id="service-test">Test the connection</button> <span class="hint" role="status"></span></p>
   </section>
   <section aria-labelledby="page-head" class="credentials">
     <ol class="rows settings">

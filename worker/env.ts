@@ -112,10 +112,8 @@ export interface Env {
    * Unset defaults to "oauth"; any other value prevents the server from starting.
    */
   EXTERNAL_AGENTS?: string;
-  /** Extra allowed OAuth redirect URIs (JSON array or comma/whitespace list), for external agent services. */
+  /** Extra allowed OAuth redirect URIs (JSON array or comma/whitespace list), for agents other than the connected one (the setting embedded_agent). */
   OAUTH_REDIRECTS?: string;
-  /** Deploy-trusted OAuth redirect URIs (subset of allowed redirects) that authorize silently for documents scope only. */
-  OAUTH_TRUSTED_REDIRECTS?: string;
   /** Optional AWS PrivateLink agent listener hostname (e.g. mcp.erga.example.com). */
   PRIVATE_AGENT_HOST?: string;
   /** Secret header value the EC2 private agent listener proves itself to Erga with (x-erga-private). */

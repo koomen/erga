@@ -1,17 +1,17 @@
 // Standalone AWS PrivateLink agent boundary (`:8082`) and browser `/oauth/authorize` code signing:
-// Imports only `./caller.ts` (35-line in-memory `WeakMap<Request, Proven>`) and `./metadata.ts` (the metadata's
+// Imports only `./caller.ts` (in-memory `WeakMap<Request, Proven>`) and `./metadata.ts` (the metadata's
 // methods, which imports nothing) so reviewers auditing AWS ALB + PrivateLink read `gate/caller.ts`,
 // `gate/metadata.ts`, `gate/alb.ts`, this file, and `server/identity/{mount,mode}.ts`.
 //
 // Serves strictly:
 //   - GET|HEAD `/.well-known/oauth-protected-resource` (and `/mcp` suffix); OPTIONS: a preflight's 204; else 405
 //   - GET|HEAD `/.well-known/oauth-authorization-server`; OPTIONS and other methods as above (`gate/metadata.ts`)
-//   - POST|OPTIONS     `/oauth/register` (RFC 7591 DCR, configured redirects only)
+//   - POST|OPTIONS     `/oauth/register` (RFC 7591 DCR, configured redirects and the connected agent's only)
 //   - POST|OPTIONS     `/oauth/token` (PKCE S256 `authorization_code` and live-checked `refresh_token`)
 //   - *                `/mcp` (Bearer-authenticated agent requests only; scrubs all private/ALB headers, Authorization, and Cookie)
 // Every other path (including `/oauth/refresh`, `/oauth/authorize`, `/documents`, `/admin`, `/_edge/*`) returns 404.
 
-import { withCaller } from "./caller.ts";
+import { NO_END, withCaller } from "./caller.ts";
 import { metadataMethod } from "./metadata.ts";
 
 /** Shared secret header injected by EC2's private nginx listener (`:8082`). Never accepted from outside. */
@@ -126,6 +126,10 @@ const readBody = async (request: Request): Promise<string> => {
   return body.length <= 8192 ? body : "";
 };
 
+/** The redirects an agent's app may use here: the configured ones, and the connected agent's. */
+export const withService = (redirects: readonly string[] = [], service?: string | null): readonly string[] =>
+  service ? [...redirects, service] : redirects;
+
 export interface PrivateAuthRequest {
   client: string;
   redirect: string;
@@ -133,7 +137,7 @@ export interface PrivateAuthRequest {
   state?: string;
 }
 
-/** Strict OAuth `/oauth/authorize` query validator for ALB + PrivateLink (configured `redirects` only, never loopback/hosted). */
+/** Strict OAuth `/oauth/authorize` query validator for ALB + PrivateLink (the given `redirects` only, never loopback/hosted). */
 export function parsePrivateAuthorize(search: string, redirects: readonly string[] = []): PrivateAuthRequest | "dup" | null {
   const { query, dup } = parseQuery(search.startsWith("?") ? search.slice(1) : search);
   if (dup) return "dup";
@@ -160,18 +164,19 @@ export interface FinishPrivateAuthorize {
   authReq: PrivateAuthRequest;
   caller: { p: string; sub: string };
   privateHost: string;
-  trustedRedirects?: readonly string[];
+  /** The connected agent's redirect URI (gate/core.ts, Config.service). */
+  service?: string | null;
   edgeKey: () => Promise<string> | string;
   maxDays: () => Promise<number> | number;
   nowSec: number;
 }
 
-/** Signs a browser `/oauth/authorize` `code` or `deny` redirect for `privateHost` (POST consent or silent top-level GET for trusted redirects). */
+/** Signs a browser `/oauth/authorize` `code` or `deny` redirect for `privateHost` (POST consent, or silent top-level GET for the connected agent). */
 export async function finishPrivateAuthorize(o: FinishPrivateAuthorize): Promise<Response | null> {
   const [verb, grant] = o.ask.split(" ");
   const method = o.request.method;
   const framed = /^(i?frame|object|embed|fencedframe)$/.test(o.request.headers.get("sec-fetch-dest") ?? "");
-  const silent = method == "GET" && verb == "code" && !framed && !!o.trustedRedirects?.includes(o.authReq.redirect);
+  const silent = method == "GET" && verb == "code" && !framed && !!o.service && o.authReq.redirect == o.service;
   if (method != "POST" && !silent) return null;
   const iss = `https://${o.privateHost}`;
   const back = (extra: Record<string, string>) =>
@@ -193,7 +198,7 @@ export async function finishPrivateAuthorize(o: FinishPrivateAuthorize): Promise
         k: o.authReq.client,
         r: o.authReq.redirect,
         ch: o.authReq.challenge,
-        u: o.nowSec + (await o.maxDays()) * 86400,
+        u: silent ? NO_END : o.nowSec + (await o.maxDays()) * 86400,
       },
       o.nowSec + 60
     );
@@ -214,6 +219,8 @@ export interface PrivateMount {
   edgeKey: () => Promise<string> | string;
   /** Configured redirect URIs permitted for private agents. */
   redirects?: readonly string[];
+  /** The connected agent's redirect URI (gate/core.ts, Config.service), as the settings say now: asked only where a redirect counts. */
+  service?: () => Promise<string | null>;
   /** Optional wall-clock override in ms (for deterministic tests). */
   now?: number;
 }
@@ -244,7 +251,7 @@ export async function fromPrivate(
   const path = url.pathname;
   const method = request.method;
   const origin = `https://${priv}`;
-  const redirects = opts.redirects ?? [];
+  const allowed = async () => withService(opts.redirects, await opts.service?.());
 
   // 1. OAuth 2.1 / MCP discovery metadata (RFC 9728 + RFC 8414).
   if (path == RESOURCE || path == `${RESOURCE}/mcp` || path == SERVER) {
@@ -274,7 +281,7 @@ export async function fromPrivate(
     );
   }
 
-  // 2. Dynamic Client Registration (RFC 7591), configured redirects only.
+  // 2. Dynamic Client Registration (RFC 7591), configured redirects and the connected agent's only.
   if (path == REGISTER) {
     if (method == "OPTIONS") return plain(204, null, CORS);
     if (method != "POST") return plain(405, "POST only");
@@ -285,6 +292,7 @@ export async function fromPrivate(
     const uris = m && Array.isArray(m.redirect_uris) ? m.redirect_uris : null;
     if (!uris || !uris.length || uris.length > 10)
       return json(400, { error: "invalid_client_metadata", error_description: "redirect_uris: one to ten addresses" });
+    const redirects = await allowed();
     for (const u of uris) {
       if (typeof u != "string" || u.length > 500 || u.includes("#") || !redirects.includes(u))
         return json(400, { error: "invalid_redirect_uri", error_description: "Only configured redirect URIs are allowed." });
@@ -319,7 +327,7 @@ export async function fromPrivate(
     if (f.grant_type == "authorization_code") {
       const code = await open<Grant & { r: string; ch: string }>(key, "c", f.code, nowSec);
       const verifier = f.code_verifier ?? "";
-      if (code && code.r == f.redirect_uri && redirects.includes(code.r) && /^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) {
+      if (code && code.r == f.redirect_uri && (await allowed()).includes(code.r) && /^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) {
         if (same(await sha256(verifier), code.ch)) {
           const x = (await hmac(key, `exchange.${crypto.randomUUID()}`)).slice(0, 16);
           g = { ...code, x };
@@ -336,6 +344,8 @@ export async function fromPrivate(
       const check = withCaller(new Request(`${origin}${REFRESH}`, { method: "POST" }), { kind: "agent", ...who });
       const verified = await upstream(check);
       await verified.body?.cancel();
+      // Erga gave no answer about the grant (an outage): the app keeps its refresh token, and tries again.
+      if (verified.status >= 500) return json(503, { error: "temporarily_unavailable" });
       if (verified.status != 200 || verified.headers.get(ASK)?.split(" ")[0] != "refresh") return json(400, { error: "invalid_grant" });
     }
     const exp = Math.min(nowSec + HOUR, g.u);

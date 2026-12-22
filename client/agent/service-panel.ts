@@ -5,7 +5,7 @@
 
 import { historyStep, joinHistory, localMessage, type Reading, type HistoryEvent } from "./service-history";
 import { emptyLog, reduce, type LogEvent, type LogItem } from "../../contracts/http/agent-log";
-import type { AgentServiceKind } from "../../shared/agent-service";
+import { type AgentServiceKind, quartermasterConnect } from "../../shared/agent-service";
 import { ms } from "../../shared/browser/timescale";
 import { quartermasterAdapter } from "./quartermaster";
 import {
@@ -15,6 +15,7 @@ import {
   connectionCard,
   connectionLine,
   connectStep,
+  direct,
   switchCard,
   viaConnect,
   type ConnectEvent,
@@ -46,7 +47,7 @@ export interface ServicePanelHooks {
   runs(list: readonly AgentServiceThreadSummary[], current: string | null, scope: string | null): void;
   /** Reports whether a remote run is currently active (enables the Stop button). */
   activeRun(runId: string | null): void;
-  /** Opens a page of the service (its sign-in, a connect address) in a small window of its own; null if the browser opened none. */
+  /** Opens a page of the service (its sign-in, a connection) in a small window of its own; null if the browser opened none. */
   open(url: string): ServiceWindow | null;
 }
 
@@ -111,15 +112,16 @@ export function createServiceAdapter(kind: AgentServiceKind, baseUrl: string, na
 }
 
 /**
- * `emails`: the Erga person's verified addresses (service-connect.ts, asPerson); `connect`: the service's connect
- * address, or "" (viaConnect).
+ * `emails`: the Erga person's verified addresses (service-connect.ts, asPerson); `connector`: the ID that the service has
+ * this Erga under.
  */
 export function servicePanel(
   adapter: AgentServiceAdapter,
   doc: string | null,
   hooks: ServicePanelHooks,
-  { emails, connect }: { readonly emails: readonly string[]; readonly connect: string }
+  { emails, connector }: { readonly emails: readonly string[]; readonly connector: string }
 ): ServicePanel {
+  const connect = quartermasterConnect(adapter.baseUrl, connector);
   type Thread = {
     scope: string;
     log: ReturnType<typeof emptyLog>;
@@ -142,9 +144,10 @@ export function servicePanel(
   let win: ServiceWindow | null = null;
   /** The connection cards that the log shows, by their id. */
   let cards = new Map<string, AgentServiceConnection>();
-  const card = (c: AgentServiceConnection) => {
+  const card = (asked: AgentServiceConnection, on = cards) => {
+    const c = direct(asked, connector, connect);
     const item = connectionCard(adapter.name, c, connect);
-    cards.set(item.id, c);
+    on.set(item.id, c);
     return item;
   };
   const shown = ({ kind: _, ...item }: ReturnType<typeof card>): LogEvent => ({ t: "tool", ...item });
@@ -187,9 +190,7 @@ export function servicePanel(
     let cur = run;
     for (const ev of events) {
       if (ev.type == "CONNECT_REQUEST") {
-        const item = connectionCard(adapter.name, ev.connection, connect);
-        thread.cards.set(item.id, ev.connection);
-        apply(thread, shown(item));
+        apply(thread, shown(card(ev.connection, thread.cards)));
       }
       const next = serviceRunStep(cur, ev);
       cur = next.run;
@@ -277,7 +278,7 @@ export function servicePanel(
     const items = joinHistory(thread.log.items, state.items);
     if (state.items.length && !items.some(localMessage)) {
       cards.clear();
-      items.push(...state.connections.map(card));
+      items.push(...state.connections.map((c) => card(c)));
     }
     thread.log.items = items;
     const run = stale ? activeRunId : state.activeRunId;
@@ -363,7 +364,7 @@ export function servicePanel(
     hooks.off(conn.reason, conn.at == "unreachable" ? undefined : conn.signIn, conn.at == "unreachable");
     // Not signed in, with a page to sign in on: the Connect card is all the pane shows.
     if (conn.at == "signed-out" && conn.signIn && before.at != "connecting")
-      hooks.items([conn.other ? switchCard(adapter.name, conn.other, emails[0]) : connectCard(adapter.name, !!connect)], false);
+      hooks.items([conn.other ? switchCard(adapter.name, conn.other, emails[0]) : connectCard(adapter.name)], false);
   }
 
   /** Who the browser is at the service, for this pane: nobody, when it is not the Erga person. */
@@ -442,7 +443,7 @@ export function servicePanel(
           if (account.ok || !account.unreachable) await step({ t: "identity", id: account });
           return account.ok ? "The account changed" : account.reason;
         }
-        const res = await adapter.startRun({ threadRef: target, text, page, origin: location.origin, connect, idempotencyKey: id });
+        const res = await adapter.startRun({ threadRef: target, text, page, origin: location.origin, connector, idempotencyKey: id });
         if (!res.ok) {
           if (res.unauthorized && current === thread) void this.load();
           return res.unconfirmed ? undefined : res.reason;

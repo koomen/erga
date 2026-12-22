@@ -59,7 +59,20 @@
 // (`gate/caller.ts`: `WeakMap<Request, Proven>`), never an HTTP header.
 
 import { SIGNED_OUT_HTML } from "./alb.ts";
-import { agentAfter, agentBlocked, type AgentMode, agents, asked, DEVICE_DONE, FORM, REFRESH, RESOURCE, SERVER } from "./agents.ts";
+import {
+  agentAfter,
+  agentBlocked,
+  type AgentMode,
+  agents,
+  asked,
+  DEVICE_DONE,
+  FORM,
+  REFRESH,
+  REGISTER,
+  RESOURCE,
+  SERVER,
+  TOKEN_PATH,
+} from "./agents.ts";
 import { type Caller, type Identity, NOBODY, type Proven } from "./caller.ts";
 import {
   cookie,
@@ -95,7 +108,7 @@ import { PRIVATE } from "./private.ts";
 export { EXCHANGE, formOf, GATE_COOKIES, isPage, open, parseForm, PRIVATE, respond, seal, SIGN_IN_DAYS, SIGN_IN_DAYS_MAX, TOKEN, typed };
 export { agents, allowedRedirect, clientLabel, type AgentMode } from "./agents.ts";
 export { type Caller, type Identity, NOBODY, type Proven };
-export { DEVICE_DONE, FORM, REFRESH, RESOURCE, SERVER };
+export { DEVICE_DONE, FORM, REFRESH, REGISTER, RESOURCE, SERVER, TOKEN_PATH };
 
 /** The gate's tools, from where it runs. Each text result is base64url. */
 export interface Port {
@@ -148,8 +161,11 @@ export interface Config {
   agents: AgentMode;
   /** OAuth redirect URIs an agent's app may use, besides this computer's (loopback). */
   redirects?: string[];
-  /** Deploy-trusted redirect URIs (subset of allowed redirects) that may silently receive a documents-only code on top-level GET /oauth/authorize. */
-  trustedRedirects?: string[];
+  /**
+   * The connected agent's redirect URI, which an admin or the deploy chose (Directory.connectedAgent): allowed, and a
+   * top-level GET /oauth/authorize gives it a documents-only code with no approval page, for access with no end.
+   */
+  service?: string;
   /** The shell cookie's hours (SIGN_IN_DAYS, as hours), and a grant's days (30). */
   hours?: number;
   grantDays?: number;

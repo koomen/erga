@@ -2,6 +2,7 @@
 // with no proof (its metadata, registration, the token endpoint), and the check of an authorization request (`asked`),
 // which the core's `pass` and `after` use.
 
+import { NO_END } from "./caller.ts";
 import type { Answer, Caller, Config, Port, Req } from "./core.ts";
 import {
   B64,
@@ -43,13 +44,11 @@ const LOOPBACK_URI = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/[\x21-
 /** Hosted MCP apps' own OAuth callbacks, allowed only when agents == "oauth". */
 const HOSTED_URI =
   /^https:\/\/(antigravity\.google\/oauth-callback|claude\.(ai|com)\/api\/mcp\/auth_callback|chatgpt\.com\/connector_platform_oauth_redirect)$/;
-export const allowedRedirect = (
-  u: string,
-  c: Pick<Config, "https" | "shell" | "redirects" | "trustedRedirects"> & { agents?: AgentMode }
-) =>
+export const allowedRedirect = (u: string, c: Pick<Config, "https" | "shell" | "redirects" | "service"> & { agents?: AgentMode }) =>
   (c.agents != "off" &&
     (LOOPBACK_URI.test(u) || u == `${scheme(c)}${c.shell}${DEVICE_DONE}` || (c.agents != "bridge" && HOSTED_URI.test(u)))) ||
-  !!(c.redirects && c.redirects.includes(u));
+  !!(c.redirects && c.redirects.includes(u)) ||
+  (!!c.service && u == c.service);
 
 /** An authorization request's values, if they are whole: a client, a redirect it may have, a PKCE challenge (S256). */
 export function asked(q: Req, c: Config) {
@@ -267,7 +266,7 @@ async function token(q: Req, c: Config, p: Port, now: number): Promise<Answer> {
 
 /**
  * Signs agent credentials asked by Erga (`x-erga-gate`) in `after`: refresh pass,
- * OAuth authorize `code`/`deny` (POST consent or top-level GET for a deploy-trusted redirect), and pasted `token`.
+ * OAuth authorize `code`/`deny` (POST consent or top-level GET for the connected agent), and pasted `token`.
  */
 export async function agentAfter(
   q: Req,
@@ -286,17 +285,12 @@ export async function agentAfter(
     return { headers: Object.assign({ [TOKEN]: v }, NO_STORE), cookies: [] };
   }
   const silent =
-    !!(c.trustedRedirects && c.trustedRedirects.length) &&
-    q.method == "GET" &&
-    q.path == "/oauth/authorize" &&
-    verb == "code" &&
-    !framed(q);
+    !!c.service && q.method == "GET" && q.path == "/oauth/authorize" && q.query.redirect_uri == c.service && verb == "code" && !framed(q);
   if (who.kind != "person" || who.i == null || (!silent && q.method != "POST") || elsewhere(q, c)) return null;
   const maxH = Math.min((c.grantDays != null ? c.grantDays : 30) * 24, c.hours != null ? c.hours : SIGN_IN_DAYS * 24);
   const days = now + maxH * HOUR;
   if (q.path == "/oauth/authorize") {
     const a = asked(q, c);
-    if (silent && !(a && c.trustedRedirects && c.trustedRedirects.includes(a.redirect))) return null;
     if (a) {
       const iss = `${scheme(c)}${c.shell}`;
       const back = (o: Record<string, string>) => ({
@@ -310,7 +304,7 @@ export async function agentAfter(
           p,
           c.key,
           "c",
-          { p: who.p, sub: who.sub, g, k: a.client, r: a.redirect, ch: a.challenge, u: days },
+          { p: who.p, sub: who.sub, g, k: a.client, r: a.redirect, ch: a.challenge, u: silent ? NO_END : days },
           now + 60
         );
         return back({ code });

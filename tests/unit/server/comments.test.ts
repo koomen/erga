@@ -428,7 +428,7 @@ test("one external handle routes a saved edit once, then only its author's follo
   await handle("@QM");
   const address = "https://example.com";
   await set("agent_service_url", address);
-  await set("embedded_agent", "service");
+  await set("embedded_agent", "quartermaster");
   await ada("comment", { action: "edit", comment: old.comments[0].id, text: "@qm edited" });
   expect((await ada("comment", { action: "reply", thread: old.id, text: "follow up" })).agent).toEqual({ working: true });
   asked.length = 0;
@@ -457,7 +457,7 @@ test("one external handle routes a saved edit once, then only its author's follo
   await set("embedded_agent", "builtin");
   await ada("comment", { ...reply, text: "@agent after changing the site" });
   expect(asked).toHaveLength(1);
-  await set("embedded_agent", "service");
+  await set("embedded_agent", "quartermaster");
   await handle("");
   expect((await ada("comment", { action: "add", page: "index", text: "@qm" })).service).toBeUndefined();
   await ada("comment", { ...reply, text: "@agent" });

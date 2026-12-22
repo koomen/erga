@@ -9,12 +9,11 @@ import { type Target, targetFacts } from "../hosts/cloudflare/pipeline";
 import { type AgentMode, CALLBACK } from "../../gate/core.ts";
 import { LOGOUT_PARAM } from "../../gate/sso.ts";
 import {
-  AGENT_SERVICE_KINDS,
   EMBEDDED_AGENT_MODES,
+  validAgentServiceConnector,
   validAgentServiceLogo,
   validAgentServiceName,
   validAgentServiceUrl,
-  type AgentServiceKind,
   type EmbeddedAgentMode,
 } from "../../shared/agent-service.ts";
 import { validRedirectUri } from "../../shared/oauth-redirects.ts";
@@ -50,16 +49,14 @@ export interface Answers {
   signInDays: string;
   /** --agents: external agents switch ("off", "bridge", or "oauth"; "": default "oauth"). */
   agents: AgentMode | "";
-  /** --oauth-redirect <uri> (repeatable): extra allowed OAuth redirect URIs for external agent services. */
+  /** --oauth-redirect <uri> (repeatable): extra allowed OAuth redirect URIs, for agents that each person approves. */
   oauthRedirects: string[];
-  /** --trusted-redirect <uri> (repeatable): deploy-trusted OAuth redirect URIs that authorize silently for documents scope only. */
-  trustedRedirects: string[];
-  /** --embedded-agent builtin|service: whether the sidebar pane runs Erga's built-in agent or an external agent service. */
+  /** --embedded-agent builtin|quartermaster: the default agent, in the sidebar pane: Erga's built-in one, or an external service, approved for everyone. */
   embeddedAgent: EmbeddedAgentMode | "";
-  /** --agent-service-kind <kind>: protocol adapter when --embedded-agent service (default: quartermaster). */
-  agentServiceKind: AgentServiceKind | "";
   /** --agent-service-url <origin>: base origin of the external agent service. */
   agentServiceUrl: string;
+  /** --agent-service-connector <id>: the ID that the service has this Erga under (default: erga). */
+  agentServiceConnector: string;
   /** --agent-service-name <name>: display name shown in the sidebar pane. */
   agentServiceName: string;
   /** --agent-service-logo <url>: custom logo URL (https:// or data:image/...) for the round agent button. */
@@ -99,7 +96,7 @@ export interface Keep {
 }
 
 /** The answers that an option gives as text. */
-export type TextAnswer = Exclude<keyof Answers, "allowSameSitePages" | "remote" | "keep" | "oauthRedirects" | "trustedRedirects" | "given">;
+export type TextAnswer = Exclude<keyof Answers, "allowSameSitePages" | "remote" | "keep" | "oauthRedirects" | "given">;
 
 export const noAnswers = (host: string): Answers => ({
   host,
@@ -116,10 +113,9 @@ export const noAnswers = (host: string): Answers => ({
   signInDays: "",
   agents: "",
   oauthRedirects: [],
-  trustedRedirects: [],
   embeddedAgent: "",
-  agentServiceKind: "",
   agentServiceUrl: "",
+  agentServiceConnector: "",
   agentServiceName: "",
   agentServiceLogo: "",
   pages: "",
@@ -201,12 +197,12 @@ export function parseAnswer(key: TextAnswer, raw: string): { value: string } | {
       return is(low == "off" || low == "bridge" || low == "oauth", low, "agents is off, bridge, or oauth.");
     case "embeddedAgent":
       return is((EMBEDDED_AGENT_MODES as readonly string[]).includes(low), low, `embedded-agent is ${EMBEDDED_AGENT_MODES.join(" or ")}.`);
-    case "agentServiceKind":
-      return is((AGENT_SERVICE_KINDS as readonly string[]).includes(low), low, `agent-service-kind is ${AGENT_SERVICE_KINDS.join(", ")}.`);
     case "agentServiceUrl": {
       if (!v) return { problem: "agent-service-url must be an origin like https://agents.example.com." };
       return validAgentServiceUrl(v);
     }
+    case "agentServiceConnector":
+      return validAgentServiceConnector(v);
     case "agentServiceName": {
       if (!v) return { problem: "agent-service-name must be a non-empty display name." };
       return validAgentServiceName(v);
@@ -220,7 +216,7 @@ export function parseAnswer(key: TextAnswer, raw: string): { value: string } | {
   }
 }
 
-/** Reads one --oauth-redirect or --trusted-redirect URI (https:// or http:// loopback, no fragment). */
+/** Reads one --oauth-redirect URI (https:// or http:// loopback, no fragment). */
 export function parseRedirectUri(raw: string): { value: string } | { problem: string } {
   const valid = validRedirectUri(raw);
   return valid
@@ -382,18 +378,18 @@ export function ssoSetting(a: Answers, oidc?: Endpoints | null): string | null {
 const ACCESS_SIGN_IN_DAYS_MAX = 30;
 
 /** The names of the plain settings that varsOf gives: what the answers decide in an entry. */
-export const ANSWER_VARS = ["GITHUB_CLIENT_ID", "SSO", "EXTERNAL_AGENTS", "OAUTH_REDIRECTS", "OAUTH_TRUSTED_REDIRECTS", "SERVER_DEFAULTS"];
+export const ANSWER_VARS = ["GITHUB_CLIENT_ID", "SSO", "EXTERNAL_AGENTS", "OAUTH_REDIRECTS", "SERVER_DEFAULTS"];
 
 /** Server config keys locked by deploy flags for the sidebar embedded agent (empty object when unset). */
 export function embeddedAgentConfig(
-  a: Pick<Answers, "embeddedAgent" | "agentServiceKind" | "agentServiceUrl" | "agentServiceName" | "agentServiceLogo">
+  a: Pick<Answers, "embeddedAgent" | "agentServiceUrl" | "agentServiceConnector" | "agentServiceName" | "agentServiceLogo">
 ): Record<string, unknown> {
   if (!a.embeddedAgent) return {};
   if (a.embeddedAgent == "builtin") return { embedded_agent: "builtin" };
   return {
-    embedded_agent: "service",
-    agent_service_kind: a.agentServiceKind || "quartermaster",
+    embedded_agent: a.embeddedAgent,
     agent_service_url: a.agentServiceUrl,
+    ...(a.agentServiceConnector ? { agent_service_connector: a.agentServiceConnector } : {}),
     ...(a.agentServiceName ? { agent_service_name: a.agentServiceName } : {}),
     ...(a.agentServiceLogo ? { agent_service_logo: a.agentServiceLogo } : {}),
   };
@@ -401,7 +397,7 @@ export function embeddedAgentConfig(
 
 /**
  * The instance's plain settings: the gate's single sign-on on Cloudflare (SSO), external agents (EXTERNAL_AGENTS when set),
- * extra/trusted OAuth redirect URIs, deploy-locked embedded agent settings (SERVER_CONFIG when set), and the settings'
+ * extra OAuth redirect URIs, deploy-locked embedded agent settings (SERVER_CONFIG when set), and the settings'
  * defaults. `github`: the client id of a GitHub app that the deploy itself gives the server.
  */
 export function varsOf(a: Answers, github: string | undefined, oidc?: Endpoints | null): Record<string, string> {
@@ -412,7 +408,6 @@ export function varsOf(a: Answers, github: string | undefined, oidc?: Endpoints 
     ...(setting == null ? {} : { SSO: setting }),
     ...(a.agents ? { EXTERNAL_AGENTS: a.agents } : {}),
     ...(a.oauthRedirects.length ? { OAUTH_REDIRECTS: JSON.stringify(a.oauthRedirects) } : {}),
-    ...(a.trustedRedirects.length ? { OAUTH_TRUSTED_REDIRECTS: JSON.stringify(a.trustedRedirects) } : {}),
     ...(Object.keys(embedded).length ? { SERVER_CONFIG: JSON.stringify(embedded) } : {}),
     SERVER_DEFAULTS: JSON.stringify(defaultsOf(a)),
   };

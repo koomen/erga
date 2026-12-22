@@ -336,7 +336,7 @@ export async function checkGrantsAdmitAndUsers(scope: "document" | "documents" |
     const offPlat = {
       ...h.platform,
       agents: "off" as const,
-      oauth: { redirects: [], trustedRedirects: [], privateHost: "mcp.app.example.com" },
+      oauth: { redirects: [], privateHost: "mcp.app.example.com" },
     };
     const offPubRefused = await refusedAgent(offPlat, mcp({ kind: "agent", p: ada.provider, sub: ada.sub, g: gAdm.id }));
     const offPrivSess = await sessionOf(

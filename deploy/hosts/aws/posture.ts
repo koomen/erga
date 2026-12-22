@@ -145,12 +145,10 @@ export function judge(entry: AwsEntry, seen: Observed, edge: Fact[], signInAt: s
       fact("settings.private-host", "settings", host ?? "(unset)", observedVars ? shown("PRIVATE_AGENT_HOST", v.PRIVATE_AGENT_HOST) : null)
     );
     // Extra OAuth redirects serve only the private agent host: without it, none.
-    if (!host) {
-      for (const name of ["OAUTH_REDIRECTS", "OAUTH_TRUSTED_REDIRECTS"])
-        facts.push(
-          fact(`settings.no-${name.toLowerCase().replace(/_/g, "-")}`, "settings", "(unset)", observedVars ? shown(name, v[name]) : null)
-        );
-    }
+    if (!host)
+      facts.push(
+        fact("settings.no-oauth-redirects", "settings", "(unset)", observedVars ? shown("OAUTH_REDIRECTS", v.OAUTH_REDIRECTS) : null)
+      );
   }
 
   // network: no public address on the machine, ALB idle timeout below celld's keep-alive, and no public answer for the private host.

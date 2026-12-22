@@ -79,8 +79,7 @@ export const ADMIN_SITUATIONS: Situation[] = [
       ...admin(
         withSso(`{"access":{"team":"acme","aud":"${AUD}","hours":168}}`, {
           EXTERNAL_AGENTS: "bridge",
-          OAUTH_REDIRECTS: '["https://app.example.net/cb"]',
-          OAUTH_TRUSTED_REDIRECTS: "https://app.example.net/cb, http://localhost:8080/cb",
+          OAUTH_REDIRECTS: "https://app.example.net/cb, http://localhost:8080/cb",
         }),
         [SIGNED]
       ),
@@ -99,8 +98,7 @@ export const ADMIN_SITUATIONS: Situation[] = [
         agents: "bridge",
         pages: "example-pages.com",
         account: ORG,
-        oauthRedirects: ["https://app.example.net/cb"],
-        trustedRedirects: ["https://app.example.net/cb", "http://localhost:8080/cb"],
+        oauthRedirects: ["https://app.example.net/cb", "http://localhost:8080/cb"],
       },
       state: { at: "done" },
       checks: ["Signed in to Cloudflare", "The account Example Org holds example.com"],
@@ -128,14 +126,13 @@ export const ADMIN_SITUATIONS: Situation[] = [
   },
   {
     name: "an option that the run gives is the answer, not the entry's",
-    args: [...RUN, "--agents", "off", "--oauth-redirect", "https://new.example.net/cb", "--trusted-redirect", "https://new.example.net/cb"],
+    args: [...RUN, "--agents", "off", "--oauth-redirect", "https://new.example.net/cb"],
     seen: admin({
       EXTERNAL_AGENTS: "bridge",
       OAUTH_REDIRECTS: '["https://app.example.net/cb"]',
-      OAUTH_TRUSTED_REDIRECTS: '["https://app.example.net/cb"]',
     }),
     says: {
-      answers: { agents: "off", oauthRedirects: ["https://new.example.net/cb"], trustedRedirects: ["https://new.example.net/cb"] },
+      answers: { agents: "off", oauthRedirects: ["https://new.example.net/cb"] },
       state: { at: "done" },
     },
   },
@@ -165,13 +162,13 @@ export const ADMIN_SITUATIONS: Situation[] = [
     },
   },
   {
-    name: "an entry with a trusted redirect URI that is none: the command stops and names it",
+    name: "an entry with a redirect URI that is none: the command stops and names it",
     args: RUN,
-    seen: admin({ OAUTH_TRUSTED_REDIRECTS: "https://app.example.net/cb, http://app.example.net/cb" }),
+    seen: admin({ OAUTH_REDIRECTS: "https://app.example.net/cb, http://app.example.net/cb" }),
     says: {
       state: {
         at: "stop",
-        why: "This clone's entry of erga.example.com has a setting that setup can't read: OAUTH_TRUSTED_REDIRECTS has an invalid redirect URI (\"http://app.example.net/cb\"): use https:// or http://localhost, with no # fragment. Correct it in .erga/config.json, then run this again.",
+        why: "This clone's entry of erga.example.com has a setting that setup can't read: OAUTH_REDIRECTS has an invalid redirect URI (\"http://app.example.net/cb\"): use https:// or http://localhost, with no # fragment. Correct it in .erga/config.json, then run this again.",
       },
     },
   },

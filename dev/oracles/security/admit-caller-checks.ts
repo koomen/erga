@@ -242,7 +242,7 @@ export async function checkAdmitSecurityBoundaries(): Promise<void> {
       ...platform,
       signIn: { mode: "oauth", apps: {}, origins: {}, issuer: null, devLogin: "dev" },
       agents: "off",
-      oauth: { privateHost: "priv.example.com", redirects: [], trustedRedirects: [] },
+      oauth: { privateHost: "priv.example.com", redirects: [] },
     } as unknown as Platform;
     const agCaller: Proven = { kind: "agent", p: "github", sub: "sub-ada", g: "g1" };
     const reqOffPublic = withCaller(new Request(`${ORIGIN}/api/tools/whoami`), agCaller);
@@ -332,7 +332,7 @@ export async function checkCallerSecurityBoundaries(): Promise<void> {
   //    - `signInApp` receives `"active"` (not `""`) when `x != "pending"`, empty `clientId` leaves `idp: {}`
   //    - custom `signIn.origins.github` used by `issuerOf`, and `x=consent&hint=...` forwarded
   //    - `needsHours` on `/oauth/authorize` and `/tokens/new` reads `sign_in_days` with `{ fresh: true }`
-  //    - `oauth.redirects` and `oauth.trustedRedirects` propagated
+  //    - `oauth.redirects` propagated, and the connected agent read only at the three OAuth paths
   {
     const configGets: { key: string; fresh?: boolean }[] = [];
     const customOrigin = "https://ghe.example.com";
@@ -344,7 +344,6 @@ export async function checkCallerSecurityBoundaries(): Promise<void> {
         agents: "oauth",
         oauth: {
           redirects: ["https://r.example.com/cb"],
-          trustedRedirects: ["https://t.example.com/cb"],
           privateHost: "priv.example.com",
         },
         signIn: {
@@ -364,18 +363,21 @@ export async function checkCallerSecurityBoundaries(): Promise<void> {
             },
           },
           rules: { all: async () => [] },
+          connectedAgent: async (opts?: { fresh?: boolean }) => (opts?.fresh ? "https://t.example.com/cb" : null),
         },
         ...overrides,
       }) as unknown as Platform;
 
     // 2a. Non-SIGN_IN path with ?idp=github MUST NOT populate idp
     const cfgNonSignIn = await gateConfig(mkPlat(), new URL("https://app.example.com/documents?idp=github"));
+    const cfgAuthorize = await gateConfig(mkPlat(), new URL("https://app.example.com/oauth/authorize"));
     check(
       Object.keys(cfgNonSignIn.idp).length === 0 &&
         cfgNonSignIn.redirects?.[0] === "https://r.example.com/cb" &&
-        cfgNonSignIn.trustedRedirects?.[0] === "https://t.example.com/cb" &&
+        cfgNonSignIn.service === undefined &&
+        cfgAuthorize.service === "https://t.example.com/cb" &&
         cfgNonSignIn.hours === undefined,
-      "gateConfig ignores ?idp on non-SIGN_IN path, forwards redirects/trustedRedirects, and skips sign_in_days"
+      "gateConfig ignores ?idp on non-SIGN_IN path, forwards redirects, gives the connected agent at /oauth/authorize, and skips sign_in_days"
     );
 
     // 2b. SIGN_IN with ?idp=github uses active app + custom origin; ?idp=google never asks for a refresh token, whatever the address says

@@ -56,7 +56,7 @@ function makeSettingRow(opts: {
         el(
           "select",
           { className: "mode", name: "value", value: opts.value ?? "builtin", disabled: !!opts.disabled, data: { kind: "choice" } },
-          [el("option", { value: "builtin" }), el("option", { value: "service" }), el("option", { value: "never" })]
+          [el("option", { value: "builtin" }), el("option", { value: "quartermaster" }), el("option", { value: "never" })]
         )
       );
     } else if (opts.kind == "number-or-never") {
@@ -180,7 +180,7 @@ async function runSettingsScenario(scenario: SettingsScenario): Promise<string[]
 
       // 1) Choice setting (<select class="mode" name="value" data-kind="choice"> with NO .amount) MUST NOT crash and MUST save strings (even "never"!)
       const choiceSel = choiceRow.querySelector("select")!;
-      choiceSel.value = "service";
+      choiceSel.value = "quartermaster";
       let choiceErr: string | null = null;
       try {
         choiceSel.dispatch("change");
@@ -190,9 +190,9 @@ async function runSettingsScenario(scenario: SettingsScenario): Promise<string[]
       await flush(30);
       checkEq(
         bad,
-        "choice-select-no-crash-and-saves-service",
+        "choice-select-no-crash-and-saves-quartermaster",
         [choiceErr, toolCalls.at(-1)],
-        [null, { name: "set_setting", args: { key: "embedded_agent", value: "service" } }]
+        [null, { name: "set_setting", args: { key: "embedded_agent", value: "quartermaster" } }]
       );
 
       choiceSel.value = "never";
@@ -472,11 +472,13 @@ defineOracle<{ scenario: SettingsScenario }, { scenario: SettingsScenario }, nul
     {
       name: "catches-choice-select-crashing-without-amount",
       law: "client.admin.settings-page.law",
-      difference: /choice-select-no-crash-and-saves-service/,
+      difference: /choice-select-no-crash-and-saves-quartermaster/,
       history: "controls-and-choice-bug",
       corrupt: (t) =>
         t.map((o) =>
-          o.checkpoint == "failures" ? { ...o, value: ['choice-select-no-crash-and-saves-service: got ["null is not an object"]'] } : o
+          o.checkpoint == "failures"
+            ? { ...o, value: ['choice-select-no-crash-and-saves-quartermaster: got ["null is not an object"]'] }
+            : o
         ),
     },
   ],

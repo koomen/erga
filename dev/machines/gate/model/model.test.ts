@@ -57,7 +57,7 @@ test("the checks that hold, hold", async () => {
     "attacker:client.grants",
     "parity:sign-ins",
     "parity:query",
-    "parity:private-trusted",
+    "parity:private-service",
     "parity:pages",
     "journey:cold-app",
     "journey:doc-in-app",

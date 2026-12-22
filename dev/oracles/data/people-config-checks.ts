@@ -9,7 +9,6 @@ import { groupsOf, Identities, usernameFrom, vouchedEmails, type Vouched } from 
 import type { Sql, Statement } from "../../../server/directory/model.ts";
 import { ConfigError, deployedSettings, parseDeployed, ServerConfig, SETTINGS, type Settings } from "../../../server/directory/settings.ts";
 import { NotAllowed, Users } from "../../../server/directory/users.ts";
-import { AGENT_SERVICE_KINDS } from "../../../shared/agent-service.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { assert, checkUsersAndPeopleBoundaries, expectError } from "./people-accounts-checks.ts";
 
@@ -348,7 +347,7 @@ export async function checkSettingsBoundaries(): Promise<string | null> {
 
   assert(
     failures,
-    SETTINGS.embedded_agent.parse(" BUILTIN ") === "builtin" && SETTINGS.embedded_agent.parse("service") === "service",
+    SETTINGS.embedded_agent.parse(" BUILTIN ") === "builtin" && SETTINGS.embedded_agent.parse("quartermaster") === "quartermaster",
     "embedded_agent valid"
   );
   await expectError(
@@ -358,12 +357,8 @@ export async function checkSettingsBoundaries(): Promise<string | null> {
     "embedded_agent bad",
     (m) => m.includes(", ")
   );
+  await expectError(failures, () => SETTINGS.embedded_agent.parse("service"), ConfigError, "embedded_agent before 0022");
   await expectError(failures, () => SETTINGS.embedded_agent.parse(123), ConfigError, "embedded_agent non-string");
-
-  const firstKind = AGENT_SERVICE_KINDS[0]!;
-  assert(failures, SETTINGS.agent_service_kind.parse(` ${firstKind.toUpperCase()} `) === firstKind, "agent_service_kind valid");
-  await expectError(failures, () => SETTINGS.agent_service_kind.parse("bad"), ConfigError, "agent_service_kind bad");
-  await expectError(failures, () => SETTINGS.agent_service_kind.parse(123), ConfigError, "agent_service_kind non-string");
 
   assert(
     failures,
@@ -388,37 +383,21 @@ export async function checkSettingsBoundaries(): Promise<string | null> {
   await expectError(failures, () => SETTINGS.agent_service_name.parse(123), ConfigError, "agent_service_name non-string");
   await expectError(failures, () => SETTINGS.agent_service_name.parse("a".repeat(61)), ConfigError, "agent_service_name too long");
 
-  // The connect address is a page of a site, on https (or this machine): the pane sends the person's browser to it.
+  // Erga's ID at the agent service: a part of an address there, so never more than an ID.
   assert(
     failures,
-    SETTINGS.agent_service_connect.parse(null) === "" &&
-      SETTINGS.agent_service_connect.parse("") === "" &&
-      SETTINGS.agent_service_connect.parse(" https://agents.example.com/connect/erga ") === "https://agents.example.com/connect/erga" &&
-      SETTINGS.agent_service_connect.parse("http://localhost:4792/connect") === "http://localhost:4792/connect" &&
-      SETTINGS.agent_service_connect.parse("http://127.0.0.1:4792/connect") === "http://127.0.0.1:4792/connect",
-    "agent_service_connect valid"
+    SETTINGS.agent_service_connector.parse(" team-erga ") === "team-erga" &&
+      SETTINGS.agent_service_connector.parse("e2") === "e2" &&
+      SETTINGS.agent_service_connector.parse(`e${"c".repeat(39)}`).length == 40,
+    "agent_service_connector valid"
   );
-  await expectError(failures, () => SETTINGS.agent_service_connect.parse(123), ConfigError, "agent_service_connect non-string");
-  for (const bad of [
-    "javascript:alert(1)",
-    "http://agents.example.com/connect",
-    "/connect/erga",
-    "https://user@agents.example.com/connect",
-    "https://user:pw@agents.example.com/connect",
-    "https://:pw@agents.example.com/connect",
-    `https://agents.example.com/${"c".repeat(280)}`,
-  ])
+  for (const bad of [123, null, "", "e", "Erga", "2erga", "../me", "erga/x", "erga?x", "https://agents.example.com", "e".repeat(41)])
     await expectError(
       failures,
-      () => SETTINGS.agent_service_connect.parse(bad),
+      () => SETTINGS.agent_service_connector.parse(bad),
       ConfigError,
-      `agent_service_connect refuses ${bad.slice(0, 40)}`
+      `agent_service_connector refuses ${String(bad).slice(0, 40)}`
     );
-  assert(
-    failures,
-    SETTINGS.agent_service_connect.parse(`https://agents.example.com/${"c".repeat(273)}`).length == 300,
-    "agent_service_connect takes 300 characters"
-  );
 
   assert(
     failures,

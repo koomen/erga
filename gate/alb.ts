@@ -14,14 +14,14 @@
 //   4. Because AWS hardcodes `AWSELBAuthSessionCookie` to `SameSite=None`, cross-origin requests and cross-site
 //      non-navigation requests fail closed with `403`;
 //   5. External-agent internet paths (`/mcp`, `/tokens/*`, `/api/agent/bridge`, `/.well-known/oauth-*`, `/oauth/*`) return
-//      `404`, except `/oauth/authorize` when `privateHost` is configured (strictly for configured `redirects`,
-//      refusing duplicate query keys with `400` and delegating `c.*` code signing to `gate/private.ts`);
+//      `404`, except `/oauth/authorize` when `privateHost` is configured (strictly for configured `redirects` and the
+//      connected agent's, refusing duplicate query keys with `400` and delegating `c.*` code signing to `gate/private.ts`);
 //   6. Scrubs `ALB_STRIP_HEADERS`, Bearer `Authorization`, and ALB cookies, attaches the verified caller in memory
 //      (`withCaller`, never an HTTP header), strips `x-erga-gate` on every response, and clears all 4 ALB cookie shards
 //      on `x-erga-gate: out`.
 
 import { NOBODY, type Proven, withCaller } from "./caller.ts";
-import { finishPrivateAuthorize, parsePrivateAuthorize, PRIVATE, type PrivateAuthRequest } from "./private.ts";
+import { finishPrivateAuthorize, parsePrivateAuthorize, PRIVATE, type PrivateAuthRequest, withService } from "./private.ts";
 
 /** ALB's signed identity JWT header. */
 export const ALB_HEADER = "x-amzn-oidc-data";
@@ -86,10 +86,11 @@ export interface AlbMount {
   alb: Alb;
   /** App host (e.g. `erga.example.com`). Any other Host gets 404 except VPC/loopback `/api/health`. */
   shell: string;
-  /** Optional PrivateLink agent host (`--private-mcp`): enables `/oauth/authorize` strictly for configured redirects. */
+  /** Optional PrivateLink agent host (`--private-mcp`): enables `/oauth/authorize` strictly for configured redirects and the connected agent's. */
   privateHost?: string;
   redirects?: readonly string[];
-  trustedRedirects?: readonly string[];
+  /** The connected agent's redirect URI (gate/core.ts, Config.service), as the settings say now. */
+  service?: () => Promise<string | null>;
   /** Shared EC2 edge signing key (used only to seal 60 s `c.*` OAuth codes for PrivateLink `:8082`). */
   edgeKey?: () => string | Promise<string>;
   signInDays?: () => number | Promise<number>;
@@ -171,14 +172,16 @@ export async function fromAlb(request: Request, opts: AlbMount, upstream: (reque
     return plain(403, "Only this site's own pages may do this.");
 
   // 5. Always block external-agent paths here, whatever EXTERNAL_AGENTS says (no external agent comes in through the
-  //    load balancer); `/oauth/authorize` only for the PrivateLink host, with its configured redirects.
+  //    load balancer); `/oauth/authorize` only for the PrivateLink host, with its configured redirects and the connected agent's.
   if (/^\/(mcp|tokens\/(new|scope)|api\/agent\/bridge)(\/|$)/.test(path) || /^\/\.well-known\/oauth-/.test(path))
     return plain(404, "Not found");
   let authReq: PrivateAuthRequest | null = null;
+  let service: string | null = null;
   if (path.startsWith("/oauth")) {
     if (path != "/oauth/authorize" || !opts.privateHost) return plain(404, "Not found");
     if (!/^(GET|HEAD|POST)$/.test(method)) return plain(405, "GET or POST only");
-    const parsed = parsePrivateAuthorize(url.search, opts.redirects);
+    service = (await opts.service?.()) ?? null;
+    const parsed = parsePrivateAuthorize(url.search, withService(opts.redirects, service));
     if (parsed == "dup") return plain(400, "Bad request");
     if (!parsed) return plain(400, "This authorization request isn't valid.");
     authReq = parsed;
@@ -205,7 +208,7 @@ export async function fromAlb(request: Request, opts: AlbMount, upstream: (reque
       authReq,
       caller,
       privateHost: opts.privateHost,
-      trustedRedirects: opts.trustedRedirects,
+      service,
       edgeKey: opts.edgeKey,
       maxDays: async () => Math.min(opts.grantDays ?? 30, (await opts.signInDays?.()) ?? ALB_SIGN_IN_DAYS_MAX),
       nowSec,

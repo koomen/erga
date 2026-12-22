@@ -1,16 +1,16 @@
-// `bun erga live` (deploy/live/agents.ts): token expiry caps, trusted redirects and the approval-words check.
+// `bun erga live` (deploy/live/agents.ts): token expiry caps, the connected agent and the approval-words check.
 
 import { expect, test } from "bun:test";
 import {
   approvalRedirectOf,
   evaluateApprovalWords,
   extractTokenExpSec,
-  trustedRedirectLocation,
-  trustedRedirectsOf,
+  connectedAgentOf,
+  silentRedirectLocation,
   verifyGrantCapExpiry,
 } from "../../../../deploy/live/agents.ts";
 
-test("live agent check helpers validate token expiry caps and parse trusted redirect vars", () => {
+test("live agent check helpers validate token expiry caps and find the connected agent's redirect", async () => {
   const now = 1_800_000_000_000;
   const day = 86_400_000;
   const payload = Buffer.from(JSON.stringify({ p: "sso", sub: "sub-ada", g: "g1", e: Math.floor((now + 2 * day) / 1000) })).toString(
@@ -107,20 +107,18 @@ test("live agent check helpers validate token expiry caps and parse trusted redi
     })
   ).toContain("signed token expires too soon");
 
-  expect(trustedRedirectsOf(undefined)).toEqual([]);
-  expect(() => trustedRedirectsOf({ OAUTH_TRUSTED_REDIRECTS: "not-a-uri" })).toThrow(/invalid redirect URI/);
-  expect(trustedRedirectsOf({ OAUTH_TRUSTED_REDIRECTS: "https://a.example.org/cb, https://b.example.org/cb" })).toEqual([
-    "https://a.example.org/cb",
-    "https://b.example.org/cb",
-  ]);
-  expect(trustedRedirectsOf({ OAUTH_TRUSTED_REDIRECTS: '["https://trusted.example.org/cb","https://other.example.org/cb"]' })).toEqual([
-    "https://trusted.example.org/cb",
-    "https://other.example.org/cb",
-  ]);
+  const settings = (rows: Record<string, string>) =>
+    (async () => ({ settings: Object.entries(rows).map(([key, value]) => ({ key, value })) })) as never;
+  const agent = { agent_service_url: "https://agents.example.com", agent_service_connector: "team-erga" };
+  expect(await connectedAgentOf(settings({ embedded_agent: "builtin", ...agent }))).toBeNull();
+  expect(await connectedAgentOf(settings({ embedded_agent: "quartermaster", ...agent, agent_service_url: "" }))).toBeNull();
+  expect(await connectedAgentOf(settings({ embedded_agent: "quartermaster", ...agent }))).toBe(
+    "https://agents.example.com/v1/connectors/oauth/team-erga/callback"
+  );
 
   const authEndpoint = "https://staging.example.com/oauth/authorize";
-  const redirectUri = "https://trusted.example.org/cb";
-  const hit = trustedRedirectLocation({
+  const redirectUri = "https://agent.example.org/cb";
+  const hit = silentRedirectLocation({
     status: 302,
     url: `${authEndpoint}?client_id=c`,
     authEndpoint,
@@ -129,29 +127,22 @@ test("live agent check helpers validate token expiry caps and parse trusted redi
   });
   expect(hit?.searchParams.get("code")).toBe("abc");
   expect(
-    trustedRedirectLocation({ status: 200, url: authEndpoint, authEndpoint, location: `${redirectUri}?code=abc`, redirectUri })
+    silentRedirectLocation({ status: 200, url: authEndpoint, authEndpoint, location: `${redirectUri}?code=abc`, redirectUri })
   ).toBeNull();
   expect(
-    trustedRedirectLocation({ status: 302, url: authEndpoint, authEndpoint, location: "https://evil.example.org/cb?code=abc", redirectUri })
+    silentRedirectLocation({ status: 302, url: authEndpoint, authEndpoint, location: "https://evil.example.org/cb?code=abc", redirectUri })
   ).toBeNull();
 });
 
-test("approval-words skips 400 loopback refusal only when public OAuth metadata is 404, or uses an untrusted configured redirect", () => {
-  expect(approvalRedirectOf(undefined)).toEqual({ uri: "http://127.0.0.1:49152/callback", configured: false });
-  expect(
-    approvalRedirectOf({
-      EXTERNAL_AGENTS: "off",
-      OAUTH_REDIRECTS: JSON.stringify(["https://trusted.example.com/callback"]),
-      OAUTH_TRUSTED_REDIRECTS: JSON.stringify(["https://trusted.example.com/callback"]),
-    })
-  ).toEqual({ uri: "http://127.0.0.1:49152/callback", configured: false });
-  expect(
-    approvalRedirectOf({
-      EXTERNAL_AGENTS: "off",
-      OAUTH_REDIRECTS: JSON.stringify(["https://trusted.example.com/callback", "https://app.example.com/cb"]),
-      OAUTH_TRUSTED_REDIRECTS: JSON.stringify(["https://trusted.example.com/callback"]),
-    })
-  ).toEqual({ uri: "https://app.example.com/cb", configured: true });
+test("approval-words skips 400 loopback refusal only when public OAuth metadata is 404, or uses a configured redirect of another agent than the connected one", () => {
+  expect(approvalRedirectOf(undefined, null)).toEqual({ uri: "http://127.0.0.1:49152/callback", configured: false });
+  const service = "https://agents.example.com/callback";
+  const off = (...uris: string[]) => ({ EXTERNAL_AGENTS: "off", OAUTH_REDIRECTS: JSON.stringify(uris) });
+  expect(approvalRedirectOf(off(service), service)).toEqual({ uri: "http://127.0.0.1:49152/callback", configured: false });
+  expect(approvalRedirectOf(off(service, "https://app.example.com/cb"), service)).toEqual({
+    uri: "https://app.example.com/cb",
+    configured: true,
+  });
 
   // agents=off + privateHost (staging-aws, staging-alb): 400 loopback refusal + 404 metadata skips cleanly.
   expect(

@@ -14,7 +14,7 @@ import "./private-listener-paths.ts";
 const SHELL = "erga.example.com";
 const PRIV = "mcp.erga.example.com";
 const CONTENT = "pages.example.net";
-const TRUSTED = "https://trusted.example.org/cb";
+const SERVICE = "https://service.example.org/cb";
 const EC2_KEY = "origin-private-agent-signing-key-distinct-from-alb-9876543210";
 const PRIV_KEY = "private-agent-listener-secret-key-32-chars-abcdef";
 const ALB_SIGNER = "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/erga/0123456789abcdef";
@@ -199,12 +199,13 @@ defineOracle<ScopePlan, ScopePlan, ScopeOutcome>({
           deploy: { version: "v1", domains: [], app: p.deployAppSet ? SHELL : null, deployer: null },
           signIn: { ...signIn, devLogin: null, encryptionKey: null },
           agents: "off" as const,
-          oauth: { redirects: [TRUSTED], trustedRedirects: [TRUSTED], privateHost: allowsPrivate ? PRIV : null },
+          oauth: { redirects: [], privateHost: allowsPrivate ? PRIV : null },
           // Deliberately attach privateAgent even in non-alb modes to prove gated() also rejects it.
           privateAgent: { host: PRIV, key: PRIV_KEY },
           directory: {
             users: { byIdentity: async () => null, removed: async () => false },
             config: { get: async () => 14 },
+            connectedAgent: async () => SERVICE,
           },
         } as unknown as Platform;
 
@@ -221,7 +222,7 @@ defineOracle<ScopePlan, ScopePlan, ScopeOutcome>({
         let albAuthGatedByPriv = true;
         if (p.signInKind == "alb" && p.reqHost == "shell" && p.deployAppSet) {
           const { ask, jwt } = await albJwtFixture();
-          const authUrl = `https://${SHELL}/oauth/authorize?response_type=code&client_id=A.1&redirect_uri=${encodeURIComponent(TRUSTED)}&code_challenge=${"a".repeat(43)}&code_challenge_method=S256&state=s1`;
+          const authUrl = `https://${SHELL}/oauth/authorize?response_type=code&client_id=A.1&redirect_uri=${encodeURIComponent(SERVICE)}&code_challenge=${"a".repeat(43)}&code_challenge_method=S256&state=s1`;
           const albPlatBase = { ...platform, signIn: { ...platform.signIn, ask } } as unknown as Platform;
           const noPrivRes = await gated(
             { ...albPlatBase, privateAgent: null },
@@ -237,7 +238,7 @@ defineOracle<ScopePlan, ScopePlan, ScopeOutcome>({
           albAuthGatedByPriv =
             noPrivRes.status == 404 &&
             withPrivRes.status == 302 &&
-            loc.startsWith(`${TRUSTED}?`) &&
+            loc.startsWith(`${SERVICE}?`) &&
             new URL(loc).searchParams.get("iss") == `https://${PRIV}`;
         }
 
