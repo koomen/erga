@@ -3,6 +3,7 @@
 // Also loads tests/helpers/no-real-erga.ts so mutated code can never write into the main clone's real .erga/.
 
 import "../../tests/helpers/no-real-erga.ts";
+import "../../tests/helpers/shared-modules.ts";
 import { readFileSync } from "node:fs";
 
 interface PlanFile {

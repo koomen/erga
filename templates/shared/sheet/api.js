@@ -7,8 +7,9 @@
 // Trap: apply is pure. It gets the page's HTML as text and answers operations on elements, each named by a CSS
 // selector that matches one element of the source (Erga's page API). No DOM.
 
+import { esc } from "../html.js";
 import { MAX_COLS, MAX_ROWS, REF_SRC, areaText, colIndex, mapRefs as mapFormula, parseArea } from "./core.js";
-import { FORMATS, emptyCell, escAttr, isEmpty, opsFor, pad, readBook, shapeText, tableHtml, withFormat, withStyle } from "./book.js";
+import { FORMATS, emptyCell, isEmpty, opsFor, pad, readBook, shapeText, tableHtml, withFormat, withStyle } from "./book.js";
 
 /** A column's letters ("C") as its number from 0, or null. */
 const colOf = (v) => (typeof v == "string" && /^[A-Za-z]{1,2}$/.test(v.trim()) ? colIndex(v.trim()) : null);
@@ -364,7 +365,7 @@ const EDITS = {
     if (name == null) for (let i = book.length + 1; !name || book.some((x) => same(x.name, name)); i++) name = `Sheet${i}`;
     if (typeof name != "string" || !NAME.test(name)) refuse("A sheet's name is 1 to 31 letters, digits, spaces, and _ . -");
     if (book.some((x) => same(x.name, name))) refuse(`There is a sheet "${name}" already.`);
-    const open = `<table class="sheet" data-name="${escAttr(name)}"${/\sdata-erga-noedit\b/i.test(last.open) ? ' data-erga-noedit=""' : ""}>`;
+    const open = `<table class="sheet" data-name="${esc(name)}"${/\sdata-erga-noedit\b/i.test(last.open) ? ' data-erga-noedit=""' : ""}>`;
     // (Before another sheet, if `before` names one: a deleted sheet comes back to its place.)
     const next = input.before == null ? null : pick(book, input.before);
     const s = {

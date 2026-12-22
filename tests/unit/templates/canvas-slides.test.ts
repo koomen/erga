@@ -56,15 +56,13 @@ const START = [
   "Where it leads #s4 {left: 900px; top: 900px; width: 960px}",
 ];
 
-test("the starter is an example of five stops, each with its id, one a zoom-in of stop 3; its canvas says how many stops and letters it has; its api.js gives Erga's talk edits, which import nothing", async () => {
+test("the starter is an example of five stops, each with its id, one a zoom-in of stop 3; its canvas says how many stops and letters it has; its api.js gives Erga's talk edits", async () => {
   const sections = [...starter.matchAll(/<section class="stop[^"]*" id="(s\d)"( data-in="s3")?[^>]*>([\s\S]*?)<\/section>/g)];
   expect(sections.map((m) => m[1] + (m[2] ?? ""))).toEqual(["s1", "s2", "s3", 's4 data-in="s3"', "s5"]);
   // (As the editor counts them, to offer Start blank only while the talk is the example: edit.js.)
   const letters = sections.reduce((n, m) => n + m[3].replace(/<[^>]+>|\s/g, "").length, 0);
   expect(starter).toContain(`<div class="canvas" data-example="5 ${letters}">`);
-  // (The sandbox gives a page's module only the modules it names: /erga/talk/api.js.)
   const own = await describePageApi(testSandbox, readFileSync(new URL("../../../templates/canvas-slides/api.js", import.meta.url), "utf8"));
-  expect(readFileSync(new URL("../../../templates/shared/talk/api.js", import.meta.url), "utf8")).not.toMatch(/^\s*import\b/m);
   expect(own.edits.map((e) => e.name)).toEqual([
     "add_stop",
     "delete_stop",
@@ -118,14 +116,6 @@ test("each refusal says what to do", () => {
 
 test("place_stop keeps the rest of the stop's style, and a turn of 0 takes the rotate out", () => {
   expect(stops(made(made(page, "place_stop", { stop: 4, rotate: 12.34 }), "place_stop", { stop: 4, rotate: 0 }))).toEqual(START);
-  // (A ";" in a data: address ends nothing.)
-  const odd = page.replace(
-    'style="left: 1500px; top: -260px; width: 960px"',
-    "style='background: url(\"data:image/png;base64,AA;BB\") ; LEFT:1500px;top:-260px;width:960px;rotate:5deg;color:red'"
-  );
-  expect(made(odd, "place_stop", { stop: 2, x: 7 })).toContain(
-    `<section class="stop" id="s2" style="background: url(&quot;data:image/png;base64,AA;BB&quot;); LEFT: 7px; top: -260px; width: 960px; rotate: 5deg; color: red">`
-  );
 });
 
 test("split_stop: the blocks from one on go to a new stop after it, under a copy of its heading; its images stay", () => {

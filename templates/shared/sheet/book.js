@@ -32,6 +32,7 @@
 // Trap: a value that goes in with its new row or cell (a cell far outside the content) can land beside its place,
 // if another person makes cells there at the same moment. Keep the padding, and write a cell by its own operation.
 
+import { attrOf, elementsOnly, esc, escText, hasClass, unesc, withAttr } from "../html.js";
 import { MAX_COLS, MAX_ROWS, byPlace, colIndex, colName, tabPlace } from "./core.js";
 
 /**
@@ -48,32 +49,12 @@ const PAD_ROWS = 30;
 const PAD_COLS = 4;
 const MIN_COLS = 12;
 
-const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-export const escAttr = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;");
-const ENTITY = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'", nbsp: " " };
-const unesc = (s) =>
-  s.replace(/&(#x[0-9a-f]{1,6}|#\d{1,7}|lt|gt|amp|quot|apos|nbsp);/gi, (m, e) => {
-    const name = e.toLowerCase();
-    if (name[0] != "#") return ENTITY[name];
-    const code = name[1] == "x" ? parseInt(name.slice(2), 16) : +name.slice(1);
-    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
-  });
-
 // ------------------------------------------------------------------ the page's sheets, from its HTML
 
-const attrOf = (open, name) => {
-  const m = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i").exec(open);
-  return m ? unesc(m[1] ?? m[2] ?? m[3]) : null;
-};
-function setAttr(open, name, value) {
-  const re = new RegExp(`\\s${name}(?:\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s>]+))?(?=[\\s/>])`, "i");
-  const written = value == null ? "" : ` ${name}="${escAttr(value)}"`;
-  return re.test(open) ? open.replace(re, written) : open.replace(/\s*\/?>$/, written + ">");
-}
 const STYLE = /\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
-export const withStyle = (attrs, style) => attrs.replace(STYLE, "") + (style ? ` style="${escAttr(style)}"` : "");
+export const withStyle = (attrs, style) => attrs.replace(STYLE, "") + (style ? ` style="${esc(style)}"` : "");
 const FORMAT = /\sdata-format\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
-export const withFormat = (attrs, format) => attrs.replace(FORMAT, "") + (format ? ` data-format="${escAttr(format)}"` : "");
+export const withFormat = (attrs, format) => attrs.replace(FORMAT, "") + (format ? ` data-format="${esc(format)}"` : "");
 /** The formats that a cell or a column may name. */
 export const FORMATS = /^(general|[$€£¥]?(#,##0|0)(\.0{1,10})?|(#,##0|0)(\.0{1,10})?%|yyyy-mm-dd|m\/d\/yyyy|mmm d(, yyyy)?|h:mm)$/;
 function formatsOf(text) {
@@ -107,7 +88,7 @@ const widthsText = (w) =>
     .join(" ");
 
 const orderText = (n) => (Number.isFinite(n) ? String(n) : null);
-const cellHtml = (c) => `<${c.tag}${c.attrs}>${c.mark ? `<!--${c.mark}${c.ver ? "." + c.ver : ""}-->` : ""}${esc(c.text)}</${c.tag}>`;
+const cellHtml = (c) => `<${c.tag}${c.attrs}>${c.mark ? `<!--${c.mark}${c.ver ? "." + c.ver : ""}-->` : ""}${escText(c.text)}</${c.tag}>`;
 const MARK = /<!--(\d+)(?:\.(\d+))?-->/g;
 /**
  * A table's edits of rows or columns, as its comments say them: [{ v: its number, k: "r" or "c", at, n }] (n < 0: lines
@@ -124,12 +105,12 @@ export const isEmpty = (c) => !c.text && !c.attrs.trim() && c.tag == "td";
 /** The page's sheets: each table of class sheet, with its rows and cells as the source has them. */
 export function readBook(html) {
   // Comments, scripts and styles hold no sheet: blanked, at the same length.
-  const src = html.replace(/<!--[\s\S]*?(?:-->|$)|<(script|style)\b[\s\S]*?<\/\1\s*>/gi, (m) => " ".repeat(m.length));
+  const src = elementsOnly(html);
   const lower = src.toLowerCase();
   const sheets = [];
   const re = /<table\b[^>]*>/gi;
   for (let m = re.exec(src); m; m = re.exec(src)) {
-    if (!(attrOf(m[0], "class") ?? "").split(/\s+/).includes("sheet")) continue;
+    if (!hasClass(m[0], "sheet")) continue;
     const end = lower.indexOf("</table", re.lastIndex);
     if (end < 0) break;
     sheets.push(readSheet(m[0], src.slice(re.lastIndex, end), html.slice(re.lastIndex, end)));
@@ -252,11 +233,11 @@ function readSheet(open, inner, raw) {
 
 /** A sheet's table as HTML: one line for each row. */
 export function tableHtml(s) {
-  let open = setAttr(s.open, "data-name", s.name);
-  open = setAttr(open, "data-widths", widthsText(s.widths) || null);
-  open = setAttr(open, "data-formats", formatsText(s.formats) || null);
-  open = setAttr(open, "data-freeze", freezeText(s.freeze));
-  open = setAttr(open, "data-order", orderText(s.order));
+  let open = withAttr(s.open, "data-name", s.name);
+  open = withAttr(open, "data-widths", widthsText(s.widths) || null);
+  open = withAttr(open, "data-formats", formatsText(s.formats) || null);
+  open = withAttr(open, "data-freeze", freezeText(s.freeze));
+  open = withAttr(open, "data-order", orderText(s.order));
   const lines = [...(s.shaped ? [`<!--shaped ${s.shaped}-->`] : []), ...(s.shapes ?? []).map(shapeText), ...s.rows.map(rowHtml)];
   return lines.length ? `${open}\n${lines.join("\n")}\n</table>` : `${open}</table>`;
 }

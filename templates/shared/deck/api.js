@@ -5,8 +5,6 @@
 // call them (call_edit). So what a person does by hand, an agent can do. Not all of the reverse: order_box, move_box,
 // align_boxes, duplicate_box's `onto` and set_box's `tone` and `fill` have no button, as an agent does what is more
 // than typing and moving a box by hand. `several` makes edits of several boxes one step (the editor's, for boxes selected together).
-// This file imports nothing: where an agent's call runs it (worker/sandbox.ts), a page's module has the shared modules
-// that it names, and not what those import.
 //
 // A slide is a <section class="slide"> in <body>, numbered from 1. Each element directly in a slide is a box, numbered
 // from 1 in the slide's order (the last one is on top). A slide and a box that these edits make have an id
@@ -20,6 +18,8 @@
 // properties in the page's <style id="theme"> (THEMES), which its other styles use.
 // Pure, with no page: it reads the HTML as written and answers Erga's operations.
 
+import { attrOf, declarations, esc as escAttr, escText as esc, hasClass as classIn, VOID, withAttr } from "../html.js";
+
 const ROLES = ["title", "heading", "body"];
 const ALIGNS = ["left", "center", "right"];
 /** How align_boxes lines boxes up: on an edge, on their middle, or with even room between them. */
@@ -32,9 +32,8 @@ const FILLED = { "border-radius": "1.2cqw", padding: "1.6cqw 2cqw" };
 /** The slide's margins, where a new box starts: percent of its width, and of its height. */
 const MX = 6,
   MY = 10;
-const VOID = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]);
 /** Boxes with no text of their own: a text style says nothing about them. */
-const PICTURE = new Set([...VOID, "svg", "video", "audio", "canvas", "iframe", "object", "picture"]);
+const PICTURE = /^(?:svg|video|audio|canvas|iframe|object|picture)$/;
 /** What ends an open paragraph, as a browser reads it. */
 const BLOCK = /^(address|article|aside|blockquote|div|dl|fieldset|figure|footer|form|h[1-6]|header|hr|main|nav|ol|p|pre|section|table|ul)$/;
 
@@ -86,8 +85,6 @@ export const THEMES = {
 export const themeStyle = (t) =>
   `<style id="theme">\n  .slide { --paper: ${t.paper}; --ink: ${t.ink}; --muted: ${t.muted}; --accent: ${t.accent}; --display: ${t.display}; --text: ${t.text}; }\n</style>`;
 
-const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const escAttr = (s) => esc(s).replace(/"/g, "&quot;");
 const r1 = (v) => Math.round(v * 10) / 10;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const slideSel = (n) => `body > section:nth-of-type(${n})`;
@@ -118,7 +115,7 @@ function kids(html, from, to) {
       continue;
     }
     const tag = m[3].toLowerCase(),
-      alone = VOID.has(tag) || /\/\s*$/.test(m[4]);
+      alone = VOID.test(tag) || /\/\s*$/.test(m[4]);
     if (m[2]) {
       const depth = open.lastIndexOf(tag);
       if (depth >= 0) close(depth, m.index, re.lastIndex);
@@ -161,33 +158,10 @@ function alone(piece, ok) {
   const [el] = kids(piece, 0, piece.length);
   return el && ok(el) && !piece.slice(0, el.from).trim() && !piece.slice(el.to).trim() ? el : false;
 }
-const hasClass = (el, name) => !el.aside && new RegExp(`(^|\\s)${name}(\\s|$)`).test(attrOf(el.open, "class") ?? "");
+const hasClass = (el, name) => !el.aside && classIn(el.open, name);
 
-/** An attribute of an open tag, as written (null: it has none). */
-function attrOf(open, name) {
-  const m = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i").exec(open);
-  if (!m) return null;
-  return (m[1] ?? m[2] ?? m[3])
-    .replace(/&quot;/g, '"')
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&amp;/g, "&");
-}
 /** A style attribute as its declarations, in order. */
-function styleOf(text) {
-  const out = new Map();
-  for (const d of String(text ?? "").split(";")) {
-    const i = d.indexOf(":");
-    if (i > 0 && d.slice(i + 1).trim()) out.set(d.slice(0, i).trim().toLowerCase(), d.slice(i + 1).trim());
-  }
-  return out;
-}
-/** An open tag with an attribute set: in the attribute's place, or last. */
-function withAttr(open, name, value) {
-  const quoted = ` ${name}="${escAttr(value)}"`,
-    had = new RegExp(`\\s${name}\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s>]+)`, "i");
-  return had.test(open) ? open.replace(had, () => quoted) : open.replace(/\s*\/?>$/, (end) => quoted + end.trimStart());
-}
+const styleOf = (text) => new Map(declarations(text));
 /**
  * New ids for a page: ids("box") is "box-0a2x". Made from the page as written (the same page gives the same ids:
  * apply is pure), and never one that the page has.
@@ -715,7 +689,7 @@ const deck = {
         ops = [];
       const size = input.size == null ? null : num(input.size);
       if (input.size != null && size == null) return { refused: "size is a number: hundredths of the slide's width." };
-      if ((role || align || tone || size != null) && (PICTURE.has(box.tag) || /\sdata-erga-noedit\b/i.test(open)))
+      if ((role || align || tone || size != null) && (VOID.test(box.tag) || PICTURE.test(box.tag) || /\sdata-erga-noedit\b/i.test(open)))
         return {
           refused: `Box ${k} of slide ${n} is a picture (<${box.tag}>): it has no text to style. set_box moves it (x, y), sets its width (w) and its fill.`,
         };

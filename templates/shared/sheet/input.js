@@ -7,6 +7,7 @@
 // Trap: in Erga's editor the page's keys reach Erga's own listeners on the document after these. A key that the sheet
 // takes stops here; Erga's shortcuts (isAppKey) go on.
 
+import { escText } from "../html.js";
 import { K, MAX_COLS, MAX_ROWS, colName, isBold, isFormula, movedRefs, shifted } from "./core.js";
 import { fillBlock, fillLine } from "./fill.js";
 
@@ -62,7 +63,6 @@ function parseTsv(text) {
   return rows;
 }
 const tsvCell = (s) => (/[\t\n"]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
-const htmlText = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 export function installInput(app) {
   const { el } = app;
@@ -182,7 +182,7 @@ export function installInput(app) {
     const tsv = rows.map((row) => row.map(tsvCell).join("\t")).join("\n");
     // (The table says which copy it is: a paste knows the sheet's own copy by it, not by its text.)
     const id = Math.random().toString(36).slice(2, 10);
-    const html = `<table data-sheet-copy="${id}">${rows.map((row) => `<tr>${row.map((v) => `<td>${htmlText(v)}</td>`).join("")}</tr>`).join("")}</table>`;
+    const html = `<table data-sheet-copy="${id}">${rows.map((row) => `<tr>${row.map((v) => `<td>${escText(v)}</td>`).join("")}</tr>`).join("")}</table>`;
     // What was typed in the cells, and their looks, as they are now: a paste writes these, whatever changes meanwhile.
     const cells = [];
     for (let r = b.r1; r <= b.r2; r++) {

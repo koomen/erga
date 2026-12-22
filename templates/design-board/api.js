@@ -14,7 +14,9 @@
 // each other element with an id that id and "-2" (or the next number that is free). An arrow in a copy that led to a
 // frame copied with it leads to that frame's copy.
 //
-// apply() is pure: it reads the page's HTML and answers operations on it. It imports no other file.
+// apply() is pure: it reads the page's HTML and answers operations on it.
+
+import { attrOf, elementsOnly, esc, hasClass, num, styled, unesc, VOID } from "/erga/html.js";
 
 /** The sizes that have a class, and a frame's own size: the least, the most, and the one it has unless told. */
 const DIMS = { phone: { w: 390, h: 844 }, tablet: { w: 820, h: 1180 }, laptop: { w: 1440, h: 900 } },
@@ -22,44 +24,18 @@ const DIMS = { phone: { w: 390, h: 844 }, tablet: { w: 820, h: 1180 }, laptop: {
   LEAST = 80,
   MOST = 4000,
   FREE = { w: 800, h: 600 };
-const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const unesc = (s) =>
-  s
-    .replace(/&quot;/g, '"')
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&amp;/g, "&");
 const sel = (id) => `[id="${id}"]`;
-const num = (v) => typeof v == "number" && Number.isFinite(v);
 
 /** An attribute of an open tag, or "". */
-function attr(open, name) {
-  const a = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i").exec(open);
-  return a ? unesc(a[1] ?? a[2]) : "";
-}
-/** `style` with the declarations of `set` (a null takes one out); the others stay as they are, in their order. */
-function restyle(style, set) {
-  const all = style
-    .split(";")
-    .map((d) => [d.slice(0, d.indexOf(":")).trim(), d.slice(d.indexOf(":") + 1).trim()])
-    .filter(([k, v]) => k && v);
-  for (const [name, value] of Object.entries(set)) {
-    const at = all.findIndex((d) => d[0].toLowerCase() == name);
-    if (value == null) at >= 0 && all.splice(at, 1);
-    else if (at >= 0) all[at][1] = value;
-    else all.push([name, value]);
-  }
-  return all.map(([k, v]) => `${k}: ${v}`).join("; ");
-}
+const attr = (open, name) => attrOf(open, name) ?? "";
 
-const VOID = /^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/;
 /**
  * The elements of some HTML, in order, each with its tag, its open tag, the element around it and its place (from, the
  * end of its open tag, the start of its end tag, to); and whether every tag closes, in order. A tag that is only text is no element: one in an HTML comment, or in a style or a script
  * (index.html's own style names the tags).
  */
 function scan(html) {
-  const page = html.replace(/<!--[\s\S]*?(?:-->|$)|<(script|style)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, (m) => " ".repeat(m.length));
+  const page = elementsOnly(html);
   const els = [],
     open = [];
   let closed = true;
@@ -82,14 +58,14 @@ function scan(html) {
   }
   return { els, closed: closed && !open.length };
 }
-const has = (el, tag, cls) => el.tag == tag && ` ${attr(el.open, "class")} `.includes(` ${cls} `);
+const has = (el, tag, cls) => el.tag == tag && hasClass(el.open, cls);
 /**
  * The board: its elements, its rows, in order, each with its frames (their ids, classes and styles), every id of the
  * page, and the last number given to a frame and to a row (data-last, and the ids there are).
  */
 function boardOf(html) {
   const { els } = scan(html),
-    board = els.find((el) => ` ${attr(el.open, "class")} `.includes(" board ")),
+    board = els.find((el) => hasClass(el.open, "board")),
     rows = [],
     ids = new Set(),
     last = { f: 0, r: 0 };
@@ -155,7 +131,7 @@ function sized(cls, style, size, w, h) {
     px = (v) => `${Math.round(v)}px`;
   return {
     cls: ["frame", ...(free ? [] : [size]), ...rest].join(" "),
-    style: restyle(style, { "--w": free ? px(w) : null, "--h": free || Math.round(h) != DIMS[size].h ? px(h) : null }),
+    style: styled(style, { "--w": free ? px(w) : null, "--h": free || Math.round(h) != DIMS[size].h ? px(h) : null }),
   };
 }
 /** A frame's size in px: its class's (with its own height, if its style has one), or its own from its style. */

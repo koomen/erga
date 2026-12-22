@@ -4,8 +4,9 @@
 // is the thing at 0 s, and left and top place its centre. A key is a span with the class "key" in its thing: a time
 // in seconds (data-t) and only what is different there (data-x, data-y, data-scale, data-rotate, data-opacity), with
 // the ease of the move that arrives at it (data-ease). index.html says how each is written.
-// apply is a pure function of the page's HTML: no DOM, no network, no imports. (So esc, unesc, attrAt and styled are
-// copies of templates/canvas/api.js's: a page's edits run alone.)
+// apply is a pure function of the page's HTML: no DOM, no network.
+
+import { attrOf, declarations, elementsOnly, esc, hasClass, num, styled, VOID } from "/erga/html.js";
 
 const PROPS = ["x", "y", "scale", "rotate", "opacity"];
 const EASES = ["linear", "in", "out", "in-out", "spring", "hold"];
@@ -18,63 +19,13 @@ const PRESETS = ["fade", "slide-up", "slide-down", "slide-left", "slide-right", 
 // the editor says so, templates/shared/animation/motion.js, with the same numbers.)
 const MOST = { width: 1920, height: 1080, duration: 60, things: 200, keys: 2000 };
 const SLIDE = { up: [0, 80], down: [0, -80], left: [80, 0], right: [-80, 0] };
-const VOID = /^(area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/i;
 const NAME = /^[A-Za-z][\w-]*$/;
-const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const unesc = (s) =>
-  s
-    .replace(/&quot;/g, '"')
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&amp;/g, "&");
-const num = (n) => typeof n == "number" && Number.isFinite(n);
 /** A number as the page writes it: two decimals at most. */
 const fmt = (n) => String(Math.round(n * 100) / 100);
 
-/** An attribute in an open tag: where it is written, and its value; null if the tag has none. */
-function attrAt(open, name) {
-  const re = /([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
-  re.lastIndex = /^<[a-zA-Z][\w:-]*/.exec(open)?.[0].length ?? 0;
-  for (let m; (m = re.exec(open)); )
-    if (m[1].toLowerCase() == name) return { from: m.index, to: re.lastIndex, value: unesc(m[2] ?? m[3] ?? m[4] ?? "") };
-  return null;
-}
-const attrOf = (open, name) => attrAt(open, name)?.value ?? null;
-const hasClass = (open, name) => ` ${attrOf(open, "class") ?? ""} `.includes(` ${name} `);
-/** A style's properties, in order. (A ; in brackets or quotes is a part of a value: url("data:image/svg+xml;utf8,…").) */
-function styleRows(style) {
-  const parts = [];
-  let depth = 0,
-    quote = "",
-    part = "";
-  for (const ch of style ?? "") {
-    if (quote) quote = ch == quote ? "" : quote;
-    else if (ch == '"' || ch == "'") quote = ch;
-    else if (ch == "(") depth++;
-    else if (ch == ")") depth = Math.max(0, depth - 1);
-    if (ch == ";" && !quote && !depth) parts.push(part), (part = "");
-    else part += ch;
-  }
-  return [...parts, part]
-    .map((d) => d.trim())
-    .filter((d) => d.includes(":"))
-    .map((d) => [d.slice(0, d.indexOf(":")).trim().toLowerCase(), d.slice(d.indexOf(":") + 1).trim()]);
-}
-/** A style with some of its properties set, or taken off (null). */
-function styled(style, set) {
-  const rows = styleRows(style);
-  for (const [name, value] of Object.entries(set)) {
-    const at = rows.findIndex((r) => r[0] == name);
-    if (value == null) at >= 0 && rows.splice(at, 1);
-    else if (at >= 0) rows[at][1] = value;
-    else rows.push([name, value]);
-  }
-  return rows.map(([n, v]) => `${n}: ${v}`).join("; ");
-}
-
 /** The stage and its things as the HTML has them, each thing with its keys in the file's order; null with no stage. */
 function read(html) {
-  const src = html.replace(/<!--[\s\S]*?-->|<(script|style)\b[\s\S]*?<\/\1\s*>/gi, (m) => " ".repeat(m.length));
+  const src = elementsOnly(html);
   const tag = /<(\/?)([a-zA-Z][\w:-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
   const things = [];
   let stage = null,
@@ -92,11 +43,11 @@ function read(html) {
     }
     const thing = things[things.length - 1];
     if (depth == 0) {
-      const style = Object.fromEntries(styleRows(attrOf(open, "style")));
+      const style = Object.fromEntries(declarations(attrOf(open, "style")));
       things.push({ id: attrOf(open, "id"), open, style, keys: [], text: hasClass(open, "text"), image: hasClass(open, "image") });
     } else if (depth == 1 && hasClass(open, "key")) {
       const key = { raw: attrOf(open, "data-t"), t: Number(attrOf(open, "data-t")), ease: attrOf(open, "data-ease") };
-      for (const p of PROPS) if (attrAt(open, `data-${p}`)) key[p] = Number(attrOf(open, `data-${p}`));
+      for (const p of PROPS) if (attrOf(open, `data-${p}`) != null) key[p] = Number(attrOf(open, `data-${p}`));
       if (Number.isFinite(key.t)) thing.keys.push(key);
     }
     if (!VOID.test(m[2]) && !/\/\s*$/.test(m[3])) depth++;
@@ -368,7 +319,7 @@ const checkKey = (k, no) => {
 
 /** A dropped or pasted image as a thing: its own size, half the stage wide at most, around the point. */
 function dropped(page, { file, x, y, index = 0 }) {
-  const size = Object.fromEntries(styleRows(attrOf(page.stage, "style")));
+  const size = Object.fromEntries(declarations(attrOf(page.stage, "style")));
   const w = Number.parseFloat(size["--w"]) || 1280,
     h = Number.parseFloat(size["--h"]) || 720;
   const width = Math.round(Math.min(file.width > 0 ? file.width : 320, w / 2));

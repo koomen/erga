@@ -323,11 +323,10 @@ describe("the Slides template's edits", () => {
       );
   });
 
-  test("the menu's drawing of a layout escapes the page's colours; the deck's edits import nothing (the sandbox gives a page's module only the modules it names)", () => {
+  test("the menu's drawing of a layout escapes the page's colours", () => {
     const html = drawing("content", { getPropertyValue: () => '"><img src=x>' }, false);
     expect(html).toStartWith('<i class="lay content" style="--p:&quot;&gt;&lt;img src=x&gt;;');
     expect(html).not.toContain("<img");
-    expect(readFileSync(join(DIR, "../shared/deck/api.js"), "utf8")).not.toMatch(/^\s*import\b/m);
   });
 
   test('a theme is the six properties of the page\'s <style id="theme">, which its other styles use', () => {

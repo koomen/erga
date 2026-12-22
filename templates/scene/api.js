@@ -11,7 +11,9 @@
 // on the ground. data-move is a motion: spin, float, swing or pulse, with the seconds of one round ("spin 8s").
 // An id is given one time: the scene keeps the last number it gave (data-last="o7").
 //
-// apply() is pure: it reads the page's HTML and answers operations on it. It imports no other file.
+// apply() is pure: it reads the page's HTML and answers operations on it.
+
+import { attrOf, elementsOnly, esc, styled, unesc, withAttr } from "/erga/html.js";
 
 const SHAPES = ["box", "ball", "cylinder", "cone", "ring", "pill", "plane"],
   KINDS = [...SHAPES, "model", "sun", "lamp", "view"],
@@ -20,13 +22,6 @@ const SHAPES = ["box", "ball", "cylinder", "cone", "ring", "pill", "plane"],
   LIGHTS = ["studio", "outdoor", "night"],
   GROUNDS = ["shadow", "grid", "none"],
   FAR = 1000;
-const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const unesc = (s) =>
-  s
-    .replace(/&quot;/g, '"')
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&amp;/g, "&");
 const sel = (id) => `[id="${id}"]`;
 const fmt = (v) => String(+v.toFixed(3));
 const vec = (v) => v.map(fmt).join(" ");
@@ -34,28 +29,11 @@ const nums = (s) => (s.trim() ? s.trim().split(/\s+/).map(Number) : null);
 const COLOR = /^(#[0-9a-f]{3,8}|[a-z]+|(rgb|hsl)a?\([\d\s.,%/-]+\))$/i;
 
 /** An attribute of an open tag, or "". */
-function attr(open, name) {
-  const a = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i").exec(open);
-  return a ? unesc(a[1] ?? a[2]) : "";
-}
-/** An open tag with an attribute set, in its place (null or "": taken out); the others stay as they are. */
-function withAttr(open, name, value) {
-  const has = new RegExp(`\\s${name}\\s*=\\s*(?:"[^"]*"|'[^']*')`, "i"),
-    made = value == null || value === "" ? "" : ` ${name}="${esc(value)}"`;
-  return has.test(open) ? open.replace(has, () => made) : `${open.slice(0, -1)}${made}>`;
-}
-/** `style` with --color set (null: taken out); its other declarations stay. */
-function withColor(style, color) {
-  const rest = style
-    .split(";")
-    .map((d) => d.trim())
-    .filter((d) => d && !/^--color\s*:/i.test(d));
-  return [...rest, ...(color ? [`--color: ${color}`] : [])].join("; ");
-}
+const attr = (open, name) => attrOf(open, name) ?? "";
 
 /** The scene of a page: its open tag, where its objects end, and each object with its fields as the file has them. */
 function sceneOf(html) {
-  const page = html.replace(/<!--[\s\S]*?(?:-->|$)|<(script|style)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, (m) => " ".repeat(m.length));
+  const page = elementsOnly(html);
   const ul = /<ul\b[^>]*\bclass\s*=\s*"(?:[^"]*\s)?scene(?:\s[^"]*)?"[^>]*>/i.exec(page);
   if (!ul) return null;
   const end = page.indexOf("</ul>", ul.index);
@@ -234,7 +212,7 @@ export default {
     const li = (open, f, kind, name) => {
       let o = open;
       const set = (n, v) => {
-        o = withAttr(o, n, v);
+        o = withAttr(o, n, v || null);
       };
       if (f.at) set("data-at", vec(f.at));
       if (f.look) set("data-look", vec(f.look));
@@ -249,7 +227,7 @@ export default {
         const [first, ...rest] = attr(o, "class").split(/\s+/).filter(Boolean);
         set("class", [first, f.finish, ...rest.filter((c) => !FINISHES.includes(c))].join(" "));
       }
-      if (f.color != null) set("style", withColor(attr(o, "style"), f.color));
+      if (f.color != null) set("style", styled(attr(o, "style"), { "--color": f.color || null }));
       return `${o}${esc(name)}</li>`;
     };
 

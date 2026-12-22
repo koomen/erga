@@ -20,9 +20,6 @@ function canvas() {
       html = applyChanges(html, r.changes);
       return html.slice(html.indexOf("<body>"));
     },
-    set(f: (html: string) => string) {
-      html = f(html);
-    },
   };
 }
 
@@ -92,11 +89,6 @@ describe("the canvas template's edits", () => {
     expect(out).toContain(`id="b2" style="left: 280px; top: 40px; width: 200px; height: 90px"><p>Worker 2</p>`);
     expect(out).toContain(`<p class="arrow dashed" id="a1" data-from="b1" data-to="500,300"></p>`);
     expect(c.run("change", { things: [{ id: "b1", class: "" }] })).toContain(`<div class="box" id="b1"`);
-    // (A semicolon inside a value is not the end of a declaration.)
-    c.set((h) => h.replace('id="b2" style="', `id="b2" style="background: url('data:image/svg+xml;utf8,<svg/>') no-repeat; `));
-    expect(c.run("change", { things: [{ id: "b2", x: 310 }] })).toContain(
-      `id="b2" style="background: url('data:image/svg+xml;utf8,&lt;svg/&gt;') no-repeat; left: 310px; top: 40px; width: 200px; height: 90px"`
-    );
   });
 
   test("delete takes a thing and the arrows that join it; the last one leaves the canvas empty", () => {

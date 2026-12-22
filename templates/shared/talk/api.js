@@ -12,7 +12,9 @@
 // the stop is placed or deleted. An edit changes the stop it names and the stops in it: no other.
 // A stop of class skip stays on the canvas, and the talk passes over it and over the zoom-ins in it.
 //
-// apply() is pure: it reads the page's HTML and answers operations on it. It imports no other file.
+// apply() is pure: it reads the page's HTML and answers operations on it.
+
+import { attrOf, declarations, esc, hasClass, num, styled, VOID, withAttr } from "../html.js";
 
 /** A stop's width when its style gives none (index.html's style), and a stop's shape. */
 const WIDTH = 960,
@@ -20,8 +22,6 @@ const WIDTH = 960,
 /** A stop's least and most width, in px: the hands keep to them too (hands.js). */
 export const LEAST = 40,
   MOST = 20000;
-const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const num = (v) => typeof v == "number" && Number.isFinite(v);
 const round = (v) => Math.round(v);
 /** A file's size in whole px, where the page gave one. */
 const sizeOf = (f) => (num(f.width) && num(f.height) && f.width > 0 && f.height > 0 ? [round(f.width), round(f.height)] : null);
@@ -29,43 +29,6 @@ const sizeOf = (f) => (num(f.width) && num(f.height) && f.width > 0 && f.height 
 const LAYOUTS = ["text", "title", "split", "stat", "quote", "blank"],
   TONES = ["paper", "soft", "accent", "ink", "open"];
 
-/** A style's declarations, in order: [name, value]. A ";" in a string or in brackets (a data: address) ends nothing. */
-function declarations(style) {
-  const out = [];
-  let depth = 0,
-    quote = "",
-    from = 0;
-  const push = (to) => {
-    const d = style.slice(from, to),
-      i = d.indexOf(":");
-    if (i > 0 && d.slice(i + 1).trim()) out.push([d.slice(0, i).trim(), d.slice(i + 1).trim()]);
-    from = to + 1;
-  };
-  for (let i = 0; i < style.length; i++) {
-    const c = style[i];
-    if (quote) quote = c == quote ? "" : quote;
-    else if (c == '"' || c == "'") quote = c;
-    else if (c == "(") depth++;
-    else if (c == ")") depth = Math.max(0, depth - 1);
-    else if (c == ";" && !depth) push(i);
-  }
-  push(style.length);
-  return out;
-}
-/** `style` with the declarations of `set` (a null takes one out); the others stay as they are, in their order. */
-function restyle(style, set) {
-  const all = declarations(style);
-  for (const [name, value] of Object.entries(set)) {
-    const at = all.findIndex((d) => d[0].toLowerCase() == name);
-    if (value == null) {
-      if (at >= 0) all.splice(at, 1);
-    } else if (at >= 0) all[at][1] = value;
-    else all.push([name, value]);
-  }
-  return all.map(([name, value]) => `${name}: ${value}`).join("; ");
-}
-
-const VOID = /^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/;
 /** A comment, a script or a style (whose text is no tag), or a tag: its "/", its name, its attributes, its own "/". */
 const TAG = /<!--[\s\S]*?(?:-->|$)|<(script|style)\b[\s\S]*?(?:<\/\1\s*>|$)|<(\/?)([a-zA-Z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^"'>])*)>/gi;
 /**
@@ -84,12 +47,7 @@ function read(html) {
     // (A script or a style in the canvas is a child like any other; a comment is none.)
     if (!m[3] && !(m[1] && found && !closed)) continue;
     const tag = (m[3] ?? m[1]).toLowerCase(),
-      // (Attribute by attribute: a name in another one's value is no attribute.)
-      attr = (name) => {
-        for (const a of (m[4] ?? "").matchAll(/([^\s=>/"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g))
-          if (a[1].toLowerCase() == name) return (a[2] ?? a[3] ?? a[4] ?? "").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
-        return "";
-      };
+      attr = (name) => attrOf(m[4] ?? "", name) ?? "";
     if (m[2]) {
       const at = open.lastIndexOf(tag);
       if (closed || at < 0) continue;
@@ -102,17 +60,17 @@ function read(html) {
       continue;
     }
     const id = attr("id"),
-      stop = tag == "section" && /(?:^|\s)stop(?:\s|$)/.test(attr("class"));
+      stop = tag == "section" && hasClass(m[4] ?? "", "stop");
     if (id) ids.add(id);
     if (id && !(found && !closed && (open.length > 1 ? kids.at(-1).stop : stop))) outside.add(id);
     if (closed) continue;
     const el = { tag, k: 0, from: m.index, inner: m.index + m[0].length, to: 0 };
     if (!found) {
-      if (!/(?:^|\s)canvas(?:\s|$)/.test(attr("class"))) continue;
+      if (!hasClass(m[4] ?? "", "canvas")) continue;
       found = true;
     } else if (open.length == 1) {
       const style = attr("style"),
-        of = Object.fromEntries(declarations(style).map(([k, v]) => [k.toLowerCase(), v])),
+        of = Object.fromEntries(declarations(style)),
         px = (v, d) => (Number.isFinite(Number.parseFloat(v)) ? Number.parseFloat(v) : d),
         w = px(of.width, WIDTH);
       kids.push({
@@ -195,18 +153,7 @@ function freeSpot(stops, a, next, w) {
 }
 
 /** A start tag with the attributes of `set` (a null takes one out); the others stay as they are. */
-function retag(tag, set) {
-  for (const [name, value] of Object.entries(set)) {
-    const to = value == null ? "" : ` ${name}="${esc(value)}"`;
-    let had = false;
-    // (Attribute by attribute: a name in another one's value is no attribute.)
-    tag = tag.replace(/\s+([^\s=>/]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?/g, (all, n) =>
-      n.toLowerCase() != name ? all : had ? "" : ((had = true), to)
-    );
-    if (!had) tag = tag.replace(/\s*\/?>$/, (end) => to + end.trim());
-  }
-  return tag;
-}
+const retag = (tag, set) => Object.entries(set).reduce((t, [name, value]) => withAttr(t, name, value), tag);
 
 const STOP = { type: ["string", "integer"], description: "The stop: its id (s3), or its number in the talk's order, from 1." };
 const PX = (what) => ({ type: "number", description: what });
@@ -527,7 +474,7 @@ export default {
       const copy = (o) => {
         const indent = /(?:^|\n)([ \t]*)$/.exec(html.slice(0, o.from))?.[1] ?? "",
           into = o == s ? home : (names.get(group.find((g) => g != o && g.id == o.in && stops.find((q) => q.id == g.id) == g)) ?? ""),
-          style = restyle(o.style, { left: `${round(o.x + at.x - s.x)}px`, top: `${round(o.y + at.y - s.y)}px` }),
+          style = styled(o.style, { left: `${round(o.x + at.x - s.x)}px`, top: `${round(o.y + at.y - s.y)}px` }),
           tag = retag(html.slice(o.from, o.inner), { id: names.get(o), "data-in": into || null, style });
         // (An id names one element: what is in the copy has none.)
         const rest = html.slice(o.inner, o.to).replace(TAG, (all, _raw, close, el) => (el && !close ? retag(all, { id: null }) : all));
@@ -585,7 +532,7 @@ export default {
             op: "attr",
             el: sel(o),
             name: "style",
-            value: restyle(o.style, { left: `${round(o.x + x - s.x)}px`, top: `${round(o.y + y - s.y)}px` }),
+            value: styled(o.style, { left: `${round(o.x + x - s.x)}px`, top: `${round(o.y + y - s.y)}px` }),
           });
       });
       return ops.length ? ops : { refused: "The stops are in rows already." };
@@ -630,14 +577,14 @@ export default {
       if (width != null && !(width >= least && width <= most)) return { refused: `width is ${least} to ${most} ${unit}.` };
       if (shape != null && !Object.hasOwn(SHAPES, shape)) return { refused: `shape is one of: ${Object.keys(SHAPES).join(", ")}.` };
       if ([x, y, width, shape].every((v) => v == null)) return { refused: "Give what changes: x, y, width or shape." };
-      const of = Object.fromEntries(declarations(it.style).map(([k, v]) => [k.toLowerCase(), v])),
+      const of = Object.fromEntries(declarations(it.style)),
         placing = [x, y, width].some((v) => v != null);
       // (An image with no place of its own is in the stop's flow, where a layout puts it: its place is all three. A
       // shape alone leaves it there.)
       if (placing && !(of.position == "absolute" && of.left && of.top && of.width) && [x, y, width].some((v) => v == null))
         return { refused: "The image has no place of its own yet: give x, y and width." };
       const at = (v) => `${Math.round(v * 10) / 10}${unit}`,
-        to = restyle(it.style, {
+        to = styled(it.style, {
           ...(placing ? { position: "absolute" } : {}),
           ...(x == null ? {} : { left: at(x) }),
           ...(y == null ? {} : { top: at(y) }),
@@ -686,7 +633,7 @@ export default {
       const w = width ?? was.w,
         now = { x: x ?? was.x, y: y ?? was.y, w, h: w / RATIO, r: rotate ?? was.r };
       const style = (s, b) =>
-        restyle(s.style, {
+        styled(s.style, {
           left: `${round(b.x)}px`,
           top: `${round(b.y)}px`,
           width: `${round(b.w)}px`,
@@ -730,7 +677,7 @@ export default {
         copy = head ? `\n  <h2>${html.slice(head.inner, head.to).replace(/<\/h[1-6]\s*>$/i, "")}</h2>` : "",
         at = freeSpot(stops, s, stops[stops.indexOf(s) + 1], s.w),
         ops = [],
-        section = `<section class="stop" id="${fresh()}" style="${esc(restyle(s.style, { left: `${round(at.x)}px`, top: `${round(at.y)}px` }))}">${copy}${go.map((b) => `\n  ${html.slice(b.from, b.to)}`).join("")}\n</section>`;
+        section = `<section class="stop" id="${fresh()}" style="${esc(styled(s.style, { left: `${round(at.x)}px`, top: `${round(at.y)}px` }))}">${copy}${go.map((b) => `\n  ${html.slice(b.from, b.to)}`).join("")}\n</section>`;
       idOf(s, ops);
       return [
         ...ops,

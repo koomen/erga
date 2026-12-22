@@ -3,73 +3,16 @@
 // of them, agents call them (call_edit), and on a plain server the canvas runs them itself (/erga/canvas/local.js).
 // A thing is a child of the element with the class "canvas": a box, a text, an image or an arrow (index.html says
 // how each is written). A thing is named by its id; one without an id by its place, "@3" for the third child.
-// apply is a pure function of the page's HTML: no DOM, no network, no imports.
+// apply is a pure function of the page's HTML: no DOM, no network.
+
+import { attrOf, elementsOnly, esc, hasClass, num, styled, VOID, withAttr } from "/erga/html.js";
 
 const PREFIX = { box: "b", text: "t", image: "i", arrow: "a" };
-const VOID = /^(area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/i;
 const POINT = /^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/;
 const NAME = /^[A-Za-z][\w-]*$/;
-const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 /** A thing's text as HTML: a line break is a <br>. */
 const textHtml = (s) => esc(String(s).replace(/\r/g, "").trim()).replace(/\n/g, "<br>");
 const px = (n) => `${Math.round(n)}px`;
-const num = (n) => typeof n == "number" && Number.isFinite(n);
-const unesc = (s) =>
-  s
-    .replace(/&quot;/g, '"')
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&amp;/g, "&");
-
-/** An attribute in an open tag: where it is written, and its value; null if the tag has none. */
-function attrAt(open, name) {
-  const re = /([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
-  re.lastIndex = /^<[a-zA-Z][\w:-]*/.exec(open)?.[0].length ?? 0;
-  for (let m; (m = re.exec(open)); )
-    if (m[1].toLowerCase() == name) return { from: m.index, to: re.lastIndex, value: unesc(m[2] ?? m[3] ?? m[4] ?? "") };
-  return null;
-}
-const attrOf = (open, name) => attrAt(open, name)?.value ?? null;
-/** An open tag with an attribute set, or taken off (null). */
-function withAttr(open, name, value) {
-  const at = attrAt(open, name),
-    written = value == null ? "" : `${name}="${esc(value)}"`;
-  if (at) return (written ? open.slice(0, at.from) : open.slice(0, at.from).trimEnd()) + written + open.slice(at.to);
-  if (!written) return open;
-  const end = open.endsWith("/>") ? open.length - 2 : open.length - 1;
-  return `${open.slice(0, end).trimEnd()} ${written}${open.slice(end)}`;
-}
-/** A style with some of its properties set, or taken off (null). */
-function styled(style, set) {
-  // (A ; in brackets or quotes is a part of a value: url("data:image/svg+xml;utf8,…").)
-  const parts = [];
-  let depth = 0,
-    quote = "",
-    part = "";
-  for (const ch of style ?? "") {
-    if (quote) quote = ch == quote ? "" : quote;
-    else if (ch == '"' || ch == "'") quote = ch;
-    else if (ch == "(") depth++;
-    else if (ch == ")") depth = Math.max(0, depth - 1);
-    if (ch == ";" && !quote && !depth) parts.push(part), (part = "");
-    else part += ch;
-  }
-  const rows = [...parts, part]
-    .map((d) => d.trim())
-    .filter((d) => d.includes(":"))
-    .map((d) => [d.slice(0, d.indexOf(":")).trim().toLowerCase(), d.slice(d.indexOf(":") + 1).trim()]);
-  for (const [name, value] of Object.entries(set)) {
-    const at = rows.findIndex((r) => r[0] == name);
-    if (value == null) at >= 0 && rows.splice(at, 1);
-    else if (at >= 0) rows[at][1] = value;
-    else rows.push([name, value]);
-  }
-  return rows.map(([n, v]) => `${n}: ${v}`).join("; ");
-}
-
-/** The HTML with each comment, script and style blanked: they hold no elements. Each place in the text stays where it is. */
-const elementsOnly = (html) => html.replace(/<!--[\s\S]*?-->|<(script|style)\b[\s\S]*?<\/\1\s*>/gi, (m) => " ".repeat(m.length));
-
 /** The canvas's children as the HTML has them, in order; null if the page has no canvas. */
 function childrenOf(html) {
   const src = elementsOnly(html);
@@ -81,7 +24,7 @@ function childrenOf(html) {
   while ((m = tag.exec(src))) {
     const [all, close, name, rest] = m;
     if (depth < 0) {
-      if (!close && /(?:^|\s)canvas(?:\s|$)/.test(attrOf(all, "class") ?? "")) depth = 0;
+      if (!close && hasClass(all, "canvas")) depth = 0;
       continue;
     }
     if (close) {
@@ -310,7 +253,7 @@ function add(html, kids, input, no) {
         id = attrOf(open, "id");
       if (id && taken.has(id)) no(`The page has a thing with the id "${id}" already.`);
       if (id) taken.add(id);
-      return { ...t, id, kind: /(?:^|\s)arrow(?:\s|$)/.test(attrOf(open, "class") ?? "") ? "arrow" : "thing" };
+      return { ...t, id, kind: hasClass(open, "arrow") ? "arrow" : "thing" };
     }
     if (!PREFIX[t.kind]) no(`A thing's kind is box, text, image or arrow: not "${t.kind}".`);
     if (t.class != null && !/^[\w\- ]*$/.test(t.class)) no("class is a list of class names.");
