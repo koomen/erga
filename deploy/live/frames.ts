@@ -167,10 +167,10 @@ export async function checkOffline(c: FrameCheckDeps): Promise<FrameCheckOk> {
   // The app's worker script, asked for and answered (a failure says whether the editor never asked or the network refused).
   const swScript: string[] = [];
   offCtx.on("request", (req) => {
-    if (req.url() == `${c.origin}/erga-sw.js`) swScript.push("asked");
+    if (req.url() == `${c.origin}/api/erga-sw.js`) swScript.push("asked");
   });
   offCtx.on("response", (res) => {
-    if (res.url() == `${c.origin}/erga-sw.js`) swScript.push(String(res.status()));
+    if (res.url() == `${c.origin}/api/erga-sw.js`) swScript.push(String(res.status()));
   });
   try {
     const page = (await c.signIn(offCtx, "ada", d.address)).page;

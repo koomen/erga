@@ -98,11 +98,11 @@ journey("offline, and back; then sign-out", () => {
     writeFileSync(file, `self.addEventListener("fetch", (e) => e.respondWith(new Response("owned")));`);
     origin = await ed.frame<string>(`location.origin`);
     await until(() => ed.frame<boolean>(`fetch("erga-sw.js", { cache: "no-store" }).then((r) => r.ok)`), 10_000, "the document's own file");
-    // At the origin's root: Erga's parent-fetch worker on pages origin, offline worker on app origin, never the document's file.
+    // The document's worker stays at the root. The app's update goes through the API so it cannot start a second sign-in on a missing session.
     const root = await ed.frame<string>(`fetch("/erga-sw.js", { cache: "no-store" }).then((r) => r.text())`);
     expect(root).toContain("erga-pf-loader-v1");
     expect(root).not.toContain("owned");
-    expect(await ed.eval<string>(`fetch("/erga-sw.js", { cache: "no-store" }).then((r) => r.text())`)).toContain("erga-offline-v1");
+    expect(await ed.eval<string>(`new URL(navigator.serviceWorker.controller.scriptURL).pathname`)).toBe("/api/erga-sw.js");
     // The document's file is only a file, at its own address; as a worker it's refused, and so is any other.
     expect(await ed.frame<string>(`fetch("erga-sw.js", { cache: "no-store" }).then((r) => r.text())`)).toContain("owned");
     expect(
@@ -279,7 +279,7 @@ journey("offline, and back; then sign-out", () => {
     const worker = page
       .context()
       .serviceWorkers()
-      .find((w) => w.url() == `${at.origin}/erga-sw.js`)!;
+      .find((w) => w.url() == `${at.origin}/api/erga-sw.js`)!;
     // The app-origin copies of the document's page (OFFLINE_CACHE): whether each holds both edits of the steps before.
     const copies = (evict: boolean) =>
       worker.evaluate(

@@ -6,6 +6,10 @@
 // server and the browser (client/live/live.ts compares a page's files with the
 // server's by their names).
 
+/** Only the app's script goes through the API rule. A page redirect can replace AWS's cookie during sign-in.
+ * Keep this path out of the edge build inputs (including shared/offline.ts). The pages worker stays at the root. */
+export const APP_WORKER_PATH = "/api/erga-sw.js";
+
 /** Where the hashed files are, on the app's origin: the only path the Worker doesn't run first for (cloudflare.config.ts). */
 export const ASSET_PREFIX = "/_erga/";
 

@@ -6,6 +6,7 @@
 // still writes after a sign-out. A new writer goes through `keepWrite`. A read of the copy uses `caches.match`, never
 // `caches.open`: that makes the copy again.
 
+import { APP_WORKER_PATH } from "../assets";
 import {
   DOC_FILES_CACHE,
   KEPT_AT,
@@ -49,7 +50,7 @@ export async function keepOffline(page: string): Promise<boolean> {
   // (A connection the network broke, as with net::ERR_QUIC_PROTOCOL_ERROR, can take seconds to come back: about 18 s in all.)
   const backoff = [250, 750, 2000, 5000, 10000];
   for (let i = 0; i <= backoff.length; i++) {
-    got = await sw.register(WORKER_PATH, { scope: "/" }).catch(() => undefined);
+    got = await sw.register(APP_WORKER_PATH, { scope: "/" }).catch(() => undefined);
     if (got || !navigator.onLine) break;
     if (i < backoff.length) await new Promise((r) => setTimeout(r, backoff[i]));
   }
@@ -178,6 +179,7 @@ const EFFECTS: Partial<Record<OfflineEffect, () => Promise<unknown>>> = {
       typeof caches == "undefined" ? null : caches.delete(OFFLINE_CACHE).catch(() => false),
       typeof caches == "undefined" ? null : caches.delete(DOC_FILES_CACHE).catch(() => false),
       typeof caches == "undefined" ? null : caches.delete(LOADER_CACHE).catch(() => false),
+      // Both the app and pages worker scripts end in WORKER_PATH.
       navigator.serviceWorker
         ?.getRegistrations()
         .then((rs) =>

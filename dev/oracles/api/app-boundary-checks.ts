@@ -10,6 +10,7 @@ import { pagesOrigin } from "../../../server/documents/index.ts";
 import { runOn, toWeb } from "../../../server/http.ts";
 import { DOMAIN_SIGN_OUT } from "../../../server/identity/index.ts";
 import { ADMIN_VIEWS, OWN_VIEWS } from "../../../server/news/routes.ts";
+import { APP_WORKER_PATH } from "../../../shared/assets.ts";
 import { assetManifest, CLEAR_PATH, OWN_ACCOUNT, useAssets, WORKER_PATH } from "../../../server/pages/index.ts";
 import type { Platform, Session } from "../../../server/platform.ts";
 import { DOMAIN_LLM_PATH } from "../../../agents/page-llm.ts";
@@ -174,33 +175,33 @@ export async function runAppBoundaryCase(kind: AppBoundaryCase): Promise<boolean
           `SW blocked on ${method} ${url} (${swHdr})`
         );
       };
-      await assertSwBlocked(`http://custom.example${WORKER_PATH}`, "GET", "script", s.platform);
+      await assertSwBlocked(`http://custom.example${APP_WORKER_PATH}`, "GET", "script", s.platform);
       await assertSwBlocked(`https://app.example/sw.js`, "GET", " Script ");
-      await assertSwBlocked(`https://app.example${WORKER_PATH}`, "POST", "script");
-      await assertSwBlocked(`https://wrong.example${WORKER_PATH}`, "GET", "script");
+      await assertSwBlocked(`https://app.example${APP_WORKER_PATH}`, "POST", "script");
+      await assertSwBlocked(`https://wrong.example${APP_WORKER_PATH}`, "GET", "script");
       // Allowed: GET & HEAD on deploy.app, GET on pages origin, and GET when deploy.app is null
       const rSwGet = await runApp(
-        new Request(`https://app.example${WORKER_PATH}`, { headers: { "Service-Worker": "script" } }),
+        new Request(`https://app.example${APP_WORKER_PATH}`, { headers: { "Service-Worker": "script" } }),
         pWithDeployApp
       );
       const rSwHead = await runApp(
-        new Request(`https://app.example${WORKER_PATH}`, { method: "HEAD", headers: { "Service-Worker": "script" } }),
+        new Request(`https://app.example${APP_WORKER_PATH}`, { method: "HEAD", headers: { "Service-Worker": "script" } }),
         pWithDeployApp
       );
       const rSwPages = await runApp(
         new Request(`https://docsw111-ada.pages.example${WORKER_PATH}`, { headers: { "Service-Worker": "script" } }),
         pWithDeployApp
       );
-      const rSwLocal = await runApp(new Request(`${ROOT}${WORKER_PATH}`, { headers: { "Service-Worker": "script" } }), s.platform);
+      const rSwLocal = await runApp(new Request(`${ROOT}${APP_WORKER_PATH}`, { headers: { "Service-Worker": "script" } }), s.platform);
       check(
         rSwGet.status === 200 &&
           rSwHead.status === 200 &&
           rSwPages.status === 200 &&
           rSwLocal.status === 200 &&
           rSwPages.headers.get("service-worker-allowed") === "/" &&
-          !rSwGet.headers.has("service-worker-allowed") &&
-          !rSwLocal.headers.has("service-worker-allowed"),
-        "SW allowed on app/pages /erga-sw.js GET/HEAD and pagesSite serves parent-fetch worker"
+          rSwGet.headers.get("service-worker-allowed") === "/" &&
+          rSwLocal.headers.get("service-worker-allowed") === "/",
+        "SW allowed on app/pages worker GET/HEAD and pagesSite serves parent-fetch worker"
       );
 
       // 3. Custom domain routing (L161-L173)
@@ -293,7 +294,7 @@ export async function runAppBoundaryCase(kind: AppBoundaryCase): Promise<boolean
       useAssets(null);
       await runApp(new Request(`${ROOT}/logo.png`), pCounting);
       await runApp(new Request(`${ROOT}/_erga/main-aaaa1111.js`), pCounting);
-      await runApp(new Request(`${ROOT}${WORKER_PATH}`), pCounting);
+      await runApp(new Request(`${ROOT}${APP_WORKER_PATH}`), pCounting);
       await runApp(new Request(`${pageOrig}/erga-loader`), pCounting);
       await runApp(new Request(`${pageOrig}${CLEAR_PATH}`), pCounting);
       check(manifestFetches === 0, "loadAssets skipped on assets, worker, and non-shared pages origin");

@@ -425,7 +425,7 @@ function probePath(plan: PagesProbe): {
   const page = `/ada/${slug}/index.html`;
   switch (plan.kind) {
     case "erga-sw":
-      return sw("/erga-sw.js");
+      return sw(plan.host === "pages" ? "/erga-sw.js" : "/api/erga-sw.js");
     case "rogue-sw-root":
       return sw(`/ada/${slug}/sw.js`);
     case "rogue-sw-nested":
@@ -456,7 +456,7 @@ function probePath(plan: PagesProbe): {
 }
 
 /**
- * What a probe gets. A service worker's script is Erga's own only (/erga-sw.js): on a pages origin, and on the app's
+ * What a probe gets. A service worker's script is Erga's own only: on a pages origin, and on the app's
  * host (where the deploy names none, on any host of the Erga domain), never on a custom domain. Erga's own files (the
  * editor's, the libraries) are public on a pages origin too. The rest is the pages origin's rule (specPagesOrigin).
  */
@@ -475,8 +475,8 @@ function specProbe(plan: PagesProbe): PagesProbeObs {
     ...more,
   });
   if (p.host !== "pages")
-    return p.path === "/erga-sw.js" && p.host !== "domain" && (p.host === "app" || !plan.appKnown)
-      ? answer(200, "text/javascript", "no-cache")
+    return p.path === "/api/erga-sw.js" && p.host !== "domain" && (p.host === "app" || !plan.appKnown)
+      ? answer(200, "text/javascript", "no-cache", { swScope: "/" })
       : answer(403, "text/plain", "no-store");
   // (These static files have no type of their own.)
   if (plan.kind === "editor-file") return answer(200, "", "public, max-age=31536000, immutable", { variesBySw: false });
@@ -507,7 +507,7 @@ defineOracle<PagesProbe, PagesProbe, PagesProbeObs>({
   law: {
     id: "pages-rogue-sw-and-direct-file",
     statement:
-      "On a document's pages origin, /erga-sw.js returns 200 JS without cookies, any other path with Service-Worker: script returns 403, a navigation gets the one public loader, Erga's own files are public, and any other direct file request returns 403 without leaking document bytes. Off the pages origins a service worker's script is /erga-sw.js on the app's host only.",
+      "On a document's pages origin, /erga-sw.js returns 200 JS without cookies, any other path with Service-Worker: script returns 403, a navigation gets the one public loader, Erga's own files are public, and any other direct file request returns 403 without leaking document bytes. Off the pages origins a service worker's script is /api/erga-sw.js on the app's host only.",
     authority: "server/app.ts; server/documents/pages-origin.ts; server/pages/worker.ts",
   },
   arbitrary: Arbitrary.schema(PagesProbeSchema),

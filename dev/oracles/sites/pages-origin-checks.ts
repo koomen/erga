@@ -587,7 +587,7 @@ export async function checkWorkerEndpoints(): Promise<string | null> {
     sw1.headers.get("cache-control") !== "no-cache" ||
     sw1.headers.get("x-content-type-options") !== "nosniff" ||
     sw1.headers.get("vary") !== "Service-Worker" ||
-    sw1.headers.get("service-worker-allowed") !== null ||
+    sw1.headers.get("service-worker-allowed") !== "/" ||
     !/^"[A-Za-z0-9_-]+"$/.test(swEtag) ||
     !swBody.startsWith("(") ||
     !swBody.endsWith(")();\n")
@@ -595,7 +595,7 @@ export async function checkWorkerEndpoints(): Promise<string | null> {
     return fail("serveWorker 200 headers/body");
 
   for (const inm of [swEtag, `W/${swEtag}`, `"other", W/${swEtag}`, "*"]) {
-    const r304 = toWeb(await serveWorker(new Request("https://app.example.com/erga-sw.js", { headers: { "if-none-match": inm } })));
+    const r304 = toWeb(await serveWorker(new Request("https://app.example.com/api/erga-sw.js", { headers: { "if-none-match": inm } })));
     if (
       r304.status !== 304 ||
       (await r304.text()) !== "" ||
@@ -604,7 +604,9 @@ export async function checkWorkerEndpoints(): Promise<string | null> {
     )
       return fail(`serveWorker 304 for ${inm}`);
   }
-  const swMiss = toWeb(await serveWorker(new Request("https://app.example.com/erga-sw.js", { headers: { "if-none-match": '"wrong"' } })));
+  const swMiss = toWeb(
+    await serveWorker(new Request("https://app.example.com/api/erga-sw.js", { headers: { "if-none-match": '"wrong"' } }))
+  );
   if (swMiss.status !== 200 || (await swMiss.text()) !== swBody) return fail("serveWorker ETag miss");
 
   // 2. serveParentFetchWorker (pages-origin parent-fetch SW)

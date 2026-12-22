@@ -1,16 +1,18 @@
-// Erga's app-origin offline service worker at /erga-sw.js (server/pages/worker.ts): keeps the viewer shell, its built
+// Erga's app-origin offline service worker at /api/erga-sw.js (server/pages/worker.ts): keeps the viewer shell, its built
 // assets (/_erga/*), shared libraries (/erga/*), and parent-fetch document files (/d/<id>/files/* with
 // X-Erga-Parent-Fetch: 1) in Cache Storage so open documents reload with no connection. Network-first for pages and
 // document files so online visits never see stale content; cache-first for content-hashed /_erga/* builds;
 // stale-while-revalidate for static /erga/* assets (erga.css, fonts, text.js).
 //
 // After sign-out it keeps nothing and answers from the network alone: it reads the "signed out" mark before each write,
-// so a restart of the worker doesn't forget it (shared/browser/offline.ts, keepWrite).
+// so a restart of the worker doesn't forget it (shared/browser/offline.ts, keepWrite). The brief pause of optional
+// refreshes during sign-in is best effort: the worker can forget it on restart. Tabs keep their own deadline.
 //
-// Trap: `/_edge/*` (sign-in, callback) and any iframe navigation are the network's alone, never the worker's.
+// Trap: `/_edge/*`, `/oauth2/*` and any iframe navigation are the network's alone, never the worker's.
 
 import { KEPT_AT, keptAddress, OFFLINE_CACHE, PAGE_HEADER, pencilAddress, PF_HEADER } from "../../shared/offline";
 import { keepWrite } from "../../shared/browser/offline";
+import { signInPending } from "../live/sign-in";
 
 /** What this script uses of the worker's scope. */
 interface Scope {
@@ -20,7 +22,8 @@ interface Scope {
 }
 interface Ev {
   request: Request;
-  data?: { type?: string; urls?: unknown; page?: unknown; pf?: unknown };
+  resultingClientId: string;
+  data?: { type?: string; urls?: unknown; page?: unknown; pf?: unknown; until?: unknown };
   respondWith(r: Promise<Response>): void;
   waitUntil(p: Promise<unknown>): void;
 }
@@ -31,6 +34,7 @@ const KEEP_MS = 14 * 24 * 3600_000;
 export default function offlineWorker(): void {
   const sw = self as unknown as Scope;
   let pruned = 0;
+  let pausedUntil = 0;
 
   /** How a request is answered: null, by the network alone. */
   function kind(r: Request): "page" | "pf-page" | "built" | "shared" | "file" | null {
@@ -39,7 +43,7 @@ export default function offlineWorker(): void {
     const u = new URL(r.url);
     if (u.origin != location.origin) return null;
     if (
-      /^\/(api|auth|mcp|oauth|tokens|__erga|_edge|new|scratch)(\/|$)|^\/d\/[^/]+\/(api|export\.(zip|pdf))(\/|$)|^\/erga-(sw\.js|clear)$/.test(
+      /^\/(api|auth|mcp|oauth|oauth2|tokens|__erga|_edge|new|scratch)(\/|$)|^\/d\/[^/]+\/(api|export\.(zip|pdf))(\/|$)|^\/erga-(sw\.js|clear)$/.test(
         u.pathname
       )
     )
@@ -114,7 +118,7 @@ export default function offlineWorker(): void {
       };
       const hit = await kept();
       if (hit) {
-        if (navigator.onLine) e.waitUntil(fetchShared(true).catch(() => {}));
+        if (navigator.onLine && !signInPending(pausedUntil, Date.now())) e.waitUntil(fetchShared(true).catch(() => {}));
         return hit;
       }
       try {
@@ -153,14 +157,29 @@ export default function offlineWorker(): void {
 
   sw.addEventListener("install", (e) => e.waitUntil(sw.skipWaiting()));
   sw.addEventListener("activate", (e) => e.waitUntil(sw.clients.claim().then(prune)));
+  const returns = new Set<string>();
   sw.addEventListener("fetch", (e) => {
+    // Fetching even the last hop of an AWS return here loses Sec-Fetch-Dest: document in Chrome.
+    // The browser keeps one resulting client across same-origin redirects. Never keep the callback URL.
+    const id = e.resultingClientId;
+    if (id && e.request.mode == "navigate" && e.request.destination == "document") {
+      if (new URL(e.request.url).pathname == "/oauth2/idpresponse") {
+        if (returns.size >= 16) returns.delete(returns.values().next().value!);
+        returns.add(id);
+      } else if (returns.has(id)) {
+        // The callback has redirected. Let the landing page keep its first offline copy.
+        pausedUntil = 0;
+        return;
+      }
+    }
     const how = kind(e.request);
     if (how) e.respondWith(answer(e.request, how, e));
   });
   // A page asks it to keep what it loaded before the worker was its own: its address (`page`), its files, and parent-fetch URLs.
   sw.addEventListener("message", (e) => {
     const d = e.data;
-    if (d?.type != "erga-keep") return;
+    if (d?.type == "erga-sign-in" && typeof d.until == "number") pausedUntil = d.until;
+    if (d?.type != "erga-keep" || signInPending(pausedUntil, Date.now())) return;
     const urls = Array.isArray(d.urls) ? d.urls.filter((u): u is string => typeof u == "string").slice(0, 200) : [];
     const page = typeof d.page == "string" ? d.page : null;
     const pf = Array.isArray(d.pf)
@@ -173,7 +192,7 @@ export default function offlineWorker(): void {
     const one = async (url: string, isPage: boolean) => {
       if (new URL(url).origin != location.origin) return;
       const r = new Request(url, { credentials: "same-origin", mode: "same-origin" });
-      if (!isPage && !kind(r)) return;
+      if (!kind(r)) return;
       const key = isPage ? keptAddress(url) : url;
       if (!isPage && (await caches.match(key, { cacheName: OFFLINE_CACHE }))) return;
       await keep(key, await fetch(r));

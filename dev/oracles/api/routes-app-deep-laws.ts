@@ -23,6 +23,7 @@ import { DOC_HEADERS } from "../../../contracts/http/index.ts";
 import { app } from "../../../server/app.ts";
 import { documentRoute, documentRoutes, ergaAddress, forwarded, forwardedAs } from "../../../server/documents/routes.ts";
 import { CurrentPlatform, fromWeb, toWeb } from "../../../server/http.ts";
+import { APP_WORKER_PATH } from "../../../shared/assets.ts";
 import { CLEAR_PATH, OWN_ACCOUNT, useAssets, WORKER_PATH } from "../../../server/pages/index.ts";
 import { DOMAIN_SIGN_OUT } from "../../../server/identity/index.ts";
 import { ERGA } from "../../../server/sites/domains.ts";
@@ -799,7 +800,7 @@ defineOracle<AppDeepCase>({
                 filesDoNot:
                   (await reads("https://erga.example/_erga/main-3c4d.js")) === 0 &&
                   (await reads("https://erga.example/logo.png")) === 0 &&
-                  (await reads(`https://erga.example${WORKER_PATH}`)) === 0,
+                  (await reads(`https://erga.example${APP_WORKER_PATH}`)) === 0,
                 pagesOriginReadsForSharedOnly:
                   (await reads(`${pages}/erga/ui/theme.css`)) === 1 &&
                   (await reads(`${pages}/_erga/main-3c4d.js`)) === 0 &&

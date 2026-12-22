@@ -90,7 +90,8 @@ function watch(context: BrowserContext, run: Run) {
     seen.pages.push(`${named(q.frame(), new URL(r.url()))} ${r.status()}${hop ? " hop" : ""} ${short(r.url())}`);
   });
   context.on("request", (r) => {
-    if (new URL(r.url()).pathname == "/erga-sw.js") seen.workers.push(new URL(r.url()).host);
+    const u = new URL(r.url());
+    if (u.pathname == "/erga-sw.js" || u.pathname == "/api/erga-sw.js") seen.workers.push(u.host);
     try {
       const f = r.frame();
       if (!f.parentFrame() || r.isNavigationRequest()) return;

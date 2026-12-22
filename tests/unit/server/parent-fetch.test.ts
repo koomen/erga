@@ -162,27 +162,29 @@ test("pages origin serves identical public loader for all navigations, 403 for d
   expect(css.headers.get("vary")).toBe("Sec-Fetch-Mode, Sec-Fetch-Dest, Service-Worker");
 
   const sw = await run("https://abcd1234-ada.erga-pages.example/erga-sw.js", { "Service-Worker": "script" });
-  const appSw = await run("https://erga.example/erga-sw.js", { "Service-Worker": "script" });
+  const appSw = await run("https://erga.example/api/erga-sw.js", { "Service-Worker": "script" });
+  const wrongWorker = await run("https://abcd1234-ada.erga-pages.example/api/erga-sw.js", { "Service-Worker": "script" });
   const rogue = await run("https://abcd1234-ada.erga-pages.example/ada/notes/evil-sw.js", { "Service-Worker": "script" });
   const rogueCase = await run("https://abcd1234-ada.erga-pages.example/erga-clear", { "Service-Worker": "Script" });
   const rogueApp = await run("https://erga.example/documents", { "Service-Worker": "script" });
   const rogue404 = await run("https://erga.example/no-such-route.js", { "Service-Worker": "script" });
-  const rogueCustom = await run("https://blog.custom.example/erga-sw.js", { "Service-Worker": "script" });
+  const rogueCustom = await run("https://blog.custom.example/api/erga-sw.js", { "Service-Worker": "script" });
   const roguePost = await respond(
     app(() => Effect.succeed(null)),
-    new Request("https://erga.example/erga-sw.js", { method: "POST", headers: { "Service-Worker": "script" } }),
+    new Request("https://erga.example/api/erga-sw.js", { method: "POST", headers: { "Service-Worker": "script" } }),
     p
   );
   expect([
     sw.status,
     appSw.status,
+    wrongWorker.status,
     rogue.status,
     rogueCase.status,
     rogueApp.status,
     rogue404.status,
     rogueCustom.status,
     roguePost.status,
-  ]).toEqual([200, 200, 403, 403, 403, 403, 403, 403]);
+  ]).toEqual([200, 200, 403, 403, 403, 403, 403, 403, 403]);
   expect(sw.headers.get("content-type")).toContain("text/javascript");
   expect(sw.headers.get("service-worker-allowed")).toBe("/");
   expect(sw.headers.get("vary")).toBe("Service-Worker");
@@ -217,11 +219,12 @@ test("pages origin serves identical public loader for all navigations, 403 for d
     "Service-Worker": "script",
     "If-None-Match": swEtag!,
   });
-  const appSw304 = await runCold("https://erga.example/erga-sw.js", {
+  const appSw304 = await runCold("https://erga.example/api/erga-sw.js", {
     "Service-Worker": "script",
     "If-None-Match": appSwEtag!,
   });
   expect([loader304.status, sw304.status, appSw304.status]).toEqual([304, 304, 304]);
+  expect(appSw304.headers.get("service-worker-allowed")).toBe("/");
   expect(sw304.headers.get("service-worker-allowed")).toBe("/");
   expect(assetCalls).toBe(0);
 });

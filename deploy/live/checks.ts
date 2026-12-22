@@ -33,7 +33,17 @@ import { checkAwsAlbCrossSiteBrowser, checkAwsPrivateAgent, isAlbAwsEntry, runAw
 import { checked, evidenceOf, tracedContext } from "./evidence.ts";
 import { checkEditComments, checkOffline, type FrameCheckDeps } from "./frames.ts";
 import { checkReaderRecheck, restorePending } from "./reader-recheck.ts";
-import { frameCssResult, liveConcurrency, maskCallbackUrl, maskLiveUrl, removeToken, runPool, watchCallback } from "./helpers.ts";
+import {
+  albLanding,
+  frameCssResult,
+  liveConcurrency,
+  maskCallbackUrl,
+  maskLiveUrl,
+  removeToken,
+  runPool,
+  traceOf,
+  watchCallback,
+} from "./helpers.ts";
 import { checkServiceAgent } from "./service-agent.ts";
 import { checkEditorsShare } from "./editors-share.ts";
 import { checkShareDialog } from "./share-dialog.ts";
@@ -289,7 +299,7 @@ async function inBrowser(
       ...(only("two-tabs") && name == "chromium"
         ? [
             () =>
-              check("two-tabs", "Two tabs at /documents, signed out: each finishes the issuer's page, and both end signed in", async () => {
+              check("two-tabs", "Two overlapping sign-ins open Documents automatically or after a manual visit", async () => {
                 const context = await fresh();
                 try {
                   const [a, b] = [await context.newPage(), await context.newPage()];
@@ -304,30 +314,18 @@ async function inBrowser(
                     if (new URL(p.url()).origin == run.issuer) await atIssuer(run, p, person);
                   }
                   if (isAlbAwsEntry(run.aws)) {
-                    // AWS ALB overwrites its single AWSALBAuthNonce cookie when a second tab starts sign-in: the newer tab
-                    // completes at /documents and sets AWSELBAuthSessionCookie-*, while the superseded tab's /oauth2/idpresponse
-                    // is refused cleanly by ALB (401) right away and opens /documents immediately on navigation.
-                    const [aPath, bEnded] = await Promise.all([
-                      until(() => {
-                        const u = new URL(a.url());
-                        return u.origin == run.origin && (u.pathname.startsWith("/documents") || u.pathname == "/oauth2/idpresponse")
-                          ? u.pathname
-                          : null;
-                      }),
-                      backAt(run, b, "/documents"),
-                    ]);
-                    if (!bEnded) return fail(`newer tab ended at ${maskCallbackUrl(b.url())}`);
-                    if (!aPath?.startsWith("/documents")) {
-                      const u = new URL(a.url());
-                      if (u.origin != run.origin || u.pathname != "/oauth2/idpresponse")
-                        return fail(`superseded tab ended at ${maskCallbackUrl(a.url())}`);
-                      await gotoPage(a, `${run.origin}/documents`);
-                      if (!(await backAt(run, a, "/documents"))) return fail(`superseded tab reload ended at ${maskCallbackUrl(a.url())}`);
-                      return pass(
-                        "newer tab signed in; superseded ALB nonce callback refused cleanly and /documents opened with session cookie"
-                      );
-                    }
-                    return pass();
+                    // A visit made by the check is manual recovery. A callback URL alone says nothing about its status.
+                    const landing = (page: Page) => until(() => albLanding(run.origin, page.url(), traceOf(page)?.lastDoc ?? null));
+                    const signedIn = (page: Page) => until(() => page.locator('[data-erga-account="in"]').count());
+                    const [older, newer] = await Promise.all([landing(a), landing(b)]);
+                    const result = `older tab ${older ?? "did not return"}, newer tab ${newer ?? "did not return"}`;
+                    if (newer != "Documents 200" || !(await signedIn(b))) return fail(result);
+                    if (older == "Documents 200" && (await signedIn(a))) return pass(`both automatic (${result})`);
+                    if (older != "callback 401") return fail(result);
+                    const visit = await a.goto(`${run.origin}/documents`, { waitUntil: "domcontentloaded" });
+                    if (visit?.status() != 200 || visit.request().redirectedFrom() || !(await signedIn(a)))
+                      return fail(`manual visit did not open Documents directly (${result})`);
+                    return pass(`manual recovery in the older tab (${result})`);
                   }
                   const ended = await Promise.all([a, b].map((p) => backAt(run, p, "/documents")));
                   return ended.every(Boolean)

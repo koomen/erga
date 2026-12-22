@@ -2,6 +2,7 @@
 
 import { expect, test } from "bun:test";
 import {
+  albLanding,
   formatPageTrace,
   issuerLanding,
   liveConcurrency,
@@ -17,6 +18,17 @@ import {
   watchCallback,
   watchPage,
 } from "../../../../deploy/live/helpers.ts";
+
+test("two AWS tabs: only a main page 401 on the callback permits the manual recovery check", () => {
+  const origin = "https://app.example.com";
+  const callback = origin + "/oauth2/idpresponse?code=example";
+  const seen = (url: string, status: number) => ({ url, status, cl: "" });
+  expect(albLanding(origin, callback, seen(callback, 401))).toBe("callback 401");
+  expect(albLanding(origin, callback, seen(callback, 403))).toBe("callback 403");
+  expect(albLanding(origin, callback, seen(origin + "/documents", 401))).toBeNull();
+  expect(albLanding(origin, callback, seen("https://other.example.com/oauth2/idpresponse", 401))).toBeNull();
+  expect(albLanding(origin, origin + "/documents", seen(origin + "/documents", 200))).toBe("Documents 200");
+});
 
 test("live check pool bounds concurrency and removeToken removes by value safely under parallel runs", async () => {
   const tokens = ["t1", "t2", "t3"];

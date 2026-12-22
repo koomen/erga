@@ -45,8 +45,7 @@
 //                              and a library at its address (/erga/room.js, /erga/text.js, /erga/steps.js), its newest build, which a
 //                              page links or imports (all, and the page's keyed calls, on every document's pages origin
 //                              too: a document's page calls only its own origin)
-//   /erga-sw.js                Erga's service worker (pages/worker.ts), here and on a document's own pages origin: the
-//                              editor opens with no connection. The only service worker a pages origin takes
+//   /api/erga-sw.js            The app's offline worker. On a document's pages origin only, /erga-sw.js relays frame requests.
 //   /api/llm                   the Document LLM API: a document's script calls a model as its viewer (agents/page-llm.ts)
 //   /api/news, /api/news/rows  live pages: an open page's socket, and the rows it asks for when they change
 //   /api/release               which of them this release has: open pages follow a redeploy with it,
@@ -121,6 +120,7 @@ import { call, ctx, fromWeb, NO_STORE, platform, redirect, text, toWeb, webReque
 import { AGENT_SIGN_IN, DEV, routeAt, routeFor, SECRET, SIGN_IN, type RouteRow } from "../contracts/http/index.ts";
 import { bridgeInstallUrl } from "../shared/bridge-install.ts";
 import { isLocal } from "../shared/http.ts";
+import { APP_WORKER_PATH } from "../shared/assets.ts";
 import { PAGES_VARY } from "../shared/offline.ts";
 import { githubRepo } from "../shared/release-run.ts";
 import { MANIFEST_PATH } from "../shared/logo/web-app.ts";
@@ -145,14 +145,15 @@ export const app = (outside: Outside): Route =>
     // Under /_erga/ only, Erga's: the Document LLM API (window.ergaLLM) and signing in for it (identity/domain-pass.ts);
     // not while nothing is published there.
     const domain = domainOf(p, url);
-    // No document, published site, or arbitrary app route may register a service worker — only Erga's own /erga-sw.js
-    // on the app and pages origins (GET/HEAD). Enforced here before custom domains, pages routes, and 404/error paths.
+    // Only the script for this origin may control it. Check before custom domains, page routes and 404s.
+    const pagesSite = isPagesSite(url, p);
+    const worker = url.pathname == (pagesSite ? WORKER_PATH : APP_WORKER_PATH);
     if (
       request.headers.get("service-worker")?.trim().toLowerCase() == "script" &&
       !(
         domain == ERGA &&
-        (!p.deploy.app || url.hostname == p.deploy.app || isPagesSite(url, p)) &&
-        url.pathname == WORKER_PATH &&
+        (!p.deploy.app || url.hostname == p.deploy.app || pagesSite) &&
+        worker &&
         (request.method == "GET" || request.method == "HEAD")
       )
     )
@@ -176,16 +177,14 @@ export const app = (outside: Outside): Route =>
     }
     // The editor's files' addresses, for the pages below to name (pages/assets.ts).
     // Worker scripts and pages-origin loader/clear routes are self-contained and need no asset manifest.
-    const pagesSite = isPagesSite(url, p);
-    if (!isAsset(url.pathname) && url.pathname != WORKER_PATH && !(pagesSite && !sharedPathOf(url.pathname)))
-      yield* call(() => loadAssets(p, url));
+    if (!isAsset(url.pathname) && !worker && !(pagesSite && !sharedPathOf(url.pathname))) yield* call(() => loadAssets(p, url));
     // (A sign-in that its person's sign-out ended: the answer has the gate end that browser's cookies.)
     const answer = signedOut(p, request, yield* route(url, outside));
     // Every page of the site's own has who you are in its upper right; a document's pages origin, and its files, never do.
     if (answer.status == 101) return answer;
     // The corner, live.js and the security headers rewrite the page: they take it as a web Response.
     const response = toWeb(answer);
-    if (isPagesSite(url, p)) return fromWeb(withSecurity(response, url, "pages"));
+    if (pagesSite) return fromWeb(withSecurity(response, url, "pages"));
     // A document's own HTML (its files under /d/<id>/, a published page served directly) is its own: nothing of the site's goes in.
     const own = response.headers.has(OWN_ACCOUNT);
     // The editor's built files go out as built: the same bytes for everyone, which any cache keeps for a year (pages/assets.ts).
@@ -224,6 +223,17 @@ const SIGN = { domain: "none", exempt: SIGN_IN } as const;
 
 /** The routes this file answers itself: signing in, the deploy's default homepage, and the release an open page follows. */
 export const ROUTES: readonly RouteRow<Route>[] = [
+  {
+    method: "GET",
+    path: APP_WORKER_PATH,
+    run: Effect.gen(function* () {
+      const request = yield* webRequest;
+      return yield* call(() => serveWorker(request));
+    }),
+    action: "Update the browser's offline worker",
+    domain: "none",
+    exempt: "The browser maintains its own offline copy",
+  },
   { method: "GET", path: "/auth/sign-in", run: chooseSignIn, action: "Choose a way to sign in that is on here", ...SIGN },
   // The OAuth mode (server/identity/sign-in.ts): Erga's checks of the provider, then the gate's sign-in with it.
   // ?app=pending: a test sign-in with the values that wait on /admin/auth.
@@ -361,10 +371,8 @@ const route = (url: URL, outside: Outside): Route =>
     const path = url.pathname;
     const assets = isAsset(path);
     const pagesSite = isPagesSite(url, p);
-    // Erga's service worker (pages/worker.ts): on the app origin for offline caching, and on pages origins for parent-fetch.
-    if (path == WORKER_PATH && (request.method == "GET" || request.method == "HEAD")) {
-      return yield* call(() => (pagesSite ? serveParentFetchWorker(request) : serveWorker(request)));
-    }
+    if (pagesSite && path == WORKER_PATH && (request.method == "GET" || request.method == "HEAD"))
+      return yield* call(() => serveParentFetchWorker(request));
     // A pages origin's page that deletes its offline copies: sign-out frames it (client/inline/sign-out.ts).
     const pagesAppOrigin = () =>
       p.deploy.app ? `${isLocal(url) ? url.protocol : "https:"}//${p.deploy.app}${isLocal(url) && url.port ? `:${url.port}` : ""}` : null;

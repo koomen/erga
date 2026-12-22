@@ -154,7 +154,7 @@ function runWorker(
     configurable: true,
   });
   offlineWorker();
-  const dispatchFetch = (req: Partial<Request> & { url: string }) => {
+  const dispatchFetch = (req: Partial<Request> & { url: string }, resultingClientId = "") => {
     const fakeReq = {
       url: req.url,
       method: req.method ?? "GET",
@@ -170,6 +170,7 @@ function runWorker(
     for (const fn of listeners.get("fetch") ?? [])
       fn({
         request: fakeReq,
+        resultingClientId,
         respondWith(p: Promise<Response>) {
           responded = p;
         },
@@ -250,11 +251,37 @@ test("app-origin service worker skips gate paths, app iframes, only-if-cached, a
   }
 });
 
+test("AWS sign-in and its redirects stay browser navigations through the last document, in this tab only", async () => {
+  const fetched: string[] = [];
+  const w = runWorker(SHELL, async (r) => {
+    fetched.push(r.url);
+    return new Response("Notes");
+  });
+  try {
+    const callback = `${SHELL}/oauth2/idpresponse?code=example`;
+    const page = `${ADDRESS}?edit`;
+    const navigate = (url: string, id: string) => w.dispatchFetch({ url, mode: "navigate", destination: "document" }, id).responded;
+    for (const url of [callback, SHELL + "/auth/sign-in", SHELL + "/auth/sso", page]) expect(navigate(url, "return"), url).toBeNull();
+    await w.dispatchMessage({ type: "erga-keep", page: callback, urls: [callback] });
+    expect(fetched).toEqual([]);
+    expect(w.stored.size).toBe(0);
+    expect(await (await navigate(page, "other"))?.text()).toBe("Notes");
+  } finally {
+    w.restore();
+  }
+});
+
 test("Documents asks the worker to keep the list after sign-in, then opens offline", async () => {
   const url = `${SHELL}/documents`;
   let requests = 0;
   const w = runWorker(SHELL, async () => new Response(`List ${++requests}`));
   try {
+    await w.dispatchMessage({ type: "erga-sign-in", until: Date.now() + 30_000 });
+    await w.dispatchMessage({ type: "erga-keep", page: url });
+    expect(requests).toBe(0);
+    for (const path of ["/oauth2/idpresponse", "/documents"]) {
+      w.dispatchFetch({ url: SHELL + path, mode: "navigate", destination: "document" }, "login");
+    }
     await w.dispatchMessage({ type: "erga-keep", page: url });
     w.setOnline(false);
     const nav = w.dispatchFetch({ url, mode: "navigate", destination: "document" });
@@ -284,6 +311,11 @@ test("app-origin service worker serves static /erga/* stale-while-revalidate whi
     }
   );
   try {
+    await w.dispatchMessage({ type: "erga-sign-in", until: Date.now() + 30_000 });
+    const paused = w.dispatchFetch({ url: "https://erga.example/erga/erga.css" });
+    expect(await (await paused.responded!).text()).toBe("/* old css */");
+    expect(fetched).toEqual([]);
+    await w.dispatchMessage({ type: "erga-sign-in", until: 0 });
     // Cached static /erga/* answers immediately before the network fetch resolves, then updates cache in waitUntil.
     const css = w.dispatchFetch({ url: "https://erga.example/erga/erga.css" });
     const cssRes = await css.responded!;

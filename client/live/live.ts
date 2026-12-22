@@ -16,7 +16,8 @@
 // the page with X-Erga-Check: build answers in a header, without the page.
 // This page asks after a connection comes back, after a request fails as a
 // server going away fails, when the tab is hidden or shown again, and every
-// minute, hidden or not. If none of the files it uses changed (it has each at
+// minute, hidden or not. A click on Sign in pauses these checks and automatic reloads across tabs
+// until a signed-in page loads or a minute passes. If none of the files it uses changed (it has each at
 // the address the server names now), nothing happens. If only style.css did, the page takes
 // the new one in place. Otherwise it reloads itself, but only when you are
 // away: the tab hidden, or no input for 10 minutes. A release the page's code
@@ -48,7 +49,7 @@
 import { retried } from "../common/module-retry";
 import { RESTORE_KEY, restored, type Saved } from "./restore";
 import type { ConnectionState, Live } from "./client";
-import { signInLink } from "./sign-in";
+import { pauseRefreshes, signingIn, signInLink } from "./sign-in";
 import {
   CHECK_START,
   checkStep,
@@ -97,6 +98,13 @@ export function mountLive(restore: () => Saved | null = restored): void {
    */
   const MADE_FOR = document.querySelector<HTMLMetaElement>('meta[name="erga-build"]')?.dataset.for ?? location.pathname + location.search;
   const nativeFetch = window.fetch.bind(window);
+  // A new signed-in page ends the pause for the other tabs. Each still checks its own session.
+  if (navigator.onLine && document.querySelector('[data-erga-account="in"]')) {
+    // The browser handled /documents itself. Resume the worker before asking for its first copy.
+    const list = location.pathname == "/documents";
+    if (list || signingIn()) pauseRefreshes(0);
+    if (list) navigator.serviceWorker?.controller?.postMessage({ type: "erga-keep", page: location.href });
+  }
   const session = {
     get(k: string) {
       try {
@@ -373,19 +381,22 @@ export function mountLive(restore: () => Saved | null = restored): void {
 
   /** Whether a file of Erga's that didn't load comes now (asked past the browser's copies). */
   const answer = (url: string) =>
-    nativeFetch(url, { cache: "reload", credentials: "omit" }).then(
-      (r) => r.status,
-      () => null
-    );
+    signingIn()
+      ? Promise.resolve(null)
+      : nativeFetch(url, { cache: "reload", credentials: "omit" }).then(
+          (r) => r.status,
+          () => null
+        );
   const comes = (url: string) => answer(url).then((status) => status != null && status >= 200 && status < 300);
 
   /** The server's release when this page last asked (a deploy's version; the dev server's start). */
   let release: string | null = null;
 
   async function run(why: string): Promise<void> {
-    const r = await nativeFetch("/api/release", { cache: "no-store", credentials: "same-origin" });
-    // A 401 isn't a restarting server. Finish this check so it doesn't start a retry loop.
-    if (r.status == 401) {
+    if (signingIn()) return;
+    const r = await nativeFetch("/api/release", { cache: "no-store", credentials: "same-origin", redirect: "manual" });
+    // An expired session can redirect even on an API route. Neither answer is a restarting server.
+    if (r.status == 401 || r.type == "opaqueredirect") {
       if (asMe("/api/release") && !warning) {
         warning = true;
         showNote();
@@ -394,6 +405,7 @@ export function mountLive(restore: () => Saved | null = restored): void {
     }
     if (!r.ok) throw new Error(`release: ${r.status}`);
     const { files, version, wire } = (await r.json()) as { files: Record<string, string>; version?: string; wire: number };
+    if (signingIn()) return;
     if (warning) {
       warning = false;
       showNote();
@@ -464,6 +476,7 @@ export function mountLive(restore: () => Saved | null = restored): void {
   // ------------------------------------------------------------------ reloading, at a safe moment
 
   function blocker(): string | null {
+    if (signingIn()) return "signing in";
     // A pending pane row can hold the tab's only copy of an attachment, even while signing in elsewhere.
     if (unsent()) return "unsent agent messages";
     if (document.visibilityState == "hidden") return null;
@@ -729,6 +742,7 @@ export function mountLive(restore: () => Saved | null = restored): void {
     // itself if it was a GET, which asks for nothing to change; else the release, which every Erga server answers.)
     const again = method == "GET" || method == "HEAD" ? url : "/api/release";
     window.setTimeout(() => {
+      if (signingIn()) return void (confirming = false);
       void nativeFetch(again, { cache: "no-store", credentials: "same-origin" })
         .then(
           (r) => r.status == 404 && check(REFUSED),

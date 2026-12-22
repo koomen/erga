@@ -29,8 +29,8 @@ import {
   PAGE_HEADER,
   PF_HEADER,
   SIGNED_OUT,
-  WORKER_PATH,
 } from "../../../shared/offline.ts";
+import { APP_WORKER_PATH } from "../../../shared/assets.ts";
 import { defineOracle, pass, violation } from "../index.ts";
 
 const APP = "https://erga.example";
@@ -504,7 +504,7 @@ defineOracle<{ scenario: OfflineScenario }, { scenario: OfflineScenario }, null>
                 !env.dbs.has(SIGNED_OUT) &&
                 regAttempts == 6 &&
                 delays.join(",") == "250,750,2000,5000,10000" &&
-                regScopes[0] == `${WORKER_PATH}@/` &&
+                regScopes[0] == `${APP_WORKER_PATH}@/` &&
                 noneWhileNull &&
                 firstMsg?.type == "erga-keep" &&
                 firstMsg?.page == SHELL_URL &&
@@ -592,7 +592,7 @@ defineOracle<{ scenario: OfflineScenario }, { scenario: OfflineScenario }, null>
               const rememberOk = dedupOrigin && savedOrigins.join(",") == "https://a.pages.example,https://b.pages.example";
 
               // 3. clearOffline marks SIGNED_OUT (closing opened DB handle), wipes erga:hello: & erga:title: (keeping other keys),
-              //    deletes KEPT_DB + all 3 caches, and unregisters ONLY matching WORKER_PATH registrations (active/waiting/installing).
+              //    deletes KEPT_DB + all 3 caches, and unregisters ONLY matching APP_WORKER_PATH registrations (active/waiting/installing).
               env2.lsMap.set("erga:hello:d1", "{}");
               env2.lsMap.set("erga:title:d1", "T");
               env2.lsMap.set("erga:other:d1", "keep");
@@ -605,15 +605,15 @@ defineOracle<{ scenario: OfflineScenario }, { scenario: OfflineScenario }, null>
                 serviceWorker: {
                   getRegistrations: async () => [
                     {
-                      active: { scriptURL: `${APP}${WORKER_PATH}` },
+                      active: { scriptURL: `${APP}${APP_WORKER_PATH}` },
                       unregister: async () => {
                         await new Promise<void>((r) => setImmediate(r));
                         slowUnregDone = true;
                         unreg.push("active");
                       },
                     },
-                    { waiting: { scriptURL: `${APP}${WORKER_PATH}` }, unregister: async () => void unreg.push("waiting") },
-                    { installing: { scriptURL: `${APP}${WORKER_PATH}` }, unregister: async () => void unreg.push("installing") },
+                    { waiting: { scriptURL: `${APP}${APP_WORKER_PATH}` }, unregister: async () => void unreg.push("waiting") },
+                    { installing: { scriptURL: `${APP}${APP_WORKER_PATH}` }, unregister: async () => void unreg.push("installing") },
                     { active: { scriptURL: `${APP}/other-sw.js` }, unregister: async () => void unreg.push("other") },
                   ],
                 },

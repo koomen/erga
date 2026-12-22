@@ -1,5 +1,5 @@
-// Erga's service workers at /erga-sw.js: on the app origin (client/inline/offline-sw.ts) for offline caching, and on a
-// document's pages origin (client/inline/parent-fetch-sw.ts) to relay frame fetches to the viewer shell over a port.
+// Erga's service workers: /api/erga-sw.js on the app origin (client/inline/offline-sw.ts) for offline caching, and /erga-sw.js
+// on a document's pages origin (client/inline/parent-fetch-sw.ts) to relay frame fetches to the viewer shell over a port.
 // It is the only service worker either origin serves (server/app.ts).
 
 import * as Base64 from "effect/encoding/Base64";
@@ -37,17 +37,9 @@ function cachedWorker(name: "offline-sw" | "parent-fetch-sw") {
   return entry;
 }
 
-/** The app-origin offline worker's script: asked again on each visit (no-cache), with ETag for 304 when unchanged. */
-export async function serveWorker(request?: Request) {
-  const { body, etag } = await cachedWorker("offline-sw");
-  const headers = { "Cache-Control": "no-cache", ETag: etag, "X-Content-Type-Options": "nosniff", Vary: "Service-Worker" };
-  if (matchesEtag(request, etag)) return HttpServerResponse.empty({ status: 304, headers });
-  return HttpServerResponse.text(body, { contentType: "text/javascript; charset=utf-8", headers });
-}
-
-/** Erga's parent-fetch service worker (client/inline/parent-fetch-sw.ts), served on every pages origin. */
-export async function serveParentFetchWorker(request?: Request) {
-  const { body, etag } = await cachedWorker("parent-fetch-sw");
+/** Both workers cover their whole origin, including the app's script served under /api/. */
+async function workerScript(name: "offline-sw" | "parent-fetch-sw", request?: Request) {
+  const { body, etag } = await cachedWorker(name);
   const headers = {
     "Cache-Control": "no-cache",
     ETag: etag,
@@ -58,6 +50,9 @@ export async function serveParentFetchWorker(request?: Request) {
   if (matchesEtag(request, etag)) return HttpServerResponse.empty({ status: 304, headers });
   return HttpServerResponse.text(body, { contentType: "text/javascript; charset=utf-8", headers });
 }
+
+export const serveWorker = (request?: Request) => workerScript("offline-sw", request);
+export const serveParentFetchWorker = (request?: Request) => workerScript("parent-fetch-sw", request);
 
 const loaderCache = new Map<string, Promise<{ html: string; csp: string; etag: string }>>();
 

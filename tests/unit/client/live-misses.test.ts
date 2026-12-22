@@ -3,6 +3,7 @@
 // and a page that says a new address every few seconds keeps no other file from being asked for again.
 
 import { expect, test } from "bun:test";
+import { signInLink } from "../../../client/live/sign-in";
 import { addMiss, askAgain, MAX_MISSES, MISS_MS } from "../../../client/live/release-state";
 import { withLiveEnv } from "../../../dev/oracles/client/live-dom-harness";
 
@@ -123,6 +124,16 @@ test("a release 401 warns once without signing out or retrying; a new release wa
       const note = () => env.doc.body.children.find((c) => c.className == "erga-live-note");
       expect(note()?.querySelector("a")?.textContent).toBe("Sign in");
       expect(out).toBe(false);
+      env.win.localStorage = sessionStorage;
+      // A release check already in flight when the person clicks must leave the warning in place.
+      env.api().check("reconnected");
+      note()?.querySelector("a")?.dispatchEvent({ type: "click" });
+      env.api().check("hidden");
+      await env.advance(30_000);
+      expect(calls).toBe(2);
+      expect(note()).toBeDefined();
+      // Even if the new tab never comes back, the pause expires.
+      await env.advance(30_000);
       const panel = { unsent: true };
       env.win.ergaAgentPanel = panel;
       env.doc.visibilityState = "hidden";
@@ -130,9 +141,61 @@ test("a release 401 warns once without signing out or retrying; a new release wa
       await env.advance(5000);
       expect(note()).toBeUndefined();
       expect(env.reloaded).toBe(0);
+      // The tab is stale. Even with storage blocked, opening sign-in holds its reload after the draft clears.
+      env.storageThrow = true;
+      signInLink(true).dispatchEvent(new Event("click"));
       panel.unsent = false;
       await env.advance(5000);
+      expect(env.reloaded).toBe(0);
+      await env.advance(56_000);
       expect(env.reloaded).toBe(1);
     }
   );
+});
+
+test("a redirected release check waits for the signed-in page to resume refreshes before saving Documents offline", async () => {
+  const calls: string[] = [];
+  const messages: unknown[] = [];
+  const tab = {
+    url: "https://app.example.com/documents",
+    fetchImpl: async (url: RequestInfo | URL, init?: RequestInit) => {
+      calls.push(String(url));
+      if (url == "/api/missing") return new Response(null, { status: 404 });
+      if (calls.length == 1 && init?.redirect == "manual")
+        return Object.defineProperty(Response.error(), "type", { value: "opaqueredirect" });
+      return json({ version: "back", files: {} });
+    },
+  };
+  const storage = await withLiveEnv(tab, async (env) => {
+    env.win.localStorage = sessionStorage;
+    const account = env.doc.createElement("div");
+    account.setAttribute("data-erga-account", "in");
+    env.doc.body.append(account);
+    await loadLive();
+    await env.flushMicrotasks();
+    const note = env.doc.body.children.find((c) => c.className == "erga-live-note");
+    expect(note?.querySelector("a")?.textContent).toBe("Sign in");
+    // A scheduled 404 confirmation and a reported missing file must not start another sign-in.
+    await window.fetch("/api/missing");
+    note?.querySelector("a")?.dispatchEvent({ type: "click" });
+    env.api().pageMissed("during sign-in", FILE("one"));
+    await env.advance(15_000);
+    expect(calls).toEqual(["/api/release", "/api/missing"]);
+    return sessionStorage;
+  });
+  // The new tab sees the same storage, even without an AWS callback.
+  await withLiveEnv(tab, async (env) => {
+    env.win.localStorage = storage;
+    const account = env.doc.createElement("div");
+    account.setAttribute("data-erga-account", "in");
+    env.doc.body.append(account);
+    Object.assign(navigator, { serviceWorker: { controller: { postMessage: (msg: unknown) => messages.push(msg) } } });
+    await loadLive();
+    await env.flushMicrotasks();
+    expect(messages).toEqual([
+      { type: "erga-sign-in", until: 0 },
+      { type: "erga-keep", page: location.href },
+    ]);
+    expect(calls).toEqual(["/api/release", "/api/missing", "/api/release"]);
+  });
 });

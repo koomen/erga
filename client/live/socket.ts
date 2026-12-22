@@ -8,6 +8,7 @@ import { noteMessage } from "../../shared/browser/stalls";
 import { asUser } from "../common/tools";
 import { PING, PONG } from "../../contracts/room/socket";
 import { SIGNED_OUT, socketStep, type PhaseEvent, type PhaseRules, type SocketPhase } from "../../shared/socket-phase";
+import { signingIn } from "./sign-in";
 import { backoff, live } from "./client";
 
 /** How often an idle socket sends PING (ms): below AWS ALB's 25 s idle timeout so idle sockets stay open. */
@@ -93,12 +94,15 @@ export function liveSocket(o: LiveSocket): { start(): void; stop(): void; send(d
       clearInterval(ping);
       if (socket != ws) return;
       socket = null;
-      // It never opened, and the browser doesn't say why. The server does, to a plain request of the same address: 401
-      // when this browser is signed out, which live.ts hears (at most one such request a minute; X-Erga-Check: the
-      // worker leaves it to the network, client/inline/offline-sw.ts).
-      if (!opened && !out && navigator.onLine && Date.now() - asked > 60_000) {
+      // An unopened socket hides its status. Ask for a 401 once a minute. Without Upgrade, a viewer room URL
+      // takes AWS's page rule and starts a competing sign-in. /api/news checks the same session first.
+      if (!opened && !out && navigator.onLine && Date.now() - asked > 60_000 && !signingIn()) {
         asked = Date.now();
-        void fetch(asUser(o.path), { credentials: "same-origin", headers: { "X-Erga-Check": "socket" } }).then(
+        void fetch(asUser(o.path.startsWith("/api/") ? o.path : "/api/news"), {
+          credentials: "same-origin",
+          redirect: "manual",
+          headers: { "X-Erga-Check": "socket" },
+        }).then(
           (r) => r.body?.cancel(),
           () => {}
         );

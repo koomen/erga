@@ -71,3 +71,25 @@ test("a live socket that drops is tried again after the first wait each time; on
   expect(FakeSocket.all.length).toBe(6);
   news.stop();
 });
+
+test("a refused viewer socket checks sign-in without starting a second sign-in on the document path", () => {
+  const checks: string[] = [];
+  Object.defineProperty(globalThis, "fetch", {
+    configurable: true,
+    value: async (url: string) => {
+      checks.push(url);
+      return new Response(null, { status: 401 });
+    },
+  });
+  const viewer = liveSocket({ name: "view", path: "/d/abcd1234/api/room?watch=view", message() {} });
+  let signingIn = true;
+  Object.assign(window, { localStorage: { getItem: () => (signingIn ? String(Date.now() + 30_000) : null) } });
+  viewer.start();
+  FakeSocket.all[0].close();
+  expect(checks).toEqual([]);
+  signingIn = false;
+  jest.advanceTimersByTime(1100);
+  FakeSocket.all[1].close();
+  viewer.stop();
+  expect(checks).toEqual(["/api/news"]);
+});

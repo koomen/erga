@@ -184,6 +184,16 @@ export const longestPause = (pauses: readonly Pause[], from: number, to: number)
  */
 export const pauseNote = (ms: number) => (ms >= 1000 ? `run paused ${(ms / 1000).toFixed(1)}s` : "");
 
+/** Match the committed page with its main document response. Keep callback parameters out of the report. */
+export function albLanding(origin: string, current: string, last: PageTrace["lastDoc"]) {
+  if (!last) return null;
+  const page = new URL(current);
+  const answer = new URL(last.url);
+  if (page.origin != origin || answer.origin != origin || page.pathname != answer.pathname) return null;
+  if (page.pathname == "/oauth2/idpresponse") return `callback ${last.status}`;
+  return page.pathname == "/documents" ? `Documents ${last.status}` : null;
+}
+
 /** Tracks OAuth/ALB callback responses on `page` so sign-in and cold-link bail out immediately on 4xx/5xx. */
 export function watchCallback(page: Page, origin: string) {
   let answer: { status: number; ray: string; body: string } | null = null;
