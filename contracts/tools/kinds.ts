@@ -34,7 +34,8 @@ export const KINDS: readonly ToolKind[] = [
   },
   {
     name: "documents",
-    description: "Lists, makes, renames, shares, publishes, exports, archives and deletes documents; makes them templates.",
+    description:
+      "Lists, makes, renames, shares, publishes, exports, archives, files in folders and deletes documents; makes them templates.",
     ops: [
       "list_documents",
       "create_document",
@@ -47,6 +48,9 @@ export const KINDS: readonly ToolKind[] = [
       "request_access",
       "archive_document",
       "unarchive_document",
+      "move_document",
+      "set_folder",
+      "share_folder",
       "template_document",
       "delete_document",
       "whoami",

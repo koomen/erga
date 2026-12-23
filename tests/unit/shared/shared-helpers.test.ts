@@ -5,7 +5,7 @@ import { base64, base64url, fromBase64, fromBase64url, hex, randomToken, readabl
 import { baseName, joinPath, pageUrl, parentOf, slugify } from "../../../document/model/pages";
 import { dateTag, decodeEntities, esc, escapeAttr, escapeHtmlText, escapeRe, jsonInScript } from "../../../shared/html";
 import { callerAddress, isLocal, overHttps } from "../../../shared/http";
-import { plural, sleep, timeAgo } from "../../../shared/time";
+import { andList, plural, sleep, timeAgo } from "../../../shared/time";
 
 test("esc escapes the five characters HTML gives a meaning, in text and in either quote", () => {
   expect(esc(`<a href="x" title='y'>Tom & Jerry</a>`)).toBe("&lt;a href=&quot;x&quot; title=&#39;y&#39;&gt;Tom &amp; Jerry&lt;/a&gt;");
@@ -62,6 +62,7 @@ test("plural, sleep and timeAgo", async () => {
   expect(plural(1, "file")).toBe("1 file");
   expect(plural(3, "file")).toBe("3 files");
   expect(plural(2, "person", "people")).toBe("2 people");
+  expect([[], ["a"], ["a", "b"], ["a", "b", "c"]].map(andList)).toEqual(["", "a", "a and b", "a, b and c"]);
   const t = Date.now();
   await sleep(5);
   expect(Date.now() - t).toBeGreaterThanOrEqual(4);

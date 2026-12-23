@@ -185,18 +185,19 @@ const listDocuments = (view: ListView) =>
     const session = yield* call(() => platform.sessionOf(request));
     if (!session) return signInFirst(url.pathname);
     if (session.onlyDoc != null) return page("One document only", "This token is for one document: it can't list others.", 403);
-    const [docs, hours, off, asks] = yield* call(() =>
+    const [docs, hours, off, asks, folders] = yield* call(() =>
       Promise.all([
         platform.docs.list(session.login, { view }),
         platform.directory.config.get("delete_docs_after_hours"),
         platform.directory.config.get("templates_off"),
         view == "documents" ? platform.directory.requests.waiting(session.login) : [],
+        view == "documents" ? platform.directory.folders.list(session.login) : [],
       ])
     );
-    const faces = yield* call(() => facesOf(platform.directory, docs));
+    const faces = yield* call(() => facesOf(platform.directory, docs, folders));
     // The browser keeps the list for Back, for this person only: it shows at once, and follows what changed since (its
     // rows are live: server/news/). Any other visit asks the server again.
-    return html(documentsPage(session, docs, yield* Clock.currentTimeMillis, hours, view, asks, faces, off), 200, {
+    return html(documentsPage(session, docs, yield* Clock.currentTimeMillis, hours, view, asks, faces, off, folders), 200, {
       "Cache-Control": "private, no-cache",
       Vary: "Cookie",
     });

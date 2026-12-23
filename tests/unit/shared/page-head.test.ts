@@ -2,7 +2,7 @@
 // back into it, the rest of the page as it was.
 
 import { expect, test } from "bun:test";
-import { headOf, headUrl, tabTitle, withHead } from "../../../shared/page-head";
+import { headOf, headUrl, ownIcon, tabTitle, withHead } from "../../../shared/page-head";
 
 const PAGE = `<!doctype html>
 <html lang="en">
@@ -64,4 +64,22 @@ test("the tab's title, and the head's addresses as the viewer loads them", () =>
   expect(headUrl("https://cdn.example/a.png", "index.html", files)).toBe("https://cdn.example/a.png");
   expect(headUrl("data:image/png;base64,AAAA", "index.html", files)).toBe("data:image/png;base64,AAAA");
   expect(headUrl("javascript:alert(1)", "index.html", files)).toBeNull();
+});
+
+test("the icon the documents list shows is a file of the document or a small picture in the head, never another site's", () => {
+  const icon = (href: string, file = "index.html") => ownIcon(`<head><link rel="icon" href="${href}"></head>`, file);
+  // A file: its path from the document's top, whatever page names it, and never above the top.
+  expect([icon("pin.svg"), icon("../art/pin%20a.svg?v=2", "notes/week.html"), icon("../../../pin.svg")]).toEqual([
+    "pin.svg",
+    "art/pin%20a.svg?v=2",
+    "pin.svg",
+  ]);
+  const dot = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E";
+  expect([icon(dot), icon(`data:image/png;base64,${"A".repeat(6000)}`), icon("data:text/html,x")]).toEqual([dot, null, null]);
+  // Another site's is never loaded from the list: opening one's documents would tell that site.
+  expect([icon("https://example.com/i.png"), icon("//example.com/i.png"), ownIcon("<h1>None</h1>", "index.html")]).toEqual([
+    null,
+    null,
+    null,
+  ]);
 });

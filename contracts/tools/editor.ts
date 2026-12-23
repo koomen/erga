@@ -161,7 +161,11 @@ export const EDITOR_TOOL_SPECS = {
       path: Schema.optionalKey(PATH("The page (default: the document's own).")),
       title: Schema.optionalKey(str("The browser tab's title, and a link's; \"\" removes it.")),
       description: Schema.optionalKey(str("A sentence or two for search results and link previews.")),
-      icon: Schema.optionalKey(str("The tab's icon: a file of the document (relative to the page) or a URL.")),
+      icon: Schema.optionalKey(
+        str(
+          "The tab's icon: a file of the document (relative to the page) or a URL. The document's own page's is its icon on Documents too (a file only)."
+        )
+      ),
       image: Schema.optionalKey(str("The picture a link to the page shows (og:image): a file or a URL.")),
     }),
     result: Schema.Struct({

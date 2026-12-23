@@ -11,7 +11,7 @@
 html.page-dark:root, :host(.page-dark) { --tip-fg: #dcdce2; --tip-bg: rgba(36, 36, 40, 0.94); --tip-edge: 0 0 0 0.5px rgba(255, 255, 255, 0.1), 0 6px 18px rgba(0, 0, 0, 0.45); --tip-bad: #fbbf24; }
 html.page-light:root, :host(.page-light) { --tip-fg: #3f3f46; --tip-bg: rgba(255, 255, 255, 0.94); --tip-edge: 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 4px 14px rgba(0, 0, 0, 0.1); --tip-bad: #b45309; }
 
-:is(.icon-btn, .erga-view-button, .act)[data-tip]::after, :is(.avatar, .agent-badge, .erga-account-btn)[data-tip]::before, .save-mark::after {
+:is(.icon-btn, .erga-view-button, .act, .kind)[data-tip]::after, :is(.avatar, .agent-badge, .erga-account-btn)[data-tip]::before, .save-mark::after {
   content: attr(data-tip);
   position: absolute; z-index: 40; right: 0; top: calc(100% + 6px);
   width: max-content; box-sizing: border-box; padding: 4px 8px; border-radius: 7px;
@@ -22,12 +22,12 @@ html.page-light:root, :host(.page-light) { --tip-fg: #3f3f46; --tip-bg: rgba(255
 }
 /* Shown, it hangs centred. Trap: out of sight it hangs to its control's left, inside the bar: centred, the hidden label of a
    control at a bar's right end widened the page at a phone's width (tests/e2e/versions/versions.e2e.ts, the top row). */
-:is(.icon-btn, .erga-view-button, .act)[data-tip]:is(:hover, :focus-visible)::after,
+:is(.icon-btn, .erga-view-button, .act, .kind)[data-tip]:is(:hover, :focus-visible)::after,
 :is(.avatar, .agent-badge, .erga-account-btn)[data-tip]:is(:hover, :focus-visible)::before, .save-state.over .save-mark::after {
   right: auto; left: 50%; transform: translateX(calc(-50% + var(--tip-shift, 0px)));
 }
 @media (hover: hover) {
-  :is(.icon-btn, .erga-view-button, .act)[data-tip]:hover::after, :is(.avatar, .agent-badge, .erga-account-btn)[data-tip]:hover::before { opacity: 1; }
+  :is(.icon-btn, .erga-view-button, .act, .kind)[data-tip]:hover::after, :is(.avatar, .agent-badge, .erga-account-btn)[data-tip]:hover::before { opacity: 1; }
 }
 :is(.icon-btn, .erga-view-button, .act)[data-tip]:focus-visible::after, :is(.avatar, .agent-badge, .erga-account-btn)[data-tip]:focus-visible::before { opacity: 1; }
 /* Its menu or card is open, where the label would be. */

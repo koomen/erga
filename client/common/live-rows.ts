@@ -146,19 +146,23 @@ async function askOnce(): Promise<void> {
   for (const [el, o] of lists) {
     const mine = keys.filter((k) => shows(el, k));
     if (!mine.length) continue;
-    const q = new URLSearchParams({ view: el.dataset.liveView!, keys: mine.join(",") });
-    const r = await fetch(asUser(`/api/news/rows?${q}`), { headers: { Accept: "application/json" } }).catch(() => null);
-    // The list stopped meanwhile (the shell left its admin page): its answer has no page to go to.
-    if (!lists.has(el)) continue;
-    const body = r?.ok ? ((await r.json().catch(() => null)) as { rows?: Record<string, Row> } | null) : null;
-    if (!lists.has(el)) continue;
-    if (!body?.rows) {
-      // Asked again with the next change, or after the socket comes back.
-      mine.forEach((k) => pending.add(k));
-      continue;
+    // A hundred keys to a request, the most the server answers (MAX_KEYS, server/news/routes.ts): a folder that goes
+    // changes every row in it.
+    for (let at = 0; at < mine.length; at += 100) {
+      const some = mine.slice(at, at + 100);
+      const q = new URLSearchParams({ view: el.dataset.liveView!, keys: some.join(",") });
+      const r = await fetch(asUser(`/api/news/rows?${q}`), { headers: { Accept: "application/json" } }).catch(() => null);
+      const body = r?.ok ? ((await r.json().catch(() => null)) as { rows?: Record<string, Row> } | null) : null;
+      // The list stopped meanwhile (the shell left its admin page): its answer has no page to go to.
+      if (!lists.has(el)) break;
+      if (!body?.rows) {
+        // Asked again with the next change, or after the socket comes back.
+        some.forEach((k) => pending.add(k));
+        continue;
+      }
+      for (const [key, row] of Object.entries(body.rows)) if (!put(el, o, key, row)) pending.add(key);
+      o.changed?.();
     }
-    for (const [key, row] of Object.entries(body.rows)) if (!put(el, o, key, row)) pending.add(key);
-    o.changed?.();
   }
   // A failed ask, or a row someone is typing in: again in a while.
   if (pending.size) setTimeout(ask, 1000);

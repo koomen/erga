@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { ICON } from "../../../server/pages/chrome.ts";
 import { documentsPage, facesOf } from "../../../server/pages/documents.ts";
-import type { Directory } from "../../../server/directory/index.ts";
+import type { Directory, Folder } from "../../../server/directory/index.ts";
 import type { Listed, Session } from "../../../server/platform.ts";
 import { person, server } from "../../helpers/app.ts";
 
@@ -31,9 +31,9 @@ const words = (html: string) =>
     .replace(/\s+/g, " ")
     .trim();
 /** The cell of the one row of a list: its opening tag's label, its words, and those of its "Who has" (none: ""). */
-const cell = (d: Listed, everyone: string | null = null, pictures: Record<string, string> = {}) => {
-  const html = documentsPage(session, [d], 2, null, "documents", [], { everyone, pictures });
-  const at = html.indexOf('class="sh');
+const cell = (d: Listed, everyone: string | null = null, pictures: Record<string, string> = {}, folders: Folder[] = []) => {
+  const html = documentsPage(session, [d], 2, null, "documents", [], { everyone, pictures }, [], folders);
+  const at = html.indexOf('class="sh', html.indexOf('data-live="doc:'));
   const all = html.slice(html.lastIndexOf("<", at), html.indexOf("<time", at));
   const [whole, who = ""] = all.split(/<template>|<\/template>/);
   return {
@@ -175,6 +175,21 @@ test("Who has: there by your own name, with the role that everyone has too, you 
   expect(c.who).toBe("j jo Owner a ada you Can view Everyone on this server Can view Only jo can change who has access.");
 });
 
+test("Who has, in a shared folder: what the document itself gives you, then what the folder gives its people", () => {
+  const team: Folder = { id: "ffffffff", owner: "jo", name: "Team", role: "commenter", people: [{ login: "ada", role: "commenter" }] };
+  const shares = { people: people(["jo", "owner"]), everyone: null, link: null, signedOut: false, sharers: "owner" as const };
+  const row = (more: Partial<Listed>) =>
+    cell(doc("Plan", { owner: "jo", role: "commenter", shares, folder: team.id, ...more }), null, {}, [team]);
+  // Your own share is a viewer's: that is what the document's part says, whatever the folder adds.
+  expect(row({ own: "viewer" }).who).toBe(
+    "On this document j jo Owner a ada you Can view From the folder “Team” a ada you Can comment Only jo can change who has access."
+  );
+  // By the folder alone, you are in its part only.
+  expect(row({ own: null, via: true }).who).toBe(
+    "On this document j jo Owner From the folder “Team” a ada you Can comment Only jo can change who has access."
+  );
+});
+
 test("someone else's document that you may share: the cell is its Share button, with no Who has", () => {
   const shared = cell(
     doc("Offsite", {
@@ -279,6 +294,12 @@ test("on the server, the list has the picture of a person that a row names, and 
   const [hers, his] = [1, 2].map((n) => `<img src="${picture(n)}"`);
   expect(pictures(await ada.docs())).toEqual([his, his]);
   expect(pictures(await bob.docs())).toEqual([hers, hers, hers]);
+  // A row that comes in alone (a live list's ask) names its shared folder's people too: cy's has bob, from the folder.
+  const cy = await person(s, "cy");
+  expect((await ada.tool("move_document", { document: id, folder: "Team" })).status).toBe(200);
+  for (const login of ["bob", "cy"]) expect((await ada.tool("share_folder", { folder: "Team", login, role: "viewer" })).status).toBe(200);
+  const asked = (await (await cy.get(`/api/news/rows?view=documents&keys=doc:${id}`)).json()) as { rows: Record<string, { html: string }> };
+  expect(pictures(asked.rows[`doc:${id}`]!.html)).toEqual([hers, hers, hers, his]);
 });
 
 test("a row says whose it is, for All, Mine and Shared with me; the scratch list has no such choice", () => {
@@ -291,9 +312,12 @@ test("a row says whose it is, for All, Mine and Shared with me; the scratch list
     }),
   ];
   const page = (view: "documents" | "archived" | "scratch") => documentsPage(session, docs, 2, null, view, []);
-  expect(page("documents").match(/<li data-live="doc:\w+" data-sort="1" data-kind="\w+"/g)).toEqual([
-    '<li data-live="doc:weeklyxx" data-sort="1" data-kind="mine"',
-    '<li data-live="doc:designxx" data-sort="1" data-kind="shared"',
+  // (In no folder: after the folders, by their latest edit.)
+  expect(
+    [...page("documents").matchAll(/<li data-live="doc:(\w+)" data-sort="3 \d{16}" data-kind="(\w+)"/g)].map((m) => m.slice(1))
+  ).toEqual([
+    ["weeklyxx", "mine"],
+    ["designxx", "shared"],
   ]);
   const choice =
     '<button type="button" data-scope="all" aria-pressed="true">All</button><button type="button" data-scope="mine" aria-pressed="false">Mine</button><button type="button" data-scope="shared" aria-pressed="false">Shared with me</button>';
@@ -302,4 +326,26 @@ test("a row says whose it is, for All, Mine and Shared with me; the scratch list
     true,
     false,
   ]);
+});
+
+test("every row has an icon before its name: the document's own, else its template's drawing, else the Document's", () => {
+  const icon = (more: Partial<Listed>) => {
+    const html = documentsPage(session, [doc("Weekly", more)], 2, null, "documents", []);
+    const k = /<span class="kind[^>]*>.*?<\/span>/.exec(html)![0];
+    return [
+      /aria-label="([^"]*)"/.exec(k)![1],
+      /data-tip="([^"]*)"/.exec(k)![1],
+      /<img src="([^"]*)"/.exec(k)?.[1] ?? k.match(/<(path|rect|circle) /g)!.length,
+    ];
+  };
+  expect(icon({})).toEqual(["Document", "Document", 3]);
+  expect(icon({ starterTemplate: "slides" })).toEqual(["Slides", "Slides", 2]);
+  expect(icon({ starterTemplate: "no-such-template" })).toEqual(["Document", "Document", 3]);
+  // Its own: a file of the document at the document's own address, or the picture written into its head.
+  expect(icon({ starterTemplate: "slides", icon: "art/pin%20a.svg" })).toEqual([
+    "Slides",
+    "Its own icon",
+    "/d/weeklyxx/doc/art/pin%20a.svg",
+  ]);
+  expect(icon({ icon: "data:image/svg+xml,%3Csvg/%3E" })).toEqual(["Document", "Its own icon", "data:image/svg+xml,%3Csvg/%3E"]);
 });

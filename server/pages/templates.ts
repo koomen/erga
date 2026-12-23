@@ -1,7 +1,7 @@
 // What a new document can start from: the templates Documents' New offers, and /new?template=<id>
 // makes. A template is a folder of the repo, templates/<name>/: its starting files (index.html and the text files
 // beside it, which the Worker reads as text), and template.json, which says what the picker shows ({id, name,
-// description, order}). The build lists them (client/build.ts, templates): a new template is a new folder, and no
+// description, icon, order}). The build lists them (client/build.ts, templates): a new template is a new folder, and no
 // code names it. The starting files are no part of the Worker's code: the build writes them all to the static files'
 // templates.json (not served), which the server reads when it makes a document (templatesOf): they grow without
 // slowing the Worker's start (tests/unit/deploy/deploy.test.ts). templates/shared is no template: its files are the parts every Erga gives out at /erga/ (shared.ts).
@@ -27,6 +27,8 @@ export interface Template {
   name: string;
   /** A line under its name. */
   description: string;
+  /** Its drawing on the documents list, before a document made from it: the inside of an <svg viewBox="0 0 24 24">. */
+  icon: string;
   /** The starting document: its folder's name under templates/, copied whole (text files only), whose page is its index.html. */
   files: string;
 }

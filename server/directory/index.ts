@@ -13,6 +13,7 @@ export * from "./api-keys.ts";
 export * from "./directory.ts";
 export * from "./deploys.ts";
 export * from "./feedback.ts";
+export * from "./folders.ts";
 export * from "./model.ts";
 export * from "./packages.ts";
 export * from "./page-llm.ts";

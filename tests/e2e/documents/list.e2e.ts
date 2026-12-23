@@ -30,7 +30,7 @@ const shown = (page: Page) =>
 /** Each row's title, the left edge of its name and the row's height, in CSS px. */
 const boxes = (page: Page) =>
   page.evaluate<{ title: string; left: number; height: number }[]>(
-    `[...document.querySelectorAll("ol.rows > li[data-live]")].map((li) => ({ title: li.querySelector(".title").innerText, left: Math.round(li.querySelector(".title").getBoundingClientRect().left), height: Math.round(li.getBoundingClientRect().height) }))`
+    `[...document.querySelectorAll('ol.rows > li[data-live^="doc:"]')].map((li) => ({ title: li.querySelector(".title").innerText, left: Math.round(li.querySelector(".title").getBoundingClientRect().left), height: Math.round(li.getBoundingClientRect().height) }))`
   );
 /** How visible a row's button is (its opacity), by its label. */
 const opacity = (page: Page, label: string) =>

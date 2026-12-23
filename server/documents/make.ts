@@ -11,6 +11,7 @@ import { type Platform, whoOf } from "../platform.ts";
 import { confirmAction, fromThisSite, link, page, signInFirst, type Template, templateById, TEMPLATES, withEdit } from "../pages/index.ts";
 import { call, ctx, redirect } from "../http.ts";
 import { forgetAddress } from "./view.ts";
+import { ownIcon } from "../../shared/page-head.ts";
 
 /** A template's starting files (server/pages/templates.ts: a folder under templates/) and its page; null if this server hasn't them. */
 export async function templateFiles(
@@ -158,6 +159,8 @@ export async function makeDoc(
       ...(opts.scratch || opts.atId ? { slug: id, slugSet: true } : opts.slug?.trim() ? { slug: opts.slug, slugSet: true } : {}),
       ...(opts.scratch ? { scratch: true } : {}),
       ...(opts.starterTemplate !== undefined ? { starterTemplate: opts.starterTemplate } : {}),
+      // (A copy starts with the icon of what it was copied from: its page's head says it.)
+      icon: ownIcon(read(index) ?? "", index),
       created,
       expires,
       ...(opts.uploaded ? { modified: created } : {}),

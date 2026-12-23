@@ -88,6 +88,7 @@ function makeRoutePlatform(
       get: async (k: string) => (k === "delete_docs_after_hours" ? 24 : k === "templates_off" ? [] : k === "feedback"),
     },
     requests: { waiting: async () => [] },
+    folders: { list: async () => [] },
     deploys: {
       repo: async () => {
         if (opts.repo === null) throw new Error("no repository");

@@ -147,3 +147,19 @@ export function headUrl(value: string, file: string, files: string): string | nu
   if (u.host == "page.invalid") return files + u.pathname.slice(1) + u.search;
   return u.protocol == "https:" || u.protocol == "http:" ? u.href : null;
 }
+
+/** The longest picture written into a head that the documents list shows (a data: address, in characters). */
+const OWN_ICON_MAX = 6000;
+
+/**
+ * The page's own icon as the documents list shows it before the document's name: a file of the document (its path
+ * from the document's top, for the page `file`), or a small picture written into the head itself (a data: address).
+ * Null: it has none, or one at another site, which the list never loads (opening one's list would tell that site).
+ */
+export function ownIcon(html: string, file: string): string | null {
+  const value = headOf(html).icon;
+  if (!value) return null;
+  if (/^data:image\//i.test(value)) return value.length <= OWN_ICON_MAX ? value : null;
+  const path = headUrl(value, file, "/");
+  return path?.startsWith("/") && path.length <= 400 ? path.slice(1) : null;
+}

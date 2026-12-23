@@ -23,6 +23,9 @@ export function throttle(fn: () => Promise<unknown>, ms: number): () => void {
   };
 }
 
+/** "a", "a and b", "a, b and c". */
+export const andList = (all: readonly string[]) => (all.length < 2 ? all.join("") : `${all.slice(0, -1).join(", ")} and ${all.at(-1)}`);
+
 /** "1 file", "3 files": a count and its noun. */
 export const plural = (n: number, one: string, many = one + "s") => `${n} ${n == 1 ? one : many}`;
 

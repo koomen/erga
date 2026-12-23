@@ -854,7 +854,12 @@ export function mountTree(container: HTMLElement, opts: TreeOptions): TreeHandle
 
 declare global {
   interface Window {
-    ergaTree?: { mountTree: typeof mountTree; pageUrl: typeof pageUrl; pageAt: typeof pageAt };
+    ergaTree?: { mountTree: typeof mountTree; pageUrl: typeof pageUrl; pageAt: typeof pageAt; menu: typeof menu; icons: typeof ICONS };
   }
 }
-window.ergaTree = { mountTree, pageUrl, pageAt };
+/** The tree's floating menu, for another list of the page with the same look (the documents list's Move: client/common/doc-folders.ts). */
+const menu = (root: HTMLElement) => {
+  injectStyle();
+  return createTreeMenu(root, () => {});
+};
+window.ergaTree = { mountTree, pageUrl, pageAt, menu, icons: ICONS };

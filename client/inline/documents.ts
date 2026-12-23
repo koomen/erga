@@ -1,8 +1,9 @@
 // The documents list's script (/documents, server/pages/documents.ts): times in the reader's own language and zone, the New
-// document picker, a question before deleting, Archive (Unarchive on /documents/archived, Save on /documents/scratch), the share dialog, and each
-// document's pages beneath its row.
+// document picker, a question before deleting, Archive (Unarchive on /documents/archived, Save on /documents/scratch), the share dialog, each
+// document's pages beneath its row, and on /documents its folders (client/common/doc-folders.ts).
 
 import { forgetDrafts } from "../common/agent-panel";
+import { docFolders } from "../common/doc-folders";
 import { fastClick } from "../common/fast-click";
 import { findRows } from "../common/find-rows";
 import { imgFallback } from "../common/img-fallback";
@@ -22,6 +23,8 @@ export interface DocsConfig {
   query: string;
   /** The editor's scripts, to fetch ahead for a document you may edit. */
   editor: string[];
+  /** A folder's icon, as its row has it. */
+  folder: string;
 }
 
 export default function docs(c: DocsConfig): void {
@@ -93,6 +96,16 @@ export default function docs(c: DocsConfig): void {
     editors: document.getElementById("share-editors") as HTMLInputElement,
     shown: () => share.open,
     look: { row: "", link: "share-row", role: "", remove: { className: "act", innerHTML: c.close } },
+    // (The folder's part of a document in a shared folder: its button opens the folder's own Share. Only /documents
+    // has the folders' rows: the archive and the scratch list have no such button.)
+    ...(document.querySelector('ol.rows[data-live-order="asc"]')
+      ? {
+          toFolder: (id: string) => {
+            share.close();
+            rowOf(`folder:${id}`)?.querySelector<HTMLElement>("button.share-folder")?.click();
+          },
+        }
+      : {}),
   });
   /** A row's Share: the dialog, with who it's shared with. */
   const wireShare = (b: HTMLElement) =>
@@ -114,14 +127,15 @@ export default function docs(c: DocsConfig): void {
   });
   share.querySelector(".done")!.addEventListener("click", () => share.close());
   // A document that this person may not share: its row's cell opens "Who has", the same read only, which came with
-  // the row (server/pages/documents.ts, whoHas).
+  // the row (server/pages/documents.ts, whoHas). A folder that someone shares with them has the same (it has no link).
   const who = document.getElementById("who-has") as HTMLDialogElement,
     whoHint = who.querySelector<HTMLElement>(".hint")!;
   let whose = "";
   const wireWho = (b: HTMLElement) =>
     b.addEventListener("click", () => {
-      whose = b.dataset.address!;
-      who.querySelector("h2")!.textContent = "Who has “" + b.dataset.title + "”";
+      whose = b.dataset.address ?? "";
+      who.querySelector<HTMLElement>(".copy")!.hidden = !whose;
+      who.querySelector("h2")!.textContent = b.dataset.heading ?? "Who has “" + b.dataset.title + "”";
       who.querySelector(".who-has")!.replaceChildren(b.querySelector("template")!.content.cloneNode(true));
       whoHint.textContent = "";
       who.showModal();
@@ -318,8 +332,9 @@ export default function docs(c: DocsConfig): void {
     const f = row.querySelector<HTMLFormElement>("form[data-title]"),
       s = row.querySelector<HTMLElement>("button.share"),
       w = row.querySelector<HTMLElement>("button.who"),
-      t = row.querySelector<HTMLElement>("button.twist"),
+      t = row.dataset.folder ? null : row.querySelector<HTMLElement>("button.twist"),
       m = row.querySelector<HTMLButtonElement>("button.move");
+    folders?.wire(row);
     if (going.has(row.dataset.live ?? "")) row.hidden = true;
     if (f) wireDelete(f);
     if (m) wireMove(m);
@@ -329,7 +344,7 @@ export default function docs(c: DocsConfig): void {
   }
   /** A row going: its pages beneath it go with it. */
   function removing(row: HTMLElement) {
-    const id = row.dataset.live?.slice("doc:".length);
+    const id = row.dataset.live?.startsWith("doc:") ? row.dataset.live.slice("doc:".length) : "";
     if (id) {
       trees.get(id)?.destroy();
       document.getElementById("pages-" + id)?.remove();
@@ -338,17 +353,22 @@ export default function docs(c: DocsConfig): void {
   }
   /** The count, the column labels, the empty list's words and the find box, as the rows and the words typed are now. */
   function counted() {
-    const n = list.querySelectorAll(":scope > li[data-live]:not([hidden])").length,
+    // (The folders' rows and the parts' headings are no documents: they show by what is under them.)
+    folders?.layout();
+    const DOCS = ':scope > li[data-live^="doc:"]';
+    const n = list.querySelectorAll(`${DOCS}:not([hidden])`).length,
+      held = list.querySelectorAll(":scope > li.folder").length,
       q = find.query(),
       scope = list.dataset.scope ?? "all",
       within = scope == "all" ? "" : `[data-kind="${scope}"]`,
-      m = list.querySelectorAll(`:scope > li[data-live]${within}:not(.miss, [hidden])`).length;
+      m = list.querySelectorAll(`${DOCS}${within}:not(.miss, [hidden])`).length;
     const count = document.getElementById("documents-count")!;
     const of = (k: number) => k + (k == 1 ? " document" : " documents");
     count.textContent = q || within ? `${m} of ${of(n)}` : of(n);
-    count.hidden = list.hidden = !n;
-    document.querySelector<HTMLElement>(".labels")!.hidden = !m;
-    document.querySelector<HTMLElement>("p.empty")!.hidden = !!n;
+    count.hidden = !n;
+    list.hidden = !n && !held;
+    document.querySelector<HTMLElement>(".labels")!.hidden = !m && (!held || !!q || !!within);
+    document.querySelector<HTMLElement>("p.empty")!.hidden = !!n || !!held;
     const none = document.getElementById("documents-none")!;
     none.hidden = !n || !!m;
     none.textContent = q ? `No documents match “${q}”.` : scope == "mine" ? "No documents of your own." : "No documents shared with you.";
@@ -381,6 +401,11 @@ export default function docs(c: DocsConfig): void {
   const list = document.querySelector<HTMLElement>("ol.rows")!;
   const findBox = document.querySelector<HTMLInputElement>("input.find")!;
   const find = findRows(findBox, list, counted);
+  // Folders, on /documents (its list is in their order): the other lists have none.
+  const folders =
+    list.dataset.liveOrder == "asc"
+      ? docFolders({ list, icon: c.folder, close: c.close, query: () => find.query(), tree: loadTree })
+      : null;
   // All, Mine, Shared with me: whose documents show (a row's data-kind; the list's CSS hides the rest, and a row that
   // comes in obeys it).
   const scopeBox = document.querySelector<HTMLElement>(".scope");
@@ -391,6 +416,8 @@ export default function docs(c: DocsConfig): void {
       counted();
     });
   for (const row of list.querySelectorAll<HTMLElement>(":scope > li[data-live]")) wire(row);
+  // (The folders that were open are open, each with its count and its latest edit.)
+  if (folders) counted();
   liveList(
     list,
     {

@@ -225,6 +225,11 @@ export function server(o: ServerOptions = {}) {
           held: d.held,
           shares: d.shares,
           pages: d.pages,
+          folder: d.folder,
+          via: d.via,
+          own: d.own,
+          icon: d.icon,
+          starterTemplate: d.starterTemplate,
           ...(d.modified == null && d.expires != null ? { expires: d.expires } : {}),
         })),
       fetch: async (doc, request) => {

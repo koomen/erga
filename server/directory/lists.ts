@@ -23,6 +23,7 @@ import {
   type Shares,
   type Sql,
 } from "./model.ts";
+import { unfiled } from "./folders.ts";
 import { type Actor, NotAllowed, type Users } from "./users.ts";
 
 /** One of a person's lists: /documents, their archive (/documents/archived), or the scratch documents (/documents/scratch). */
@@ -47,12 +48,14 @@ export class Lists {
    * has it, as far as this person may know (Shares). With `ids`, only those of them. Those they
    * archived are apart (an archive is on their own permission, so nothing that is only held is in it), and their
    * own scratch ones that still exist, archived or not (`view`: only those; else none of them, nor anyone else's: a
-   * scratch document is on no list but its owner's scratch list, whoever it is shared with).
+   * scratch document is on no list but its owner's scratch list, whoever it is shared with). `folder`: the folder it
+   * shows in for them (folders.ts): a shared one that they are in, else one of their own; `via`: their own permission
+   * is the folder's alone, and neither a link they hold nor everyone's share gives it, so out of the folder they have it no more; `own`: what the document itself gives them.
    */
   async list(
     login: string,
     o: { ids?: readonly string[]; view?: ListView } = {}
-  ): Promise<(DocRow & { role: Role; held: boolean; shares: Shares })[]> {
+  ): Promise<(DocRow & { role: Role; held: boolean; shares: Shares; folder: string | null; via: boolean; own: Role | null })[]> {
     const { ids, view = "documents" } = o;
     const which =
       view == "scratch"
@@ -61,9 +64,13 @@ export class Lists {
     const only = ids ? ids.filter((id) => ID.test(id)) : null;
     if (only && !only.length) return [];
     const [org, links, signedOut] = await Promise.all([this.counts.org(), this.counts.sharing(), this.counts.signedOutLinks()]);
-    type Found = Row & { perms: string } & Record<"own" | "anyone" | "link", Role | null>;
+    type Found = Row & { perms: string; folder: string | null; via: number } & Record<"own" | "mine" | "anyone" | "link", Role | null>;
     const rows = await this.sql.all<Found>(
-      `SELECT d.*, p.role AS own, a.role AS anyone, l.role AS link,
+      `SELECT d.*, p.role AS own, a.role AS anyone, l.role AS link, p.folder IS NOT NULL AND p.own_role IS NULL AS via,
+         CASE WHEN p.folder IS NULL THEN p.role ELSE p.own_role END AS mine,
+         (SELECT fd.folder_id FROM folder_documents fd JOIN folders f ON f.id = fd.folder_id
+           WHERE fd.doc_id = d.id AND (f.owner = ?1 OR EXISTS (SELECT 1 FROM folder_people fp WHERE fp.folder_id = f.id AND fp.login = ?1))
+           ORDER BY EXISTS (SELECT 1 FROM folder_people fp WHERE fp.folder_id = f.id) DESC LIMIT 1) AS folder,
          (SELECT json_group_array(json_array(login, role)) FROM
            (SELECT q.login, q.role FROM permissions q WHERE q.doc_id = d.id ORDER BY q.role = 'owner' DESC, q.login)) AS perms
        FROM documents d
@@ -97,7 +104,15 @@ export class Lists {
         signedOut: signedOut && !!link,
         sharers: sharer ? "you" : doc.editorsShare ? "editors" : "owner",
       };
-      return { ...doc, role, held: !r.own, shares };
+      return {
+        ...doc,
+        role,
+        held: !r.own,
+        shares,
+        folder: r.folder,
+        via: !!r.via && !(links && r.link) && !(org && r.anyone),
+        own: r.mine,
+      };
     });
     // An admin's list has the default homepage too, to edit (homeRole); no permission of theirs archives it.
     if (view != "documents" || listed.some((d) => d.owner == HOME_OWNER) || !(await this.users.isAdmin(login))) return listed;
@@ -109,7 +124,7 @@ export class Lists {
     if (!home) return listed;
     // The homepage is every admin's to edit and nobody's to share: its row says no one.
     const none: Shares = { people: [], everyone: null, link: null, signedOut: false, sharers: "owner" };
-    const row = { ...fromRow(home), role: "editor" as Role, held: false, shares: none };
+    const row = { ...fromRow(home), role: "editor" as Role, held: false, shares: none, folder: null, via: false, own: null };
     const at = listed.findIndex((d) => (d.modified ?? d.created) < (row.modified ?? row.created));
     return at < 0 ? [...listed, row] : [...listed.slice(0, at), row, ...listed.slice(at)];
   }
@@ -162,8 +177,12 @@ export class Lists {
           message: "That document isn't on your list: only a document shared with you by name can be archived.",
         });
       if ((row.archived != null) == archived) return;
+      // (Archived, it leaves the folders of their own that nobody else sees: folders.ts.)
       yield* Effect.promise(() =>
-        this.sql.run("UPDATE permissions SET archived = ?3 WHERE doc_id = ?1 AND login = ?2", id, who, archived ? Date.now() : null)
+        this.sql.batch([
+          ["UPDATE permissions SET archived = ?3 WHERE doc_id = ?1 AND login = ?2", id, who, archived ? Date.now() : null],
+          ...(archived ? [unfiled(id, who)] : []),
+        ])
       );
       yield* Effect.promise(() => this.publish([{ key: `doc:${id}`, to: [who] }]));
     });

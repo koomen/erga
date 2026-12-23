@@ -186,10 +186,11 @@ export function templateFiles(): Record<string, Record<string, string>> {
 }
 
 /**
- * The templates: each folder of templates/ with a template.json ({id, name, description, order}), in their order.
- * `files`: the folder's name. Not templates/shared: the parts that every Erga gives out at /erga/.
+ * The templates: each folder of templates/ with a template.json ({id, name, description, icon, order}), in their order.
+ * `files`: the folder's name. `icon`: the drawing the documents list shows before a document made from it: the inside
+ * of an <svg viewBox="0 0 24 24">, in outlines (server/pages/documents.ts gives it its stroke). Not templates/shared: the parts that every Erga gives out at /erga/.
  */
-export function templates(): { id: string; name: string; description: string; files: string }[] {
+export function templates(): { id: string; name: string; description: string; icon: string; files: string }[] {
   const dir = join(ROOT, "templates");
   const found = readdirSync(dir, { withFileTypes: true })
     .filter((e) => e.isDirectory() && e.name != "shared" && existsSync(join(dir, e.name, "template.json")))
@@ -198,7 +199,16 @@ export function templates(): { id: string; name: string; description: string; fi
       if (typeof t.id != "string" || !/^[a-z0-9-]+$/.test(t.id) || typeof t.name != "string" || typeof t.description != "string")
         throw new Error(`templates/${e.name}/template.json needs an id (lowercase letters, digits, dashes), a name and a description`);
       if (!existsSync(join(dir, e.name, "index.html"))) throw new Error(`templates/${e.name} has no index.html`);
-      return { id: t.id, name: t.name, description: t.description, files: e.name, order: typeof t.order == "number" ? t.order : Infinity };
+      if (typeof t.icon != "string" || !/^(<(path|rect|circle) [^<>]*\/>)+$/.test(t.icon))
+        throw new Error(`templates/${e.name}/template.json needs an icon: the <path>, <rect> and <circle> elements of a 24 by 24 drawing`);
+      return {
+        id: t.id,
+        name: t.name,
+        description: t.description,
+        icon: t.icon,
+        files: e.name,
+        order: typeof t.order == "number" ? t.order : Infinity,
+      };
     })
     .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
   const twice = found.find((t, i) => found.findIndex((o) => o.id == t.id) != i);

@@ -322,14 +322,15 @@ export class Identities {
     return null;
   }
 
-  /** Whether a name is in use: an account, a bootstrap admin, an identity's account, a document's owner, a share, an old address. */
+  /** Whether a name is in use: an account, a bootstrap admin, an identity's account, a document's owner, a share, an old address, a folder's owner or one of its people. */
   async inUse(name: string): Promise<boolean> {
     const login = name.trim().toLowerCase();
     if (this.users.isBootstrapAdmin(login)) return true;
     const [row] = await this.sql.all<{ n: number }>(
       `SELECT (SELECT COUNT(*) FROM users WHERE login = ?1) + (SELECT COUNT(*) FROM identities WHERE login = ?1)
         + (SELECT COUNT(*) FROM documents WHERE owner = ?1) + (SELECT COUNT(*) FROM permissions WHERE login = ?1)
-        + (SELECT COUNT(*) FROM slug_history WHERE owner = ?1) AS n`,
+        + (SELECT COUNT(*) FROM slug_history WHERE owner = ?1) + (SELECT COUNT(*) FROM folders WHERE owner = ?1)
+        + (SELECT COUNT(*) FROM folder_people WHERE login = ?1) AS n`,
       login
     );
     return Number(row?.n) > 0;

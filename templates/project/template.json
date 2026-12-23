@@ -2,5 +2,6 @@
   "id": "project",
   "name": "Site",
   "description": "Pages that link to each other, each at its own address.",
+  "icon": "<circle cx=\"12\" cy=\"12\" r=\"8.25\"/><path d=\"M3.75 12h16.5M12 3.75c2.4 2.3 3.6 5.05 3.6 8.25s-1.2 5.95-3.6 8.25c-2.4-2.3-3.6-5.05-3.6-8.25s1.2-5.95 3.6-8.25Z\"/>",
   "order": 4
 }

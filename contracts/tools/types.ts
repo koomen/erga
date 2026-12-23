@@ -208,6 +208,20 @@ export const AccessSchema = Schema.Struct({
   organization: Schema.optionalKey(Schema.NullOr(Schema.Struct({ name: Schema.NullOr(Schema.String) }))),
   link: Schema.optionalKey(Schema.String),
   requests: Schema.optionalKey(Schema.Array(AccessRequestSchema)),
+  /**
+   * The shared folder the document is in (share_folder), and what it gives: each of these people has this role on the
+   * document while it is there, or the higher one where `permissions`, the document's own shares, has them too.
+   * `yours`: the caller's folder, to change.
+   */
+  folder: Schema.optionalKey(
+    Schema.Struct({
+      id: Schema.String,
+      name: Schema.String,
+      owner: Schema.String,
+      yours: Schema.Boolean,
+      people: Schema.Array(Schema.Struct({ login: Schema.String, role: Schema.String })),
+    })
+  ),
 });
 
 export const PublishChoiceSchema = Schema.Struct({

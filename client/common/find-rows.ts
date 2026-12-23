@@ -1,5 +1,5 @@
-// Find as you type on a list of documents (/documents, and each page made the same way): each key hides the rows whose title
-// and address don't hold every word typed, in the browser, at once. A row that comes in later (a live row,
+// Find as you type on a list of documents (/documents, and each page made the same way): each key hides the rows whose title,
+// address and folder's name (data-find) don't hold every word typed, in the browser, at once. A row that comes in later (a live row,
 // client/common/live-rows.ts) obeys the same words: the page calls `apply` from its `wire`.
 
 /** The words a row is found by, in lower case: its title and its address. A replaced row is a new element, so read again. */
@@ -15,7 +15,7 @@ const words = (row: HTMLElement) => {
   let w = known.get(row);
   if (w == null) {
     const a = row.querySelector<HTMLAnchorElement>("a.doc");
-    w = `${a?.textContent ?? ""} ${a ? hrefPath(a.href) : ""}`.toLowerCase();
+    w = `${a?.textContent ?? ""} ${a ? hrefPath(a.href) : ""} ${row.dataset.find ?? ""}`.toLowerCase();
     known.set(row, w);
   }
   return w;

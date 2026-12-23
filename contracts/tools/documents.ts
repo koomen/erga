@@ -71,7 +71,21 @@ const ListedDocument = Schema.Struct({
   /** With templates: one of the server's built-in templates (its id is create_document's template); how many pages it has. */
   builtIn: Schema.optionalKey(Schema.Literal(true)),
   pages: Schema.optionalKey(Schema.Int),
+  /** The folder it is in on the caller's list: its name. */
+  folder: Schema.optionalKey(Schema.String),
 });
+
+/** A folder of the caller's Documents list: their own, or one shared with them. */
+const ListedFolder = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  owner: Schema.String,
+  /** What the caller may do with it: owner, or the role it is shared with them by ("none": it is not on their list). */
+  role: Schema.String,
+  /** Who it is shared with: each has their role on every document in it. None: only its owner sees it. */
+  people: Schema.Array(Schema.Struct({ login: Schema.String, role: Schema.String })),
+});
+const FOLDER = str("A folder of your Documents list, or one shared with you: its name or its id (list_documents: folders).");
 
 export const DOCUMENT_TOOL_SPECS = {
   skill: {
@@ -127,12 +141,80 @@ export const DOCUMENT_TOOL_SPECS = {
       templates: bool(
         "Only templates: the built-in ones (builtIn: true; create_document's template), the server's standard ones that are documents (standard: true), then your own (template_document; create_document's from). edit's new makes a page of one with pages: 1."
       ),
+      folder: Schema.optionalKey(str("Only the documents in this folder of your list: its name or its id.")),
       limit: Schema.optionalKey(Schema.Int),
     }),
     result: Schema.Struct({
       documents: Schema.Array(ListedDocument),
       moreDocuments: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+      /** The caller's folders, by name (not with all, templates, archived or scratch). */
+      folders: Schema.optionalKey(Schema.Array(ListedFolder)),
     }),
+  },
+  move_document: {
+    name: "move_document",
+    label: "Move a document to a folder",
+    activity: "moving a document",
+    wide: true,
+    ui: "Documents (/documents): a row dragged onto a folder or out of one; a row's Move to a folder",
+    description: "Puts a document in a folder of your Documents list, or takes it out.",
+    parameters: Schema.Struct({
+      document: DOCUMENT,
+      folder: Schema.optionalKey(
+        str(
+          'The folder: its id, or the name of one of your own; a name that no folder of yours has makes one. "": out of its folder. A shared folder gives the document to its people while it is there, so only someone who may share the document puts it in one; its address never changes.'
+        )
+      ),
+      take_out: bool(
+        "In place of folder: takes the document out of the shared folder it is in, also one that is not on your list (ls: access.folder). Whoever may share the document may, and the folder's owner."
+      ),
+    }),
+    result: Schema.Struct({
+      moved: DescribedDoc,
+      /** Where it is now, and where it was (null: in no folder). With take_out: the shared folder it left, and the caller's own that it stays in. */
+      folder: Schema.NullOr(ListedFolder),
+      from: Schema.NullOr(ListedFolder),
+    }),
+  },
+  set_folder: {
+    name: "set_folder",
+    label: "Make or change a folder",
+    activity: "changing a folder",
+    wide: true,
+    ui: "Documents (/documents): + Folder; a folder's Rename, Delete folder and Leave folder",
+    description: "Makes, renames or deletes a folder of your Documents list, or leaves one shared with you.",
+    parameters: Schema.Struct({
+      folder: Schema.optionalKey(FOLDER),
+      name: Schema.optionalKey(
+        str("Without folder: a new folder's name. With it: its new name. One folder of yours has a name, whatever its capitals.")
+      ),
+      delete: bool("Deletes the folder (its owner): its documents stay, in no folder, and nobody has them through it any more."),
+      leave: bool("Leaves a folder that someone shares with you: you lose what it gave you, and your own documents come out of it."),
+    }),
+    result: Schema.Struct({
+      folder: Schema.optionalKey(ListedFolder),
+      deleted: Schema.optionalKey(Schema.String),
+      left: Schema.optionalKey(Schema.String),
+    }),
+  },
+  share_folder: {
+    name: "share_folder",
+    label: "Share a folder",
+    activity: "sharing a folder",
+    wide: true,
+    ui: "Documents (/documents): a folder's Share: give someone a role, change it, or stop sharing",
+    description: "Shares a folder of yours with someone by name, with every document in it.",
+    parameters: Schema.Struct({
+      folder: FOLDER,
+      login: str("A username or an email address. An email of nobody here yet who may sign in waits for their first sign-in."),
+      role: Schema.Literals(["editor", "commenter", "viewer", "none"]).annotate({
+        description:
+          "Their role on every document in the folder, for as long as it is there (the higher of it and a share on the document itself); an editor also puts documents in and takes them out. none stops sharing: what the folder gave goes, a document's own shares stay.",
+      }),
+      take_out: bool("First takes out of the folder the documents that are not yours to share: with one in it, the share is refused."),
+      add_user: bool("Admins: first let someone who can't sign in here yet do so, as share_document's."),
+    }),
+    result: Schema.Struct({ folder: ListedFolder }),
   },
   create_document: {
     name: "create_document",

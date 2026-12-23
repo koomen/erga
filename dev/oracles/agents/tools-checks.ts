@@ -230,13 +230,13 @@ export async function checkAgentsToolsBoundaries(): Promise<void> {
     "kind op descriptions omit document and format parameters with ', '"
   );
 
-  // documents kind: custom Schema.Top override (files), multi-op description (scratch), single description (role), no description (query)
+  // documents kind: custom Schema.Top override (files), multi-op description (scratch), single description (all), no description (query)
   const docsProps = propsOf(docsKind);
   check(
     (docsProps.files?.description ?? "").includes("Only in edit's write") &&
       (docsProps.scratch?.description ?? "").includes("list_documents:") &&
       (docsProps.scratch?.description ?? "").includes("\ncreate_document:") &&
-      docsProps.role?.description === "none stops sharing." &&
+      docsProps.all?.description === "Everyone's (admins)." &&
       docsProps.query?.description === undefined &&
       jsonSchemaOf(docsKind).required === undefined,
     "documents kind preserves custom schema override, combines multi-op descriptions, keeps single description, and omits absent description"

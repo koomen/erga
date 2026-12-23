@@ -19,6 +19,7 @@ import { Feedback } from "./feedback.ts";
 import { Packages } from "./packages.ts";
 import { Activity } from "./activity.ts";
 import { Lists } from "./lists.ts";
+import { Folders } from "./folders.ts";
 import { Requests } from "./requests.ts";
 import { Identities, type SignInProvider, type Vouched, vouchedKeys } from "./identities.ts";
 import { emailKey, emailKeySql } from "./email-key.ts";
@@ -33,6 +34,7 @@ import type { Role } from "../../document/model/access.ts";
 import {
   type Action,
   ANYONE,
+  clip,
   type DocRow,
   fromRow,
   idShaped,
@@ -43,6 +45,8 @@ import {
   type NewDoc,
   type News,
   type Permission,
+  permissionOf,
+  type PermissionRow,
   RESERVED,
   type Route,
   type Row,
@@ -55,8 +59,6 @@ import {
   RANK,
   roleMay,
 } from "./model.ts";
-
-export const TITLE_MAX = 200;
 
 const unique = (e: unknown) => /UNIQUE constraint failed|SQLITE_CONSTRAINT/i.test(String((e as Error)?.message ?? e));
 
@@ -97,6 +99,7 @@ export class Directory {
   readonly people: People;
   /** A person's lists of documents (/documents, /documents/archived), and an admin's search of everyone's. */
   readonly lists: Lists;
+  readonly folders: Folders;
   /** Requests for access to a document, for its owner to answer (requests.ts). */
   readonly requests: Requests;
   /** The providers an admin adds a person by on this server (the sign-in's: server/identity/). */
@@ -143,6 +146,7 @@ export class Directory {
     this.rules = new AccessRules(sql, this.users);
     this.lists = new Lists(sql, this.users, (news) => this.publish(news), this);
     this.requests = new Requests(sql);
+    this.folders = new Folders(sql, this);
     this.providers = opts.providers ?? [];
     this.people = new People(sql, this.users, this.identities, this.providers, opts.lookup ?? null);
     this.sso = this.providers.includes(SSO);
@@ -328,8 +332,8 @@ export class Directory {
       await this.sql.batch([
         ["DELETE FROM slug_history WHERE owner = ?1 AND slug = ?2", owner, slug],
         [
-          `INSERT INTO documents (id, owner, slug, title, title_set, slug_set, created, modified, expires, pages, scratch, starter_template)
-          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)`,
+          `INSERT INTO documents (id, owner, slug, title, title_set, slug_set, created, modified, expires, pages, scratch, starter_template, icon)
+          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)`,
           doc.id,
           owner,
           slug,
@@ -342,6 +346,7 @@ export class Directory {
           doc.pages ?? null,
           doc.scratch ? 1 : 0,
           doc.starterTemplate ?? null,
+          doc.icon ?? null,
         ],
         [
           "INSERT OR REPLACE INTO permissions (doc_id, login, role, granted, granted_by) VALUES (?1, ?2, 'owner', ?3, NULL)",
@@ -380,10 +385,15 @@ export class Directory {
    * title now. The title follows it unless someone set the title, and the
    * slug follows the title unless someone set the slug.
    */
-  async edited(id: string, at: { modified: number | null; pageTitle: string | null }): Promise<{ doc: DocRow; renamed: boolean } | null> {
+  async edited(
+    id: string,
+    at: { modified: number | null; pageTitle: string | null; pageIcon?: string | null }
+  ): Promise<{ doc: DocRow; renamed: boolean } | null> {
     let doc = await this.get(id);
     if (!doc) return null;
-    const moved = at.modified != null && at.modified != doc.modified;
+    const icon = at.pageIcon === undefined ? doc.icon : at.pageIcon;
+    const moved = (at.modified != null && at.modified != doc.modified) || icon != doc.icon;
+    if (icon != doc.icon) await this.sql.run("UPDATE documents SET icon = ?2 WHERE id = ?1", id, icon);
     if (at.modified != null)
       await this.sql.run(
         "UPDATE documents SET modified = ?2, expires = CASE scratch WHEN 1 THEN expires END WHERE id = ?1",
@@ -597,6 +607,7 @@ export class Directory {
       ["DELETE FROM slug_history WHERE doc_id = ?1", id],
       ["DELETE FROM permissions WHERE doc_id = ?1", id],
       ...this.links.gone(id),
+      ...this.folders.gone(id),
       ["DELETE FROM documents WHERE id = ?1", id],
     ]);
     // Nobody may do anything with it now: whatever was decided about it goes.
@@ -805,17 +816,11 @@ export class Directory {
 
   /** Everyone with a permission on a document: its owner first, then by login ("*" first among the rest). */
   async permissions(id: string): Promise<Permission[]> {
-    const rows = await this.sql.all<{ login: string; role: Role; granted: number; granted_by: string | null; granted_via: string | null }>(
+    const rows = await this.sql.all<PermissionRow>(
       "SELECT login, role, granted, granted_by, granted_via FROM permissions WHERE doc_id = ?1 ORDER BY role = 'owner' DESC, login",
       id
     );
-    return rows.map((r) => ({
-      login: r.login,
-      role: r.role,
-      granted: Number(r.granted),
-      grantedBy: r.granted_by,
-      ...(r.granted_via ? { grantedVia: r.granted_via } : {}),
-    }));
+    return rows.map((r) => permissionOf(r));
   }
 
   /** Whether a document's editors may share it: its owner's switch. The open pages hear, as of a share. */
@@ -823,8 +828,7 @@ export class Directory {
     return Effect.gen({ self: this }, function* () {
       if ((yield* Effect.promise(() => this.access(who, doc))) != "owner")
         return yield* new NotAllowed({ message: "Only the owner can change this." });
-      yield* Effect.promise(() => this.sql.run("UPDATE documents SET editors_share = ?2 WHERE id = ?1", doc.id, on ? 1 : 0));
-      yield* Effect.promise(async () => this.tell(doc.id, await this.permissions(doc.id)));
+      yield* Effect.promise(() => this.folders.switched(doc.id, who.login, on));
     });
   }
 
@@ -870,29 +874,33 @@ export class Directory {
         return yield* new NotAllowed({ message: NO_ORGANIZATION });
       // The link itself: there with its role, new with `reset`, gone with it.
       if (login == LINK && role != null) yield* this.links.make(id, !!o.reset);
-      if (role == null)
-        yield* Effect.promise(() =>
-          this.sql.batch([["DELETE FROM permissions WHERE doc_id = ?1 AND login = ?2", id, login], ...this.links.gone(id, login)])
-        );
-      else
-        yield* Effect.promise(() =>
-          this.sql.run(
-            `INSERT INTO permissions (doc_id, login, role, granted, granted_by, granted_via) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-       ON CONFLICT (doc_id, login) DO UPDATE SET role = ?3, granted = ?4, granted_by = ?5, granted_via = ?6`,
-            id,
-            login,
-            role,
-            Date.now(),
-            who.login.toLowerCase(),
-            who.via ?? null
-          )
-        );
+      // (With it, in one batch, what its folder gives: folders.ts.)
+      const write: Statement[] =
+        role == null
+          ? [
+              // (What its folder gives them stays theirs, with their archive of it.)
+              ["UPDATE permissions SET own_role = NULL WHERE doc_id = ?1 AND login = ?2 AND folder IS NOT NULL", id, login],
+              ["DELETE FROM permissions WHERE doc_id = ?1 AND login = ?2 AND folder IS NULL", id, login],
+              ...this.links.gone(id, login),
+              ...this.folders.gone(id, login),
+            ]
+          : [
+              [
+                `INSERT INTO permissions (doc_id, login, role, granted, granted_by, granted_via) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+       ON CONFLICT (doc_id, login) DO UPDATE SET role = ?3, granted = ?4, granted_by = ?5, granted_via = ?6,
+         own_role = CASE WHEN folder IS NULL THEN NULL ELSE ?3 END`,
+                id,
+                login,
+                role,
+                Date.now(),
+                who.login.toLowerCase(),
+                who.via ?? null,
+              ],
+            ];
+      const [settled] = yield* Effect.promise(() => this.folders.settle([id], who.login, write, true));
       // The person's request for access, if they asked: answered (requests.ts).
       yield* Effect.promise(() => this.requests.answered(id, login, role != null));
-      const now = yield* Effect.promise(() => this.permissions(id));
-      yield* Effect.promise(() => this.tell(id, now));
-      yield* Effect.promise(() => this.docChanged(id, [login]));
-      return now;
+      return yield* Effect.promise(() => this.told(id, [login, ...(settled?.lost ?? [])]));
     });
   }
 
@@ -914,18 +922,16 @@ export class Directory {
    */
   async claimShares(login: string, v: Vouched): Promise<void> {
     const emails = vouchedKeys(v);
-    if (!emails.length) return;
-    const of = (from: number) => `${emailKeySql("login")} IN (${emails.map((_, i) => `?${i + from}`).join(", ")})`;
-    const ids = await this.sql.all<{ doc_id: string }>(`SELECT doc_id FROM permissions WHERE ${of(1)}`, ...emails);
-    if (!ids.length) return;
-    await this.sql.batch([
-      [`UPDATE OR IGNORE permissions SET login = ?1 WHERE ${of(2)}`, login.toLowerCase(), ...emails],
-      [`DELETE FROM permissions WHERE ${of(1)}`, ...emails],
-    ]);
-    for (const { doc_id } of ids) {
-      await this.tell(doc_id, await this.permissions(doc_id));
-      await this.docChanged(doc_id);
-    }
+    // (With the folders that wait under the address, and what they give, in one batch: folders.ts.)
+    if (emails.length) await this.folders.claim(login, emails);
+  }
+
+  /** A document's permissions changed: its host, its lists and `lost`'s hear. */
+  async told(id: string, lost: string[] = []): Promise<Permission[]> {
+    const now = await this.permissions(id);
+    await this.tell(id, now);
+    await this.docChanged(id, lost);
+    return now;
   }
 
   /** Who has a permission of their own on a document: whose lists show it ("*" has no list). */
@@ -981,7 +987,7 @@ export class Directory {
   }
 
   /** The document's host hears its permissions now (it keeps a copy, and decides with it); a failure is logged, and its copy is read afresh in a while. */
-  private async tell(id: string, permissions: Permission[]): Promise<void> {
+  async tell(id: string, permissions: Permission[]): Promise<void> {
     await Effect.runPromise(
       Effect.tryPromise(() => this.permissionsChanged(id, permissions)).pipe(
         Effect.retry({ times: 1 }),
@@ -992,11 +998,3 @@ export class Directory {
     );
   }
 }
-
-/** A title as it is kept: one line, cut to TITLE_MAX, and without the half of an emoji that the cut went through. */
-const clip = (s: string) =>
-  s
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, TITLE_MAX)
-    .replace(/\p{Cs}/gu, "");

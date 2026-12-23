@@ -76,6 +76,15 @@ export interface Listed {
   shares: Shares;
   /** How many pages it has; null or missing if not counted yet. */
   pages?: number | null;
+  /** The folder it shows in for the person whose list it is (server/directory/folders.ts); null or missing: none. */
+  folder?: string | null;
+  /** It is theirs by that folder alone: taken out of it, they have it no more. */
+  via?: boolean;
+  /** What the document itself gives them, apart from that folder; null or missing: nothing by name. */
+  own?: Role | null;
+  /** Its own icon (DocRow.icon), and the built-in template it was made from: what its row's icon is drawn from. */
+  icon?: string | null;
+  starterTemplate?: string | null;
 }
 
 /**

@@ -25,19 +25,9 @@ import {
   roleMay,
   shareLogin,
 } from "../directory/index.ts";
-import {
-  folderSlug,
-  forgetAddress,
-  forgetDecisions,
-  makeDoc,
-  pdfFilename,
-  resolveExportPage,
-  startingFiles,
-  templateFiles,
-} from "../documents/index.ts";
+import { folderSlug, forgetAddress, forgetDecisions, makeDoc, pdfFilename, resolveExportPage, startingFiles } from "../documents/index.ts";
 import { GUIDE_BUNDLE, TEMPLATES, templateById } from "../pages/index.ts";
 import type { FileData } from "../../document/life/document.ts";
-import { pageCount } from "../../document/model/pages.ts";
 import { describeUnapplied } from "../../document/model/merge.ts";
 import { editorsOnly, readersFiles } from "../../document/model/editors-only.ts";
 import { DOCUMENT_TOOL_SPECS, type ToolResult } from "../../contracts/tools/index.ts";
@@ -61,6 +51,8 @@ import {
   said,
 } from "./operation.ts";
 import { sitePages } from "./pages.ts";
+import { templatesOf } from "./templates.ts";
+import { folderOf, sharesOf } from "./folders.ts";
 import { cleanFilePath } from "./paths.ts";
 import { addressOf } from "../../document/model/names.ts";
 import { WAIT_MINUTES } from "../../document/api/waits.ts";
@@ -219,55 +211,6 @@ const tokenOf = (t: NonNullable<Caller["token"]>) => ({
   ...(t.docId ? { document: t.docId } : {}),
   expires: t.noEnd ? null : iso(t.expires),
 });
-/**
- * The templates that are documents: the server's standard ones, which everyone has, then the caller's own that they may
- * open now and that are no standard one. Each with its page's description as it is: a template is live.
- */
-const templatesOf = Effect.fnUntraced(function* <T>(caller: Caller, named: (d: DocRow) => T) {
-  const { dir, who } = caller;
-  const platform = yield* platformOf(caller);
-  const [standard, own, off] = yield* Effect.promise(() =>
-    Promise.all([dir.lists.standard(), dir.lists.templates(who.login), dir.config.get("templates_off")])
-  );
-  // The built-in ones first, as New's dialog has them (but those an admin took off), each with how many pages it has.
-  const builtIn = yield* Effect.forEach(
-    TEMPLATES.filter((t) => !off.includes(t.id)),
-    (t) =>
-      Effect.map(
-        Effect.promise(() => templateFiles(platform, t)),
-        (start) => ({
-          id: t.id,
-          title: t.name,
-          description: t.description,
-          standard: true as const,
-          builtIn: true as const,
-          pages: start ? pageCount(Object.keys(start.files)) : 0,
-        })
-      ),
-    { concurrency: "unbounded" }
-  );
-  const ids = new Set(standard.map((d) => d.id));
-  const mine = yield* Effect.promise(() =>
-    Promise.all(own.map(async (d) => (!ids.has(d.id) && (await dir.may(who, "open", d)) ? [d] : [])))
-  );
-  const docs = yield* Effect.forEach(
-    [...standard, ...mine.flat()],
-    Effect.fnUntraced(function* (d) {
-      // (anyone: a standard template's description is for those who may not open the document too.)
-      const view = yield* ofDocument(() => platform.docs.view(d.id, who, { page: "", anyone: ids.has(d.id) }));
-      const description = view?.head?.description;
-      return {
-        ...named(d),
-        ...(description ? { description } : {}),
-        ...(ids.has(d.id) ? { standard: true as const } : {}),
-        ...(d.pages != null ? { pages: d.pages } : {}),
-      };
-    }),
-    { concurrency: "unbounded" }
-  );
-  return [...builtIn, ...docs];
-});
-
 /** How many documents list_documents gives, if not told (all: at most 100). */
 const DOCUMENTS_SHOWN = 20;
 
@@ -350,22 +293,33 @@ export const DOCUMENT_OPERATIONS = byContract([
         owner: d.owner,
       });
       const view = args.scratch === true ? "scratch" : args.archived === true ? "archived" : "documents";
+      // The caller's folders (folders.ts), on the list itself: each document says the one it is in, and `folder` asks for one.
+      const folders = args.templates === true || view != "documents" ? [] : yield* Effect.promise(() => dir.folders.list(who.login));
+      const within = args.folder == null ? null : yield* folderOf(caller, args.folder);
       const listed = (
         args.templates === true
           ? yield* templatesOf(caller, named)
           : (yield* Effect.flatMap(platformOf(caller), (platform) =>
               ofDocument(() => platform.docs.list(who.login.toLowerCase(), { view }))
-            )).map((d) => ({
-              ...named(d),
-              role: d.role,
-              modified: iso(d.modified),
-              ...(d.expires != null ? { expires: iso(d.expires) } : {}),
-              ...(d.path != null ? { onDisk: d.path } : {}),
-              ...(d.id == caller.here ? { here: true as const } : {}),
-            }))
+            ))
+              .filter((d) => !within || d.folder == within.id)
+              .map((d) => ({ ...d, in: folders.find((f) => f.id == d.folder)?.name }))
+              .map((d) => ({
+                ...named(d),
+                ...(d.in ? { folder: d.in } : {}),
+                role: d.role,
+                modified: iso(d.modified),
+                ...(d.expires != null ? { expires: iso(d.expires) } : {}),
+                ...(d.path != null ? { onDisk: d.path } : {}),
+                ...(d.id == caller.here ? { here: true as const } : {}),
+              }))
       ).filter((d) => !q || `${d.title} ${"address" in d ? d.address : ""} ${d.id}`.toLowerCase().includes(q));
       // Newest first (templates: the first made first), `limit` of them; `moreDocuments`: how many come after these.
-      return { documents: listed.slice(0, limit), moreDocuments: Math.max(listed.length - limit, 0) };
+      return {
+        documents: listed.slice(0, limit),
+        moreDocuments: Math.max(listed.length - limit, 0),
+        ...(folders.length ? { folders } : {}),
+      };
     }),
   },
   {
@@ -653,7 +607,15 @@ export const DOCUMENT_OPERATIONS = byContract([
       if (args.llm_api === true && !server!.enabled) return yield* new OperationError({ message: ADMIN_OFF, status: 409 });
       if (asked != null && !server!.models.includes(asked))
         return yield* new OperationError({ message: unavailable(asked, server!.keyed), status: 409 });
+      // Who has it from its shared folder: a change of its own shares may take it out of the folder (folders.ts), and
+      // each of them then has it no more.
+      const given = ((yield* Effect.promise(() => dir.folders.part(found.doc)))?.people ?? []).map((p) => p.login);
+      const forget = (logins: string[]) =>
+        Effect.promise(() =>
+          forgetDecisions(doc.id, caller.platform, { origin: caller.origin, address: addressOf(doc), who: caller.who, logins })
+        );
       if (editors != null) yield* dir.setEditorsShare(caller.who, doc, editors);
+      if (editors === false && given.length) yield* forget(given);
       if (login) {
         // (Who holds the share link now: a change of it is a change for each of them.)
         const holders = login == LINK ? yield* Effect.promise(() => dir.links.holders(doc.id)) : [];
@@ -683,11 +645,10 @@ export const DOCUMENT_OPERATIONS = byContract([
           reset: args.reset_link === true,
         });
         // (An email's share is its account's, if it has one.)
-        const logins = isPerson(login)
-          ? [login, ...(login.includes("@") ? yield* Effect.promise(() => dir.identities.loginsOf(login)) : [])]
-          : holders;
-        yield* Effect.promise(() =>
-          forgetDecisions(doc.id, caller.platform, { origin: caller.origin, address: addressOf(doc), who: caller.who, logins })
+        yield* forget(
+          isPerson(login)
+            ? [login, ...(login.includes("@") ? yield* Effect.promise(() => dir.identities.loginsOf(login)) : []), ...given]
+            : holders
         );
       }
       if (had) {
@@ -845,8 +806,8 @@ export async function viewersOf(caller: Caller, doc: DocRow) {
 export async function accessOf(caller: Caller, doc: DocRow) {
   const { dir } = caller;
   // All of it is asked at the same time; only who of them is no user, and their pictures, wait for the permissions.
-  const reading = dir.permissions(doc.id);
-  const [permissions, viewers, publicSharing, signedOutLinks, organization, requests, token] = await Promise.all([
+  const reading = sharesOf(caller, doc);
+  const [{ permissions, folder }, viewers, publicSharing, signedOutLinks, organization, requests, token] = await Promise.all([
     reading,
     viewersOf(caller, doc),
     dir.sharing(),
@@ -858,7 +819,7 @@ export async function accessOf(caller: Caller, doc: DocRow) {
   ]);
   const [allowed, avatars] = await Promise.all([
     Promise.all(permissions.map((p) => !isPerson(p.login) || dir.users.allowed(p.login))),
-    dir.users.avatars(permissions.map((p) => p.login)),
+    dir.users.avatars([...permissions, ...(folder?.people ?? [])].map((p) => p.login)),
   ]);
   return {
     permissions: permissions.map((p) => ({
@@ -868,6 +829,7 @@ export async function accessOf(caller: Caller, doc: DocRow) {
       ...(p.grantedBy ? { grantedBy: p.grantedBy } : {}),
       ...(p.grantedVia ? { grantedVia: p.grantedVia } : {}),
     })),
+    ...(folder ? { folder } : {}),
     notUsers: permissions.filter((_, i) => !allowed[i]).map((p) => p.login),
     avatars,
     // Whether users may share by link: off, the Share dialogs don't offer the link, and "/s" is refused.

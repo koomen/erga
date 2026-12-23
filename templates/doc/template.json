@@ -2,5 +2,6 @@
   "id": "page",
   "name": "Document",
   "description": "A blank page.",
+  "icon": "<path d=\"M7 3.75h6.25L18 8.5v10.75a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4.75a1 1 0 0 1 1-1Z\"/><path d=\"M13 3.9V8.75h4.85\"/><path d=\"M9 12.75h6M9 16h4\"/>",
   "order": 1
 }

@@ -27,7 +27,8 @@ export const github = (id: number, login: string, orgs: string[] | null = null):
 /** The pretend GitHub's public users API: every login is an account (its id from its length and first letter), but no-such-*. */
 export const lookup = (_provider: string, login: string) =>
   Effect.succeed(login.startsWith("no-such-") ? null : { subject: String(1000 + login.length * 100 + login.charCodeAt(0)), handle: login });
-export const fresh = () => new Directory(memory(), { admins: ["koomen"], providers: ["github", "google"], lookup });
+export const fresh = (more: ConstructorParameters<typeof Directory>[1] = {}) =>
+  new Directory(memory(), { admins: ["koomen"], providers: ["github", "google"], lookup, ...more });
 /** The one group whose members sign in, and the rule that makes it decide. */
 export const group = async (dir: Directory, kind: RuleKind, value: string) => {
   const rule = await Effect.runPromise(dir.rules.set(ADMIN, { kind, value }));

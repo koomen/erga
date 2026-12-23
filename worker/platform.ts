@@ -252,6 +252,11 @@ export const platform = (env: Env, ctx?: ExecutionContext): Platform => {
               held: d.held,
               shares: d.shares,
               pages: d.pages,
+              folder: d.folder,
+              via: d.via,
+              own: d.own,
+              icon: d.icon,
+              starterTemplate: d.starterTemplate,
               ...(path != null ? { path } : (d.modified == null || d.scratch) && d.expires != null ? { expires: d.expires } : {}),
             };
           })

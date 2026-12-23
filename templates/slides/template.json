@@ -2,5 +2,6 @@
   "id": "slides",
   "name": "Slides",
   "description": "16:9 slides you edit, step through and present.",
+  "icon": "<rect x=\"3.75\" y=\"4.75\" width=\"16.5\" height=\"11\" rx=\"1.5\"/><path d=\"M12 15.75v4M8.5 19.75h7\"/>",
   "order": 2
 }

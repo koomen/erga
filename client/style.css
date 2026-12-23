@@ -240,6 +240,13 @@ button.copied { animation: copied-pop 260ms ease-out; }
 .sharing-editors input { margin: 0; width: 14px; height: 14px; accent-color: var(--caret); cursor: inherit; }
 .sharing-locked { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--soft); }
 .sharing :is(.sharing-editors, .sharing-locked, .sharing-add, .sharing-list)[hidden] { display: none; }
+/* A document in a shared folder: two parts, the document's own shares and the folder's, read only (share-list.ts). */
+.sharing .share-part { display: flex; align-items: baseline; gap: 8px; margin: 8px 0 2px; font: 600 11.5px var(--font-text); color: var(--soft); }
+.sharing .share-part button { margin-left: auto; padding: 0; border: 0; background: none; font: inherit; font-weight: 500; color: var(--link); cursor: pointer; }
+.sharing .share-part button:hover { text-decoration: underline; }
+.sharing .share-part:first-of-type { margin-top: 2px; }
+.sharing :is(.share-part, .share-given)[hidden] { display: none; }
+.sharing .share-given-note { margin: 2px 0 0; font-size: 12px; line-height: 1.4; color: var(--soft); }
 /* Copy doc link, on its own line. */
 .sharing-foot { display: flex; justify-content: flex-end; margin-top: 6px; }
 .text-btn { padding: 0; border: 0; background: none; color: var(--caret); font: 500 12.5px/1.6 var(--font-text); cursor: pointer; }

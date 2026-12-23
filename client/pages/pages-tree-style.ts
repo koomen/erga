@@ -98,6 +98,8 @@ export const STYLE = `
 .et-menu [role="menuitem"] span { overflow: hidden; text-overflow: ellipsis; }
 .et-menu [role="menuitem"]:hover, .et-menu [role="menuitem"]:focus-visible, .et-menu [role="menuitem"]:focus { background: color-mix(in srgb, var(--chrome) 14%, transparent); }
 .et-menu [role="menuitem"].danger { color: #c2410c; }
+.et-menu [role="menuitem"] :is(small, .et-on) { flex: none; display: grid; margin-left: auto; padding-left: 12px; font-size: 12px; color: var(--soft); }
+.et-menu .et-on svg { width: 14px; height: 14px; stroke-width: 2; color: var(--link, currentColor); }
 .et-menu svg { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; color: var(--chrome); }
 .et-menu .danger svg { color: currentColor; }
 .et-menu hr { margin: 4px 6px; border: 0; border-top: 1px solid var(--rule); }

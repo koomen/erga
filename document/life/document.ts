@@ -31,6 +31,7 @@ import { io, StoreError } from "../store/storage.ts";
 
 import { KEYS, type Storage } from "../store/storage.ts";
 import { documentTitleOf } from "../model/pages.ts";
+import { ownIcon } from "../../shared/page-head.ts";
 import { throttle } from "../../shared/time.ts";
 import { later } from "./later.ts";
 import { idleStep, RESTING, type Idle, type IdleEvent } from "./idle.ts";
@@ -80,7 +81,10 @@ export interface DocumentDirectory extends NamesDirectory {
     expires?: number | null;
     everyone?: "editor";
   }): Promise<{ doc: NamedRow }>;
-  edited(id: string, at: { modified: number | null; pageTitle: string | null }): Promise<{ doc: NamedRow; renamed: boolean } | null>;
+  edited(
+    id: string,
+    at: { modified: number | null; pageTitle: string | null; pageIcon?: string | null }
+  ): Promise<{ doc: NamedRow; renamed: boolean } | null>;
   setPages(id: string, pages: number): Promise<void>;
   setExpires(id: string, expires: number | null): Promise<void>;
   /** A scratch document saved: on its owner's list, and kept. */
@@ -579,9 +583,12 @@ export abstract class Document<O extends Open> {
     const sync = async () => {
       const info = await this.readInfo();
       if (!info) return;
+      const page = await this.page(info, fromDisk);
+      // (Its icon, for the documents list: left as it is while the page can't be read.)
       const r = await this.directory.edited(info.id, {
         modified: info.modified ?? null,
-        pageTitle: await this.pageTitle(info, fromDisk),
+        pageTitle: page ? await documentTitleOf(page.html, page.read) : null,
+        ...(page ? { pageIcon: ownIcon(page.html, info.index) } : {}),
       });
       if (r) await this.rememberName(nameOf(r.doc));
       if (r?.renamed) (await this.current())?.renamed(nameOf(r.doc));
@@ -606,11 +613,20 @@ export abstract class Document<O extends Open> {
    * reading disk waits for the dev server, which may be linking it just then.
    */
   private async pageTitle(info: DocumentInfo, fromDisk = false): Promise<string | null> {
+    const page = await this.page(info, fromDisk);
+    return page ? documentTitleOf(page.html, page.read) : null;
+  }
+
+  /** The page as it is now, and how a file beside it is read (pageTitle says from where); null: it can't be read now. */
+  private async page(
+    info: DocumentInfo,
+    fromDisk = false
+  ): Promise<{ html: string; read: (path: string) => Promise<string | null> } | null> {
     const room = this.opened;
     // (On disk, storage's file waits for the dev server: without `fromDisk`, the texts the room holds alone.)
     const stored = !info.disk || fromDisk;
     const open = room && (await room.text(info.index, stored));
-    if (room && open != null) return documentTitleOf(open, (path) => room.text(path, stored));
+    if (room && open != null) return { html: open, read: (path) => room.text(path, stored) };
     let storage = this.storage;
     if (info.disk) {
       if (!fromDisk || !this.deps.disk) return null;
@@ -621,8 +637,7 @@ export abstract class Document<O extends Open> {
       return bytes ? new TextDecoder().decode(bytes) : null;
     };
     const html = await read(info.index);
-    if (!html) return null;
-    return documentTitleOf(html, async (path) => (info.disk?.only ? null : read(path)));
+    return html ? { html, read: async (path) => (info.disk?.only ? null : read(path)) } : null;
   }
 
   /**

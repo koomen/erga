@@ -9,6 +9,7 @@ import { DEPLOY_OPERATIONS } from "./deploys.ts";
 import { DOCUMENT_OPERATIONS } from "./documents.ts";
 import { EDITOR_OPERATIONS } from "./editor.ts";
 import { FEEDBACK_OPERATIONS } from "./feedback.ts";
+import { FOLDER_OPERATIONS } from "./folders.ts";
 import type { Operation } from "./operation.ts";
 import { PUBLISHING_OPERATIONS } from "./publishing.ts";
 
@@ -43,6 +44,7 @@ export { commentImage } from "./comments.ts";
 /** Every operation. Add one here and the front end's API, every agent, REST and MCP have it. */
 export const OPERATIONS: Operation[] = [
   ...DOCUMENT_OPERATIONS,
+  ...FOLDER_OPERATIONS,
   ...EDITOR_OPERATIONS,
   ...COMMENT_OPERATIONS,
   ...ADMIN_OPERATIONS,

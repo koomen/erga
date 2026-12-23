@@ -7,12 +7,16 @@
 // Who may share sees it: the owner, and an editor the document is shared with by name while the owner lets editors
 // share (the owner's switch under the rows, which only the owner sees). Anyone else who may edit it sees one line in
 // its place: only the owner can share it (ls's access has no `permissions` for them).
+// A document in a shared folder (server/directory/folders.ts) has two parts: "On this document", its own shares, which
+// are all this list changes; and "From the folder", the people the folder gives it to, read only (the folder's own
+// Share changes them), with the button that takes the document out of the folder. Someone in both has the higher of the two while the document is in the folder.
 // Each change is saved as it's made (the operation share_document, as an agent's is; ls reads the list), and shows
 // before the server answers. Two pages have it, each with its own elements and look: the documents list's Share dialog
 // (client/inline/documents.ts) and the editor's Share card (client/shell/sharing.ts).
 
 import type { ToolArgs, ToolResult } from "../../contracts/tools/index";
 import { safeAvatar } from "../../shared/avatars";
+import { andList } from "../../shared/time";
 import { lsAtMount, runTool } from "./tools";
 
 /** Who a document is shared with: ls's `access`, and share_document's answer. */
@@ -41,11 +45,13 @@ export interface ShareList {
   editors: HTMLInputElement;
   /** Whether the person sees the list now: an answer that comes while they don't is kept, not drawn. */
   shown(): boolean;
+  /** Opens the Share of a folder of the person's own (its id), on a page that has it: "Change in the folder". */
+  toFolder?(id: string): void;
   /** The page's look: the classes of a row, of the share link's row and of its role menu, its Remove button, and a face's colour (none: the style's). */
   look: { row: string; link: string; role: string; remove: { className: string; innerHTML: string }; color?(login: string): string };
 }
 
-const ROLES = [
+export const ROLES = [
   ["editor", "Can edit"],
   ["commenter", "Can comment"],
   ["viewer", "Can view"],
@@ -118,10 +124,16 @@ export function shareList(o: ShareList) {
   linkBox.append(linkUrl, copy, reset, confirmReset, confirmOff);
   const linksOff = el("p", { className: "link-off", textContent: "Share links are turned off by an admin." });
   o.links.append(linkRow, linkBox, linksOff);
+  // The two parts of a document in a shared folder: a heading over the document's own shares, and after the rows the
+  // folder's people (drawn with each answer). They are made with the first answer that has a folder.
+  const ownPart = el("h3", { className: "share-part", textContent: "On this document" });
+  const given = el("div", { className: "share-given" });
   const editorsLabel = o.editors.closest("label")!;
   /** Until an answer says how it is, none of them shows, nor the organization's row, the owner's switch and the locked line. */
   const linkUnknown = () => {
     o.orgRow.hidden = linkRow.hidden = linkBox.hidden = linksOff.hidden = editorsLabel.hidden = o.locked.hidden = true;
+    // (Nor the folder's part of the document that the dialog showed before.)
+    ownPart.hidden = given.hidden = true;
     o.add.hidden = o.people.hidden = false;
   };
   linkUnknown();
@@ -172,6 +184,59 @@ export function shareList(o: ShareList) {
     editorsLabel.hidden = !permissions.some((p) => p.role == "owner" && p.login == o.me());
     o.editors.checked = shared.editorsShare;
     o.people.replaceChildren();
+    /** Someone's face and name, in either part. */
+    const person = (login: string): [HTMLElement, HTMLElement] => {
+      const face = el("span", { className: "face", textContent: login.slice(0, 1).toUpperCase() });
+      face.setAttribute("aria-hidden", "true");
+      if (o.look.color) face.style.setProperty("--c", o.look.color(login));
+      // Their picture, as the header's avatars show it; the initial stays under it, and shows if it doesn't load.
+      const picture = safeAvatar(avatars?.[login]);
+      if (picture) {
+        const img = el("img", { src: picture, alt: "", draggable: false, referrerPolicy: "no-referrer" });
+        img.addEventListener("error", () => img.remove());
+        face.append(img);
+      }
+      const name = el("span", { className: "who", textContent: login });
+      if (login == o.me()) name.append(el("small", { textContent: "you" }));
+      return [face, name];
+    };
+    const from = shares ? shared.folder : undefined;
+    ownPart.hidden = given.hidden = !from?.people.length;
+    given.replaceChildren();
+    if (from?.people.length) {
+      if (!given.isConnected) {
+        o.people.before(ownPart);
+        o.links.after(given);
+      }
+      const head = el("h3", { className: "share-part", textContent: `From the folder “${from.name}”` });
+      if (from.yours && o.toFolder) {
+        const to = el("button", { type: "button", textContent: "Change in the folder" });
+        to.addEventListener("click", () => o.toFolder!(from.id));
+        head.append(to);
+      }
+      // Whoever may share a document ends what its folder gives, as they end any share: out of the folder.
+      const out = el("button", { type: "button", textContent: "Take it out of the folder" });
+      out.addEventListener("click", async () => {
+        const lose = andList(from.people.map((p) => (p.login == o.me() ? "you" : p.login)));
+        if (!confirm(`Take this document out of the folder “${from.name}”? ${lose} will no longer have it through the folder.`)) return;
+        try {
+          await runTool("move_document", { document: o.doc(), take_out: true });
+          tell("");
+        } catch (e) {
+          tell((e as Error).message, true);
+        }
+        void read();
+      });
+      head.append(out);
+      const list = el("ul", { className: `${o.people.className} given` }, `People who have it from the folder ${from.name}`);
+      for (const p of from.people) {
+        const li = el("li", { className: o.look.row });
+        li.append(...person(p.login), el("span", { className: "fixed", textContent: ROLES.find(([v]) => v == p.role)?.[1] ?? "" }));
+        list.append(li);
+      }
+      const says = `${from.yours ? "" : `Only ${from.owner} can change who the folder is shared with. `}Someone in both parts has the higher of the two while the document is in the folder.`;
+      given.append(head, list, el("p", { className: "share-given-note", textContent: says }));
+    }
     const pending = new Set(notUsers ?? []);
     let all = "none",
       byLink = "none";
@@ -185,18 +250,7 @@ export function shareList(o: ShareList) {
         byLink = p.role;
         continue;
       }
-      const face = el("span", { className: "face", textContent: p.login.slice(0, 1).toUpperCase() });
-      face.setAttribute("aria-hidden", "true");
-      if (o.look.color) face.style.setProperty("--c", o.look.color(p.login));
-      // Their picture, as the header's avatars show it; the initial stays under it, and shows if it doesn't load.
-      const picture = safeAvatar(avatars?.[p.login]);
-      if (picture) {
-        const img = el("img", { src: picture, alt: "", draggable: false, referrerPolicy: "no-referrer" });
-        img.addEventListener("error", () => img.remove());
-        face.append(img);
-      }
-      const name = el("span", { className: "who", textContent: p.login });
-      if (p.login == o.me()) name.append(el("small", { textContent: "you" }));
+      const [face, name] = person(p.login);
       // A share by email waits for that address's first sign-in (server/directory/sharee.ts).
       if (p.login.includes("@"))
         name.append(el("small", { textContent: "waiting", title: "Hasn't signed in yet: they'll see it when they first sign in" }));

@@ -38,6 +38,8 @@ export interface DocRow {
   editorsShare: boolean;
   /** The built-in starter template id this document was created or cloned from; null for older or custom uploads. */
   starterTemplate: string | null;
+  /** Its page's own icon, for the list: a file of the document (its path), or a small picture (a data: address); null: none. */
+  icon: string | null;
 }
 
 /** A document or project an admin's search finds (Directory.search). */
@@ -151,6 +153,16 @@ export interface Permission {
   grantedVia?: string | null;
 }
 
+/** A permission's row, and the permission that it is. */
+export type PermissionRow = { login: string; role: Role; granted: number; granted_by: string | null; granted_via: string | null };
+export const permissionOf = (r: PermissionRow): Permission => ({
+  login: r.login,
+  role: r.role,
+  granted: Number(r.granted),
+  grantedBy: r.granted_by,
+  ...(r.granted_via ? { grantedVia: r.granted_via } : {}),
+});
+
 /**
  * Words that can't be slugs: the first path segments of the app's own pages (server/documents/routes.ts, server/app.ts),
  * so an address never reads as one of those, and the words kept for addresses (shared/reserved-names.ts, ADDRESSES).
@@ -189,6 +201,8 @@ export interface NewDoc {
   pages?: number;
   /** The built-in starter template id this document was created or cloned from; null when unknown/custom. */
   starterTemplate?: string | null;
+  /** Its page's own icon, as it starts (DocRow.icon). */
+  icon?: string | null;
 }
 
 /** Where a request's document is: enough to reach its host (named by its id) and decide who may. None of it ever changes. */
@@ -221,6 +235,7 @@ export interface Row {
   pages?: number | null;
   editors_share?: number;
   starter_template?: string | null;
+  icon?: string | null;
 }
 export const fromRow = (r: Row): DocRow => ({
   id: r.id,
@@ -236,4 +251,14 @@ export const fromRow = (r: Row): DocRow => ({
   pages: r.pages == null ? null : Number(r.pages),
   editorsShare: r.editors_share != 0,
   starterTemplate: r.starter_template ?? null,
+  icon: r.icon ?? null,
 });
+
+export const TITLE_MAX = 200;
+/** A title as it is kept: one line, cut to TITLE_MAX (`max`: a folder's name), and without the half of an emoji that the cut went through. */
+export const clip = (s: string, max = TITLE_MAX) =>
+  s
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, max)
+    .replace(/\p{Cs}/gu, "");

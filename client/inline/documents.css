@@ -1,7 +1,7 @@
-/* The documents list (/documents, server/pages/documents.ts): its rows, the pages under a document, and the share dialog. */
+/* The documents list (/documents, server/pages/documents.ts): its rows, its folders, the pages under a document, and the share dialogs. */
 
 /* Rows, and the labels over them, in four columns: the name (its title and what's special about it), who has it, when it was edited, its buttons. */
-  .labels, ol.rows > li { display: grid; grid-template-columns: minmax(0, 1fr) 8.75rem 7.5rem 64px; align-items: center; column-gap: 16px; }
+  .labels, ol.rows > li { display: grid; grid-template-columns: minmax(0, 1fr) 8.75rem 7.5rem 96px; align-items: center; column-gap: 16px; }
   .labels { padding-bottom: 8px; border-bottom: 1px solid var(--rule); font-size: 12px; font-weight: 500; color: var(--chrome); }
   ol.rows > li { position: relative; }
   /* No rules between documents: only the one under the labels. */
@@ -20,8 +20,8 @@
   .twist[aria-expanded="true"] svg { transform: rotate(90deg); }
   .twist.none, .twist.none:hover { background: none; cursor: default; }
   .twist:focus-visible { outline: 2px solid var(--caret); outline-offset: 1px; }
-  .labels span:first-child { padding-left: 22px; }
-  ol.rows > li.sub { display: block; padding: 0 0 10px 18px; }
+  .labels span:first-child { padding-left: 49px; }
+  ol.rows > li.sub { display: block; padding: 0 0 10px 23px; }
   ol.rows > li.sub[hidden] { display: none; }
   .labels[hidden], ol.rows[hidden], .empty[hidden], .sub[hidden], ol.rows > li[hidden], ol.rows > li[hidden] + li.sub { display: none; }
   .sub-tree { max-width: 560px; }
@@ -38,8 +38,64 @@
   .acts { display: flex; justify-content: flex-end; gap: 2px; }
   /* Help text on the buttons: client/inline/tip.css. */
   .acts .act { position: relative; }
-  @media (pointer: coarse) { .labels, ol.rows > li { grid-template-columns: minmax(0, 1fr) 8.75rem 7rem 84px; } }
-  @media (max-width: 520px) { .labels { display: none; } .labels, ol.rows > li { grid-template-columns: minmax(0, 1fr) auto auto 64px; column-gap: 8px; } }
+  @media (pointer: coarse) { .labels, ol.rows > li { grid-template-columns: minmax(0, 1fr) 8.75rem 7rem 124px; } }
+  /* (A narrow phone keeps two buttons on a row: where a row has Move, its Archive is in Move's menu.) */
+  @media (max-width: 520px) { .labels { display: none; } .labels, ol.rows > li { grid-template-columns: minmax(0, 1fr) auto auto 64px; column-gap: 8px; } .act.file + .act.move { display: none; } }
+  /* Every row has an icon before its name, in one column, so every name starts on one line: a folder's, the drawing
+     of the document's type, or the document's own picture (over its type's drawing, which shows if it doesn't load).
+     Its label shows under the pointer (client/inline/tip.css). */
+  .kind { position: relative; z-index: 1; flex: none; display: grid; place-items: center; width: 18px; height: 18px; margin-right: -3px; color: var(--soft); }
+  .kind svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+  .kind.own { width: 20px; height: 20px; margin: 0 -4px 0 -1px; }
+  .kind.own img { display: block; width: 20px; height: 20px; border-radius: 4px; object-fit: contain; }
+  .kind.own:has(img) svg { display: none; }
+  /* Two parts, each under its name: Folders at the top, then the documents in no folder. */
+  ol.rows > li.group:not([hidden]) { display: block; padding: 16px 0 3px 22px; }
+  ol.rows > li.group:first-child { padding-top: 8px; }
+  li.group h2 { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: 0.01em; color: var(--soft); }
+  /* A folder's row opens and closes as a document's pages do: the same chevron, then the folder and its name. Its
+     documents are the rows under it, one step in: each one's icon under the folder's name. They open and close
+     smoothly (client/common/doc-folders.ts: .sliding, for that moment). */
+  button.doc { border: 0; background: none; font: inherit; text-align: left; cursor: pointer; }
+  li.folder .kind svg + svg, li.folder button.doc[aria-expanded="true"] .kind svg:first-child { display: none; }
+  li.folder button.doc[aria-expanded="true"] .kind svg + svg { display: block; }
+  ol.rows > li.folder { border-radius: 8px; }
+  ol.rows > li.in > .name { padding-left: 27px; }
+  ol.rows > li.in + li.sub { padding-left: 50px; }
+  ol.rows > li:is(.shut, .past), ol.rows > li:is(.shut, .past) + li.sub { display: none; }
+  ol.rows > li.sliding { overflow: hidden; pointer-events: none; }
+  ol.rows > li.sub.hint { padding: 0 0 6px; }
+  li.sub.hint .sub-wait { padding-left: 49px; }
+  /* A long folder shows its latest ten documents, then this row: Show all 14 documents. */
+  ol.rows > li.sub.more { padding: 2px 0 8px; }
+  .more-btn { height: 28px; margin-left: 41px; padding: 0 8px; border: 0; border-radius: 6px; background: none; font: inherit; font-size: 12.5px; font-weight: 500; color: var(--soft); cursor: pointer; }
+  .more-btn:hover { color: var(--link); background: color-mix(in srgb, var(--chrome) 13%, transparent); }
+  .more-btn:focus-visible { outline: 2px solid var(--caret); outline-offset: 1px; }
+  @media (pointer: coarse) { li.sub.hint .sub-wait { padding-left: 53px; } .more-btn { height: 36px; margin-left: 45px; } }
+  /* (A narrow phone has little room for a name: a folder's documents are half a step in there.) */
+  @media (max-width: 520px) { ol.rows > li.in > .name { padding-left: 14px; } ol.rows > li.in + li.sub { padding-left: 37px; } li.sub.hint .sub-wait { padding-left: 40px; } .more-btn { margin-left: 32px; } }
+  /* A document as it is dragged; the folder it is over, or, for one that leaves its folder, the documents in no folder
+     and a strip under the list; and the folder that just took one. */
+  ol.rows > li.dragging { opacity: 0.45; }
+  /* The row as the browser takes its picture for the drag (for one moment, never on screen): a layer of its own, a
+     card, without the sharing card that opens under it. Else the picture is that card's box too, with the next rows in it. */
+  ol.rows > li.lifting { isolation: isolate; border-radius: 8px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--rule); }
+  ol.rows > li.lifting .pop { display: none; }
+  ol.rows > li.lifting .acts { visibility: hidden; }
+  ol.rows > li.folder.drop { background: color-mix(in srgb, var(--caret) 9%, transparent); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--caret) 55%, transparent), -8px 0 0 color-mix(in srgb, var(--caret) 9%, transparent); }
+  main.drop ol.rows > li[data-live^="doc:"]:not(.in) { background: color-mix(in srgb, var(--caret) 7%, transparent); box-shadow: -8px 0 0 color-mix(in srgb, var(--caret) 7%, transparent); }
+  .out-drop { display: none; margin: 8px 0 0 -8px; padding: 11px 12px; border: 1.5px dashed color-mix(in srgb, var(--chrome) 60%, transparent); border-radius: 8px; font-size: 12.5px; text-align: center; color: var(--soft); }
+  main.dragging-out .out-drop { display: block; }
+  main.drop .out-drop { border-style: solid; border-color: color-mix(in srgb, var(--caret) 55%, transparent); background: color-mix(in srgb, var(--caret) 9%, transparent); color: var(--fg-strong); }
+  ol.rows > li.folder.took { animation: folder-took 700ms ease-out; }
+  @keyframes folder-took { from { background: color-mix(in srgb, var(--caret) 14%, transparent); } }
+  @media (prefers-reduced-motion: reduce) { ol.rows > li.folder.took { animation: none; } }
+  /* A folder's name while it is typed, on its row. */
+  input.naming { position: relative; z-index: 1; flex: 0 1 320px; min-width: 0; height: 28px; margin: -3px 0 -3px -7px; padding: 0 6px; border: 1px solid var(--caret); border-radius: 6px;
+    outline: 2px solid color-mix(in srgb, var(--caret) 22%, transparent); background: var(--bg); color: var(--fg-strong); font: inherit; font-weight: 500; }
+  input.naming::placeholder { color: var(--chrome); font-weight: 400; }
+  .naming-error { position: relative; z-index: 1; flex: 0 1 auto; font-size: 12.5px; color: #c2410c; }
+  .naming-error:empty, li.folder .name > [hidden] { display: none; }
   /* The Shared column (server/pages/documents.ts sharedCell): people's faces, overlapping, then two fixed places, everyone
      in the organization and the share link, so each lines up down the list. On your own document it is the Share button. */
   .sh { position: relative; z-index: 1; display: grid; grid-template-columns: 80px 22px 22px; align-items: center; column-gap: 4px; height: 30px; margin: 0 0 0 -6px; padding: 0 6px;
@@ -94,9 +150,19 @@
   }
   @media (pointer: coarse) { .delete { margin-right: -6px; } }
   /* Sharing: who has it, everyone on the server, anyone with the link, and adding someone. */
-  #share, #who-has { width: min(504px, calc(100vw - 32px)); }
-  #share .add { display: flex; gap: 8px; align-items: center; margin-bottom: 14px; }
-  #share .add .field { flex: 1; margin: 0; }
+  #share, #share-folder, #who-has { width: min(504px, calc(100vw - 32px)); }
+  :is(#share, #share-folder) .add { display: flex; gap: 8px; align-items: center; margin-bottom: 14px; }
+  /* (On a narrow phone the field gives way, so Add stays in the card.) */
+  :is(#share, #share-folder) .add .field { flex: 1; min-width: 0; margin: 0; }
+  /* A document in a shared folder: two parts, the document's own shares and the folder's (share-list.ts). */
+  .share-part { display: flex; align-items: baseline; gap: 10px; margin: 14px 0 2px; font-size: 12px; font-weight: 600; color: var(--soft); }
+  .share-part[hidden], .share-given[hidden] { display: none; }
+  .share-part button { margin-left: auto; padding: 0; border: 0; background: none; font: inherit; font-weight: 500; color: var(--link); cursor: pointer; }
+  .share-part button + button { margin-left: 0; }
+  .share-part button:hover { text-decoration: underline; }
+  .share-part button:focus-visible { outline: 2px solid var(--caret); outline-offset: 2px; border-radius: 4px; }
+  .people.given { margin-bottom: 6px; }
+  .share-given-note { margin: 0 0 14px; font-size: 13px; color: var(--soft); }
   .people { list-style: none; margin: 0 0 14px; padding: 0; max-height: 40vh; overflow: auto; }
   .people > * { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-top: 1px solid var(--rule); }
   .people > :last-child { border-bottom: 1px solid var(--rule); }
@@ -130,12 +196,13 @@
   /* The owner's switch, under the rows; and the line someone who may not share it sees in their place (share-list.ts). */
   #share .editors { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; font-size: 13px; color: var(--fg); cursor: pointer; }
   #share .editors input { flex: none; margin: 0; padding: 0; width: 15px; height: 15px; accent-color: var(--link); cursor: inherit; }
-  :is(#share, #who-has) .locked { margin: 0 0 14px; font-size: 13px; color: var(--soft); }
+  :is(#share, #share-folder, #who-has) .locked { margin: 0 0 14px; font-size: 13px; color: var(--soft); }
   #share :is(.editors, .locked, .add, .people)[hidden] { display: none; }
-  :is(#share, #who-has) .buttons { justify-content: space-between; }
+  :is(#share, #share-folder, #who-has) .buttons { justify-content: space-between; }
+  #who-has .copy[hidden] { display: none; }
   /* The server's offer under a refusal (an admin's "Add … to this server and share": share-list.ts), on a line of its own. */
-  #share-hint .offer { display: block; margin-top: 4px; padding: 0; border: 0; background: none; color: var(--link); font: inherit; font-weight: 500; cursor: pointer; }
-  #share-hint .offer:hover { text-decoration: underline; text-underline-offset: 2px; }
+  .hint .offer { display: block; margin-top: 4px; padding: 0; border: 0; background: none; color: var(--link); font: inherit; font-weight: 500; cursor: pointer; }
+  .hint .offer:hover { text-decoration: underline; text-underline-offset: 2px; }
   /* New's dialog (server/pages/templates.ts, newDocDialog): the standard templates two in a row; then, under a line, the
      person's own, in the same rows. One in a row on a phone. */
   /* It hangs from its top, not from its middle: when the person's own come in, only its bottom edge moves. */
@@ -175,11 +242,14 @@
   .scope[hidden] { display: none; }
   .scope button { height: auto; padding: 4px 11px; border: 0; border-radius: 999px; background: none; color: var(--soft); font: 550 12.5px var(--font-text); cursor: pointer; }
   .scope button[aria-pressed="true"] { background: color-mix(in srgb, var(--chrome) 16%, transparent); color: var(--fg-strong); }
-  ol.rows[data-scope="mine"] > li[data-live]:not([data-kind="mine"]), ol.rows[data-scope="mine"] > li[data-live]:not([data-kind="mine"]) + li.sub,
-  ol.rows[data-scope="shared"] > li[data-live]:not([data-kind="shared"]), ol.rows[data-scope="shared"] > li[data-live]:not([data-kind="shared"]) + li.sub { display: none; }
+  /* (A folder's row and a part's heading show by what is under them: client/common/doc-folders.ts.) */
+  ol.rows[data-scope="mine"] > li[data-live^="doc:"]:not([data-kind="mine"]), ol.rows[data-scope="mine"] > li[data-live^="doc:"]:not([data-kind="mine"]) + li.sub,
+  ol.rows[data-scope="shared"] > li[data-live^="doc:"]:not([data-kind="shared"]), ol.rows[data-scope="shared"] > li[data-live^="doc:"]:not([data-kind="shared"]) + li.sub { display: none; }
   #documents-none { margin: 0; padding: 14px 0; font-size: 14px; color: var(--soft); }
   #documents-none[hidden] { display: none; }
   @media (max-width: 520px) { .find { width: 0; flex: 1; } .make, .make-buttons { width: 100%; } header { flex-wrap: wrap; } }
+  /* (With + Folder, a narrow phone has Find on a line of its own over the three buttons.) */
+  @media (max-width: 520px) { .make-buttons:has(.new-folder) { flex-wrap: wrap; } .make-buttons:has(.new-folder) .find { flex: 1 0 100%; } .make-buttons:has(.new-folder) .pill { flex: 1; } }
   .pill.scratch { position: relative; text-decoration: none; }
   /* Its tip (client/inline/scratch.css) opens to the left: the button is at the page's right. */
   .pill.scratch::after { left: auto; right: 0; }

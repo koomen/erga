@@ -30,7 +30,10 @@ export interface PageHeadHost {
 const LABELS: Record<(typeof HEAD_FIELDS)[number], { label: string; hint: string }> = {
   title: { label: "Title", hint: "The browser tab, search results and links show it." },
   description: { label: "Description", hint: "A sentence or two for search results and link previews." },
-  icon: { label: "Icon", hint: "The tab's icon: a picture in the document, or a URL. Square, 32 × 32 or larger." },
+  icon: {
+    label: "Icon",
+    hint: "The tab's icon: a picture in the document, or a URL. Square, 32 × 32 or larger. The document's own page's is its icon on Documents too, where it is a picture in the document.",
+  },
   image: { label: "Link picture", hint: "The picture a link to the page shows: a file or a URL, 1200 × 630 is best." },
 };
 

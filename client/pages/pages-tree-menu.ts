@@ -29,7 +29,12 @@ export const svg = (html: string) => {
   return t.content.firstElementChild!;
 };
 
-export type MenuItem = { label: string; icon?: string; run: () => void; danger?: boolean; depth?: number } | "-" | { head: string };
+/** An item of the menu; `note`: a quiet word at its right end; `on`: a check there (the one that is chosen now). */
+export type MenuItem =
+  | { label: string; icon?: string; run: () => void; danger?: boolean; depth?: number; note?: string; on?: boolean }
+  | "-"
+  | { head: string };
+const CHECK = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5.5 12.5 4 4 9-9.5"/></svg>`;
 
 export interface TreeMenu {
   isOpen(): boolean;
@@ -53,9 +58,10 @@ export function createTreeMenu(root: HTMLElement, onClosed: () => void): TreeMen
     onClosed();
     menuButton?.setAttribute("aria-expanded", "false");
     menuButton?.closest(".et-row")?.classList.remove("menu-open");
-    const row = menuButton?.closest<HTMLElement>(".et-row");
+    // (A menu of a tree's row: the row; of another button, the documents list's Move: the button.)
+    const back = menuButton?.closest<HTMLElement>(".et-row") ?? menuButton;
     menuButton = null;
-    if (refocus && row?.isConnected) row.focus();
+    if (refocus && back?.isConnected) back.focus();
   }
 
   function open(anchor: HTMLElement, items: MenuItem[]) {
@@ -86,8 +92,10 @@ export function createTreeMenu(root: HTMLElement, onClosed: () => void): TreeMen
           ...(it.depth ? { style: `--depth: ${it.depth}` } : {}),
         },
         ...(it.icon ? [svg(it.icon)] : []),
-        el("span", {}, it.label)
+        el("span", {}, it.label),
+        ...(it.on ? [el("span", { className: "et-on" }, svg(CHECK))] : it.note ? [el("small", {}, it.note)] : [])
       );
+      if (it.on) b.setAttribute("aria-current", "true");
       b.addEventListener("click", (e) => {
         e.stopPropagation();
         const run = it.run;
