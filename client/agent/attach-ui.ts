@@ -80,18 +80,22 @@ const dataUrl = (blob: Blob) =>
 const toBlob = (c: HTMLCanvasElement, type: string, q?: number) =>
   new Promise<Blob>((ok, fail) => c.toBlob((b) => (b ? ok(b) : fail(new Error("the browser couldn't encode it"))), type, q));
 
-/** Draws a picture no bigger than `max` on its longer side, on white for JPEG. */
-function draw(img: ImageBitmap, max: number, type: string): HTMLCanvasElement {
-  const s = Math.min(1, max / Math.max(img.width, img.height));
+/** The agent gets the whole frame, limited by its long side. Only the preview can crop. */
+function draw(img: ImageBitmap, max: number | "preview", type: string): HTMLCanvasElement {
+  // agent.css fits by height and clips the sides. Keep 2× the sent height and at least the draft's wider ratio
+  // (160×54 in the draft, 220×94 in the log), even for a very wide screenshot.
+  const width = max == "preview" ? Math.min(img.width, 3 * img.height) : img.width;
+  const s = Math.min(1, max == "preview" ? 188 / img.height : max / Math.max(img.width, img.height));
   const c = document.createElement("canvas");
-  c.width = Math.max(1, Math.round(img.width * s));
+  c.width = Math.max(1, Math.round(width * s));
   c.height = Math.max(1, Math.round(img.height * s));
   const g = c.getContext("2d")!;
   if (type == "image/jpeg") {
     g.fillStyle = "#fff";
     g.fillRect(0, 0, c.width, c.height);
   }
-  g.drawImage(img, 0, 0, c.width, c.height);
+  if (max == "preview") g.imageSmoothingQuality = "high";
+  g.drawImage(img, (img.width - width) / 2, 0, width, img.height, 0, 0, c.width, c.height);
   return c;
 }
 
@@ -99,7 +103,7 @@ function draw(img: ImageBitmap, max: number, type: string): HTMLCanvasElement {
 async function readImage(file: File, mimeType: string): Promise<{ mimeType: string; data: string; thumb: string }> {
   const img = await createImageBitmap(file);
   try {
-    const thumb = await dataUrl(await toBlob(draw(img, 240, "image/jpeg"), "image/jpeg", 0.8));
+    const thumb = await dataUrl(await toBlob(draw(img, "preview", "image/jpeg"), "image/jpeg", 0.8));
     const b64 = (u: string) => u.slice(u.indexOf(",") + 1);
     // Small enough as it is: sent untouched (an animated GIF stays animated).
     if ((file.size * 4) / 3 <= MAX_IMAGE_DATA && Math.max(img.width, img.height) <= 2000)

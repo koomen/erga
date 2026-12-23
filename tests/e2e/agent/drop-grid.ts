@@ -10,9 +10,20 @@ import { pressOn } from "../helpers/press";
 /** Creates sample in-tab File fixtures (`window.__files`, `window.__dt`) for attachment checks in turn.e2e.ts. */
 export const setupAttachFiles = (ed: Editor) =>
   ed.eval(`(async () => {
-    const pic = async (w, h, colour) => { const c = document.createElement("canvas"); c.width = w; c.height = h; const g = c.getContext("2d"); g.fillStyle = colour; g.fillRect(0, 0, w, h); g.fillStyle = "#fff"; g.font = "bold " + (h / 4) + "px sans-serif"; g.fillText("Hi", w / 8, h / 2); return new Promise((r) => c.toBlob(r, "image/png")); };
+    const pic = async (w, h, colour) => {
+      const c = document.createElement("canvas");
+      c.width = w; c.height = h;
+      const g = c.getContext("2d");
+      g.fillStyle = colour; g.fillRect(0, 0, w, h);
+      g.fillStyle = "#fff";
+      g.textAlign = "center";
+      g.font = "bold " + (h / 8) + "px sans-serif";
+      g.fillText("Build complete", w / 2, h * .35);
+      g.fillRect(w / 2 - h / 4, h * .45, h / 2, h / 10);
+      return new Promise((r) => c.toBlob(r, "image/png"));
+    };
     window.__files = {
-      shot: new File([await pic(1200, 800, "#3a6ff0")], "image.png", { type: "image/png" }),
+      shot: new File([await pic(1504, 376, "#3a6ff0")], "image.png", { type: "image/png" }),
       big: new File([await pic(3000, 2000, "#e0623a")], "wide.png", { type: "image/png" }),
       csv: new File(["city,people\\nOslo,709000\\nBergen,291000\\n"], "data.csv", { type: "text/csv" }),
       pdf: new File(["%PDF-1.4"], "report.pdf", { type: "application/pdf" }),

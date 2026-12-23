@@ -278,6 +278,24 @@ journey("a turn of the agent in the editor", () => {
     ada.eval<string[]>(
       `(() => { const m = [...document.querySelectorAll("#agent-log .msg-user")].find((m) => (m.firstChild?.textContent ?? "").startsWith(${JSON.stringify(starts)})); return [...m?.querySelectorAll(".file-chip") ?? []].map((c) => c.classList.contains("image") ? "img:" + !!c.querySelector("img")?.src.startsWith("data:image/") : c.title); })()`
     );
+  // A wide screenshot fills the chip by height. The white progress bar should stay centred in the crop.
+  const checkPreview = async (where: string, width: number, height: number) => {
+    const shot = page.locator(where + ' img[alt="Pasted image.png"][src^="data:image/jpeg"]').first();
+    const preview = await shot.evaluate(async (el) => {
+      const img = el as HTMLImageElement;
+      await img.decode();
+      const g = document.createElement("canvas").getContext("2d")!;
+      g.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
+      return {
+        size: [img.clientWidth, img.clientHeight],
+        pixels: [img.naturalWidth, img.naturalHeight],
+        red: g.getImageData(0, 0, 1, 1).data[0],
+      };
+    });
+    expect(preview.size).toEqual([width, height]);
+    expect(preview.pixels).toEqual([564, 188]); // 2× the sent height, wide enough for the draft
+    expect(preview.red).toBeGreaterThan(220);
+  };
   const SENT = ["img:true", "data.csv (38 B)", "img:true"];
 
   test("the paperclip attaches a picked picture; its × takes it out; Send takes the files: the model gets pictures as images and a CSV as text", async () => {
@@ -300,9 +318,7 @@ journey("a turn of the agent in the editor", () => {
     await paste("shot");
     await expect.poll(chips).toHaveLength(1);
     expect((await chips())[0]).toMatch(/^Pasted image\.png/);
-    expect(await ada.eval<boolean>(`!!document.querySelector(".agent-attachments .file-chip.image img[src^='data:image/jpeg']")`)).toBe(
-      true
-    );
+    await checkPreview(".agent-attachments", 160, 54);
     await expect.poll(() => ada.eval<string>(`document.getElementById("agent-send").getAttribute("aria-disabled")`)).toBe("false");
 
     // With a dropped CSV and a big picked picture: the model gets the two pictures as images, and the CSV as text.
@@ -317,6 +333,7 @@ journey("a turn of the agent in the editor", () => {
     await turnEnded(page, before);
     expect(JSON.parse((await answers(page)).at(-1)!)).toEqual({ images: ["image/png", "image/png"], files: ["data.csv"] });
     expect(await sentFiles("What do these show?")).toEqual(SENT);
+    await checkPreview(".msg-files", 220, 94);
     // The transcript keeps small thumbnails. (The thread is the person's, kept by their agent: agents/person/sessions.ts.)
     const doc = await ada.eval<string>(`document.querySelector('meta[name="erga-doc"]').content`);
     const kept = (await (await fetch(`${s.root}/api/agent/conversation?doc=${doc}&user=${ADA}`)).json()) as {
