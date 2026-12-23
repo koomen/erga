@@ -76,13 +76,14 @@ describe("first Connect gives access", () => {
       loadThread: async () => ({
         items: [{ kind: "assistant", text: "I can't open your documents." }],
         activeRunId: null,
-        pendingApprovals: [],
+        said: [],
+        heard: [],
         connections: [ROW],
       }),
       startRun: async () => ({ ok: false, reason: "no" }),
       streamRun: () => ({ close() {} }),
       sendReply: async () => ({ ok: false, reason: "no" }),
-      cancelRun: async () => {},
+      cancelRun: async () => true,
     };
     const opened: string[] = [];
     let items: LogItem[] = [];

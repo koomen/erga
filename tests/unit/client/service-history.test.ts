@@ -23,6 +23,16 @@ test("a moving history window keeps the earlier prefix, two identical sends and 
   expect(joinHistory(sent, both)).toEqual(both);
 });
 
+test("the texts between a run's calls are one in the stream and several in the history: the turn is the same", () => {
+  const call: LogItem = { kind: "tool", id: "c1", name: "shell", path: null, status: "done" };
+  const asked = user("history:1");
+  const streamed = [user("local"), reply("Page one."), call, reply("Page two.\n\nBoth are tidy.")];
+  const whole = [asked, reply("Page one."), call, reply("Page two."), reply("Both are tidy.")];
+  expect(joinHistory(streamed, whole)).toEqual(whole);
+  // The history has the turn's first text only: what the stream gave stays.
+  expect(joinHistory(streamed, [asked, reply("Page one.")])).toEqual(streamed);
+});
+
 test("a queued send owns its run even when a late history knows another one, and detached streams stay detached", async () => {
   (globalThis as Record<string, unknown>).location = { origin: "https://erga.example.com" };
   const log = emptyLog();
@@ -33,7 +43,7 @@ test("a queued send owns its run even when a late history knows another one, and
   let who = "ada",
     posts = 0;
   const streams: ((ev: AgentServiceEvent) => void)[] = [];
-  const empty = { items: [], connections: [], pendingApprovals: [], activeRunId: null };
+  const empty = { items: [], connections: [], said: [], heard: [], activeRunId: null };
   const adapter: AgentServiceAdapter = {
     kind: "quartermaster",
     baseUrl: "https://agent.example.com",
@@ -54,7 +64,7 @@ test("a queued send owns its run even when a late history knows another one, and
       streams.push(emit);
       return { close() {} };
     },
-    cancelRun: async () => {},
+    cancelRun: async () => true,
     sendReply: async () => ({ ok: false, reason: "refused" }),
   };
   const panel = servicePanel(

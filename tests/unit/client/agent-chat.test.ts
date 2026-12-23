@@ -3,7 +3,7 @@
 // None of them may become markup in the person's page.
 
 import { describe, expect, test } from "bun:test";
-import { errorLine, safeReason, toolLine } from "../../../client/agent/agent-chat.ts";
+import { errorLine, errorTitle, safeReason, toolLine } from "../../../client/agent/agent-chat.ts";
 
 const VERBS: Record<string, [string, string]> = { read: ["Reading", "Read"] };
 const ATTACK = `<img src=x onerror="alert(1)">`;
@@ -52,4 +52,19 @@ test("instructions stay visible and a provider diagnostic stays under Details", 
   expect(errorLine("The model declined this. Ask in another way.")).not.toContain("<details");
   expect(errorLine(ATTACK.repeat(4) + " " + next)).toStartWith(next + "<details");
   expect(errorLine(ATTACK)).toContain("<summary>Details</summary>&lt;img");
+  // The agent has not stopped (agents/person/waiting.ts).
+  const uncertain = "The agent may not have your last message. Check before you send it again.";
+  for (const text of [
+    "The agent was disconnected before it got your last message.",
+    "The agent didn't get your last message: the disk is full.",
+    "Quartermaster may not have read your last message. Check before you send it again.",
+  ])
+    expect(errorTitle(text)).toBe("Check your last message");
+  const goesOn = "Couldn't stop Quartermaster. It's still working.";
+  expect([errorLine(uncertain), errorTitle(uncertain), errorTitle(goesOn, "Quartermaster"), errorTitle("Offline")]).toEqual([
+    uncertain,
+    "Check your last message",
+    "Quartermaster is still working",
+    "Your agent stopped",
+  ]);
 });

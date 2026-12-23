@@ -30,7 +30,7 @@ function codexServer(
 
 test("a late snapshot cannot revive a completed turn or replace a newer turn", () => {
   const started = JSON.stringify({ type: "event_msg", payload: { type: "task_started", turn_id: "running" } });
-  const pending = { ...INITIAL_MIRROR_STATE, busy: true, codexTurn: { id: "running", steers: [{ text: "shorter" }] } };
+  const pending = { ...INITIAL_MIRROR_STATE, busy: true, codexTurn: { id: "running", steers: [{ id: "s", text: "shorter" }] } };
   expect(mirrorStep(pending, { on: "line", agent: "codex", raw: started })).toEqual({ state: pending, events: [] });
   for (const type of ["task_complete", "task_started"]) {
     const raw = JSON.stringify({ type: "event_msg", payload: { type, turn_id: "live" } });
@@ -228,6 +228,7 @@ test("attached Codex steers only its mirrored turn on its own socket, with no du
   const lines: string[] = [];
   h.onEvent((e) => {
     if (e.t == "user") lines.push(e.text);
+    if (e.t == "read") lines.push(`read ${e.id}`);
   });
   const line = (type: string, payload: object) => {
     appendFileSync(transcriptPath, JSON.stringify({ type, payload }) + "\n");
@@ -265,13 +266,13 @@ test("attached Codex steers only its mirrored turn on its own socket, with no du
     chmodSync(socket, 0o600);
     expect(await steer("one")).toEqual({ ok: true });
     user("shorter");
-    expect(lines).toEqual(["shorter"]);
+    expect(lines.splice(0)).toEqual(["read one", "shorter"]);
     // Codex refuses the steer after its echo was awaited: the next same text in the terminal is the person's, shown.
     refuse = true;
     expect((await steer("refused")).ok).toBe(false);
     refuse = false;
     user("[erga-pane] shorter");
-    expect(lines).toEqual(["shorter", "shorter"]);
+    expect(lines).toEqual(["shorter"]);
     status = "notLoaded";
     expect((await steer("not the owner")).ok).toBe(false);
     status = "active";

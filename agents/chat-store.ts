@@ -17,8 +17,10 @@ export interface ChatSql {
   transaction<T>(f: () => T): T;
 }
 
-/** The longest part of a value (characters). */
+/** The longest part of a value (characters): a value is at most 2 MB. */
 const PART = 512 * 1024;
+export const parts = (body: string): string[] =>
+  Array.from({ length: Math.ceil(body.length / PART) }, (_, p) => body.slice(p * PART, (p + 1) * PART));
 /** How long a run may go without a checkpoint before its object wakes it again (ms); and when to give it up. */
 export const STALE_MS = 20_000;
 export const GIVE_UP_MS = 30 * 60_000;
@@ -63,6 +65,18 @@ export class ChatTables {
     });
   }
 
+  /** The states of the conversations whose scope is `prefix`, a colon, and more. */
+  states(prefix: string): ChatState[] {
+    return this.sql
+      .exec<{ body: string }>(
+        // (The character after the colon is the semicolon.)
+        "SELECT group_concat(body, '') AS body FROM (SELECT scope, body FROM chat_parts WHERE kind = 's' AND scope > ? AND scope < ? ORDER BY scope, part) GROUP BY scope",
+        `${prefix}:`,
+        `${prefix};`
+      )
+      .map((r) => JSON.parse(r.body) as ChatState);
+  }
+
   clear(scope: string): void {
     this.sql.transaction(() => {
       this.sql.exec("DELETE FROM chat_parts WHERE scope = ?", scope);
@@ -96,16 +110,8 @@ export class ChatTables {
   private put(scope: string, kind: string, from: number, items: unknown[]): void {
     this.sql.exec("DELETE FROM chat_parts WHERE scope = ? AND kind = ? AND seq >= ?", scope, kind, from);
     items.forEach((item, i) => {
-      const body = JSON.stringify(item);
-      for (let p = 0; p * PART < body.length || p == 0; p++)
-        this.sql.exec(
-          "INSERT INTO chat_parts (scope, kind, seq, part, body) VALUES (?, ?, ?, ?, ?)",
-          scope,
-          kind,
-          from + i,
-          p,
-          body.slice(p * PART, (p + 1) * PART)
-        );
+      for (const [p, body] of parts(JSON.stringify(item)).entries())
+        this.sql.exec("INSERT INTO chat_parts (scope, kind, seq, part, body) VALUES (?, ?, ?, ?, ?)", scope, kind, from + i, p, body);
     });
   }
 }

@@ -111,11 +111,12 @@ export function openCalls(messages: readonly ChatMessage[]) {
 /** The transcript, as a stored conversation shows it: text that streamed after the last checkpoint gone, tools that were running stopped. */
 export function restoredLog(stored: StoredChat): Log {
   const { state } = stored;
+  const busy = state.running || state.queued.length > 0;
   // Only the last card, matching the first outstanding call of a settled
   // checkpoint, can still be answered. A running or recorded call never can.
   const last = stored.log.at(-1);
   const waiting =
-    last?.kind === "tool" && last.status === "asking" && !state.running && !state.queued.length && !Object.hasOwn(state.calls, last.id)
+    last?.kind === "tool" && last.status === "asking" && !busy && !Object.hasOwn(state.calls, last.id)
       ? openCalls(stored.messages)[0]
       : undefined;
   const items = stored.log
@@ -131,12 +132,13 @@ export function restoredLog(stored: StoredChat): Log {
       )
         return item;
       if (item.kind == "tool" && item.status == "asking") return { ...item, call: undefined, status: "error", detail: ASK_LOST };
+      if (item.kind == "user" && item.waiting == "step" && !busy) return { ...item, waiting: undefined };
       if (item.kind != "tool" || item.status != "running") return item;
       const result = Object.hasOwn(state.calls, item.id) ? state.calls[item.id]?.result : undefined;
       if (result) return { ...item, status: result.content.some((p) => p.type == "tool-result" && p.isFailure) ? "error" : "done" };
       return { ...item, status: "error", detail: STOPPED_SHOWN };
     });
-  return { items, busy: state.running || state.queued.length > 0, undoable: 0 };
+  return { items, busy, undoable: 0 };
 }
 
 /**

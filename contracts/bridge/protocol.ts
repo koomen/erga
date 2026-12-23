@@ -43,10 +43,11 @@ export type BridgeModel = typeof BridgeModel.Type;
  * `hello`: introduces the bridge (stable id, agent preset, display label, bundle version, optional doc/thread).
  * `bind`: binds this bridge to a document (so its panel auto-switches to this local agent's own thread).
  * `unbind`: detaches a document binding without closing the bridge.
- * `event`: streams one LogEvent (text, thinking, tool, asking, user, busy, error, reset) for a document thread.
+ * `event`: streams one LogEvent (text, thinking, tool, asking, user, read, busy, error, reset) for a document thread.
  * `log`: replaces the stored transcript for a document thread.
  * `turn_done`: tells Erga that a turn finished on `doc`, so the document cuts a version.
- * `steered`: the answer to a `prompt` with `steer`: the agent took message `id` into its running turn (`ok`), refused it, or lost the receipt (`unconfirmed`).
+ * `steered`: the answer to a `prompt` with `steer`: the agent has message `id` (`ok`; `waiting`: an event `read` says when it reads it),
+ *   doesn't take it while it works (`busy`), can't take it (`reason`), or lost the receipt (`unconfirmed`).
  */
 const FromBridge = Schema.Union([
   Struct({
@@ -65,6 +66,8 @@ const FromBridge = Schema.Union([
     /** Its agent takes a message into the turn that runs (`prompt` with `steer`), and answers with `steered`. */
     steer: opt(Bool),
     reconnect: opt(Bool),
+    /** The same process as at its last hello: it knows each message it was given. */
+    kept: opt(Bool),
   }),
   Struct({
     type: Literal("bind"),
@@ -88,14 +91,23 @@ const FromBridge = Schema.Union([
     }) as unknown as Schema.Codec<Log>,
   }),
   Struct({ type: Literal("turn_done"), doc }),
-  Struct({ type: Literal("steered"), doc, id: Str, ok: Bool, reason: opt(Str), unconfirmed: opt(Literal(true)) }),
+  Struct({
+    type: Literal("steered"),
+    doc,
+    id: Str,
+    ok: Bool,
+    reason: opt(Str),
+    unconfirmed: opt(Literal(true)),
+    busy: opt(Literal(true)),
+    waiting: opt(Literal(true)),
+  }),
 ]);
 export type FromBridge = typeof FromBridge.Type;
 
 /**
  * Messages PersonAgent sends to the local bridge daemon.
- * `prompt`: a user message from the browser chat panel (or @agent comment) for `doc`. With `steer`: into the turn that
- *   runs now or not at all, and the bridge answers `steered`; without it, the agent takes it as it can (one that works may hold it for the turn's end).
+ * `prompt`: a user message from the browser chat panel (or @agent comment) for `doc`. With `steer`: the agent takes it
+ *   now, into the turn that runs or as a new one, or not at all, and the bridge answers `steered`. Without it: for an idle agent.
  * `reset`: start a fresh conversation on `doc`.
  * `disconnect`: the person disconnected this agent from the page: the bridge ends its session and forgets it.
  * `answer`: the user's Approve/Deny answer to a pending permission/question card `id`.

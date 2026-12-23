@@ -114,6 +114,10 @@ test("the admin agent, killed while a tool call ran, goes on after the restart w
   a.prompt(`@script [{"tool":"count","args":{}},{"text":"Done."}]`, null);
   for (let i = 0; i < 200 && !(dead && runs.n == 1); i++) await new Promise((r) => setTimeout(r, 10));
   expect(runs.n).toBe(1);
+  // A message that the person sent during the call, still unread.
+  const stored = t.load("admin:root")!;
+  stored.log.push({ kind: "user", text: "Also the title", id: "m2", waiting: "step" });
+  stored.state.queued.push({ ...stored.messages[0], content: "Also the title" } as (typeof stored.messages)[number]);
 
   const b = startAgent({
     cfg: script,
@@ -122,8 +126,9 @@ test("the admin agent, killed while a tool call ran, goes on after the restart w
     feedback: true,
     tools: [count],
     store: tableStore(t, "admin:root"),
-    stored: t.load("admin:root"),
+    stored,
   });
+  expect(b.log().items.at(-1)).toMatchObject({ id: "m2", waiting: "step" });
   const done = new Promise<void>((resolve) =>
     b.subscribe((ev) => {
       if (ev.t == "busy" && !ev.busy) resolve();
@@ -132,8 +137,9 @@ test("the admin agent, killed while a tool call ran, goes on after the restart w
   expect(await b.resume()).toBe(true);
   await done;
   expect(runs.n).toBe(1);
-  expect(b.log().items.map((i) => i.kind)).toEqual(["user", "tool", "assistant"]);
+  expect(b.log().items.map((i) => i.kind)).toEqual(["user", "tool", "user", "assistant"]);
   expect(b.log().items[1]).toMatchObject({ status: "error", detail: STOPPED_SHOWN });
+  expect(b.log().items[2]).not.toHaveProperty("waiting");
   const result = b.messages().find((m) => m.role == "tool") as unknown as { content: { result: string }[] };
   expect(result.content[0].result).toBe(STOPPED);
 });
@@ -152,4 +158,8 @@ test("a stored transcript shows text that streamed after the last checkpoint as 
   expect(back.busy).toBe(true);
   expect(back.items.length).toBe(2);
   expect(back.items[1]).toMatchObject({ kind: "tool", status: "error", detail: STOPPED_SHOWN });
+  // Nothing goes on after the restart: a message that waited waits no more.
+  const waited = { kind: "user", text: "Also the title", id: "m2", waiting: "step" } as const;
+  const idle = restoredLog({ ...stored, log: [waited], state: { ...stored.state, running: false } });
+  expect(idle.items[0]).toEqual({ ...waited, waiting: undefined });
 });

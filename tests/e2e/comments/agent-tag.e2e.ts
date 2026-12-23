@@ -15,7 +15,6 @@ import { expect, journey, servers, test, until } from "../helpers/fixtures";
 import { F, openEditor, type Editor } from "../helpers/editor";
 import { newToken } from "../helpers/new-token";
 import { pressOn } from "../helpers/press";
-import { runTool } from "../helpers/tools";
 import { boxFocused, cards, clickBox, conversation, noteOf, theBox, threadsOf } from "./comments";
 
 const s = await servers.main();
@@ -146,13 +145,32 @@ journey("@agent in the page's text", () => {
       await ed.type("when?");
       await ed.press("Enter");
       await until(async () => (await asked()).length == 1, 5_000, "the connected agent has the comment", asked);
-      const thread = (await threadsOf(s.root, id)).find((t) => t.comments[0].text == "@agent when?")!;
-      expect((await runTool(s.root, "comment", { document: id, action: "reply", thread: thread.id, text: "@agent and the tip" })).ok).toBe(
-        true
-      );
+      await clickBox(ed, "Reply");
+      await ed.type("@agent and the tip");
+      await ed.press("Enter");
+      await expect.poll(async () => (await conversation(s.root, id)).items.filter((i) => i.kind == "user").length).toBe(2);
+      // The agent still works on the first, and takes nothing meanwhile: the reply waits in the conversation until the turn ends.
+      const last = async () => (await conversation(s.root, id)).items.at(-1);
+      expect(await last()).toMatchObject({ kind: "user", waiting: "turn" });
+      expect(asked()).toHaveLength(1);
+      bridge.sendEvent(id, { t: "busy", busy: false });
       await until(async () => (await asked()).length == 2, 5_000, "the connected agent has the reply", asked);
       expect(asked()).toEqual(["when?", "and the tip"].map((words) => `In a comment on "Column": @agent ${words}`));
       expect(received.filter((m) => m.type == "prompt").every((m) => m.doc == id)).toBe(true);
+      // The first turn's end said nothing of the reply, which that turn didn't have. Its own turn's end does.
+      const ended = async () => (await cards(ed))?.some((c) => c.includes("and the tip") && c.includes("Its turn ended"));
+      const reply = received.flatMap((m) => (m.type == "prompt" ? [m.id ?? ""] : [])).at(-1)!;
+      bridge.send({ type: "steered", doc: id, id: reply, ok: true });
+      bridge.sendEvent(id, { t: "busy", busy: true });
+      bridge.sendEvent(id, { t: "text", delta: "Two euros." });
+      await until(
+        () => ed.eval<boolean>(`document.getElementById("agent-log").textContent.includes("Two euros.")`),
+        5_000,
+        "its words show"
+      );
+      expect(await ended()).toBe(false);
+      bridge.sendEvent(id, { t: "busy", busy: false });
+      await expect.poll(ended).toBe(true);
     } finally {
       bridge.stop();
     }

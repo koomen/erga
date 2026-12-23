@@ -21,7 +21,7 @@ export function historyStep(s: Reading, ev: HistoryEvent): { next: Reading; show
 const sequence = (id: string | undefined) => Number(id?.slice("history:".length));
 export const localMessage = (m: LogItem) => m.kind == "user" && !!m.id && !m.id.startsWith("history:");
 const turns = (items: LogItem[]) => items.flatMap((m, i) => (m.kind == "user" ? [{ i, text: m.text, id: m.id }] : []));
-const reply = (items: LogItem[]) => items.filter((m) => m.kind == "assistant").at(-1)?.text;
+const answers = (items: LogItem[]) => items.flatMap((m) => (m.kind == "assistant" && m.text.trim() ? [m.text.trim()] : []));
 
 // Keep the part before the service's 30-turn window too. A shorter, older answer cannot
 // move a known boundary backwards. The returned array is independent of the two inputs.
@@ -48,15 +48,14 @@ export function joinHistory(current: LogItem[], incoming: LogItem[]): LogItem[] 
     const a = mine[matched],
       b = fresh[k];
     if (a.text !== b.text) continue;
-    const said = reply(tail.slice(a.i, mine[matched + 1]?.i));
-    const got = reply(incoming.slice(b.i, fresh[k + 1]?.i));
-    if (said && got && !got.startsWith(said) && !said.startsWith(got)) continue;
-    if (said && (!got || got.length < said.length)) {
-      // The question is in history, but its reply is still incomplete.
-      if (k === fresh.length - 1) return prefix.concat(incoming.slice(0, b.i), tail.slice(a.i));
-      continue;
-    }
-    matched++;
+    const mineSaid = answers(tail.slice(a.i, mine[matched + 1]?.i));
+    const said = mineSaid.at(-1);
+    const got = answers(incoming.slice(b.i, fresh[k + 1]?.i)).at(-1);
+    // (The service keeps the text between two calls apart. The stream gave it as one.)
+    if (!said || (got && (got.startsWith(said) || said.endsWith(got)))) matched++;
+    // The question is in history, but its reply is still incomplete.
+    else if (k === fresh.length - 1 && (!got || mineSaid.some((t) => t.startsWith(got))))
+      return prefix.concat(incoming.slice(0, b.i), tail.slice(a.i));
   }
   return prefix.concat(incoming, tail.slice(mine[matched]?.i ?? tail.length));
 }

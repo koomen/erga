@@ -33,12 +33,15 @@ test("a message sent during a run steers it: one run answers both, and the agent
   a.prompt(`@script [{"text":"Slow.","delay":60},{"text":"Both."}]`, null);
   // The model has the first message, and works on its answer.
   await until(() => busy.length == 1 && a.messages().length == 1);
-  a.prompt("And this too.", null);
+  a.prompt("And this too.", null, [], "second");
+  // It waits below the answer under way.
+  expect(a.log().items.at(-1)).toMatchObject({ id: "second", waiting: "step" });
   await until(() => busy.at(-1) == false);
   expect(busy).toEqual([true, false]);
   // The model had the second message at its next turn, and answered it in the same run.
   expect(a.messages().map((m) => m.role)).toEqual(["user", "assistant", "user", "assistant"]);
-  expect(a.log().items.map((i) => (i.kind == "assistant" ? i.text : i.kind))).toEqual(["user", "user", "Slow.Both."]);
+  expect(a.log().items.map((i) => (i.kind == "assistant" ? i.text : i.kind))).toEqual(["user", "Slow.", "user", "Both."]);
+  expect(a.log().items[2]).not.toHaveProperty("waiting");
   expect(t.load("you:ada")!.state).toMatchObject({ running: false, queued: [] });
 });
 

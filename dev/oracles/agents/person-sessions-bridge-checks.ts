@@ -821,8 +821,13 @@ export async function runBridgeSessionsCase(kind: BridgeSessionsCase): Promise<b
   const countBeforeDup = sentB1.length;
   const rDup = await pa.agentPrompt("ada", "https://erga.example", "dup", null, undefined, "doc1", "Ada", "u-1");
   check(rDup.ok && sentB1.length === countBeforeDup, "duplicate u-1 ignored");
+  // (Each new message comes after a turn: one during it waits for its end, tests/unit/agents/waiting.test.ts.)
+  const idle = () =>
+    pa.bridgeMessage(b1, JSON.stringify({ type: "event", doc: "doc1", ev: { t: "busy", busy: false } } satisfies FromBridge));
+  await idle();
   const rDiffId = await pa.agentPrompt("ada", "https://erga.example", "second-id", null, undefined, "doc1", "Ada", "u-2");
   check(rDiffId.ok && sentB1.length === countBeforeDup + 1 && sentB1.at(-1)?.id === "u-2", "different id u-2 passes dedup");
+  await idle();
   routeFail = true;
   const rNoOpt = await pa.agentPrompt("ada", "https://erga.example", "plain", null, undefined, "doc1", "Ada");
   routeFail = false;
@@ -867,8 +872,11 @@ export async function runBridgeSessionsCase(kind: BridgeSessionsCase): Promise<b
     await pa.bridgeClosed("s-b1");
   };
   const rGoneDuringRoute = await pa.agentPrompt("ada", "https://erga.example", "race-gone", null, undefined, "doc1");
-  check(!rGoneDuringRoute.ok && rGoneDuringRoute.reason === "B1 disconnected", "sendBridge missing sock returns false");
-  await pa.bridgeMessage(b1, JSON.stringify({ type: "hello", id: "b1", agent: "claude", label: "B1", doc: "doc1" } satisfies FromBridge));
+  const kept = (await pa.conversation("ada", "doc1")).items.at(-1);
+  check(rGoneDuringRoute.ok && kept?.kind === "user" && kept.waiting === "turn", "a message whose bridge just went waits for it");
+  const again = { type: "hello", id: "b1", agent: "claude", label: "B1", doc: "doc1", reconnect: true } satisfies FromBridge;
+  await pa.bridgeMessage(b1, JSON.stringify(again));
+  check(sentB1.at(-1)?.text === "race-gone", "the bridge gets it when it is back");
 
   const cleared = await pa.clearConversation("ada", "doc1");
   check(cleared.items.length === 0 && sentB1.at(-1)?.type === "reset", "active clearConversation resets");

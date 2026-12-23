@@ -235,7 +235,9 @@ async function one(agent: string, home: string) {
     }
     let output = "",
       turns = 0;
+    const read: string[] = [];
     handle.onEvent((ev) => {
+      if (ev.t === "read") read.push(ev.id);
       if (ev.t === "user" && ev.text.includes(change)) output += "Duplicate pane echo";
       if (ev.t === "error") console.error(ev.text);
       if (ev.t === "busy" && ev.busy) busy.resolve();
@@ -270,7 +272,10 @@ async function one(agent: string, home: string) {
     assert.equal(turns, 0, "the turn ended before the model continued");
     release.resolve();
     await Promise.race([Promise.all([done, answer]), failed]);
-    assert.deepEqual(await answer, { ok: true });
+    // A terminal's transcript says when the agent read it.
+    const mirrored = terminal || agy;
+    assert.deepEqual(await answer, { ok: true, ...(mirrored ? { waiting: true } : {}) });
+    assert.deepEqual(read, mirrored ? [change] : []);
     assert.match(output.trim(), /^(?:pi v[\d.]+\n---\n)?Short draft$/);
     assert.equal(count, agy ? 4 : 2);
     assert.equal(turns, 1);

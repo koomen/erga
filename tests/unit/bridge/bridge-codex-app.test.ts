@@ -1,22 +1,19 @@
-// A message sent while the agent works steers that turn at once, or is refused unsent: never held for the next turn.
+// A message sent while the agent works, on the bridge.
 // - Codex through its app server (bridge/drivers/codex-app.ts), against a scripted app server: a steer goes into the
 //   turn that runs, by that turn's id and with the pane's message id, and is ok only on the app server's answer with
 //   exactly that turn's id; a turn that moved on refuses it. Its thread's start and resume, prompts held for the turn's
 //   end, failed turns, streamed text, reasoning, tools, errors, approvals and its exit, too.
-// - The daemon (bridge/core/deliveries.ts): one message id reaches the agent once.
-// - PersonAgents (agents/person/sessions.ts): an agent that can't steer refuses it; an unconfirmed steer taken late is
-//   recorded once where it was sent, and one refused late tells the pane once (the rest of its way:
-//   tests/e2e/agent/bridge-journey.ts).
+// - The daemon (bridge/core/deliveries.ts): one message id reaches the agent once; one that comes as the turn ends starts
+//   the next. (What the server keeps until then: tests/unit/agents/waiting.test.ts.)
 
 import { expect, test } from "bun:test";
-import { PersonAgents } from "../../../agents/person/sessions";
-import { TestAgents } from "../../helpers/person-agents.ts";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { openCodexApp, type CodexPort } from "../../../bridge/drivers/codex-app";
 import { Deliveries, deliverPrompt, deliveryStep, type DeliveryEffect, type Sent } from "../../../bridge/core/deliveries";
 import type { AgentConnection } from "../../../bridge/core/daemon-types";
 import type { DriverEvent, Outcome } from "../../../bridge/drivers/stdio";
-import { objectSql as sqliteChat } from "../../helpers/memory-sql";
-import { fakePlatform } from "../../helpers/platform";
 import { until } from "../../helpers/until";
 
 /**
@@ -105,13 +102,17 @@ test("a steer goes into the running turn by its id with the pane's message id; o
   await Bun.sleep(0);
 
   // The steer names the turn that runs and the pane's message; the app server's answer, with that turn's id, is the receipt.
-  expect(await h.steer!({ id: "m-2", text: "Keep the first sentence exactly as it is." })).toEqual({ ok: true });
+  expect(await h.steer!({ id: "m-2", text: "Keep the first sentence exactly as it is." })).toEqual({ ok: true, waiting: true });
   expect(codex.method("turn/steer").at(-1)?.params).toEqual({
     threadId: "th-1",
     input: [{ type: "text", text: "Keep the first sentence exactly as it is.", text_elements: [] }],
     expectedTurnId: "turn-1",
     clientUserMessageId: "m-2",
   });
+  // The step under way ends, and the turn reads the message.
+  const read = { type: "userMessage", id: "item-2", clientId: "m-2", content: [] };
+  codex.from({ method: "item/completed", params: { threadId: "th-1", turnId: "turn-1", item: read } });
+  expect(events.splice(1)).toEqual([{ t: "read", id: "m-2" }]);
 
   // An answer that names another turn (or none) is no receipt.
   codex.app.answerTurn = "";
@@ -151,118 +152,96 @@ test("the daemon remembers the last 256 message ids: the 257th forgets the oldes
   expect([s.size, s.has("m0"), s.has("m1"), s.has("m256")]).toEqual([256, false, true, true]);
 });
 
-test("the daemon steers one message id once: retries share its answer, a refusal is no prompt, and Try again sends it", async () => {
+test("the daemon gives one message id to its agent once, into the turn or as the next one, and says when the agent can't take it", async () => {
   const answers: ((r: Outcome) => void)[] = [];
-  let steers = 0;
   const prompts: string[] = [];
   const steered: Record<string, unknown>[] = [];
-  const paneEvents: [string, unknown][] = [];
-  const handle = {
-    steer: () => {
-      steers++;
-      if (steers == 3) return Promise.reject(new Error("Codex closed"));
-      return new Promise<Outcome>((r) => answers.push(r));
-    },
-    prompt: async ({ text }: { text: string }) => {
-      prompts.push(text);
-      if (text == "Fails") throw new Error("agent gone");
-    },
+  const agent = {
+    steer: () => new Promise<Outcome>((r) => answers.push(r)),
+    prompt: async ({ text }: { text: string }) => void prompts.push(text),
   };
   const conn = {
     id: "cx",
     label: "Codex",
     docId: "doc1",
-    activeDocId: "doc1",
-    cwd: "/tmp/erga-codex-test",
+    cwd: mkdtempSync(join(tmpdir(), "erga-deliver-")),
     attached: true,
     busy: true,
-    handle,
+    handle: agent,
     delivered: new Deliveries(),
-    client: {
-      send: (m: Record<string, unknown>) => steered.push(m),
-      sendEvent: (doc: string, ev: unknown) => (paneEvents.push([doc, ev]), true),
-    },
+    client: { working: ["doc1"], send: (m: Record<string, unknown>) => steered.push(m) },
   } as unknown as AgentConnection;
   const io = { mount: () => undefined, event: () => {}, log: () => {} };
-  const msg = (id: string, text = "Keep the first sentence", steer = true) =>
-    deliverPrompt(conn, { type: "prompt", doc: "doc1", text, context: null, id, ...(steer ? { steer } : {}) }, io);
+  const files = [{ kind: "text" as const, name: "notes.txt", mimeType: "text/plain", data: "Notes", size: 5 }];
+  const saved = () => readdirSync(join(conn.cwd, ".erga-attachments")).filter((f) => f.endsWith(".txt")).length;
+  const give = (id: string, on = conn) =>
+    deliverPrompt(on, { type: "prompt", doc: "doc1", text: `Text ${id}`, context: null, files, id, steer: true }, io);
+  const heard = () => steered.splice(0).map((m) => [m.id, m.ok, m.unconfirmed ?? m.waiting ?? (m.busy && "busy")]);
 
-  // Two of the same steer at once (a retry while the first waits): one goes to Codex, and both get its refusal.
-  const first = msg("m1");
-  const retry = msg("m1");
+  // It works and refuses: Erga keeps the message, and offers it again. A retry on its way shares the answer.
+  const twice = [give("m1"), give("m1")];
   await until(() => answers.length == 1);
-  answers[0]({ ok: false, reason: "the turn has ended" });
-  await Promise.all([first, retry]);
-  expect(steers).toBe(1);
-  expect(steered.map((m) => [m.id, m.ok, m.reason])).toEqual([
-    ["m1", false, "the turn has ended"],
-    ["m1", false, "the turn has ended"],
+  answers[0]({ ok: false, reason: "the turn is starting" });
+  await Promise.all(twice);
+  expect(saved()).toBe(0);
+  expect(heard()).toEqual([
+    ["m1", false, "busy"],
+    ["m1", false, "busy"],
   ]);
-  // A refusal is no prompt that waits for the turn's end.
-  expect(prompts).toEqual([]);
-
-  // Try again: it goes again, is taken, and a later retry of it is answered as taken without a third send.
-  const again = msg("m1");
+  const again = give("m1");
   await until(() => answers.length == 2);
-  answers[1]({ ok: true });
+  answers[1]({ ok: true, waiting: true });
   await again;
-  await msg("m1");
-  expect(steers).toBe(2);
-  expect(steered.slice(2).map((m) => [m.id, m.ok])).toEqual([
-    ["m1", true],
-    ["m1", true],
+  await give("m1");
+  expect(heard()).toEqual([
+    ["m1", true, true],
+    ["m1", true, true],
   ]);
 
-  // A steer that throws is refused with its reason, and can be tried again.
-  await msg("m2");
-  expect(steered.at(-1)).toMatchObject({ id: "m2", ok: false, reason: "Codex closed" });
-  const m2 = msg("m2");
+  // A lost answer: the agent may have it, so a second copy never goes.
+  const lost = give("m2");
   await until(() => answers.length == 3);
-  answers[2]({ ok: true });
-  await m2;
-  expect(steered.at(-1)).toMatchObject({ id: "m2", ok: true });
-
-  // No turn runs: refused unsent.
-  conn.busy = false;
-  await msg("m3");
-  expect(steered.at(-1)).toMatchObject({ id: "m3", ok: false, reason: "no turn is running" });
-  expect(steers).toBe(4);
-
-  // A prompt that fails is not taken: its retry goes again; one that went is not sent twice.
-  await msg("p1", "Fails", false);
-  await msg("p1", "Fails", false);
-  await msg("p2", "Tighten the opening", false);
-  await msg("p2", "Tighten the opening", false);
-  expect(prompts).toEqual(["Fails", "Fails", "Tighten the opening"]);
-
-  // A prompt with the id of a steer on its way waits for it: taken, it is that message and goes no more (and if the
-  // turn ended meanwhile, the pane hears the agent is idle); refused, it goes, once, however many copies of it waited.
-  conn.busy = true;
-  const s4 = msg("m4");
-  await until(() => answers.length == 4);
-  const p4 = msg("m4", "Keep the first sentence", false);
-  conn.busy = false;
-  const heard = paneEvents.length;
-  answers[3]({ ok: true });
-  await Promise.all([s4, p4]);
-  expect(paneEvents.slice(heard)).toEqual([["doc1", { t: "busy", busy: false }]]);
-  conn.busy = true;
-  const s5 = msg("m5", "Then the title");
-  await until(() => answers.length == 5);
-  const p5 = [msg("m5", "Then the title", false), msg("m5", "Then the title", false)];
-  answers[4]({ ok: false, reason: "the turn has ended" });
-  await Promise.all([s5, ...p5]);
-  expect(prompts.slice(3)).toEqual(["Then the title"]);
-
-  // Losing the receipt must not let a second copy reach the agent.
-  conn.busy = true;
-  const lost = msg("lost");
-  await until(() => answers.length === 6);
-  answers[5]({ ok: false, unconfirmed: true, reason: "connection lost" });
+  answers[2]({ ok: false, unconfirmed: true, reason: "connection lost" });
   await lost;
-  await msg("lost");
-  expect(answers).toHaveLength(6);
-  expect(steered.at(-1)).toMatchObject({ id: "lost", unconfirmed: true });
+  await give("m2");
+  expect(heard()).toEqual([
+    ["m2", false, true],
+    ["m2", false, true],
+  ]);
+  expect([answers.length, prompts]).toEqual([3, []]);
+
+  // The turn ends before the agent has it: it starts the next one, once.
+  const late = give("m3");
+  await until(() => answers.length == 4);
+  conn.busy = false;
+  answers[3]({ ok: false, reason: "the turn has ended" });
+  await late;
+  await give("m3");
+  expect(prompts).toEqual(["Text m3"]);
+  expect(saved()).toBe(3);
+  expect(heard()).toEqual([
+    ["m3", true, undefined],
+    ["m3", true, undefined],
+  ]);
+
+  // An agent that takes nothing during its turn: not now, and then as the next turn.
+  const plain = { ...conn, busy: true, handle: { prompt: agent.prompt } } as unknown as AgentConnection;
+  await give("m4", plain);
+  expect(heard()).toEqual([["m4", false, "busy"]]);
+  plain.busy = false;
+  await give("m4", plain);
+  expect([prompts, heard()]).toEqual([["Text m3", "Text m4"], [["m4", true, undefined]]]);
+
+  // An agent with no document of its own, at work for doc1: a message from doc2 goes into that turn, so doc2 shows it.
+  const events: unknown[] = [];
+  const client = { ...conn.client, sendEvent: (...ev: unknown[]) => events.push(ev) };
+  const all = { ...conn, docId: null, activeDocId: "doc1", busy: true, client } as unknown as AgentConnection;
+  const other = deliverPrompt(all, { type: "prompt", doc: "doc2", text: "Hi", context: null, id: "m5", steer: true }, io);
+  await until(() => answers.length == 5);
+  answers[4]({ ok: true });
+  await other;
+  expect([all.activeDocId, events]).toEqual(["doc2", [["doc2", { t: "busy", busy: true }]]]);
+  rmSync(conn.cwd, { recursive: true });
 });
 
 test("a daemon that stops while Codex starts closes it", async () => {
@@ -452,164 +431,4 @@ test("when Codex exits, its prompts end, a steer on its way is unconfirmed, and 
   expect(await h.steer!({ id: "m2", text: "Late" })).toEqual({ ok: false, reason: "Codex is closed" });
   await expect(h.prompt({ text: "Late" })).rejects.toThrow("Codex is closed");
   expect(codex.method("turn/start")).toHaveLength(1);
-});
-
-/** PersonAgents with a bridge for person `ada`, a Codex on doc1 (`hello`), and ada's pane on doc1 (`pane`). */
-function personAgents(steerWaitMs?: number, beforeRoute?: () => Promise<void>, broken = false) {
-  const platform = fakePlatform({
-    agentSettings: async () => ({ missing: "no API keys configured" }),
-    directory: {
-      route: async (id: string) => {
-        await beforeRoute?.();
-        return { id, owner: "ada", test: false };
-      },
-      users: { isAdmin: async () => false },
-    },
-  });
-  const sql = sqliteChat();
-  const agents = new TestAgents({ sql, platform, steerWaitMs });
-  const at = "http://localhost:4400";
-  const got: Record<string, unknown>[] = [];
-  const pane: Record<string, unknown>[] = [];
-  agents.join(new Request(`${at}/?doc=doc1`, { headers: { "x-erga-login": "ada" } }), (text) =>
-    pane.push(JSON.parse(text) as Record<string, unknown>)
-  );
-  const b = agents.joinBridge(
-    { login: "ada", grantId: "g1", label: "Erga Bridge", onlyDoc: null, origin: at },
-    (text) => {
-      if (broken && JSON.parse(text).type == "prompt") throw Error("closed");
-      got.push(JSON.parse(text) as Record<string, unknown>);
-    },
-    () => {}
-  );
-  // (The same session each time: the same thread.)
-  const hello = (steer: boolean) =>
-    b.message(
-      JSON.stringify({
-        type: "hello",
-        id: "cx",
-        agent: "codex-app-server",
-        label: "Codex",
-        doc: "doc1",
-        sessionId: "s1",
-        ...(steer ? { steer } : {}),
-      })
-    );
-  const event = (ev: object) => b.message(JSON.stringify({ type: "event", doc: "doc1", ev }));
-  const steered = (id: string, ok: boolean, reason?: string) =>
-    b.message(JSON.stringify({ type: "steered", doc: "doc1", id, ok, ...(reason ? { reason } : {}) }));
-  const users = async () => (await agents.conversation("ada", "doc1")).items.flatMap((i) => (i.kind == "user" ? [i.text] : []));
-  const steer = (text: string, id: string) => agents.agentPrompt("ada", at, text, null, [], "doc1", "Ada", id, undefined, true);
-  const sentToBridge = (id: string) => until(() => got.some((m) => m.type == "prompt" && m.id == id));
-  return { agents, sql, platform, at, b, got, pane, hello, event, steered, users, steer, sentToBridge };
-}
-
-test("PersonAgents refuses a steer to an agent that can't take one, and marks a lost connection unconfirmed", async () => {
-  const { agents, at, got, hello, users, steer } = personAgents();
-
-  // An agent that can't steer: a message during its turn is refused, goes to no one, and is not in the transcript.
-  await hello(false);
-  expect(await agents.agentPrompt("ada", at, "Tighten the opening", null, [], "doc1", "Ada", "m1")).toEqual({ ok: true });
-  expect(await steer("Keep the first sentence", "m2")).toEqual({ ok: false, reason: "Codex can't take a message during its turn" });
-  expect(got.filter((m) => m.type == "prompt").map((m) => m.text)).toEqual(["Tighten the opening"]);
-  expect(await users()).toEqual(["Tighten the opening"]);
-
-  // The agent goes, by the person disconnecting it or by its bridge's socket closing, while a steer waits for its answer:
-  // delivery is uncertain because the agent may have taken the message.
-  const disconnects: ((f: ReturnType<typeof personAgents>) => Promise<unknown>)[] = [
-    async (f) => expect((await f.agents.disconnectAgent("ada", "doc1", "local:cx")).ok).toBe(true),
-    (f) => f.b.close(),
-  ];
-  for (const disconnect of disconnects) {
-    const f = personAgents();
-    await f.hello(true);
-    await f.event({ t: "busy", busy: true });
-    const waiting = f.steer("And the title", "m3");
-    await f.sentToBridge("m3");
-    await disconnect(f);
-    expect(await waiting).toEqual({ ok: false, reason: "the agent disconnected", unconfirmed: true });
-    expect(f.got.filter((m) => m.id == "m3")).toHaveLength(1);
-  }
-});
-
-test("PersonAgents: unconfirmed steers the bridge takes late stay where and in the order sent; one it refuses late, the pane hears", async () => {
-  // (A short wait for the bridge's answer: each steer below is unconfirmed before its answer comes.)
-  const { agents, pane, hello, event, steered, users, steer, sentToBridge } = personAgents(5);
-  const unconfirmed = { ok: false, unconfirmed: true, reason: "the agent hasn't confirmed it yet" } as const;
-  await hello(true);
-  await event({ t: "busy", busy: true });
-  // (The thread the pane shows: its agent's events name it.)
-  const thread = pane.find((m) => m.type == "agent")?.thread;
-  expect(thread).toBeString();
-
-  // Two taken late (ACP's receipts, after the answer they shaped): each in the transcript once, in the order sent,
-  // before that answer; the second goes past the first, sent at the same place.
-  const taken = steer("Keep the first sentence", "m2");
-  await sentToBridge("m2");
-  const takenToo = steer("Keep the examples", "m3");
-  await sentToBridge("m3");
-  expect(await taken).toEqual(unconfirmed);
-  expect(await takenToo).toEqual(unconfirmed);
-  expect(await users()).toEqual([]);
-  await event({ t: "text", delta: "Kept it." });
-  await steered("m2", true);
-  await steered("m3", true);
-  expect(await users()).toEqual(["Keep the first sentence", "Keep the examples"]);
-  expect((await agents.conversation("ada", "doc1")).items.map((i) => i.kind)).toEqual(["user", "user", "assistant"]);
-
-  // Refused late: the pane hears it, scoped to its thread and id; the transcript doesn't have it.
-  const refused = steer("And the title", "m4");
-  await sentToBridge("m4");
-  expect(await refused).toEqual(unconfirmed);
-  expect(pane.filter((m) => m.type == "steer-refused")).toEqual([]);
-  await steered("m4", false, "the turn has ended");
-  expect(pane.filter((m) => m.type == "steer-refused")).toEqual([
-    { type: "steer-refused", thread, id: "m4", reason: "the turn has ended" },
-  ]);
-  expect(await users()).toEqual(["Keep the first sentence", "Keep the examples"]);
-});
-
-test("a turn ending during route lookup and a failed socket send both leave the steer unsent", async () => {
-  const go = Promise.withResolvers<void>();
-  const f = personAgents(20, () => go.promise);
-  await f.hello(true);
-  await f.event({ t: "busy", busy: true });
-  const answer = f.steer("earlier", "old");
-  await f.event({ t: "busy", busy: false });
-  await f.event({ t: "busy", busy: true });
-  go.resolve();
-  expect(await answer).toEqual({ ok: false, reason: "no turn is running" });
-  expect(f.got.some((m) => m.type == "prompt")).toBe(false);
-  const broken = personAgents(20, undefined, true);
-  await broken.hello(true);
-  await broken.event({ t: "busy", busy: true });
-  expect(await broken.steer("never sent", "broken")).toEqual({ ok: false, reason: "the agent is disconnected" });
-});
-
-test("late receipts survive hibernation and separate streamed text at the point of each steer", async () => {
-  const f = personAgents(5);
-  await f.hello(true);
-  await f.event({ t: "busy", busy: true });
-  await f.event({ t: "text", delta: "a" });
-  expect(await f.steer("first", "x")).toMatchObject({ unconfirmed: true });
-  await f.b.message(JSON.stringify({ type: "steered", doc: "other", id: "x", ok: true }));
-  expect(await f.users()).toEqual([]);
-  await f.event({ t: "text", delta: "b" });
-  expect(await f.steer("second", "y")).toMatchObject({ unconfirmed: true });
-  await f.event({ t: "text", delta: "c" });
-  const refused = f.steer("refused", "z");
-  await f.sentToBridge("z");
-  await f.steered("z", false);
-  expect(await refused).toMatchObject({ ok: false });
-  const [{ sock_id }] = f.sql.exec<{ sock_id: string }>("SELECT sock_id FROM bridge_sessions");
-  const entry = {
-    sockId: sock_id,
-    info: { login: "ada", grantId: "g1", label: "Erga Bridge", onlyDoc: null, origin: f.at },
-    send() {},
-    close() {},
-  };
-  const awake = new PersonAgents({ sql: f.sql, platform: f.platform, sockets: { panels: () => [], bridges: () => [entry] } });
-  for (const id of ["x", "y"]) await awake.bridgeMessage(entry, JSON.stringify({ type: "steered", doc: "doc1", id, ok: true }));
-  expect(f.sql.exec("SELECT state FROM bridge_steers")).toEqual([{ state: "late" }]);
-  expect((await awake.conversation("ada", "doc1")).items.map((i) => "text" in i && i.text)).toEqual(["a", "first", "b", "second", "c"]);
 });

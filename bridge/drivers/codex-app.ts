@@ -6,7 +6,7 @@
 // turn's id, or refuses (no turn runs, or another one does): only an answer with exactly that id makes a steer ok
 // (AgentHandle.steer).
 //
-// A prompt (not a steer: an @agent comment, a notice) that comes while a turn runs is held for the turn's end (`held`),
+// A prompt (not a steer: a notice) that comes while a turn runs is held for the turn's end (`held`),
 // as ACP's are (./turn.ts).
 
 import { BRIDGE_VERSION } from "../core/updater.ts";
@@ -27,7 +27,7 @@ import {
 } from "./stdio.ts";
 
 export const CODEX_APP_ID = "codex-app-server";
-/** How long a steer waits for the app server's answer (under agents/person/steers.ts, STEER_WAIT_MS). */
+/** How long a steer waits for the app server's answer (the message waits meanwhile: agents/person/waiting.ts). */
 const STEER_MS = 10_000;
 
 // ---------------------------------------------------------------- the turn, a pure state machine
@@ -241,7 +241,7 @@ class CodexAppHandle extends DriverEvents implements AgentHandle {
       const turnId = steeredTurn(res);
       if (turnId !== target.turnId)
         return { ok: false, unconfirmed: true, reason: `Codex answered for turn ${turnId || "(none)"}, not ${target.turnId}` };
-      return { ok: true };
+      return { ok: true, waiting: true };
     } catch (e) {
       if (e instanceof CodexRefusal) return { ok: false, reason: `Codex refused it: ${e.message}` };
       return { ok: false, unconfirmed: true, reason: e instanceof Error ? e.message : String(e) };
@@ -369,6 +369,11 @@ class CodexAppHandle extends DriverEvents implements AgentHandle {
         return;
       }
       case "item/completed": {
+        // The turn has read the pane's message: this comes when the step under way has ended.
+        if (item.type == "userMessage" && str(item.clientId)) {
+          this.emit({ t: "read", id: str(item.clientId) });
+          return;
+        }
         if (item.type == "agentMessage" && !this.streamed.delete(str(item.id)) && str(item.text)) {
           this.emit({ t: "text", delta: str(item.text) });
           return;

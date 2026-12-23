@@ -10,15 +10,21 @@
 //   GET  /api/runs/active?threadRef   { runId }
 //   GET  /api/runs/:id                { status, result, partial? }
 //   GET  /api/runs/:id/events         SSE stream (translated to AG-UI-aligned AgentServiceEvents)
-//   POST /api/turn                    { text, threadRef, idempotencyKey, timezone, surfaceBriefing }
+//   POST /api/turn                    { text, threadRef, midTurn, declinePendingApprovals, idempotencyKey, timezone, surfaceBriefing }
 //   POST /api/runs/:id/signal         { kind: "abort" }
 //   POST /api/approvals/:id           { approved, idempotencyKey }
+//
+// A message always asks to steer (`midTurn: "steer"`), as Quartermaster's own Steer button does. Trap: without it,
+// Quartermaster steers only a run that the person began. In one that it began by itself (a job it watched ended, a
+// schedule), the message waits until all of the run's work is over.
 
 import {
   qmConnectionFinder,
   qmEventToServiceEvents,
+  qmHeard,
   qmHistoryConnections,
   qmHistoryToLogItems,
+  qmSnapshotToServiceEvents,
   qmTurnToServiceEvents,
   serviceBriefing,
   type AgentServiceAdapter,
@@ -35,6 +41,10 @@ import {
   type QmSnapshot,
   type QmTurn,
 } from "./service-adapter";
+import { backoff } from "../live/client";
+
+/** How long a request waits for its answer: a message with none is unconfirmed, and the next one goes. */
+const ANSWER_MS = 30_000;
 
 interface QmSessionRow {
   id?: string;
@@ -59,7 +69,7 @@ export function quartermasterAdapter(baseUrl: string, name: string, signal?: Abo
   async function req<T>(method: string, path: string, json?: unknown): Promise<{ status: number; body: T }> {
     const r = await fetch(`${base}${path}`, {
       method,
-      signal,
+      signal: AbortSignal.any([AbortSignal.timeout(ANSWER_MS), ...(signal ? [signal] : [])]),
       credentials: "include",
       ...(json === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(json) }),
     });
@@ -77,7 +87,10 @@ export function quartermasterAdapter(baseUrl: string, name: string, signal?: Abo
       return { ok: false, unconfirmed: true, reason: `Couldn't reach ${name}` };
     if (r.status == 401) return { ok: false, reason: `Sign in to ${name}, then try again`, unauthorized: true };
     if (r.status >= 300) return { ok: false, reason: reasonOf(r.body, r.status) };
-    if (r.body.status == "queued" && r.body.runId) return { ok: true, runId: r.body.runId };
+    // (Its mark is the time that it got there, in ms, with a number after it.)
+    const ts = r.body.steered && r.body.steerTs;
+    if (r.body.status == "queued" && r.body.runId)
+      return { ok: true, runId: r.body.runId, ...(ts ? { steer: { ts, at: Number.parseInt(ts) || 0 } } : {}) };
     return { ok: true, events: qmConnectionFinder(base)(qmTurnToServiceEvents(r.body)) };
   }
 
@@ -135,7 +148,8 @@ export function quartermasterAdapter(baseUrl: string, name: string, signal?: Abo
       return {
         items: qmHistoryToLogItems(entries, pendingApprovals),
         activeRunId,
-        pendingApprovals,
+        said: entries.flatMap((it) => (activeRunId && it.turnId == activeRunId && it.kind == "AgentMessage" && it.text ? [it.text] : [])),
+        heard: qmHeard(entries),
         connections: activeRunId ? [] : qmHistoryConnections(base, entries),
       };
     },
@@ -144,49 +158,73 @@ export function quartermasterAdapter(baseUrl: string, name: string, signal?: Abo
       const r = await req<QmTurn>("POST", "/api/turn", {
         text: input.text,
         threadRef: input.threadRef,
+        midTurn: "steer",
+        // A message instead of an answer is a no, as with Erga's own agent (agents/turn.ts). Else it isn't kept.
+        declinePendingApprovals: true,
         idempotencyKey: input.idempotencyKey,
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         surfaceBriefing: serviceBriefing(input.origin, input.page, input.connector),
       }).catch(() => null);
+      if (r?.body.status == "pending_approval") return { ok: false, reason: reasonOf(r.body, r.status) };
       return turnResult(r);
     },
 
-    streamRun(runId: string, onEvent: (ev: AgentServiceEvent) => void, onLost: (reason?: string) => void): AgentServiceStream {
-      let ended = false;
+    streamRun(runId, onEvent, onLost, onLink): AgentServiceStream {
+      const path = `/api/runs/${encodeURIComponent(runId)}`;
       const withConnections = qmConnectionFinder(base);
-      const es = new EventSource(`${base}/api/runs/${encodeURIComponent(runId)}/events`, { withCredentials: true });
+      let ended = false;
+      let es: EventSource;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let tries = 0;
+      let up = true;
+      const link = (now: boolean) => {
+        if (now != up) onLink(now);
+        up = now;
+      };
       const stop = () => {
         ended = true;
+        clearTimeout(timer);
         es.close();
       };
-      es.onmessage = (m) => {
-        if (ended) return;
-        let raw: QmEvent;
-        try {
-          raw = JSON.parse(m.data) as QmEvent;
-        } catch {
-          return;
-        }
-        for (const ev of withConnections(qmEventToServiceEvents(raw, runId))) {
+      const hear = (events: readonly AgentServiceEvent[]) => {
+        for (const ev of withConnections(events)) {
+          if (ended) return;
+          if (ev.type == "RUN_FINISHED" || ev.type == "RUN_ERROR") stop();
           onEvent(ev);
-          if (ev.type == "RUN_FINISHED" || ev.type == "RUN_ERROR") {
-            stop();
-            break;
-          }
         }
       };
-      es.onerror = () => {
-        if (ended || es.readyState != EventSource.CLOSED) return;
-        stop();
-        void req<QmSnapshot>("GET", `/api/runs/${encodeURIComponent(runId)}`).then(
-          ({ body }) => {
-            if (body.result || body.status == "done" || body.status == "failed") {
-              for (const ev of withConnections(qmTurnToServiceEvents(body.result ?? { status: body.status }, runId))) onEvent(ev);
-            } else onLost(`Lost ${name}'s run. Its answer is in ${name}.`);
-          },
-          () => onLost()
-        );
+      const open = () => {
+        es = new EventSource(`${base}${path}/events`, { withCredentials: true });
+        es.onmessage = (m) => {
+          if (ended) return;
+          tries = 0;
+          link(true);
+          let ev: QmEvent;
+          try {
+            ev = JSON.parse(m.data);
+          } catch {
+            return; // not an event of ours
+          }
+          hear(qmEventToServiceEvents(ev, runId));
+        };
+        // (The browser connects again by itself, unless the service answered with an error: then this does.)
+        es.onerror = () => {
+          if (ended) return;
+          link(false);
+          if (es.readyState == EventSource.CLOSED) void again();
+        };
       };
+      const again = async () => {
+        const r = await req<QmSnapshot>("GET", path).catch(() => null);
+        if (ended) return;
+        if (r?.status == 200) hear(qmSnapshotToServiceEvents(r.body, runId));
+        else if (r && [401, 403, 404].includes(r.status)) {
+          stop();
+          return onLost(`Lost ${name}'s run. Its answer is in ${name}.`);
+        }
+        if (!ended) timer = setTimeout(open, backoff(tries++));
+      };
+      open();
       return { close: stop };
     },
 
@@ -198,8 +236,10 @@ export function quartermasterAdapter(baseUrl: string, name: string, signal?: Abo
       return turnResult(r);
     },
 
-    async cancelRun(runId: string): Promise<void> {
-      await req("POST", `/api/runs/${encodeURIComponent(runId)}/signal`, { kind: "abort" }).catch(() => {});
+    async cancelRun(runId: string): Promise<boolean> {
+      const r = await req("POST", `/api/runs/${encodeURIComponent(runId)}/signal`, { kind: "abort" }).catch(() => null);
+      // (409: the run is over.)
+      return !!r && (r.status < 300 || r.status == 409);
     },
   };
 }

@@ -2,6 +2,10 @@
 // Drives any `AgentServiceAdapter` (Quartermaster first; AG-UI next without changing this controller or person-agent.ts).
 // Keeps one thread per (service, user, doc) in localStorage so closing and reopening a tab reattaches to background runs
 // or restores finished replies, and exposes past runs (`listRuns`) + thread switching + run cancellation.
+//
+// A message sent while a run goes joins it (`steer`), and waits in the log until the service says that its agent read it
+// (MESSAGES_READ). A run can end with one unread: the service then gives it a run of its own, which the pane follows
+// (`goOn`). The tab keeps the waiting messages (sessionStorage), as the service lists them nowhere: a reload shows them.
 
 import { historyStep, joinHistory, localMessage, type Reading, type HistoryEvent } from "./service-history";
 import { emptyLog, reduce, type LogEvent, type LogItem } from "../../contracts/http/agent-log";
@@ -30,6 +34,7 @@ import {
   type AgentServiceStartResult,
   type AgentServiceStream,
   type AgentServiceThreadSummary,
+  type ServiceMessage,
   type ServiceRunState,
 } from "./service-adapter";
 
@@ -45,8 +50,8 @@ export interface ServicePanelHooks {
   off(reason: string | null, signIn: string | undefined, retry: boolean): void;
   /** Updates the list of past runs/conversations and which threadRef is currently active. */
   runs(list: readonly AgentServiceThreadSummary[], current: string | null, scope: string | null): void;
-  /** Reports whether a remote run is currently active (enables the Stop button). */
-  activeRun(runId: string | null): void;
+  /** The remote run that is active (enables the Stop button), and what the pane says of it (null: that it works). */
+  activeRun(runId: string | null, status: string | null): void;
   /** Opens a page of the service (its sign-in, a connection) in a small window of its own; null if the browser opened none. */
   open(url: string): ServiceWindow | null;
 }
@@ -85,15 +90,52 @@ export function openServiceWindow(url: string): ServiceWindow | null {
 
 /** How often the panel asks the service (who the browser is; whether it runs again), while the window is open. */
 export const CONNECT_POLL_MS = 1000;
+/** How many times, a second apart, the panel looks for the run that takes on a message the last run never read. */
+const GO_ON_TRIES = 20;
+const STOPPING = "Stopping…";
+/** How far this machine's clock and the service's may be apart (ms). */
+const CLOCK_SKEW_MS = 60_000;
+
+/**
+ * A message of this tab's that the service's agent may not have read. `ts`: the service's mark for it; null: its receipt
+ * was lost. `at`: the service recorded it then or later (ms).
+ */
+interface Sent {
+  readonly id: string;
+  readonly text: string;
+  readonly ts: string | null;
+  readonly at: number;
+  /** The runs that earlier messages began: the history and the run's stream both tell of each one. */
+  readonly used?: readonly string[];
+}
+
+/** `m`, which the service's agent has read, is `s`: by its mark, or, where one has none (a new run's), by its words since then. */
+const isSent = (s: Sent, m: ServiceMessage) =>
+  s.ts && m.ts ? s.ts === m.ts : s.text.trim() === m.text.trim() && m.at >= s.at && !(m.run && s.used?.includes(m.run));
+/** Those of `sent` that `messages` has, and the rest. Each message is one of them at most: a person can send the same words twice. */
+function heardOf(sent: readonly Sent[], messages: readonly ServiceMessage[]) {
+  const read: Sent[] = [];
+  let left = sent;
+  for (const m of messages) {
+    const s = left.find((s) => isSent(s, m));
+    if (!s) continue;
+    read.push(s);
+    left = left.flatMap((x) => (x === s ? [] : m.run ? { ...x, used: [...(x.used ?? []), m.run] } : x));
+  }
+  return { read, left };
+}
 
 export interface ServicePanel {
   readonly adapter: AgentServiceAdapter;
   load(): Promise<void>;
   /** null: accepted. A reason: refused. undefined: no confirmation, so do not retry. */
   send(text: string, page: string | null, id: string): Promise<string | null | undefined>;
-  cancel(): void;
+  /** Asks the service to stop the run; the pane says when it can't. */
+  cancel(): Promise<void>;
   reset(): void;
   selectThread(threadRef: string): Promise<void>;
+  /** The person is back at the tab: a run that the service began meanwhile shows. */
+  look(): Promise<void>;
   refreshRuns(): Promise<void>;
   /**
    * The person's answer to an approval, or their press on a card: Connect opens the window in this press, and the
@@ -129,6 +171,9 @@ export function servicePanel(
     version: number;
     run: { id: string; state: ServiceRunState } | null;
     cards: Map<string, AgentServiceConnection>;
+    sent: readonly Sent[];
+    /** What the service's agent has read, as last heard. */
+    heard: readonly ServiceMessage[];
   };
   const threads = new Map<string, Thread>();
   let current: Thread | null = null;
@@ -139,6 +184,9 @@ export function servicePanel(
   let threadRef: string | null = null;
   let activeRunId: string | null = null;
   let stream: AgentServiceStream | null = null;
+  let stopping = false;
+  /** Messages go one at a time, in the order the person sent them. */
+  let line: Promise<unknown> = Promise.resolve();
   let cachedRuns: AgentServiceThreadSummary[] = [];
   let conn: ConnectState = { at: "checking" };
   let win: ServiceWindow | null = null;
@@ -169,9 +217,39 @@ export function servicePanel(
     }
   };
 
+  const sentKey = (scope: string) => `erga:service-sent:${scope}`;
+  function readSent(scope: string): readonly Sent[] {
+    try {
+      return JSON.parse(sessionStorage.getItem(sentKey(scope)) ?? "[]") as Sent[];
+    } catch {
+      return [];
+    }
+  }
+  /** The messages that wait, kept for this tab's next page. (One with a lost receipt is its row's: agent-chat.ts.) */
+  function setSent(thread: Thread, sent: readonly Sent[]) {
+    thread.sent = sent;
+    try {
+      const kept = sent.filter((s) => s.ts);
+      if (kept.length) sessionStorage.setItem(sentKey(thread.scope), JSON.stringify(kept));
+      else sessionStorage.removeItem(sentKey(thread.scope));
+    } catch {
+      /* private window */
+    }
+  }
+  const waits = (thread: Thread) => thread.sent.some((s) => s.ts);
+
+  /** The service's agent has read `messages`: each one of this tab's takes its place in the log. */
+  function read(thread: Thread, messages: readonly ServiceMessage[]) {
+    thread.heard = messages;
+    const { read, left } = heardOf(thread.sent, messages);
+    if (read.length) setSent(thread, left);
+    for (const s of read) apply(thread, s.ts ? { t: "read", id: s.id } : { t: "user", text: s.text, id: s.id });
+  }
+
   function setActiveRun(id: string | null) {
     activeRunId = id;
-    hooks.activeRun(id);
+    stopping = false;
+    hooks.activeRun(id, null);
   }
 
   function detach() {
@@ -192,16 +270,43 @@ export function servicePanel(
       if (ev.type == "CONNECT_REQUEST") {
         apply(thread, shown(card(ev.connection, thread.cards)));
       }
+      if (ev.type == "MESSAGES_READ") read(thread, ev.messages);
       const next = serviceRunStep(cur, ev);
       cur = next.run;
-      for (const out of next.out) apply(thread, out);
+      // (With a message unread, the work goes on: goOn.)
+      for (const out of next.out) if (out.t != "busy" || out.busy || !waits(thread)) apply(thread, out);
     }
     return cur;
   }
 
-  function follow(runId: string) {
+  /** The run ended before it read a message, and the service gives that message a run of its own: finds it. */
+  async function goOn(thread: Thread) {
+    const ticket = generation;
+    let began = false;
+    for (let n = 0; n < GO_ON_TRIES; n++) {
+      if (n) await tick();
+      if (ticket !== generation || activeRunId || !waits(thread)) return;
+      const state = await adapter.loadThread(threadRef!);
+      if (ticket !== generation || activeRunId) return;
+      // (A run that has the message and isn't active began as this looked, or is over: the next look tells.)
+      const has = state.heard.some((m) => thread.sent.some((s) => isSent(s, m)));
+      if (state.activeRunId || (began && has))
+        return history(thread, { t: "read", snapshot: { generation, version: thread.version, checked: true, state } });
+      began = has;
+    }
+    const last = thread.sent.filter((s) => s.ts).at(-1);
+    if (last) {
+      apply(thread, { t: "read", id: last.id });
+      apply(thread, { t: "error", text: `${adapter.name} may not have read your last message. Check before you send it again.` });
+    }
+    setSent(thread, []);
+    apply(thread, { t: "busy", busy: false });
+  }
+
+  function follow(runId: string, said?: readonly string[]) {
     const thread = current!;
-    const run = thread.run?.id === runId ? thread.run : { id: runId, state: newServiceRun() };
+    if (stream && activeRunId === runId) return;
+    const run = thread.run?.id === runId ? thread.run : { id: runId, state: newServiceRun(said) };
     thread.run = run;
     detach();
     setActiveRun(runId);
@@ -217,6 +322,7 @@ export function servicePanel(
           stream = null;
           setActiveRun(null);
           void refreshRuns();
+          if (waits(thread)) void goOn(thread);
         }
       },
       (reason) => {
@@ -224,9 +330,12 @@ export function servicePanel(
         thread.run = null;
         stream = null;
         setActiveRun(null);
-        if (run.state.status == "done") return;
-        if (reason) apply(thread, { t: "error", text: reason });
+        apply(thread, { t: "error", text: reason });
         apply(thread, { t: "busy", busy: false });
+      },
+      (up) => {
+        if (stream !== handle || current !== thread) return;
+        hooks.activeRun(runId, up ? (stopping ? STOPPING : null) : "Reconnecting…");
       }
     );
     stream = handle;
@@ -275,17 +384,30 @@ export function servicePanel(
         .then((fresh) => history(thread, { t: "read", snapshot: { ...show, checked: true, state: fresh.items.length ? fresh : state } }));
       return;
     }
-    const items = joinHistory(thread.log.items, state.items);
+    // (The messages that wait go on again below.)
+    const items = joinHistory(
+      thread.log.items.filter((m) => m.kind != "user" || !thread.sent.some((s) => s.id === m.id)),
+      state.items
+    );
+    const run = stale ? activeRunId : state.activeRunId;
     if (state.items.length && !items.some(localMessage)) {
       cards.clear();
       items.push(...state.connections.map((c) => card(c)));
+      // The log is the service's now: its stream goes on from there.
+      if (!activeRunId) thread.run = null;
     }
+    const { read: known, left } = heardOf(thread.sent, state.heard);
+    thread.heard = state.heard;
+    setSent(thread, left);
+    for (const { id, text, ts } of thread.sent) if (ts) items.push({ kind: "user", text, id, waiting: "step" });
     thread.log.items = items;
-    const run = stale ? activeRunId : state.activeRunId;
     if (!run) thread.run = null;
-    thread.log.busy = !!run;
+    thread.log.busy = !!run || waits(thread);
     paint(thread);
-    if (run && !activeRunId) follow(run);
+    // (The history has the message now: its row, unsure until here, goes.)
+    for (const { id } of known) hooks.apply({ t: "read", id });
+    if (run && !activeRunId) follow(run, state.said);
+    else if (!run && waits(thread)) void goOn(thread);
   }
 
   function select(target: string) {
@@ -305,6 +427,8 @@ export function servicePanel(
       version: 0,
       run: null,
       cards: new Map(),
+      sent: readSent(scope),
+      heard: [],
     };
     threads.set(scope, thread);
     current = thread;
@@ -419,14 +543,47 @@ export function servicePanel(
     return false;
   }
 
+  async function load() {
+    const ticket = ++checking;
+    const id = await identity();
+    if (ticket === checking) await step({ t: "identity", id });
+  }
+
+  /** Sends one message to `target`, the thread that the pane had when the person sent it. */
+  async function post(thread: Thread, who: string | null, target: string, text: string, page: string | null, id: string) {
+    // The browser may have changed service accounts in another tab. This check
+    // covers an explicit retry too, which must never follow the new sign-in.
+    const account = await identity();
+    if (thread !== current) return "The conversation changed";
+    if (!account.ok || account.user !== who) {
+      if (account.ok || !account.unreachable) await step({ t: "identity", id: account });
+      return account.ok ? "The account changed" : account.reason;
+    }
+    const began = Math.max(Date.now() - CLOCK_SKEW_MS, ...thread.heard.map((m) => m.at + 1));
+    const res = await adapter.startRun({ threadRef: target, text, page, origin: location.origin, connector, idempotencyKey: id });
+    if (!res.ok && !res.unconfirmed) {
+      if (res.unauthorized && current === thread) void load();
+      return res.reason;
+    }
+    // A call that waited for the person's answer: the message was the answer, and it was no.
+    for (const m of thread.log.items.filter((m) => m.kind == "tool" && m.status == "asking" && !thread.cards.has(m.id)))
+      if (res.ok && m.kind == "tool")
+        apply(thread, { t: "tool", id: m.id, name: m.name, path: m.path, status: "error", detail: "Not approved." });
+    const steer = res.ok && "runId" in res ? res.steer : undefined;
+    const ts = steer?.ts ?? null;
+    const sent: Sent = { id, text, ts, at: steer?.at || began };
+    // (The run's stream may have said that its agent read it, before this answer came.)
+    const unread = (!res.ok || ts) && !thread.heard.some((m) => isSent(sent, m));
+    if (unread) setSent(thread, [...thread.sent, sent]);
+    if (!res.ok && unread) return undefined;
+    apply(thread, { t: "user", text, id, ...(unread ? { waiting: "step" as const } : {}) });
+    if (res.ok) handleStart(thread, res);
+    return null;
+  }
+
   return {
     adapter,
-
-    async load() {
-      const ticket = ++checking;
-      const id = await identity();
-      if (ticket === checking) await step({ t: "identity", id });
-    },
+    load,
 
     async send(text, page, id) {
       const thread = current;
@@ -434,30 +591,34 @@ export function servicePanel(
       const who = user,
         target = threadRef;
       history(thread, { t: "post" });
+      const sent = line.then(() => post(thread, who, target, text, page, id));
+      line = sent.catch(() => undefined);
       try {
-        // The browser may have changed service accounts in another tab. This check
-        // covers an explicit retry too, which must never follow the new sign-in.
-        const account = await identity();
-        if (thread !== current) return "The conversation changed";
-        if (!account.ok || account.user !== who) {
-          if (account.ok || !account.unreachable) await step({ t: "identity", id: account });
-          return account.ok ? "The account changed" : account.reason;
-        }
-        const res = await adapter.startRun({ threadRef: target, text, page, origin: location.origin, connector, idempotencyKey: id });
-        if (!res.ok) {
-          if (res.unauthorized && current === thread) void this.load();
-          return res.unconfirmed ? undefined : res.reason;
-        }
-        apply(thread, { t: "user", text, id });
-        handleStart(thread, res);
-        return null;
+        return await sent;
       } finally {
         history(thread, { t: "settled" });
       }
     },
 
-    cancel() {
-      if (activeRunId) void adapter.cancelRun(activeRunId);
+    async look() {
+      const thread = current;
+      if (!thread || !threadRef || activeRunId || conn.at != "connected") return;
+      const read = { generation, version: thread.version, checked: false };
+      const state = await adapter.loadThread(threadRef);
+      if (state.activeRunId && !activeRunId) history(thread, { t: "read", snapshot: { ...read, state } });
+    },
+
+    async cancel() {
+      const id = activeRunId,
+        thread = current;
+      if (!id || !thread) return;
+      stopping = true;
+      hooks.activeRun(id, STOPPING);
+      const took = await adapter.cancelRun(id);
+      if (took || activeRunId !== id) return;
+      stopping = false;
+      hooks.activeRun(id, null);
+      apply(thread, { t: "error", text: `Couldn't stop ${adapter.name}. It's still working.` });
     },
 
     reset() {
@@ -485,7 +646,7 @@ export function servicePanel(
       const res = await adapter.sendReply(requestId, approved, crypto.randomUUID());
       if (ticket !== generation) return null;
       if (!res.ok) {
-        if (res.unauthorized) void this.load();
+        if (res.unauthorized) void load();
         return res.reason;
       }
       apply(thread, {

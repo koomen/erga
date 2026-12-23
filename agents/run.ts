@@ -19,7 +19,7 @@ import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import { fileRefs, messageContent, type Attachment } from "../shared/attach";
 import { noMarks } from "../shared/page-report";
-import { emptyLog, reduce, stamp, type Log, type LogEvent } from "../contracts/http/agent-log";
+import { emptyLog, endOf, reduce, stamp, type Log, type LogEvent } from "../contracts/http/agent-log";
 import { resultImage, resultText, toolMessage, type AgentTool, type ToolOutput } from "./agent-tool";
 import {
   ASK_LOST,
@@ -316,6 +316,8 @@ export function startLoop(opts: LoopOptions): AgentLoop {
         messages = [...messages, m];
         yield* Effect.promise(() => checkpoints.took(m));
       }
+      // The model has every message now, also those that waited when a restart cut the run off.
+      for (const item of log.items.slice(endOf(log))) if (item.kind == "user" && item.id) emit({ t: "read", id: item.id });
       const s = side,
         c = cfg;
       if (!s || !c) return null;
@@ -476,8 +478,16 @@ export function startLoop(opts: LoopOptions): AgentLoop {
       return true;
     },
     prompt(text, context, files, id) {
-      emit({ t: "user", text, ...(files.length ? { files: fileRefs(files) } : {}), ...(id ? { id } : {}) });
       const s = side;
+      // During a run it waits for the step under way (its `read`, in the run).
+      const waits = id && s && cfg && (now.at == "running" || now.at == "resuming");
+      emit({
+        t: "user",
+        text,
+        ...(files.length ? { files: fileRefs(files) } : {}),
+        ...(id ? { id } : {}),
+        ...(waits ? { waiting: "step" as const } : {}),
+      });
       if (!s || !cfg) {
         emit({ t: "error", text: "The agent is off." });
         return;

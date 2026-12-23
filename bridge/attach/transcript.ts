@@ -5,6 +5,7 @@
 // Mirrors BOTH turns started from Erga's browser pane (deduplicating the user
 // bubble that Erga already displayed) AND turns typed directly in the terminal
 // (emitting `{ t: "user", text }` so the full conversation appears in the pane).
+// A steer's echo is the moment the agent read it (`{ t: "read", id }`): the pane shows it as waiting until then.
 
 import { closeSync, existsSync, openSync, readSync, statSync, watch, type FSWatcher } from "node:fs";
 import { dirname } from "node:path";
@@ -16,11 +17,17 @@ export interface TrackedTool {
   readonly path: string | null;
 }
 
+/** A pane message sent into a running turn, until its echo. Only its full tagged text is its echo. */
+export interface Steer {
+  readonly id: string;
+  readonly text: string;
+}
+
 export interface MirrorState {
   /** A turn seen on the attached Codex rollout, with the pane's tagged steers still awaiting an echo. */
-  readonly codexTurn?: { readonly id: string; readonly steers: readonly { readonly text: string }[] };
-  /** Only a full tagged echo of a steer in this turn belongs to the pane. */
-  readonly steers: readonly { readonly text: string }[];
+  readonly codexTurn?: { readonly id: string; readonly steers: readonly Steer[] };
+  /** The other agents' steers. One that came too late for its turn starts the next: the turn's end keeps it. */
+  readonly steers: readonly Steer[];
   readonly finished: number;
   /** Normalized keys of prompts injected from Erga's browser pane, awaiting their transcript echo. */
   readonly pendingPanePrompts: readonly string[];
@@ -193,11 +200,19 @@ function isSyntheticCodexUser(text: string): boolean {
   return false;
 }
 
+/** The agent read a steer, in its turn or as the start of the next. */
+function handleSteerEcho(state: MirrorState, echo: Steer): MirrorStepResult {
+  return {
+    state: { ...state, steers: state.steers.filter((s) => s !== echo), busy: true, emittedText: false },
+    events: [{ t: "read", id: echo.id }, ...(state.busy ? [] : [{ t: "busy", busy: true } as const])],
+  };
+}
+
 function handleUserPrompt(state: MirrorState, text: string): MirrorStepResult {
   const cleaned = text.trim();
   if (!cleaned) return { state, events: [] };
   const echo = state.steers.find((s) => s.text === cleaned);
-  if (echo) return { state: { ...state, steers: state.steers.filter((s) => s !== echo) }, events: [] };
+  if (echo) return handleSteerEcho(state, echo);
   const match = consumePanePrompt(state.pendingPanePrompts, cleaned);
   if (match.matched) {
     // Erga's pane already showed the user bubble when Pete clicked Send.
@@ -227,7 +242,6 @@ function finishTurn(state: MirrorState, events: DriverEvent[]): MirrorStepResult
       ...state,
       // Count an end even when the tailer attached after a silent turn started.
       finished: state.finished + 1,
-      steers: [],
       busy: false,
       emittedText: false,
       tools: {},
@@ -245,6 +259,14 @@ function stepClaudeLine(state: MirrorState, obj: Record<string, unknown>): Mirro
     if (sub == "compact_boundary") return { state: { ...state, afterCompact: true }, events: [] };
     if (sub == "turn_duration") return finishTurn(state, []);
     return { state, events: [] };
+  }
+
+  // What Claude Code read in the middle of a turn, from the pane or typed in the terminal.
+  if (type == "attachment") {
+    const { type: kind, prompt, commandMode } = (obj.attachment ?? {}) as Record<string, unknown>;
+    if (kind != "queued_command" || commandMode != "prompt" || typeof prompt != "string" || isSyntheticClaudeUser(prompt))
+      return { state, events: [] };
+    return handleUserPrompt(state, prompt);
   }
 
   if (type == "user") {
@@ -285,6 +307,8 @@ function stepClaudeLine(state: MirrorState, obj: Record<string, unknown>): Mirro
           userTexts.push(b.text);
         }
       }
+      // Esc in the terminal: the turn is over.
+      if (userTexts[0]?.startsWith("[Request interrupted by user")) return finishTurn(state, events);
       if (userTexts.length && !state.afterCompact) {
         const merged = handleUserPrompt({ ...state, tools, afterCompact: false }, userTexts.join("\n"));
         return { state: merged.state, events: [...events, ...merged.events] };
@@ -363,7 +387,10 @@ function stepAntigravityLine(state: MirrorState, obj: Record<string, unknown>): 
 
   // `agy agentapi send-message` without --as-user may log as SYSTEM_MESSAGE or AGENT_MESSAGE containing our prompt.
   if ((type == "SYSTEM_MESSAGE" || source == "AGENT") && typeof obj.content == "string") {
-    const match = consumePanePrompt(state.pendingPanePrompts, obj.content);
+    const { content } = obj;
+    const echo = state.steers.find((s) => content.includes(s.text));
+    if (echo) return handleSteerEcho({ ...state, agyLastStep }, echo);
+    const match = consumePanePrompt(state.pendingPanePrompts, content);
     if (match.matched) {
       const events: DriverEvent[] = state.busy ? [] : [{ t: "busy", busy: true }];
       return { state: { ...state, pendingPanePrompts: match.remaining, busy: true, emittedText: false, agyLastStep }, events };
@@ -503,7 +530,7 @@ function stepCodexLine(state: MirrorState, obj: Record<string, unknown>): Mirror
         if (turn && echo) {
           // Only the full tagged pane text matches. An identical untagged terminal message still belongs in the log.
           const steers = turn.steers.filter((s) => s !== echo);
-          return { state: { ...state, codexTurn: { ...turn, steers } }, events: [] };
+          return { state: { ...state, emittedText: false, codexTurn: { ...turn, steers } }, events: [{ t: "read", id: echo.id }] };
         }
         return handleUserPrompt(state, text);
       }

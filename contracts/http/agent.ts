@@ -82,7 +82,7 @@ export const AgentState = Schema.Struct({
   disconnected: Schema.optional(Schema.Boolean),
   /** The disconnected agent's bridge restarts for an update (it said so as it closed: BRIDGE_UPDATING). */
   updating: Schema.optional(Schema.Boolean),
-  /** The agent takes a message into the turn that runs, and says so (POST /api/agent's `steer`); else one is refused. */
+  /** The agent takes a message into the turn that runs; for another, Erga keeps it for the turn's end. */
   steer: Schema.optional(Schema.Boolean),
   models: Schema.optional(Schema.Array(AgentModelOption)),
   log: Schema.optional(LogCodec),
@@ -93,7 +93,7 @@ export type AgentState = typeof AgentState.Type;
 
 /** POST /api/agent payload: a message, optional page context, attachments, tab message id, and editor context. */
 export const PromptBody = Schema.Struct({
-  /** A person retrying an ordinary send after sign-in. Never steer or follow a changed destination. */
+  /** A person's Try again after sign-in: the conversation it was for. It goes to no other. */
   retry: Schema.optional(
     Schema.Struct({ thread: Schema.String, choice: Schema.NullOr(Schema.String), first: Schema.NullOr(Schema.Number) })
   ),
@@ -102,11 +102,6 @@ export const PromptBody = Schema.Struct({
   files: Schema.optional(Schema.Unknown),
   id: Schema.optional(Schema.Unknown),
   page: Schema.optional(Schema.Unknown),
-  /**
-   * The pane's message while the agent works: into the turn that runs now, or refused (409), never held for the next;
-   * with no answer from the agent in time, `unconfirmed` (it may still take it).
-   */
-  steer: Schema.optional(Schema.Boolean),
 });
 export type PromptBody = typeof PromptBody.Type;
 
@@ -140,8 +135,8 @@ export const PersonKeySchema = Schema.Struct({
   canStore: Schema.Boolean,
 });
 
-/** POST /api/agent answer: sent; for a steer, the agent has it, or (`unconfirmed`) it didn't say so in time. */
-export const PromptOk = Schema.Struct({ ok: Schema.Literal(true), unconfirmed: Schema.optional(Schema.Literal(true)) });
+/** POST /api/agent answer: the thread has the message, which says there what it waits for (agent-log.ts, Waiting). */
+export const PromptOk = Schema.Struct({ ok: Schema.Literal(true) });
 export const ControlOk = Schema.Struct({
   ok: Schema.Literal(true),
   enabled: Schema.optional(Schema.Boolean),

@@ -152,6 +152,37 @@ describe("serviceRunStep AG-UI state machine and Quartermaster translators", () 
     ]);
   });
 
+  test("adds what the stream did not give of a run's answer, and never cuts it", () => {
+    const after = (text: string, reply: string) =>
+      serviceRunStep(serviceRunStep(newServiceRun(), { type: "TEXT_MESSAGE_CONTENT", delta: text }).run, { type: "REPLY", text: reply })
+        .out;
+    const added = (delta: string) => [{ t: "text", delta }] as LogEvent[];
+    expect(after("Looking.\n\nAll the pa", "All the pages are tidy.")).toEqual(added("ges are tidy."));
+    // The service writes its own host into its answer's links.
+    expect(after("Done: [the page](/files/a).", "Done: [the page](https://agent.example.com/files/a).")).toEqual([]);
+    // The same characters by chance: at the text's end, and at the start of an earlier line.
+    expect(after("Now **the title**", "**Done:** both.")).toEqual(added("\n\n**Done:** both."));
+    expect(after("I have updated the document index.", "I have updated the document, and the title.")).toEqual(
+      added("\n\nI have updated the document, and the title.")
+    );
+  });
+
+  test("a long run's text, whose start the service no longer has, goes on where it was", () => {
+    let run = newServiceRun();
+    const says = (partial: string, partialStartOffset: number) =>
+      qmEventToServiceEvents({
+        type: "CUSTOM",
+        name: "run",
+        value: { status: "running", result: null, partial, partialStartOffset },
+      }).flatMap((ev) => {
+        const next = serviceRunStep(run, ev);
+        run = next.run;
+        return next.out;
+      });
+    expect(says("the middle", 100)).toEqual([{ t: "text", delta: "the middle" }]);
+    expect(says("middle, the end", 104)).toEqual([{ t: "text", delta: ", the end" }]);
+  });
+
   test("extracts Erga tool ops and file paths from MCP and catalog calls, and only collapses retries on the same file", () => {
     expect(serviceCallOf("erga__documents", { args: { op: "read", path: "notes.html", document: "ada/doc" } })).toEqual({
       name: "read",
@@ -238,7 +269,8 @@ describe("servicePanel adapter-agnostic controller", () => {
         { kind: "assistant", text: "Old answer" },
       ],
       activeRunId: null,
-      pendingApprovals: [],
+      said: [],
+      heard: [],
       connections: [],
     });
 
@@ -255,7 +287,7 @@ describe("servicePanel adapter-agnostic controller", () => {
         return runs;
       },
       async loadThread(ref) {
-        return threads.get(ref) ?? { items: [], activeRunId: null, pendingApprovals: [], connections: [] };
+        return threads.get(ref) ?? { items: [], activeRunId: null, said: [], heard: [], connections: [] };
       },
       async startRun(input): Promise<AgentServiceStartResult> {
         runs = [{ id: "s-new", threadRef: input.threadRef, title: input.text }, ...runs];
@@ -281,6 +313,7 @@ describe("servicePanel adapter-agnostic controller", () => {
       },
       async cancelRun(runId) {
         cancelled.push(runId);
+        return true;
       },
     };
 
@@ -339,7 +372,8 @@ describe("servicePanel adapter-agnostic controller", () => {
     threads.set(firstThread, {
       items: [{ kind: "user", text: "Edit intro" }],
       activeRunId: "run-42",
-      pendingApprovals: [],
+      said: [],
+      heard: [],
       connections: [],
     });
     await panel.load();
@@ -477,13 +511,14 @@ describe("the Connect card and its sign-in window", () => {
       loadThread: async () => ({
         items: [{ kind: "assistant", text: "Welcome back" }],
         activeRunId: null,
-        pendingApprovals: [],
+        said: [],
+        heard: [],
         connections: [],
       }),
       startRun: async () => ({ ok: false, reason: "no" }),
       streamRun: () => ({ close() {} }),
       sendReply: async () => ({ ok: false, reason: "no" }),
-      cancelRun: async () => {},
+      cancelRun: async () => true,
     };
     const opened: string[] = [];
     const win = {
@@ -644,7 +679,7 @@ describe("connection cards: a run that needs a connection", () => {
     let looks = 0;
     let goesOnAt = -1;
     let then: Partial<AgentServiceThreadState> = {};
-    let thread: AgentServiceThreadState = { items: [asks], activeRunId: null, pendingApprovals: [], connections: [] };
+    let thread: AgentServiceThreadState = { items: [asks], activeRunId: null, said: [], heard: [], connections: [] };
     const followed: string[] = [];
     const adapter: AgentServiceAdapter = {
       kind: "quartermaster",
@@ -669,7 +704,7 @@ describe("connection cards: a run that needs a connection", () => {
         return { close() {} };
       },
       sendReply: async () => ({ ok: false, reason: "not an approval" }),
-      cancelRun: async () => {},
+      cancelRun: async () => true,
     };
     const opened: string[] = [];
     const win = {
@@ -731,7 +766,7 @@ describe("connection cards: a run that needs a connection", () => {
     expect(await panel.answer(card.id, true)).toBe("not an approval");
 
     // A run so short that no look saw it: the thread's end is not what it was, so the window closes and the thread shows.
-    thread = { items: [asks], activeRunId: null, pendingApprovals: [], connections: [google] };
+    thread = { items: [asks], activeRunId: null, said: [], heard: [], connections: [google] };
     await panel.selectThread("web:ada:other");
     goesOnAt = looks + 3;
     then = { items: [asks, added], connections: [] };
@@ -805,12 +840,12 @@ describe("one person on both sides", () => {
       listRuns: async () => [],
       loadThread: async () => {
         loads++;
-        return { items: [{ kind: "assistant", text: "Ada's thread" }], activeRunId: null, pendingApprovals: [], connections: [] };
+        return { items: [{ kind: "assistant", text: "Ada's thread" }], activeRunId: null, said: [], heard: [], connections: [] };
       },
       startRun: async () => ({ ok: false, reason: "no" }),
       streamRun: () => ({ close() {} }),
       sendReply: async () => ({ ok: false, reason: "no" }),
-      cancelRun: async () => {},
+      cancelRun: async () => true,
     };
     const opened: string[] = [];
     const win = {
@@ -884,12 +919,12 @@ describe("one person on both sides", () => {
       listRuns: async () => [],
       loadThread: async () => {
         loads++;
-        return { items: [{ kind: "assistant", text: "Carol's thread" }], activeRunId: null, pendingApprovals: [], connections: [] };
+        return { items: [{ kind: "assistant", text: "Carol's thread" }], activeRunId: null, said: [], heard: [], connections: [] };
       },
       startRun: async () => ({ ok: false, reason: "no" }),
       streamRun: () => ({ close() {} }),
       sendReply: async () => ({ ok: false, reason: "no" }),
-      cancelRun: async () => {},
+      cancelRun: async () => true,
     };
     let items: LogItem[] = [];
     let off: string | null = "?";
@@ -976,7 +1011,8 @@ describe("quartermasterAdapter HTTP/SSE wire mapping", () => {
       expect(loaded).toEqual({
         items: [{ kind: "user", text: "Hi", id: "history:1" }],
         activeRunId: null,
-        pendingApprovals: [],
+        said: [],
+        heard: [{ text: "Hi", at: 0 }],
         connections: [],
       });
 
@@ -997,6 +1033,7 @@ describe("quartermasterAdapter HTTP/SSE wire mapping", () => {
       const stream = qm.streamRun(
         "r99",
         (ev) => seen.push(ev),
+        () => {},
         () => {}
       );
       expect(esBox.cur?.url).toBe("https://qm.example.com/api/runs/r99/events");

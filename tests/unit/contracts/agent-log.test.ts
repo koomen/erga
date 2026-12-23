@@ -29,6 +29,10 @@ test("a turn's end says why there's no reply: an error, a call that waits for th
     "Its turn ended with no reply here."
   );
   expect(turnEnded(log(user, { kind: "error", text: "The model is overloaded." }))).toBe("It stopped: The model is overloaded.");
+  // The person's next message: sent while that turn ran, and never read; or after it, for a turn of its own.
+  const stopped = { kind: "error", text: "The model is overloaded.", at: 5 } as const;
+  expect(turnEnded(log(user, stopped, { ...user, at: 4 }))).toBe("It stopped: The model is overloaded.");
+  expect(turnEnded(log(user, stopped, { ...user, at: 6 }))).toBe("Its turn ended with no reply here.");
   expect(turnEnded(log(user, { kind: "tool", id: "1", name: "edit", path: null, status: "asking" }))).toBe(
     "It waits for your answer in your agent panel."
   );

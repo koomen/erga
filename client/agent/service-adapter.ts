@@ -54,16 +54,31 @@ export interface AgentServiceConnection {
   readonly what: string;
 }
 
-/** Loaded state of one thread: transcript items, any active run still executing, pending approvals and connections. */
+/**
+ * A message of the person's that the service's agent has read. `ts`: the service's own mark for one that joined a run
+ * (AgentServiceStartResult's `steer`); `at`: when the service recorded it (ms).
+ */
+export interface ServiceMessage {
+  readonly text: string;
+  readonly ts?: string;
+  readonly at: number;
+  /** The run that it began. */
+  readonly run?: string;
+}
+
+/** Loaded state of one thread: transcript items (a pending approval's too), any active run still executing, and connections. */
 export interface AgentServiceThreadState {
   readonly items: LogItem[];
   readonly activeRunId: string | null;
-  readonly pendingApprovals: AgentServiceApproval[];
+  /** The texts of the active run that `items` has already: its stream starts with them again. */
+  readonly said: readonly string[];
+  /** The person's messages in the history. */
+  readonly heard: readonly ServiceMessage[];
   /** The connections that the thread's last answer asked for; none while a run is active. */
   readonly connections: readonly AgentServiceConnection[];
 }
 
-/** Inputs to start a run (or send a follow-up/steering message) on a thread. */
+/** Inputs to start a run, or to send a message into the run that goes, on a thread. */
 export interface AgentServiceStartInput {
   readonly threadRef: string;
   readonly text: string;
@@ -73,9 +88,13 @@ export interface AgentServiceStartInput {
   readonly idempotencyKey: string;
 }
 
-/** Result of starting a run or answering a pending approval: either an async runId to stream, or terminal events. */
+/**
+ * Result of starting a run or answering a pending approval: either an async runId to stream, or terminal events.
+ * `steer`: the message joined a run that was going, and its agent reads it when the step under way ends; the service's
+ * own mark for it (ServiceMessage's `ts`).
+ */
 export type AgentServiceStartResult =
-  | { readonly ok: true; readonly runId: string }
+  | { readonly ok: true; readonly runId: string; readonly steer?: { readonly ts: string; readonly at: number } }
   | { readonly ok: true; readonly events: AgentServiceEvent[] }
   | { readonly ok: false; readonly reason: string; readonly unauthorized?: boolean; readonly unconfirmed?: true };
 
@@ -85,6 +104,10 @@ export type AgentServiceEvent =
   | { readonly type: "TEXT_MESSAGE_START"; readonly messageId: string }
   | { readonly type: "TEXT_MESSAGE_CONTENT"; readonly messageId?: string; readonly delta: string; readonly offset?: number }
   | { readonly type: "TEXT_MESSAGE_END"; readonly messageId: string }
+  /** The run's answer, whole: what the stream did not give of it shows. */
+  | { readonly type: "REPLY"; readonly text: string }
+  /** The person's messages that the run's agent has read, all of them each time. */
+  | { readonly type: "MESSAGES_READ"; readonly messages: readonly ServiceMessage[] }
   | { readonly type: "REASONING_MESSAGE_CONTENT"; readonly delta: string }
   | {
       readonly type: "TOOL_CALL_START";
@@ -115,16 +138,24 @@ export interface AgentServiceAdapter {
   identify(): Promise<AgentServiceIdentity>;
   /** Lists past conversations/runs for the signed-in user, newest first. */
   listRuns(limit?: number): Promise<AgentServiceThreadSummary[]>;
-  /** Loads transcript history, any currently active runId, and pending approvals for `threadRef`. */
+  /** Loads transcript history and any currently active runId for `threadRef`. */
   loadThread(threadRef: string): Promise<AgentServiceThreadState>;
-  /** Starts a new run (or sends a follow-up message) on `input.threadRef`. */
+  /** Sends a message on `input.threadRef`: into the run that goes, at its next step, or as a new run. */
   startRun(input: AgentServiceStartInput): Promise<AgentServiceStartResult>;
-  /** Subscribes to live AG-UI-aligned events for `runId`. */
-  streamRun(runId: string, onEvent: (ev: AgentServiceEvent) => void, onLost: (reason?: string) => void): AgentServiceStream;
+  /**
+   * Subscribes to live AG-UI-aligned events for `runId`, and connects again when the connection drops (`onLink` hears
+   * both). `onLost`: the service no longer gives this run.
+   */
+  streamRun(
+    runId: string,
+    onEvent: (ev: AgentServiceEvent) => void,
+    onLost: (reason: string) => void,
+    onLink: (up: boolean) => void
+  ): AgentServiceStream;
   /** Sends a reply to a pending approval/interrupt request. */
   sendReply(requestId: string, approved: boolean, idempotencyKey: string): Promise<AgentServiceStartResult>;
-  /** Cancels an in-flight run on the service. */
-  cancelRun(runId: string): Promise<void>;
+  /** Asks the service to stop a run: whether it took the request (or the run was over). */
+  cancelRun(runId: string): Promise<boolean>;
 }
 
 // ---------------------------------------------------------------- pure run state machine
@@ -141,11 +172,14 @@ export interface ServiceToolCall {
 /** Explicit state of one active run as the panel follows its AG-UI-aligned event stream. */
 export interface ServiceRunState {
   readonly status: "idle" | "running" | "done";
-  readonly textLen: number;
+  /** The run's text so far. */
+  readonly text: string;
+  /** Texts of the run that the log had before its stream began (AgentServiceThreadState's `said`). */
+  readonly said: readonly string[];
   readonly tools: Record<string, ServiceToolCall>;
 }
 
-export const newServiceRun = (): ServiceRunState => ({ status: "idle", textLen: 0, tools: {} });
+export const newServiceRun = (said: readonly string[] = []): ServiceRunState => ({ status: "idle", text: "", said, tools: {} });
 
 const str = (v: unknown) => (typeof v == "string" ? v : "");
 
@@ -191,6 +225,30 @@ function past(have: number, from: number, s: string): string {
   return end <= have ? "" : s.slice(Math.max(0, have - from));
 }
 
+/** The start of a run's `text` that the log has: up to the end of the last of the texts `said`, in their order. */
+function known(text: string, said: readonly string[]): string {
+  let end = 0;
+  for (const s of said) {
+    const at = text.indexOf(s.trim(), end);
+    if (at >= 0) end = at + s.trim().length;
+  }
+  return text.slice(0, end);
+}
+
+/** `text` with each link's address from its path on: a service writes its own host into its answer's links. */
+const hostless = (text: string) => text.replace(/\]\(https?:\/\/[^\s/)]+(?=\/)/g, "](");
+
+/** What the run's `text` does not have of its answer: the rest of it, or all of it. */
+function unsaid(text: string, reply: string): string {
+  const said = text.trimEnd();
+  if (!said) return reply;
+  if (hostless(said).includes(hostless(reply.trim()))) return "";
+  // (The answer starts a paragraph: the same few characters inside one are not its start.)
+  for (let n = Math.min(said.length, reply.length); n > 0; n--)
+    if (said.endsWith(reply.slice(0, n)) && (n == said.length || said.at(-n - 1) == "\n")) return reply.slice(n);
+  return `\n\n${reply}`;
+}
+
 /** Turns a pending approval into a LogEvent asking the user to Approve or Deny. */
 export const approvalAskEvent = (a: AgentServiceApproval): LogEvent => ({
   t: "tool",
@@ -211,16 +269,24 @@ export function serviceRunStep(run: ServiceRunState, ev: AgentServiceEvent): { r
     case "TEXT_MESSAGE_END":
       return { run: run.status == "idle" ? { ...run, status: "running" } : run, out: [] };
     case "TEXT_MESSAGE_CONTENT": {
-      const delta = ev.offset === undefined ? ev.delta : past(run.textLen, ev.offset, ev.delta);
-      if (!delta) return { run, out: [] };
+      // (A service that keeps only the end of a long text says where that end starts: the start is blank here.)
+      const from = ev.offset ?? 0;
+      const text = run.said.length ? " ".repeat(from) + known(ev.delta, run.said) : run.text.padEnd(from);
+      const delta = ev.offset === undefined ? ev.delta : past(text.length, ev.offset, ev.delta);
       return {
-        run: { ...run, status: "running", textLen: run.textLen + delta.length },
-        out: [{ t: "text", delta }],
+        run: { ...run, status: "running", text: text + delta, said: [] },
+        out: delta ? [{ t: "text", delta }] : [],
       };
+    }
+    case "REPLY": {
+      const delta = unsaid(run.text, ev.text);
+      return { run: { ...run, text: run.text + delta }, out: delta ? [{ t: "text", delta }] : [] };
     }
     case "REASONING_MESSAGE_CONTENT":
       return ev.delta ? { run: { ...run, status: "running" }, out: [{ t: "thinking", delta: ev.delta }] } : { run, out: [] };
     case "TOOL_CALL_START": {
+      // (A stream that connects again starts with the run's calls so far.)
+      if (run.tools[ev.toolCallId]) return { run, out: [] };
       const call = serviceCallOf(ev.toolCallName, ev.args);
       const entry: ServiceToolCall = { rawName: ev.toolCallName, ...call, argsBuf: "" };
       return {
@@ -268,8 +334,9 @@ export function serviceRunStep(run: ServiceRunState, ev: AgentServiceEvent): { r
     }
     case "APPROVAL_REQUEST":
       return { run: { ...run, status: "running" }, out: [approvalAskEvent(ev.approval)] };
-    // (The panel shows a connection's card itself: it keeps the address for the card's button.)
+    // (The panel shows a connection's card itself: it keeps the address for the card's button. It knows its messages too.)
     case "CONNECT_REQUEST":
+    case "MESSAGES_READ":
       return { run, out: [] };
     case "RUN_ERROR":
       return {
@@ -307,13 +374,20 @@ export interface QmTurn {
   reply?: string;
   reason?: string;
   stopped?: boolean;
+  steered?: boolean;
+  steerTs?: string;
   pendingApprovals?: AgentServiceApproval[];
 }
 
+/** A run as it is now: `partial`, its text so far; `input`, the message it began with; `activity`, what it did. */
 export interface QmSnapshot {
   status: string;
   result: QmTurn | null;
   partial?: string;
+  /** Where `partial` starts in the run's text: past 0 when the text is so long that its start is gone. */
+  partialStartOffset?: number;
+  input?: { text: string; createdAt: number };
+  activity?: { item?: QmItem }[];
 }
 
 /** Wire events emitted by Quartermaster's GET /api/runs/:id/events SSE stream. */
@@ -329,6 +403,9 @@ export type QmEvent =
 export interface QmItem {
   seq: number;
   kind: string;
+  createdAt?: number;
+  /** The run it belongs to. */
+  turnId?: string | null;
   text?: string | null;
   tool?: string | null;
   callId?: string | null;
@@ -341,11 +418,34 @@ export interface QmItem {
 /** Translates a terminal Quartermaster turn payload into normalized AG-UI-aligned AgentServiceEvents. */
 export function qmTurnToServiceEvents(t: QmTurn, runId = ""): AgentServiceEvent[] {
   const out: AgentServiceEvent[] = [];
-  if (t.reply) out.push({ type: "TEXT_MESSAGE_CONTENT", delta: t.reply, offset: 0 });
+  if (t.reply) out.push({ type: "REPLY", text: t.reply });
   for (const a of t.pendingApprovals ?? []) out.push({ type: "APPROVAL_REQUEST", approval: a });
   if (t.status == "failed" || t.status == "error") out.push({ type: "RUN_ERROR", message: t.reason || "The agent stopped" });
   else out.push({ type: "RUN_FINISHED", runId });
   return out;
+}
+
+/** The person's messages among Quartermaster's items: those a run began with, and those that joined one. */
+export const qmHeard = (items: readonly QmItem[]): ServiceMessage[] =>
+  items.flatMap((it) => {
+    if (it.kind != "UserMessage" && it.kind != "SteeringMessage") return [];
+    const ts = str(it.body?.ts);
+    return [{ text: str(it.body?.display) || str(it.text), at: it.createdAt ?? 0, ...(ts ? { ts } : { run: it.turnId ?? undefined }) }];
+  });
+
+/** Translates a Quartermaster run as it is now: its text so far, the messages its agent has read, and its end. */
+export function qmSnapshotToServiceEvents(snap: QmSnapshot, runId = ""): AgentServiceEvent[] {
+  const messages = [
+    ...(snap.input ? [{ text: snap.input.text, at: snap.input.createdAt, run: runId }] : []),
+    ...qmHeard((snap.activity ?? []).flatMap((a) => a.item ?? [])),
+  ];
+  return [
+    ...(snap.partial ? [{ type: "TEXT_MESSAGE_CONTENT" as const, delta: snap.partial, offset: snap.partialStartOffset ?? 0 }] : []),
+    ...(messages.length ? [{ type: "MESSAGES_READ" as const, messages }] : []),
+    ...(snap.result || snap.status == "done" || snap.status == "failed"
+      ? qmTurnToServiceEvents(snap.result ?? { status: snap.status }, runId)
+      : []),
+  ];
 }
 
 /** Translates one Quartermaster SSE event into zero or more normalized AgentServiceEvents. */
@@ -355,10 +455,7 @@ export function qmEventToServiceEvents(ev: QmEvent, runId = ""): AgentServiceEve
       return [{ type: "RUN_STARTED", runId: ev.runId }];
     case "CUSTOM": {
       if (ev.name == "delta") return [{ type: "TEXT_MESSAGE_CONTENT", delta: ev.value.delta, offset: ev.value.offset }];
-      const snap = ev.value;
-      if (snap.result || snap.status == "done" || snap.status == "failed")
-        return qmTurnToServiceEvents(snap.result ?? { status: snap.status }, runId);
-      return snap.partial ? [{ type: "TEXT_MESSAGE_CONTENT", delta: snap.partial, offset: 0 }] : [];
+      return qmSnapshotToServiceEvents(ev.value, runId);
     }
     case "TOOL_CALL_START":
       return [{ type: "TOOL_CALL_START", toolCallId: ev.toolCallId, toolCallName: ev.toolCallName, args: ev.args }];
@@ -408,6 +505,7 @@ export function qmConnectionFinder(base: string): (events: readonly AgentService
   return (events) =>
     events.flatMap((ev): AgentServiceEvent[] => {
       if (ev.type == "TOOL_CALL_RESULT") results += `\n${ev.content}`;
+      else if (ev.type == "REPLY") text += `\n${ev.text}`;
       else if (ev.type == "TEXT_MESSAGE_CONTENT") text = ev.offset === undefined ? text + ev.delta : text.slice(0, ev.offset) + ev.delta;
       else if (ev.type == "RUN_FINISHED")
         return [...qmConnections(base, `${text}\n${results}`).map((connection) => ({ type: "CONNECT_REQUEST" as const, connection })), ev];

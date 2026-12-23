@@ -6,7 +6,7 @@ import { signInLink } from "../live/sign-in";
 import { PANEL_SIGN_OUT } from "../common/agent-panel";
 import type { Chat } from "./agent-chat";
 import { retryPost } from "./agent-sync";
-import { postAnswer } from "./sends";
+import { postRefusal } from "./sends";
 
 type Target = NonNullable<PromptBody["retry"]>;
 type Phase = "normal" | "signin" | "away" | "checking" | "ready" | "unavailable" | "changed" | "denied" | "out";
@@ -79,7 +79,6 @@ export function paneSends(o: Pane) {
         const again = Object.assign(document.createElement("button"), {
           textContent: "Try again",
           type: "button",
-          disabled: talk.log.busy || talk.awaiting(),
           onclick: () => void check(retry),
         });
         note.replaceChildren("Not sent. ", again);
@@ -106,7 +105,7 @@ export function paneSends(o: Pane) {
   // A stale answer, redirected login page, or server with no account proof cannot expose the rows.
   async function check(retry?: () => void) {
     if (phase == "normal" || phase == "out" || attempt || document.hidden) return;
-    if (retry && (phase != "ready" || talk.log.busy || talk.awaiting())) return;
+    if (retry && phase != "ready") return;
     const ac = (attempt = new AbortController());
     go("check");
     const signal = AbortSignal.any([ac.signal, AbortSignal.timeout(8000)]);
@@ -121,7 +120,7 @@ export function paneSends(o: Pane) {
     go("verified");
     o.update(a);
     o.resume();
-    if (retry && !talk.log.busy && !talk.awaiting()) retry();
+    retry?.();
   }
   // A model event or a reconnect can select a different bridge before the user retries.
   // Don't let it replace this conversation and drop the unsent rows.
@@ -149,22 +148,21 @@ export function paneSends(o: Pane) {
     if (talk.unsent()) e.preventDefault();
   });
 
-  function send(body: { text: string; id: string; files: unknown[] }, original: Target, steer: boolean, recover: boolean) {
+  function send(body: { text: string; id: string; files: unknown[] }, original: Target, recover: boolean) {
     const post = () =>
       o.call("/api/agent", {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...(steer ? { "X-Erga-Person": person } : headers) },
-        body: JSON.stringify({ ...body, ...(steer ? { steer: true } : {}), ...(recover ? { retry: original } : {}) }),
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({ ...body, ...(recover ? { retry: original } : {}) }),
         redirect: "manual",
-        signal: AbortSignal.timeout(body.files.length ? 60_000 : steer ? 30_000 : 15_000),
+        signal: AbortSignal.timeout(body.files.length ? 60_000 : 15_000),
       });
-    // A new message can wait through a server restart. A steer might reach another turn if
-    // replayed, and an explicit retry is one attempt only, even when the answer is lost.
-    const result = retryPost(post, steer || recover ? { deadlineMs: 0 } : {});
+    // A new message can wait through a server restart. An explicit retry is one attempt only, even when the answer is lost.
+    const result = retryPost(post, recover ? { deadlineMs: 0 } : {});
     return result.then(async (res) => {
       if (phase == "out") return;
-      const reply = res instanceof Response && (steer || !res.ok) ? await res.json().catch(() => null) : null;
-      if (!steer && res instanceof Response && (res.status == 401 || res.status == 403)) {
+      const reply = res instanceof Response && !res.ok ? await res.json().catch(() => null) : null;
+      if (res instanceof Response && (res.status == 401 || res.status == 403)) {
         target = original;
         talk.failed(body.id, "", true);
         go(res.status == 401 ? "401" : "denied");
@@ -172,10 +170,9 @@ export function paneSends(o: Pane) {
       } else if (recover && (!(res instanceof Response) || (!res.ok && res.status != 409))) {
         talk.unconfirmed(body.id);
       } else {
-        const ev = postAnswer(steer, res, reply);
-        if (ev?.t == "unconfirmed") talk.unconfirmed(body.id);
-        else if (ev?.t == "fail") {
-          talk.failed(body.id, ev.reason, recover);
+        const reason = postRefusal(res, reply);
+        if (reason != null) {
+          talk.failed(body.id, reason, recover);
           if (recover) go("changed");
         }
       }

@@ -148,6 +148,11 @@ export class ErgaBridgeClient {
     this.queued = this.queued.filter((f) => (f.doc ?? "") != key);
   }
 
+  /** The documents whose thread shows the agent at work. */
+  get working(): (string | null)[] {
+    return [...this.busyDocs].map((k) => k || null);
+  }
+
   private acceptsOutput(doc: string | null): boolean {
     // A bound terminal can produce output while we inspect its turn, before the first hello.
     const bound = doc === null ? this.opts.doc === null : this.bindings.has(doc);
@@ -226,7 +231,8 @@ export class ErgaBridgeClient {
 
   /** The hello, its documents, and what waited. */
   private onOpen(): void {
-    const reconnect = this.hasConnected || Boolean(this.opts.initialReconnect);
+    const kept = this.hasConnected;
+    const reconnect = kept || Boolean(this.opts.initialReconnect);
     this.hasConnected = true;
     this.send({
       type: "hello",
@@ -242,6 +248,7 @@ export class ErgaBridgeClient {
       ...(this.opts.attached ? { attached: true } : {}),
       ...(this.opts.steer ? { steer: true } : {}),
       ...(reconnect ? { reconnect: true } : {}),
+      ...(kept ? { kept } : {}),
     });
     for (const [doc, info] of this.bindings) {
       this.send({ type: "bind", doc, ...info, ...(reconnect ? { reconnect: true } : {}) });

@@ -6,9 +6,8 @@
 /**
  * - pending: on its way, dimmed;
  * - failed: "Not sent", with Try again;
- * - unconfirmed: a steer the agent may have taken, and hasn't said so in time: "Delivery unconfirmed", with no Try
+ * - unconfirmed: a message that an agent service, or a retry after sign-in, may have taken: "Delivery unconfirmed", with no Try
  *   again (a resend could reach the agent twice); its copy in the transcript, if the agent takes it, takes its place;
- *   if the agent refuses it late, failed;
  * - echoed: the transcript has it (its copy takes the dimmed one's place);
  * - dropped: a new conversation took a failed or unconfirmed one away.
  */
@@ -19,7 +18,7 @@ export type SendEvent =
   | { t: "echo" }
   /** The server refused it, or didn't answer in time. */
   | { t: "fail"; reason: string }
-  /** A steer: neither the agent nor the server said in time whether the agent has it. */
+  /** Nobody said in time whether the agent has it. */
   | { t: "unconfirmed" }
   /** Try again: the same message, with the same id. */
   | { t: "retry" }
@@ -30,32 +29,12 @@ export type SendEvent =
 export type SendEffect = { t: "remove" } | { t: "show-failed"; reason: string } | { t: "show-unconfirmed" } | { t: "resend" } | null;
 
 /**
- * What POST /api/agent's answer (`res`, or the error of a request that got none; `body`, its JSON) is for the message:
- * none when it went. A steer unanswered in time, the server's wait or the tab's own, may still be the agent's.
+ * Why the message is Not sent, from POST /api/agent's answer (`res`, or the error of a request that got none; `body`, its
+ * JSON); null when it went. Try again is safe with no answer too: the server takes one id once.
  */
-export function postAnswer(
-  steer: boolean,
-  res: Response | Error,
-  body: { unconfirmed?: boolean; reason?: string } | null
-): SendEvent | null {
-  if (res instanceof Response) {
-    if (steer && (body?.unconfirmed || !body || (!res.ok && res.status != 409))) return { t: "unconfirmed" };
-    return res.ok ? null : { t: "fail", reason: body?.reason ?? `the server answered ${res.status}` };
-  }
-  if (steer) return { t: "unconfirmed" };
-  return { t: "fail", reason: res.name == "TimeoutError" ? "the server didn't answer in time" : "the server didn't answer" };
-}
-
-/**
- * The server's `steer-refused` event (an unconfirmed steer, refused late) for the conversation this pane shows: its
- * message's id and why it is Not sent; null for any other event, or one for another conversation.
- */
-export function steerRefusal(
-  m: { type?: string; id?: string; thread?: string | null; reason?: string },
-  activeThread: string | null
-): { id: string; reason: string } | null {
-  if (m.type != "steer-refused" || !m.id || m.thread != activeThread) return null;
-  return { id: m.id, reason: m.reason ?? "the agent refused it" };
+export function postRefusal(res: Response | Error, body: { reason?: string } | null): string | null {
+  if (res instanceof Response) return res.ok ? null : (body?.reason ?? `the server answered ${res.status}`);
+  return res.name == "TimeoutError" ? "the server didn't answer in time" : "the server didn't answer";
 }
 
 export function sendStep(s: SendState, ev: SendEvent): { state: SendState; effect: SendEffect } {
@@ -70,8 +49,6 @@ export function sendStep(s: SendState, ev: SendEvent): { state: SendState; effec
     case "unconfirmed":
       // The agent took it after all (its late receipt): its copy is in the transcript.
       if (ev.t == "echo") return { state: "echoed", effect: { t: "remove" } };
-      // The agent refused it after all (late): Not sent, and Try again is safe now.
-      if (ev.t == "fail") return { state: "failed", effect: { t: "show-failed", reason: ev.reason } };
       if (ev.t == "reset") return { state: "dropped", effect: { t: "remove" } };
       return stay;
     case "failed":

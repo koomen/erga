@@ -19,11 +19,11 @@
 // to browser and sign-in to sign-in: the server keeps it. Built by client/build.ts to agent.js.
 
 import { mountNewConversation } from "./new-conversation";
-import { chat, safeReason, END, type Place } from "./agent-chat";
+import { chat, errorTitle, safeReason, END, type Place } from "./agent-chat";
 import { classify, fileRefs, type Attachment } from "../../shared/attach";
 import { attachments } from "./attach-ui";
 import { canSend, type SendPath } from "./send-gate";
-import { turnEnded, type Log, type LogEvent } from "../../contracts/http/agent-log";
+import { turnEnded, waits, type Log, type LogEvent } from "../../contracts/http/agent-log";
 import type { AgentState } from "../../contracts/http/agent";
 import { live } from "../live/client";
 import { liveSocket } from "../live/socket";
@@ -66,7 +66,6 @@ import { CONNECT_CARD } from "./service-connect";
 import type { AgentServiceThreadSummary } from "./service-adapter";
 import { mountTurn, type TurnFacts } from "./turn-summary";
 import { paneSends } from "./pane-sends";
-import { steerRefusal } from "./sends";
 
 const $ = (id: string) => document.getElementById(id)!;
 watchViewport();
@@ -150,7 +149,7 @@ const sends = paneSends({
     savePanel({ drawn: null });
   },
 });
-/** The agent in use takes a message into the turn that runs (AgentState.steer); else a message during its turn is refused. */
+/** The agent in use takes a message into the turn that runs (AgentState.steer); for another, Erga keeps it for the turn's end. */
 let steerable = false;
 let off: string | null = "Connecting to the agent…";
 let hintTimer = 0;
@@ -218,7 +217,9 @@ let wasBusy: boolean | null = null;
 function busyChanged() {
   if (log.busy == wasBusy) return;
   // A turn that ended: the comment box hears it, for a thread that waits for a reply (client/common/comment-box.ts).
-  if (wasBusy && !log.busy) window.dispatchEvent(new CustomEvent("erga:agent-turn-end", { detail: turnEnded(log) }));
+  // (With a message that waits, which can be the comment, a later turn's end tells.)
+  if (wasBusy && !log.busy && !log.items.some(waits))
+    window.dispatchEvent(new CustomEvent("erga:agent-turn-end", { detail: turnEnded(log) }));
   wasBusy = log.busy;
   turn?.busy(log.busy);
   if (!log.busy) void readUndo();
@@ -323,7 +324,9 @@ let lastFabBusy: boolean | null = null;
 function renderSend(busy = log.busy || talk.sending(), disc = disconnectedReason()) {
   const why = off ?? disc ?? blocker();
   const disabled = String(!!why);
-  const title = why ?? (busy && steerable && !service ? "Steer (Enter): into this turn, now" : "Send (Enter)");
+  const title =
+    why ??
+    (!busy ? "Send (Enter)" : service || steerable ? "Steer (Enter): into this turn, now" : "Send (Enter): goes when this turn ends");
   if (disabled != lastSendDisabled) {
     lastSendDisabled = disabled;
     send.setAttribute("aria-disabled", disabled);
@@ -348,7 +351,7 @@ function renderBusy() {
   if (nextBlocked.expand) window.ergaAgent?.show(true, { focus: false, persist: false });
   const disc = disconnectedReason();
   // The button is always Send, never Stop: a second click of a double-click meets an empty box, and does nothing. A
-  // message typed while the agent works steers its turn at once (ask), or is refused: it never waits for the turn's end.
+  // message typed while the agent works steers its turn at once, or says that it waits for the turn's end.
   renderSend(busy, disc);
   if (busy != lastFabBusy) {
     lastFabBusy = busy;
@@ -362,13 +365,13 @@ function renderBusy() {
       : "The agent is off"
     : disc
       ? disc
-      : busy && !service
-        ? steerable
-          ? "Steer the agent's turn…"
-          : "This agent can't be steered during a turn"
-        : service
-          ? `Ask ${service.adapter.name}…`
-          : "Ask the agent…";
+      : service
+        ? `${busy ? "Steer" : "Ask"} ${service.adapter.name}…`
+        : !busy
+          ? "Ask the agent…"
+          : steerable
+            ? "Steer the agent's turn…"
+            : "Send after this turn…";
   input.placeholder = placeholder;
   // (Drawn again only when it changed: the key field below it keeps what's typed.)
   // (Not signed in at the service: its Connect card says so, in the log.)
@@ -436,24 +439,25 @@ function ask(text: string, ctx: string | null, files: Attachment[] = []) {
   }
   const body = { text, context: ctx, files, id, page: feedbackContext() };
   const original = { thread: activeThread ?? "embedded", choice, first: log.items[0]?.at ?? null };
-  // A message during a turn steers it. A retry after sign-in must stay an ordinary send,
-  // even when a later turn began before the person returned.
-  let steer = log.busy || talk.awaiting();
-  talk.pending(
-    id,
-    text,
-    fileRefs(files),
-    (recover) => {
-      steer = !recover && log.busy;
-      void sends.send(body, original, steer, recover);
-      renderBusy();
-    },
-    () => steer
-  );
+  const show = () => talk.pending(id, text, fileRefs(files), post);
+  // One at a time: a later message never gets there first.
+  const post = (recover: boolean) => {
+    const target = activeThread;
+    line = line
+      .then(() => {
+        if (!target || target === activeThread) return sends.send(body, original, recover);
+        // (The other conversation came without its row.)
+        show();
+        talk.failed(id, "The conversation changed");
+      })
+      .catch(() => undefined);
+    renderBusy();
+  };
+  show();
   begin();
-  void sends.send(body, original, steer, false);
-  renderBusy();
+  post(false);
 }
+let line: Promise<unknown> = Promise.resolve();
 function sendPrompt(text: string): boolean {
   const files = att.files;
   const why = gate("box", text);
@@ -570,7 +574,7 @@ $("agent-form").addEventListener("submit", (e) => {
 send.addEventListener("click", (e) => {
   if (e.detail > 1) e.preventDefault();
 });
-stopBtn.addEventListener("click", () => service?.cancel());
+stopBtn.addEventListener("click", () => void service?.cancel());
 const restart = mountNewConversation(
   input,
   () => {
@@ -827,7 +831,7 @@ const loader = createAgentLoader({
                   key: TURN_FAILED,
                   kind: "error",
                   source: "agent",
-                  title: `${service?.adapter.name ?? "Your agent"} stopped`,
+                  title: errorTitle(ev.text, service?.adapter.name),
                   detail: safeReason(ev.text),
                   actions: [{ id: "show", label: "Show" }],
                 },
@@ -858,8 +862,9 @@ const loader = createAgentLoader({
             }
             renderServicePicker();
           },
-          activeRun(runId) {
+          activeRun(runId, status) {
             stopBtn.hidden = !runId;
+            talk.status(status);
           },
           open: openServiceWindow,
         },
@@ -915,7 +920,7 @@ const events = liveSocket({
   up: () => void load(),
   message(e) {
     if (sends.paused()) return;
-    let m: { type?: string; ev?: LogEvent; id?: string; reason?: string } & Partial<AgentState>;
+    let m: { type?: string; ev?: LogEvent } & Partial<AgentState>;
     try {
       m = JSON.parse(String(e.data));
     } catch {
@@ -928,9 +933,6 @@ const events = liveSocket({
       applyState(m);
     }
     if (service) return;
-    // (An unconfirmed steer, refused late.)
-    const refusal = steerRefusal(m, activeThread);
-    if (refusal) talk.failed(refusal.id, refusal.reason);
     if (m.type == "log" && m.log) {
       heard++;
       const step = threadEventStep(activeThread, { t: "log", thread: m.thread });
@@ -963,7 +965,7 @@ const events = liveSocket({
             key: TURN_FAILED,
             kind: "error",
             source: "agent",
-            title: "Your agent stopped",
+            title: errorTitle(m.ev.text),
             detail: safeReason(m.ev.text),
             actions: [{ id: "show", label: "Show" }],
           },
@@ -997,7 +999,7 @@ const serviceAgain = async () => {
     .then((r) => r.json() as Promise<AgentState>)
     .catch(() => null);
   if (a && (serviceKeyOf(a.service) !== serviceKeyOf(configured) || (configured && (a.choice ?? null) !== choice))) void load(0, true);
-  else if (service && (serviceSignIn || serviceRetry)) void service.load();
+  else if (service) void (serviceSignIn || serviceRetry ? service.load() : service.look());
 };
 window.addEventListener("focus", serviceAgain);
 window.addEventListener("online", serviceAgain);

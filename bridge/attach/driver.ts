@@ -241,7 +241,7 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
       (target.agent == "claude-code" && target.delivery == "hc" && target.hcTerminalId) ||
       (target.agent == "antigravity" && target.delivery == "antigravity")
     ) {
-      this.steer = async ({ text, attachments }) => {
+      this.steer = async ({ id, text, attachments }) => {
         if (!text.trim() && !attachments?.length) return { ok: false, reason: "say something" };
         const turn = this.mirror.finished;
         const running = () => {
@@ -255,8 +255,8 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
         const before = await probe();
         if (hc ? before?.statusState !== "working" : (await this.io.checkAntigravity(target)) !== "running") return idle;
         if (!running()) return idle;
-        const pending = { text: formatPanePrompt({ rawText: text, attachments }) };
-        this.mirror = { ...this.mirror, steers: [...this.mirror.steers, pending] };
+        const pending = { id, text: formatPanePrompt({ rawText: text, attachments }) };
+        this.mirror = { ...this.mirror, steers: [...this.mirror.steers, pending].slice(-16) };
         try {
           if (hc) {
             const send = () => this.io.sendHc(hc, pending.text, target.hcSocket, true);
@@ -279,7 +279,7 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
               await send();
             }
           } else await this.io.sendAntigravity(target, pending.text);
-          return { ok: true };
+          return { ok: true, ...(this.mirror.steers.includes(pending) ? { waiting: true } : {}) };
         } catch (err) {
           const reason = err instanceof Error ? err.message : String(err);
           if (!hc || hcFailure(err) === "unknown") return { ok: false, unconfirmed: true, reason };
@@ -295,7 +295,7 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
         if (!text.trim() && !attachments?.length) return { ok: false, reason: "say something" };
         const delivered = formatPanePrompt({ rawText: text, attachments });
         // Register before sending so an immediate echo is hidden. A refusal releases only its own entry.
-        const pending = { text: delivered };
+        const pending = { id, text: delivered };
         const result = await codexControl(target, {
           op: "steer",
           turn: turn.id,
@@ -312,7 +312,7 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
         if (!result.ok && !result.unconfirmed && current?.id == turn.id) {
           this.mirror = { ...this.mirror, codexTurn: { ...current, steers: current.steers.filter((s) => s !== pending) } };
         }
-        return result;
+        return result.ok && current?.steers.includes(pending) ? { ok: true, waiting: true } : result;
       };
     }
     const livenessMs = opts.livenessMs ?? 3_000;
@@ -495,6 +495,7 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
 
   private async checkAlive(): Promise<void> {
     if (this.closed) return;
+    let idle = false;
     if (this.target.hcTerminalId) {
       const info = await this.io.probeHc(this.target.hcTerminalId, this.target.hcSocket);
       if (this.closed) return;
@@ -510,6 +511,7 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
       } else {
         this.sawBlocked = false;
       }
+      idle = this.target.delivery == "hc" && (info.statusState == "idle" || info.statusState == "done");
     }
 
     if (this.target.delivery == "antigravity") {
@@ -519,22 +521,20 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
         await this.close();
         return;
       }
-      if (st == "idle" && this.mirror.busy) {
-        this.idleChecks++;
-        if (this.idleChecks >= 2) {
-          this.tailer.poke();
-          if (this.mirror.busy) {
-            const done = mirrorStep(this.mirror, { on: "idle_check" });
-            this.mirror = done.state;
-            for (const ev of done.events) this.emit(ev);
-          }
-          this.idleChecks = 0;
-        }
-      } else {
-        this.idleChecks = 0;
-      }
-      return;
+      idle = st == "idle";
     }
+    // A turn whose end the transcript didn't tell: a message for the agent would wait for it.
+    this.idleChecks = idle && this.mirror.busy ? this.idleChecks + 1 : 0;
+    if (this.idleChecks >= 2) {
+      this.tailer.poke();
+      if (this.mirror.busy) {
+        const done = mirrorStep(this.mirror, { on: "idle_check" });
+        this.mirror = done.state;
+        for (const ev of done.events) this.emit(ev);
+      }
+      this.idleChecks = 0;
+    }
+    if (this.target.delivery == "antigravity") return;
 
     if (this.target.pid && !this.io.isPidAlive(this.target.pid) && (!this.target.hcTerminalId || !(await codexStillOpen(this.target)))) {
       await this.close();

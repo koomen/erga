@@ -14,7 +14,18 @@
 // direct children of `#agent-log` with top/bottom spacers, keeping DOM size, typing latency, scroll frame times,
 // streaming updates, and `sessionStorage` snapshots O(visible window) regardless of total conversation length.
 
-import { asked, emptyLog, lastLine, reduce, showsWork, type Log, type LogEvent, type LogItem } from "../../contracts/http/agent-log";
+import {
+  asked,
+  emptyLog,
+  endOf,
+  lastLine,
+  reduce,
+  showsWork,
+  type Log,
+  type LogEvent,
+  type LogItem,
+  type Waiting,
+} from "../../contracts/http/agent-log";
 import type { FileRef } from "../../shared/attach";
 import { fileChip } from "./attach-ui";
 import { sendStep, type SendEvent, type SendState } from "./sends";
@@ -46,12 +57,21 @@ export const safeReason = (text: string) =>
     .replace(/\b(?:(?:Bearer|Basic)\s+\S+|(?:sk-|gh[pousr]_|github_pat_|eyJ)[\w.-]{8,})/gi, "[hidden]");
 const details = (reason: string) => `<details class="agent-detail"><summary>Details</summary>${esc(safeReason(reason))}</details>`;
 
+/** A message that the agent may not have, or doesn't: it has not stopped (agents/person/waiting.ts, service-panel.ts). */
+const undelivered = (text: string) =>
+  / (?:may not have (?:read )?|was disconnected before it got |didn't get )your last message[.:]/.test(text);
+export const errorTitle = (text: string, name = "Your agent") =>
+  undelivered(text) ? "Check your last message" : text.startsWith("Couldn't stop ") ? `${name} is still working` : `${name} stopped`;
+
 /** Keep the next action visible, with long provider diagnostics under Details. */
 export function errorLine(reason: string) {
   const text = safeReason(reason);
+  if (undelivered(text)) return esc(text);
   const instruction = /(?:Check the API key and its account|Erga sent a request that|Say "go on" to )/.exec(text);
   if (
-    /^(Your agent used |The agent stopped after |The model declined |The model's answer |The connection to the model )/.test(text) ||
+    /^(Couldn't stop |Your agent used |The agent stopped after |The model declined |The model's answer |The connection to the model )/.test(
+      text
+    ) ||
     (instruction && text.length < 100)
   )
     return esc(text);
@@ -80,6 +100,16 @@ export function toolLine(
   if (item.status === "error") return `<div>${via}${doing} failed${what}.${item.detail ? details(item.detail) : ""}</div>`;
   return `<span>${via}${item.status == "running" ? doing : done}${what}${item.detail ? `<span class="detail">${esc(item.detail)}</span>` : ""}${item.image ? `<img class="shot" alt="${esc(opts.imageAlt ?? "What the agent saw")}" src="${esc(item.image)}">` : ""}</span>`;
 }
+
+/** What the person's message waits for, as the message says it. `busy`: the agent works. */
+const waitsFor = (waiting: Waiting, busy: boolean) =>
+  waiting == "step"
+    ? "Waiting. The agent reads it when this step ends."
+    : waiting == "sent"
+      ? "Waiting for the agent to confirm it."
+      : busy
+        ? "Queued. Will send when this turn ends."
+        : "Queued. Will send when the agent reconnects.";
 
 export interface ChatOptions {
   /** The log's element (#agent-log) and its "Jump to latest" button. */
@@ -133,7 +163,7 @@ export interface Chat {
    * A message just sent (with what's attached), with the tab's id for it: shown dimmed until the transcript has a
    * message with that id. `resend` sends it again, with the same id (Try again).
    */
-  pending(id: string, text: string, files: FileRef[] | undefined, resend: (recover: boolean) => void, steering?: () => boolean): void;
+  pending(id: string, text: string, files: FileRef[] | undefined, resend: (recover: boolean) => void): void;
   /** The message `id` wasn't sent: it says so, with Try again. */
   failed(id: string, reason: string, session?: boolean): void;
   /** The tab is the only copy until the server has it. */
@@ -141,12 +171,12 @@ export interface Chat {
   recovering(): boolean;
   /** Sends refused at sign-in. A late echo or reset removes the action with the row. */
   refused(): { note: HTMLElement; retry: () => void }[];
-  /** The steer `id` may or may not have reached the agent: it says so, with no Try again. */
+  /** The message `id` may or may not have reached the agent: it says so, with no Try again. */
   unconfirmed(id: string): void;
+  /** The log's last line says `text` ("Reconnecting…"), whatever the agent shows; null: "Working…" again, where it's due. */
+  status(text: string | null): void;
   /** A message is on its way: sent, and the transcript doesn't have it yet. */
   sending(): boolean;
-  /** A message of this tab's is on its way, or the transcript has it and the agent hasn't said it works on it yet. */
-  awaiting(): boolean;
   /** Drops pending/failed outgoing bubbles when switching to a different thread. */
   clearPending(forgetParked?: boolean): void;
   /** Park this service thread's outgoing rows until the same account and thread return. */
@@ -164,7 +194,7 @@ export function chat(opts: ChatOptions): Chat {
   const blocks = new WeakMap<HTMLElement, string[]>();
   /** The answer that was drawn as the end of a reply that streams (markdown.ts holds back its last marks), or -1. */
   let tail = -1;
-  const streams = (i: number) => log.busy && i == log.items.length - 1;
+  const streams = (i: number) => log.busy && i == endOf(log) - 1;
 
   // A line's time of day, in the browser's own form: "2:03 PM", "14:03". The times make one column, as wide as the
   // widest time of a day in that form (--time-w), each at its right edge.
@@ -221,7 +251,8 @@ export function chat(opts: ChatOptions): Chat {
   function rowSig(row: RowSpec): string {
     if (row.kind == "day") return `d:${row.text}`;
     if (row.kind == "worked") return `w:${row.open ? 1 : 0}:${row.text}`;
-    return `i:${row.as}:${row.pull ? 1 : 0}`;
+    const item = log.items[row.index];
+    return `i:${row.as}:${row.pull ? 1 : 0}:${item.kind == "user" && item.waiting ? `${item.waiting}${log.busy ? 1 : 0}` : ""}`;
   }
 
   /** Draws the answer `i` into `el`: only its blocks from the first that differs from what `el` shows. */
@@ -238,7 +269,7 @@ export function chat(opts: ChatOptions): Chat {
   }
   /** An answer that was a reply's end as it streamed, and is not now (the reply is whole, or went on): drawn whole. */
   function settle() {
-    const end = log.items.length - 1;
+    const end = endOf(log) - 1;
     const now = log.busy && log.items[end]?.kind == "assistant" ? end : -1;
     if (tail >= 0 && tail != now && log.items[tail]?.kind == "assistant") {
       const el = mounted.get(`i:${tail}`);
@@ -258,6 +289,9 @@ export function chat(opts: ChatOptions): Chat {
     el.append(list);
   }
 
+  /** A line under a message of yours: what became of it. */
+  const note = (text: string) => Object.assign(document.createElement("span"), { className: "send-unconfirmed", textContent: text });
+
   function renderItem(item: LogItem, i: number, as: "line" | "step" | "whole" | "hidden"): HTMLElement {
     const el = document.createElement("div");
     el.className = "msg-" + item.kind;
@@ -265,6 +299,7 @@ export function chat(opts: ChatOptions): Chat {
     el.hidden = as == "hidden";
     if (item.kind == "user") {
       userMessage(el, item.text, item.files, item.at);
+      if (item.waiting) el.append(note(waitsFor(item.waiting, log.busy)));
       return el;
     }
     if (item.at != null && !(item.kind == "tool" && item.status == "asking")) el.dataset.time = clock.format(item.at);
@@ -556,13 +591,18 @@ export function chat(opts: ChatOptions): Chat {
     opts.answer?.(b.dataset.call ?? "", b.dataset.answer == "approve", b.dataset.choice || undefined);
   });
 
-  // "Working…", the log's last line while the agent works with nothing else to show for it.
+  // "Working…", the agent's last line while it works with nothing else to show for it; or what `status` says. The
+  // messages that wait for the agent are below it.
   const working = Object.assign(document.createElement("div"), { className: "msg-working", textContent: "Working…" });
   let awaited = false;
+  let told: string | null = null;
+  const works = () => told != null || sending() || ((log.busy || awaited) && !showsWork(log));
+  const firstWaiting = () => mounted.get(`i:${endOf(log)}`) ?? null;
   function mark() {
     const atTail = !win.virtualized || win.end >= rows.length;
-    if (atTail && (sending() || ((log.busy || awaited) && !showsWork(log)))) {
-      if (logEl.lastElementChild != working) logEl.append(working);
+    if (atTail && works()) {
+      const next = firstWaiting();
+      if (!working.isConnected || working.nextElementSibling != next) logEl.insertBefore(working, next);
     } else working.remove();
   }
 
@@ -668,7 +708,8 @@ export function chat(opts: ChatOptions): Chat {
     const atTail = !nextWin.virtualized || nextWin.end >= rows.length;
     if (atTail) {
       for (const m of sends.values()) desired.push(m.el);
-      if (sending() || ((log.busy || awaited) && !showsWork(log))) desired.push(working);
+      const next = firstWaiting();
+      if (works()) desired.splice(next ? desired.indexOf(next) : desired.length, 0, working);
       else working.remove();
     } else {
       for (const m of sends.values()) m.el.remove();
@@ -786,10 +827,7 @@ export function chat(opts: ChatOptions): Chat {
   }
 
   // Outgoing messages shown dimmed until echoed by the host (sends.ts).
-  let sends = new Map<
-    string,
-    { state: SendState; el: HTMLElement; resend: (recover: boolean) => void; steering?: () => boolean; session?: boolean }
-  >();
+  let sends = new Map<string, { state: SendState; el: HTMLElement; resend: (recover: boolean) => void; session?: boolean }>();
   const parked = new Map<string, typeof sends>();
   let scope: string | null = null;
   function serviceScope(key: string | null) {
@@ -800,7 +838,7 @@ export function chat(opts: ChatOptions): Chat {
     scope = key;
     awaited = false;
   }
-  const sending = () => [...sends.values()].some((m) => m.state == "pending" && !m.steering?.());
+  const sending = () => !log.busy && [...sends.values()].some((m) => m.state == "pending");
   function step(id: string, ev: SendEvent) {
     const rows = sends.has(id) ? sends : [...parked.values()].find((group) => group.has(id));
     const m = rows?.get(id);
@@ -810,14 +848,12 @@ export function chat(opts: ChatOptions): Chat {
     if (state == "echoed" || state == "dropped") rows.delete(id);
     if (effect?.t == "remove") m.el.remove();
     else if (effect?.t == "show-failed") {
-      m.el.classList.remove("pending", "unconfirmed");
+      m.el.classList.remove("pending");
       m.el.classList.add("failed");
-      m.el.querySelector(".send-unconfirmed")?.remove();
       const note = document.createElement("div");
       note.className = "send-failed";
-      const brief = ["the turn has ended", "no turn is running"].includes(effect.reason);
-      note.textContent = brief ? `Not sent: ${effect.reason}. ` : "Not sent. ";
-      if (!brief && effect.reason) note.insertAdjacentHTML("beforeend", details(effect.reason));
+      note.textContent = "Not sent. ";
+      if (effect.reason) note.insertAdjacentHTML("beforeend", details(effect.reason));
       const again = Object.assign(document.createElement("button"), { type: "button", textContent: "Try again" });
       again.addEventListener("click", () => step(id, { t: "retry" }));
       note.append(again);
@@ -827,9 +863,7 @@ export function chat(opts: ChatOptions): Chat {
       // We can't offer another retry or wait forever for a receipt that might never come.
       m.session = false;
       m.el.classList.replace("pending", "unconfirmed");
-      const note = document.createElement("span");
-      note.className = "send-unconfirmed";
-      note.textContent = "Delivery unconfirmed. ";
+      const line = note("Delivery unconfirmed. ");
       const check = opts.checkStatus;
       if (check) {
         const button = Object.assign(document.createElement("button"), { type: "button", textContent: "Check status" });
@@ -842,9 +876,9 @@ export function chat(opts: ChatOptions): Chat {
             button.textContent = "Check again";
           }
         });
-        note.append(button);
+        line.append(button);
       }
-      m.el.append(note);
+      m.el.append(line);
       pin();
     } else if (effect?.t == "resend") {
       m.el.querySelector(".send-failed")?.remove();
@@ -893,15 +927,13 @@ export function chat(opts: ChatOptions): Chat {
 
   function apply(ev: LogEvent) {
     if (ev.t == "user" && ev.id) {
-      const sent = sends.get(ev.id);
-      awaited ||= !!sent && !sent.steering?.();
+      awaited ||= sends.has(ev.id) && !log.busy && !ev.waiting;
       step(ev.id, { t: "echo" });
-    } else if (ev.t == "busy" || ev.t == "error" || ev.t == "reset") awaited = false;
+    } else if (ev.t == "read") step(ev.id, { t: "echo" });
+    else if (ev.t == "busy" || ev.t == "error" || ev.t == "reset") awaited = false;
     const before = log.items.length;
-    const prevThinking =
-      ev.t == "thinking" && before > 0 && log.items[before - 1].kind == "thinking"
-        ? (log.items[before - 1] as Extract<LogItem, { kind: "thinking" }>).text.trim().length > 0
-        : false;
+    const last = log.items[endOf(log) - 1];
+    const prevThinking = ev.t == "thinking" && last?.kind == "thinking" && last.text.trim().length > 0;
     const i = reduce(log, ev);
     if (ev.t == "reset") {
       for (const id of [...sends.keys()]) step(id, { t: "reset" });
@@ -911,7 +943,7 @@ export function chat(opts: ChatOptions): Chat {
 
     // Fast path: streaming text delta or non-empty thinking delta into an existing item updates only that element once
     // per animation frame — never re-planning or scanning the whole transcript.
-    if (i >= 0 && i < before && (ev.t == "text" || (ev.t == "thinking" && prevThinking))) {
+    if (i >= 0 && log.items.length == before && (ev.t == "text" || (ev.t == "thinking" && prevThinking))) {
       cache.delete(`i:${i}`);
       if (!document.hidden) {
         later.add(i);
@@ -929,10 +961,17 @@ export function chat(opts: ChatOptions): Chat {
 
     // Structural change (new item, tool status update, or busy toggle): rebuild row list in O(N) and patch only the
     // visible window.
-    if (i >= 0) {
-      later.delete(i);
-      cache.delete(`i:${i}`);
-      heights.delete(`i:${i}`);
+    // (A new line goes above the messages that wait, and moves them: their rows are drawn again.)
+    const moved = log.items.length != before || ev.t == "read" || ev.t == "busy";
+    for (let j = i; j >= 0 && j < (moved ? log.items.length : i + 1); j++) {
+      const key = `i:${j}`;
+      later.delete(j);
+      cache.delete(key);
+      heights.delete(key);
+      if (!moved) continue;
+      mounted.get(key)?.remove();
+      mounted.delete(key);
+      mountedSpec.delete(key);
     }
     rebuildPlan();
     if (i >= 0 && mounted.has(`i:${i}`)) {
@@ -944,11 +983,12 @@ export function chat(opts: ChatOptions): Chat {
     pin();
   }
 
-  function pending(id: string, text: string, files: FileRef[] | undefined, resend: (recover: boolean) => void, steering?: () => boolean) {
+  function pending(id: string, text: string, files: FileRef[] | undefined, resend: (recover: boolean) => void) {
+    sends.get(id)?.el.remove();
     const el = document.createElement("div");
     el.className = "msg-user pending";
     userMessage(el, text, files, Date.now());
-    sends.set(id, { state: "pending", el, resend, steering });
+    sends.set(id, { state: "pending", el, resend });
     if (!win.virtualized || win.end >= rows.length) logEl.append(el);
     mark();
     follow(true);
@@ -998,8 +1038,13 @@ export function chat(opts: ChatOptions): Chat {
       return rows;
     },
     unconfirmed: (id) => step(id, { t: "unconfirmed" }),
+    status(text) {
+      told = text;
+      working.textContent = text ?? "Working…";
+      mark();
+      pin();
+    },
     sending,
-    awaiting: () => awaited || sending(),
     clearPending,
     serviceScope,
   };

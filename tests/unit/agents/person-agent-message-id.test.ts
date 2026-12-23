@@ -1,7 +1,7 @@
 // A message from the panel carries the tab's id for it (agents/person/sessions.ts, agentPrompt): the transcript's copy
 // has the id, even when the server cuts a long message, and a second message with the same id (Try again, after the
 // first got there late) is not sent again. The panel matches its dimmed message by that id (client/agent/sends.ts).
-// A steer to Erga's own agent goes into the run that goes now, or is refused.
+// A message during a run of Erga's own agent goes into that run; one that comes as the run ends starts the next.
 
 import { expect, test } from "bun:test";
 import { PersonAgents } from "../../../agents/person/sessions";
@@ -30,7 +30,7 @@ test("a message longer than the server keeps: its copy in the transcript has the
   expect(await users(a)).toEqual([{ length: 20_000, id: "m-1" }]);
 });
 
-test("Erga's own agent steers: its panel says so, a steer while idle is refused, one during a run joins that run", async () => {
+test("Erga's own agent takes a message at any time: during a run it joins that run, and as the run ends it starts the next", async () => {
   const blobs = new MemoryBlobs();
   const upload = Promise.withResolvers<void>();
   const storing = Promise.withResolvers<void>();
@@ -46,21 +46,26 @@ test("Erga's own agent steers: its panel says so, a steer while idle is refused,
     if (m.type == "agent" && m.ev?.t == "busy") busy.push(!!m.ev.busy);
   });
   expect(await a.agentState("ada", null, "http://x", "Ada")).toMatchObject({ enabled: true, steer: true });
-  const steer = (text: string, id: string) => a.agentPrompt("ada", "http://x", text, null, undefined, null, "Ada", id, undefined, true);
-  expect(await steer("Too early.", "s-0")).toEqual({ ok: false, reason: "no turn is running" });
-  expect(await users(a)).toEqual([]);
   await a.agentPrompt("ada", "http://x", `@script [{"text":"Slow.","delay":60},{"text":"Both."}]`, null, undefined, null, "Ada", "m-1");
   await until(async () => (await a.conversation("ada", null)).busy);
-  expect(await steer("And this too.", "s-1")).toEqual({ ok: true });
+  expect(await a.agentPrompt("ada", "http://x", "And this too.", null, undefined, null, "Ada", "s-1")).toEqual({ ok: true });
+  // (An @agent comment, which has no id of a tab's, waits as well.)
+  await a.agentPrompt("ada", "http://x", "And a comment.", null, undefined, null, "Ada");
+  const waiting = (await a.conversation("ada", null)).items.flatMap((i) => (i.kind == "user" && i.waiting ? [[i.text, i.waiting]] : []));
+  expect(waiting).toEqual([
+    ["And this too.", "step"],
+    ["And a comment.", "step"],
+  ]);
   const image = { kind: "image", name: "note.png", mimeType: "image/png", data: "YQ==", size: 1 };
-  const delayed = a.agentPrompt("ada", "http://x", "Only for this turn", null, [image], null, "Ada", "s-2", undefined, true);
+  const delayed = a.agentPrompt("ada", "http://x", `@script [{"text":"Next."}]`, null, [image], null, "Ada", "s-2");
   await storing.promise;
   await until(async () => busy.at(-1) == false);
   upload.resolve();
-  expect(await delayed).toEqual({ ok: false, reason: "no turn is running" });
-  // One run took both: the agent never said it was idle between them.
+  // One run took the first three: the agent never said it was idle between them.
   expect(busy).toEqual([true, false]);
-  expect((await users(a)).map((u) => u.id)).toEqual(["m-1", "s-1"]);
+  expect(await delayed).toEqual({ ok: true });
+  await until(() => busy.length == 4 && !busy[3]);
+  expect((await users(a)).map((u) => u.id)).toEqual(["m-1", "s-1", expect.any(String), "s-2"]);
 });
 
 test("the same message sent again (Try again after a late answer) goes once", async () => {
@@ -75,23 +80,17 @@ test("the same message sent again (Try again after a late answer) goes once", as
   ]);
 });
 
-test("an ordinary retry can't follow a changed thread or steer a busy agent", async () => {
+test("a retry after sign-in goes to its own conversation only, also while the agent works", async () => {
   const a = agents();
   const state = await a.agentState("ada", null, "http://x");
   if (!state.enabled) throw new Error("script off");
   const target = { thread: state.thread, choice: state.choice, first: null };
-  const send = (thread: string) =>
-    a.agentPrompt("ada", "http://x", "Wait", null, [], null, "Ada", "again", undefined, false, { ...target, thread });
-  expect((await send("another")).ok).toBe(false);
-  for (const [id, steer, first] of [
-    ["again", true, null],
-    [undefined, false, null],
-    ["again", false, 123],
-  ] as const) {
-    const result = await a.agentPrompt("ada", "http://x", "Wait", null, [], null, "Ada", id, undefined, steer, { ...target, first });
-    expect(result.ok).toBe(false);
-  }
+  const send = (id: string | undefined, to: object) =>
+    a.agentPrompt("ada", "http://x", "Wait", null, [], null, "Ada", id, undefined, { ...target, ...to });
+  expect((await send("again", { thread: "another" })).ok).toBe(false);
+  expect((await send("again", { first: 123 })).ok).toBe(false);
+  expect((await send(undefined, {})).ok).toBe(false);
   await a.agentPrompt("ada", "http://x", '@script [{"text":"Done","delay":80}]', null, [], null, "Ada", "first");
-  expect((await send(target.thread)).ok).toBe(false);
-  expect((await users(a)).map((m) => m.id)).toEqual(["first"]);
+  expect(await send("again", {})).toEqual({ ok: true });
+  expect((await users(a)).map((m) => m.id)).toEqual(["first", "again"]);
 });

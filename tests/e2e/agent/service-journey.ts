@@ -1,7 +1,9 @@
 // The agent service's pane (client/agent/service-panel.ts) inside tests/e2e/agent/turn.e2e.ts: a service that can't
 // be reached and Try again, the Connect card and its window (at the service's page that starts its access, with no opener), a run
-// that needs a connection (its card, its window, and the run that goes on), then the admin's test of the connection
-// on /admin/agents. No service runs: the browser's requests to it are answered here.
+// that needs a connection (its card, its window, and the run that goes on), a message in the middle of a run, then the
+// admin's test of the connection on /admin/agents. No service runs: the browser's requests to it are answered here.
+import { createServer, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { boxFocused, noteOf, theBox, threadsOf } from "../comments/comments";
 import { openEditor } from "../helpers/editor";
 import { expect, type Server, type Tab, until } from "../helpers/fixtures";
@@ -25,6 +27,19 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
   let loading = false;
   const followups: string[] = [];
   const attempts: { threadRef: string; idempotencyKey: string }[] = [];
+  // A run's events, as the test sends them. (A page's route can answer only with a whole body.)
+  const steers: string[] = [];
+  let events: ServerResponse | null = null;
+  const stream = createServer((_, res) => {
+    res.writeHead(200, {
+      "content-type": "text/event-stream",
+      "access-control-allow-origin": s.root,
+      "access-control-allow-credentials": "true",
+    });
+    res.flushHeaders();
+    events = res;
+  });
+  await new Promise<void>((ready) => stream.listen(0, "127.0.0.1", ready));
   const CONNECT = `${SERVICE}/connect/redeem/4f1c9a7e2b?p=google`;
   // The service's page that signs the person in and starts its access here, at the ID that this Erga has there.
   const FIRST = `${SERVICE}/connect/team-docs/self-connect`;
@@ -59,6 +74,7 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
         body: `data: ${JSON.stringify({ type: "CUSTOM", name: "run", value: { status: "done", result: { status: "done", reply: "Added three meetings." } } })}\n\n`,
       });
     }
+    if (path == "/api/runs/run-3/events") return route.continue({ url: `http://127.0.0.1:${(stream.address() as AddressInfo).port}/` });
     if (path == "/api/sessions/s1" && loading) await history.promise;
     if (path == "/api/turn") {
       if (route.request().method() === "OPTIONS") return route.fulfill({ headers: cors, status: 204 });
@@ -73,6 +89,11 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
         return attempts.length === 1
           ? route.fulfill({ status: 403, headers: cors, json: { reason: "Refused" } })
           : route.fulfill({ headers: cors, json: { status: "done", reply: "Retry received." } });
+      }
+      if (turn.text == "Tidy the pages") return route.fulfill({ headers: cors, json: { status: "queued", runId: "run-3" } });
+      if (turn.text == "No tables") {
+        steers.push(turn.midTurn);
+        return route.fulfill({ headers: cors, json: { status: "queued", runId: "run-3", steered: true, steerTs: "1.a" } });
       }
       if (turn.text == "No receipt") return route.abort();
       if (turn.text == "Which day?") {
@@ -272,6 +293,26 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
     expect(await card(), "the card is a line now").toEqual(["ConnectedGoogle"]);
     expect(tab.errors.filter((e) => !/Failed to load resource/.test(e))).toEqual([]);
 
+    // A message in the middle of a run: the agent reads it when its step ends, and the pane says so until then.
+    const send = (ev: object) => events!.write(`data: ${JSON.stringify(ev)}\n\n`);
+    const run = (value: object) => send({ type: "CUSTOM", name: "run", value });
+    const last = (n: number) => ed.eval<string[]>(`[...document.querySelectorAll("#agent-log > *")].slice(${-n}).map((e) => e.innerText)`);
+    await tab.page.fill("#agent-input", "Tidy the pages");
+    await tab.page.press("#agent-input", "Enter");
+    await until(() => !!events, 5000, "the pane follows the run");
+    send({ type: "TOOL_CALL_START", toolCallId: "c1", toolCallName: "shell" });
+    await expect.poll(async () => (await pane()).box).toBe("Steer Team Agent…");
+    await tab.page.fill("#agent-input", "No tables");
+    await tab.page.press("#agent-input", "Enter");
+    const WAITS = "No tables\nWaiting. The agent reads it when this step ends.";
+    await expect.poll(() => last(1)).toEqual([WAITS]);
+    expect(steers).toEqual(["steer"]);
+    send({ type: "TOOL_CALL_RESULT", toolCallId: "c1", content: "ok" });
+    run({ status: "running", activity: [{ item: { seq: 9, kind: "SteeringMessage", text: "No tables", body: { ts: "1.a" } } }] });
+    run({ status: "done", result: { status: "done", reply: "Tidy, with no tables." } });
+    events!.end();
+    await expect.poll(() => last(2)).toEqual(["No tables", "Tidy, with no tables."]);
+
     // The menu's New conversation asks first too. The service lists this conversation: the question says that it stays.
     await pressOn(tab.page, "#agent-model button");
     await pressOn(tab.page, "#agent-menu .more .pick");
@@ -283,7 +324,7 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
     await pressOn(tab.page, "#agent-ask .cancel");
     expect([await tab.page.locator("#agent-ask").isVisible(), await tab.page.locator("#agent-log .msg-assistant").count()]).toEqual([
       false,
-      2,
+      3,
     ]);
 
     // Already signed in to the service, with a separate connection for documents.
@@ -442,6 +483,7 @@ export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
       .poll(tested, { message: "the service answers: the test says so" })
       .toBe("Helper answers, allows this Erga, and knows you as ada.");
   } finally {
+    stream.close();
     for (const key of [
       "embedded_agent",
       "agent_service_handle",

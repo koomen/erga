@@ -23,8 +23,13 @@ export interface LocalAttachment {
   readonly path?: string;
 }
 
-/** A delivery's answer (a steer's, bridge/core/deliveries.ts): the agent has it, or why not. */
-export type Outcome = { readonly ok: true } | { readonly ok: false; readonly reason: string; readonly unconfirmed?: true };
+/**
+ * A delivery's answer (a steer's, bridge/core/deliveries.ts): the agent has it (`waiting`: it reads it later, at its
+ * `read` event), or why not (`busy`: it works, and may take it later).
+ */
+export type Outcome =
+  | { readonly ok: true; readonly waiting?: true }
+  | { readonly ok: false; readonly reason: string; readonly unconfirmed?: true; readonly busy?: true };
 
 export interface ModelOption {
   readonly id: string;
@@ -70,8 +75,7 @@ export interface AgentHandle {
   /**
    * The pane's message `id` into the turn that runs now, or not at all: ok only once the agent confirmed it has it.
    * Codex and agents advertising ACP steering confirm directly. Other ACP agents may answer only at the turn's end
-   * (bridge/drivers/acp.ts), so its steer may be unconfirmed meanwhile (agents/person/steers.ts). A handle without this
-   * refuses a message sent during its turn (bridge/core/deliveries.ts), never holds it for the next one.
+   * (bridge/drivers/acp.ts). For a handle without this, Erga keeps the message until the turn ends (agents/person/waiting.ts).
    */
   steer?(input: { id: string; text: string; attachments?: readonly LocalAttachment[] }): Promise<Outcome>;
   /** Delivers a direct Erga system notice (e.g. `[erga] path:line ...`) into the session without pane wrapping. */

@@ -10,6 +10,9 @@
 // before `reduce`, for both kinds of agent (agents/run.ts, agents/person/sessions.ts). A thread from before the times
 // has none: its lines show no time, and the lines of its work say the steps alone.
 //
+// A message sent while the agent works may wait (`Waiting`). It stays below the work until the agent has read it: what
+// the agent does meanwhile goes above it. Its `read` puts it in its place; so does the turn's end, if the agent had it.
+//
 // What the panel shows of the agent's work (`role`, `stretches`, `stretchLine`): a call or a thought is a step. The
 // steps between two lines that stay (a message, an error, a call the person must see or answer) are a stretch. While
 // the agent is in a stretch, each of its steps has a line. When it ended, the steps fold behind one line, "Worked
@@ -48,9 +51,20 @@ interface CallTimes extends Timed {
   waited?: number;
 }
 
+/**
+ * What a message of the person's waits for, below the agent's work:
+ * - turn: the agent can't take it now. Erga keeps it, and sends it when the turn (or the call) ends, or the agent is back;
+ * - sent: the agent was given it, and has not said that it has it;
+ * - step: the agent has it, and reads it when the step under way ends.
+ */
+export type Waiting = "turn" | "sent" | "step";
+
 export type LogItem =
-  /** `files`: what was attached, as the log shows it; `id`: the sending tab's own id for it (client/agent/sends.ts). */
-  | ({ kind: "user"; text: string; files?: FileRef[]; id?: string } & Timed)
+  /**
+   * `files`: what was attached, as the log shows it; `id`: the sending tab's own id for it (client/agent/sends.ts);
+   * `waiting`: the agent has not read it yet.
+   */
+  | ({ kind: "user"; text: string; files?: FileRef[]; id?: string; waiting?: Waiting } & Timed)
   | ({ kind: "assistant"; text: string } & Timed)
   | ({ kind: "thinking"; text: string } & Timed)
   | ({
@@ -68,7 +82,11 @@ export type LogItem =
   | ({ kind: "error"; text: string } & Timed);
 
 export type LogEvent =
-  | ({ t: "user"; text: string; files?: FileRef[]; id?: string } & Timed)
+  | ({ t: "user"; text: string; files?: FileRef[]; id?: string; waiting?: Waiting } & Timed)
+  /** What the message `id` waits for now. */
+  | { t: "waits"; id: string; waiting: Waiting }
+  /** The agent has read the message `id`, which waited, and those that waited before it. */
+  | { t: "read"; id: string }
   | ({ t: "text"; delta: string } & Timed)
   | ({ t: "thinking"; delta: string } & Timed)
   | ({
@@ -106,6 +124,15 @@ export function sameConversation(
   return target.thread == thread && target.choice === choice && (target.first == null || target.first === log.items[0]?.at);
 }
 
+type UserItem = Extract<LogItem, { kind: "user" }>;
+export const waits = (item: LogItem | undefined): item is UserItem => item?.kind == "user" && !!item.waiting;
+/** Where the agent's next line goes: the log's end, or before the messages that wait there. */
+export function endOf({ items }: Pick<Log, "items">): number {
+  let end = items.length;
+  while (waits(items[end - 1])) end--;
+  return end;
+}
+
 export const emptyLog = (): Log => ({ items: [], busy: false, undoable: 0 });
 
 /**
@@ -113,8 +140,12 @@ export const emptyLog = (): Log => ({ items: [], busy: false, undoable: 0 });
  * it stopped on an error, it waits for the person's answer to a call, or it just ended.
  */
 export function turnEnded(log: Log): string {
-  const user = log.items.map((i) => i.kind).lastIndexOf("user");
-  const turn = log.items.slice(user + 1);
+  // A message that the turn never read comes after the turn's last line, though it is older: the turn is above it.
+  let last = log.items.length - 1;
+  while (log.items[last]?.kind == "user") last--;
+  const unread = (log.items[last]?.at ?? 0) > (log.items[last + 1]?.at ?? Infinity);
+  const items = unread ? log.items.slice(0, last + 1) : log.items;
+  const turn = items.slice(items.map((i) => i.kind).lastIndexOf("user") + 1);
   const error = turn.filter((i) => i.kind == "error").at(-1);
   if (error) return `It stopped: ${error.text.trim().replace(/\.$/, "")}.`;
   if (turn.some((i) => i.kind == "tool" && i.status == "asking")) return "It waits for your answer in your agent panel.";
@@ -220,7 +251,7 @@ export function stretches(log: Log, precomputed?: readonly ("line" | "step" | "n
     const item = log.items[i];
     const r = roles[i];
     if (r == "line") {
-      close(item);
+      if (!waits(item)) close(item);
       continue;
     }
     if (r == "none") continue;
@@ -288,7 +319,7 @@ export function dayName(day: number, now: number, locale?: string): string {
  * got past. The panel says "Working…" then (client/agent/agent-chat.ts).
  */
 export function showsWork(log: Log): boolean {
-  let i = log.items.length - 1;
+  let i = endOf(log) - 1;
   while (i >= 0 && role(log, i) == "none") i--;
   const last = log.items[i];
   if (!last) return false;
@@ -342,7 +373,7 @@ export function asked(item: { name: string; detail?: string; call?: ToolCall }):
  */
 export function stamp(log: Log, ev: LogEvent, now = Date.now()): LogEvent {
   if (ev.t == "user" || ev.t == "error" || ev.t == "tool") return { ...ev, at: now };
-  const last = log.items.at(-1)?.kind;
+  const last = log.items[endOf(log) - 1]?.kind;
   if ((ev.t == "text" && last != "assistant") || (ev.t == "thinking" && last != "thinking")) return { ...ev, at: now };
   return ev;
 }
@@ -365,31 +396,48 @@ function callTimes(old: Extract<LogItem, { kind: "tool" }> | undefined, ev: Extr
 /** Applies one event in place; returns the index of the item it touched, or -1. */
 export function reduce(log: Log, ev: LogEvent): number {
   const items = log.items;
-  const last = items[items.length - 1];
+  const end = endOf(log);
+  const last = items[end - 1];
+  const add = (item: LogItem, at = end) => {
+    items.splice(at, 0, item);
+    return at;
+  };
   switch (ev.t) {
     case "user":
-      items.push({
-        kind: "user",
-        text: ev.text,
-        ...(ev.files?.length ? { files: ev.files } : {}),
-        ...(ev.id ? { id: ev.id } : {}),
-        ...timed(ev.at),
-      });
-      return items.length - 1;
+      return add(
+        {
+          kind: "user",
+          text: ev.text,
+          ...(ev.files?.length ? { files: ev.files } : {}),
+          ...(ev.id ? { id: ev.id } : {}),
+          ...(ev.waiting ? { waiting: ev.waiting } : {}),
+          ...timed(ev.at),
+        },
+        ev.waiting ? items.length : end
+      );
+    case "waits": {
+      const i = items.findIndex((x) => waits(x) && x.id == ev.id);
+      if (i >= 0) (items[i] as UserItem).waiting = ev.waiting;
+      return i;
+    }
+    case "read": {
+      const i = items.findIndex((x) => waits(x) && x.id == ev.id);
+      if (i < 0) return -1;
+      for (const item of items.slice(end, i + 1)) if (waits(item)) delete item.waiting;
+      return end;
+    }
     case "text":
       if (last?.kind == "assistant") {
         last.text += ev.delta;
-        return items.length - 1;
+        return end - 1;
       }
-      items.push({ kind: "assistant", text: ev.delta, ...timed(ev.at) });
-      return items.length - 1;
+      return add({ kind: "assistant", text: ev.delta, ...timed(ev.at) });
     case "thinking":
       if (last?.kind == "thinking") {
         last.text += ev.delta;
-        return items.length - 1;
+        return end - 1;
       }
-      items.push({ kind: "thinking", text: ev.delta, ...timed(ev.at) });
-      return items.length - 1;
+      return add({ kind: "thinking", text: ev.delta, ...timed(ev.at) });
     case "tool": {
       const i = items.findIndex((x) => x.kind == "tool" && x.id == ev.id);
       const old = i >= 0 ? (items[i] as Extract<LogItem, { kind: "tool" }>) : undefined;
@@ -410,15 +458,15 @@ export function reduce(log: Log, ev: LogEvent): number {
         items[i] = item;
         return i;
       }
-      items.push(item);
-      return items.length - 1;
+      return add(item);
     }
     case "error":
-      items.push({ kind: "error", text: ev.text, ...timed(ev.at) });
-      return items.length - 1;
+      return add({ kind: "error", text: ev.text, ...timed(ev.at) });
     case "busy":
       log.busy = ev.busy;
-      return -1;
+      if (ev.busy || end == items.length) return -1;
+      for (const item of items.slice(end)) if (waits(item) && item.waiting == "step") delete item.waiting;
+      return end;
     case "undoable":
       log.undoable = ev.count;
       return -1;

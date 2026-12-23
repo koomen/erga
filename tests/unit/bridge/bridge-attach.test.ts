@@ -34,7 +34,7 @@ import { INITIAL_MIRROR_STATE, mirrorStep, type MirrorState } from "../../../bri
 import { TestAgents } from "../../helpers/person-agents.ts";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { HC_TERMINAL_IDENTITY_VARS, saveAttachmentsToDisk, withoutHcTerminalIdentity } from "../../../bridge/core/daemon-io.ts";
-import type { AgentDriver } from "../../../bridge/drivers/stdio.ts";
+import type { AgentDriver, DriverEvent } from "../../../bridge/drivers/stdio.ts";
 import { bridgeHome, docOf, fakeErga, noopWatch } from "../../helpers/erga-doc.ts";
 import { objectSql } from "../../helpers/memory-sql.ts";
 import { fakePlatform } from "../../helpers/platform.ts";
@@ -256,6 +256,8 @@ test("mirrorStep (Claude Code): deduplicates pane prompt, mirrors terminal-typed
       },
     },
     { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu-2", is_error: true }] } },
+    // Typed in the terminal while the turn ran.
+    { type: "attachment", attachment: { type: "queued_command", commandMode: "prompt", prompt: "Only the unit tests" } },
     { type: "assistant", message: { stop_reason: "end_turn", content: [{ type: "text", text: "One test failed." }] } },
   ]);
   expect(t2.events).toEqual([
@@ -263,10 +265,18 @@ test("mirrorStep (Claude Code): deduplicates pane prompt, mirrors terminal-typed
     { t: "busy", busy: true },
     { t: "tool", id: "tu-2", name: "run_command", path: "bun run check", status: "running" },
     { t: "tool", id: "tu-2", name: "run_command", path: "bun run check", status: "error" },
+    { t: "user", text: "Only the unit tests" },
     { t: "text", delta: "One test failed." },
     { t: "busy", busy: false },
     { t: "turn_done" },
   ]);
+
+  // Esc in the terminal ends the turn: it is no message, and what waits for the turn's end can go.
+  const t3 = runLines("claude-code", t2.state, [
+    { type: "user", message: { role: "user", content: "Again" } },
+    { type: "user", message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] } },
+  ]);
+  expect(t3.events.slice(2)).toEqual([{ t: "busy", busy: false }, { t: "turn_done" }]);
 });
 
 test("mirrorStep (Antigravity): mirrors terminal-typed turns, unwraps USER_REQUEST and quoted tool args, deduplicates pane prompts", () => {
@@ -313,11 +323,14 @@ test("mirrorStep (Antigravity): mirrors terminal-typed turns, unwraps USER_REQUE
     rawText: "Check status",
     deliveredText: "[erga-pane] Check status",
   }).state;
-  const t2 = runLines("antigravity", s1, [
+  // A second message, into the turn: the agent has read it when its echo comes.
+  const s2 = { ...s1, steers: [{ id: "m-2", text: "[erga-pane] And the title" }] };
+  const t2 = runLines("antigravity", s2, [
     { step_index: 14, source: "AGENT", type: "SYSTEM_MESSAGE", status: "DONE", content: "[erga-pane] Check status" },
-    { step_index: 15, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "All green." },
+    { step_index: 15, source: "AGENT", type: "SYSTEM_MESSAGE", status: "DONE", content: "[erga-pane] And the title" },
+    { step_index: 16, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "All green." },
   ]);
-  expect(t2.events).toEqual([{ t: "text", delta: "All green." }, { t: "busy", busy: false }, { t: "turn_done" }]);
+  expect(t2.events).toEqual([{ t: "read", id: "m-2" }, { t: "text", delta: "All green." }, { t: "busy", busy: false }, { t: "turn_done" }]);
 });
 
 test("mirrorStep (Codex): mirrors terminal-typed turns, normalizes exec tool calls, skips AGENTS.md bootstrap, handles fallback last_agent_message", () => {
@@ -494,22 +507,39 @@ test("ErgaDaemon attaches live sessions, mirrors pane & terminal-typed turns, su
     const steer = { type: "prompt", doc: "doc1", text: "In capitals", context: null, id: "s1", steer: true };
     ws.send(JSON.stringify(steer));
     await until(() => fromBridge.some((m) => m.type === "steered"));
-    expect(fromBridge.find((m) => m.type === "steered")).toMatchObject({ id: "s1", ok: true });
+    expect(fromBridge.find((m) => m.type === "steered")).toMatchObject({ id: "s1", ok: true, waiting: true });
     expect(starting).toBe(false);
     expect(hcSent.slice(1)).toEqual([{ terminalId: "t1", text: "[erga-pane] In capitals" }]);
+    // This one comes too late for the turn, and starts the next.
+    ws.send(JSON.stringify({ ...steer, text: "And bold", id: "s2" }));
+    await until(() => fromBridge.filter((m) => m.type === "steered").length == 2);
 
     appendFileSync(
       ccTranscript,
       JSON.stringify({ type: "user", message: { role: "user", content: "[erga-pane] What's our codename?" } }) +
         "\n" +
-        JSON.stringify({ type: "user", message: { role: "user", content: "[erga-pane] In capitals" } }) +
+        JSON.stringify({
+          type: "attachment",
+          attachment: { type: "queued_command", commandMode: "prompt", prompt: "[erga-pane] In capitals" },
+        }) +
         "\n" +
         JSON.stringify({ type: "assistant", message: { stop_reason: "end_turn", content: [{ type: "text", text: "CORAL-742" }] } }) +
+        "\n" +
+        JSON.stringify({ type: "user", message: { role: "user", content: "[erga-pane] And bold" } }) +
+        "\n" +
+        JSON.stringify({ type: "assistant", message: { stop_reason: "end_turn", content: [{ type: "text", text: "**CORAL-742**" }] } }) +
         "\n"
     );
-    await until(() => fromBridge.some((m) => m.type == "turn_done" && m.doc == "doc1"));
+    await until(() => fromBridge.filter((m) => m.type == "turn_done" && m.doc == "doc1").length == 2);
     const paneEvents = fromBridge.filter((m) => m.type == "event").map((m) => m.ev as Record<string, unknown>);
     expect(paneEvents.some((e) => e.t == "user")).toBe(false);
+    expect(paneEvents.filter((e) => e.t == "busy" || e.t == "read").slice(1)).toEqual([
+      { t: "read", id: "s1" },
+      { t: "busy", busy: false },
+      { t: "read", id: "s2" },
+      { t: "busy", busy: true },
+      { t: "busy", busy: false },
+    ]);
     expect(paneEvents.some((e) => e.t == "text" && e.delta == "CORAL-742")).toBe(true);
     expect(paneEvents.some((e) => e.t == "text" && e.delta == "Old reply")).toBe(false);
 
@@ -630,7 +660,7 @@ test("ErgaDaemon attaches live sessions, mirrors pane & terminal-typed turns, su
       const steer = (text: string) => agy.steer!({ id: text, text });
       expect(await steer("idle")).toEqual({ ok: false, reason: "no turn is running" });
       running = true;
-      expect(await steer("shorter")).toEqual({ ok: true });
+      expect(await steer("shorter")).toEqual({ ok: true, waiting: true });
       expect(await steer("lost")).toMatchObject({ ok: false, unconfirmed: true });
       expect(sent).toEqual(["[erga-pane] draft", "[erga-pane] shorter"]);
     } finally {
@@ -663,7 +693,7 @@ test("ErgaDaemon attaches live sessions, mirrors pane & terminal-typed turns, su
   }
 });
 
-test("AttachedHandle detects terminal exit (hc exit / Antigravity gone) and closes cleanly", async () => {
+test("AttachedHandle ends a turn that hc says is over, though the transcript doesn't; it detects terminal exit (hc exit / Antigravity gone) and closes cleanly", async () => {
   let state: "live" | "exited" = "live";
   let closed = false;
   const h = createAttachedHandle(
@@ -684,7 +714,7 @@ test("AttachedHandle detects terminal exit (hc exit / Antigravity gone) and clos
         async sendAntigravity() {},
         async sendCodex() {},
         async probeHc(id) {
-          return { address: id, state, exitCode: state == "live" ? null : 0 };
+          return { address: id, state, statusState: "idle", exitCode: state == "live" ? null : 0 };
         },
         async checkAntigravity() {
           return "idle";
@@ -694,6 +724,10 @@ test("AttachedHandle detects terminal exit (hc exit / Antigravity gone) and clos
     }
   );
   h.onClose(() => (closed = true));
+  const events: DriverEvent[] = [];
+  h.onEvent((ev) => events.push(ev));
+  await h.prompt({ text: "Hi" });
+  await until(() => events.some((e) => e.t == "busy" && !e.busy), 2_000);
   state = "exited";
   await until(() => closed, 2_000);
   expect(h.closed).toBe(true);
@@ -848,7 +882,11 @@ test("attached images reach a bridge-connected terminal agent as readable local 
 
   const platform = fakePlatform({
     agentSettings: async () => ({ missing: "no API keys configured" }),
-    directory: { route: async (id: string) => ({ id, owner: "ada", test: false }), users: { isAdmin: async () => false } },
+    directory: {
+      route: async (id: string) => ({ id, owner: "ada", test: false }),
+      openAs: async () => null,
+      users: { isAdmin: async () => false },
+    },
   });
   const agents = new TestAgents({ sql: objectSql(), platform });
   const handles = new Map<Bun.ServerWebSocket<undefined>, ReturnType<TestAgents["joinBridge"]>>();
@@ -960,6 +998,13 @@ test("attached images reach a bridge-connected terminal agent as readable local 
     expect(existsSync(savedPath1)).toBe(true);
     expect(new Uint8Array(readFileSync(savedPath1))).toEqual(new Uint8Array(pngBytes));
 
+    const end = { type: "assistant", message: { stop_reason: "end_turn", content: [{ type: "text", text: "A chart." }] } };
+    appendFileSync(
+      ccTranscript,
+      JSON.stringify({ type: "user", message: { role: "user", content: delivered1 } }) + "\n" + JSON.stringify(end) + "\n"
+    );
+    await until(async () => !(await agents.conversation("ada", null)).busy);
+
     // 2. Image-only message (empty text) with scaled-down JPEG carrying original .png filename -> saved with .jpg extension.
     const res2 = await agents.agentPrompt(
       "ada",
@@ -990,9 +1035,7 @@ test("attached images reach a bridge-connected terminal agent as readable local 
     const beforeLog = (await agents.conversation("ada", null)).items.filter((i) => i.kind == "user").length;
     appendFileSync(
       ccTranscript,
-      JSON.stringify({ type: "user", message: { role: "user", content: delivered1 } }) +
-        "\n" +
-        JSON.stringify({ type: "user", message: { role: "user", content: delivered2 } }) +
+      JSON.stringify({ type: "user", message: { role: "user", content: delivered2 } }) +
         "\n" +
         JSON.stringify({ type: "assistant", message: { stop_reason: "end_turn", content: [{ type: "text", text: "Saw both images." }] } }) +
         "\n"
@@ -1002,7 +1045,18 @@ test("attached images reach a bridge-connected terminal agent as readable local 
     );
     expect((await agents.conversation("ada", null)).items.filter((i) => i.kind == "user").length).toBe(beforeLog);
 
-    // 5. Direct unit checks on saveAttachmentsToDisk: long filename preserves image extension, relative cwd resolves to absolute path.
+    // 5. A message from a document takes the turn there: the panel that it left hears its end too.
+    await agents.agentPrompt("ada", origin, "First", null, [], null, "Ada", "m-3");
+    await until(() => hcSent.length == 3);
+    await agents.agentPrompt("ada", origin, "Second", null, [], "doc1", "Ada", "m-4");
+    await until(() => hcSent.length == 4);
+    const busy = async () => [(await agents.conversation("ada", null)).busy, (await agents.conversation("ada", "doc1")).busy];
+    expect(await busy()).toEqual([true, true]);
+    const typed = hcSent.slice(2).map(({ text }) => JSON.stringify({ type: "user", message: { role: "user", content: text } }) + "\n");
+    appendFileSync(ccTranscript, typed.join("") + JSON.stringify(end) + "\n");
+    await until(async () => !(await busy()).includes(true));
+
+    // 6. Direct unit checks on saveAttachmentsToDisk: long filename preserves image extension, relative cwd resolves to absolute path.
     const longSaved = saveAttachmentsToDisk(repo, [
       { name: `${"x".repeat(120)}.png`, kind: "image", mimeType: "image/png", data: pngB64, size: pngBytes.length },
     ]);

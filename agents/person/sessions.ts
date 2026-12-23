@@ -6,14 +6,16 @@ import { createSessionGuides } from "./session-guides.ts";
 import { startAgent, type AgentSession } from "./agent.ts";
 import {
   agentRows,
+  allowsDoc,
+  bridgeKey,
   bridgeStep,
   bridgeThreadId,
   EMPTY_BRIDGES,
-  isActive,
   localScopeOf,
   panelOptions,
   selected,
   type BridgeState,
+  type ConnectedBridge,
 } from "./bridge.ts";
 import { ChatTables, tableStore, wakeRuns, type ChatSql } from "../chat-store.ts";
 import { restoredLog } from "../checkpoint.ts";
@@ -23,7 +25,7 @@ import { roleMay, type Directory, type Route as DocRoute } from "../../server/di
 import { assetManifest, loadAssets } from "../../server/pages/index.ts";
 import { isModelChoice, type AgentSettings } from "../models.ts";
 import type { PromptBody } from "../../contracts/http/agent.ts";
-import { emptyLog, reduce, sameConversation, stamp, type Log, type LogEvent } from "../../contracts/http/agent-log.ts";
+import { emptyLog, reduce, sameConversation, stamp, waits, type Log, type LogEvent } from "../../contracts/http/agent-log.ts";
 import { checkAttachments, fileRefs } from "../../shared/attach.ts";
 import { VIA } from "../../shared/attribution.ts";
 import {
@@ -51,7 +53,7 @@ import { PersonProblems } from "./problems.ts";
 import { OpenRooms } from "./rooms.ts";
 import type { AgentSockets, BridgeInfo, BridgeSocketEntry, PanelSocketAttachment } from "./sockets.ts";
 import { loadBridges, saveBridges } from "./bridge-store.ts";
-import { Steers, receiptId, type PaneMessage, type Place, type SteerAnswer } from "./steers.ts";
+import { Waiting, type AgentThread } from "./waiting.ts";
 
 /** The model menu's state: the model it's on, and the models the person can use now (with whose key runs each). */
 const modelState = (agent: AgentSession) => ({
@@ -66,8 +68,6 @@ export interface PersonAgentsDeps {
   watch?: () => void;
   blobs?: BlobStore;
   sockets: AgentSockets;
-  /** How long a steer waits for its bridge's answer before it is unconfirmed (tests; agents/person/steers.ts's default). */
-  steerWaitMs?: number;
 }
 
 export async function dailyLimit(dir: Directory, login: string, now = Date.now()): Promise<string | null> {
@@ -93,9 +93,9 @@ const scopeOf = (login: string, doc: string | null) => (doc ? `thread:${doc}:${l
 interface BridgeSocket extends BridgeSocketEntry {
   /** The bridge's id, as its hello gave it. */
   readonly id: string;
+  /** The process that connected before is still the one that runs. */
+  readonly kept?: boolean;
 }
-
-const bridgeKey = (login: string, id: string) => `${login}\n${id}`;
 
 interface Thread {
   agent: AgentSession;
@@ -115,15 +115,20 @@ export class PersonAgents {
   private localLogs = new Map<string, Log>();
   private panelSeqs = new Map<string, number>();
   private origins = new Map<string, string>();
-  private ended = new WeakMap<Log | AgentSession, symbol>();
-  private steers: Steers;
+  private waiting: Waiting;
   private chats: ChatTables;
   private problems: PersonProblems;
   private rooms: OpenRooms;
   private settings: Cache.Cache<string, AgentSettings, Cause.UnknownError>;
 
   constructor(private deps: PersonAgentsDeps) {
-    this.steers = new Steers(deps.steerWaitMs, undefined, undefined, { sql: deps.sql, settle: (m, reason) => this.record(m, reason) });
+    this.waiting = new Waiting(deps.sql, {
+      log: (t) => this.localLogOf(t.login, t.doc, t.bridge, t.tid),
+      tell: (t, ev) => this.tell(t, ev),
+      send: (t, msg) => this.sendBridge(t.login, t.bridge, msg),
+      socket: (t) => this.bridgeSockets.get(bridgeKey(t.login, t.bridge)),
+      agent: (t) => this.agentOf(t),
+    });
     this.chats = new ChatTables(deps.sql);
     this.problems = new PersonProblems(deps.sql);
     this.rooms = new OpenRooms(deps.sql);
@@ -230,7 +235,6 @@ export class PersonAgents {
       if (ev.t != "busy" || ev.busy) return;
       for (const d of touched.values()) void turnDone(as(), d);
       touched.clear();
-      this.ended.set(agent, Symbol());
       state.turn = null;
     });
     agent.subscribe((ev) => {
@@ -252,7 +256,6 @@ export class PersonAgents {
       this.bridgeSockets.set(bridgeKey(login, id), { ...entry, id });
       this.sockToBridge.set(entry.sockId, { login, id });
     }
-    this.steers.restore(this.bridgeSockets);
     for (const [login, origin] of kept.origins) this.origins.set(login, origin);
     for (const [login, state] of kept.states) this.bridgeStates.set(login, state);
   }
@@ -316,8 +319,14 @@ export class PersonAgents {
   private clearLocalBusy(login: string, doc: string | null, bridgeId: string, threadId: string): void {
     const log = this.localLogOf(login, doc, bridgeId, threadId);
     if (!log.busy) return;
-    reduce(log, { t: "busy", busy: false });
-    this.saveLocalLog(login, doc, bridgeId, threadId, log, log.items.length);
+    const from = reduce(log, { t: "busy", busy: false });
+    this.saveLocalLog(login, doc, bridgeId, threadId, log, from < 0 ? log.items.length : from);
+  }
+
+  /** The bridge goes: none of its threads shows it at work. (Before its state goes: localLogOf.) */
+  private clearBusy(login: string, bridgeId: string): void {
+    for (const { meta } of this.chats.states(`local:${bridgeId}`))
+      if (meta.login == login && meta.busy) this.clearLocalBusy(login, meta.doc ?? null, bridgeId, meta.thread);
   }
 
   private disconnectBridge(login: string, bridgeId: string, sockId?: string, code?: number, reason?: string): Promise<void> {
@@ -327,23 +336,14 @@ export class PersonAgents {
     if (sockId && current?.sockId != sockId) return Promise.resolve();
     this.bridgeSockets.delete(key);
     if (current) this.sockToBridge.delete(current.sockId);
-    this.steers.drop(key);
     try {
       current?.close(code, reason);
     } catch {
       /* already closed */
     }
-    const prev = this.bridgesOf(login);
-    const had = prev.bridges.find((b) => b.id == bridgeId);
-    const res = bridgeStep(prev, { on: "disconnect", id: bridgeId, now: Date.now(), code });
+    this.clearBusy(login, bridgeId);
+    const res = bridgeStep(this.bridgesOf(login), { on: "disconnect", id: bridgeId, now: Date.now(), code });
     this.setBridgeState(login, res.state);
-    if (had) {
-      for (const d of had.docs) this.clearLocalBusy(login, d, bridgeId, bridgeThreadId(had, d));
-      if (had.global) this.clearLocalBusy(login, null, bridgeId, bridgeThreadId(had, null));
-    }
-    for (const [k, d] of Object.entries(res.state.disconnected)) {
-      if (d.id == bridgeId && k != "*") this.clearLocalBusy(login, k || null, bridgeId, d.threadId);
-    }
     return res.notify ? this.notifyPanels(login, res.notify) : Promise.resolve();
   }
 
@@ -355,7 +355,6 @@ export class PersonAgents {
       sock.send(JSON.stringify(msg));
       return true;
     } catch {
-      // Let the failed send settle before disconnect marks the other in-flight messages unconfirmed.
       queueMicrotask(() => void this.disconnectBridge(login, bridgeId, sock.sockId));
       return false;
     }
@@ -420,22 +419,27 @@ export class PersonAgents {
     return this.panelState(login, doc, origin, name, fresh);
   }
 
-  private record(m: PaneMessage | Place, reason?: string) {
-    const place = "pos" in m ? m : undefined;
-    const { login, doc, bridge, tid, user } = m;
-    const thread = localThreadKey(bridge, tid);
-    const scope = scopeOf(login, doc);
-    if (reason !== undefined) return this.event({ type: "steer-refused", thread, id: user.id, reason }, login, scope);
+  /** The connected agent that has this thread now. */
+  private agentOf({ login, doc, bridge, tid }: AgentThread): ConnectedBridge | null {
+    const b = this.bridgesOf(login).bridges.find((b) => b.id == bridge);
+    return b && allowsDoc(b, doc) && bridgeThreadId(b, doc) == tid ? b : null;
+  }
+
+  /** The pages show this thread, also with its agent away. */
+  private shows({ login, doc, bridge, tid }: AgentThread): boolean {
+    const now = selected(this.bridgesOf(login), doc);
+    return now.on != "embedded" && now.id == bridge && now.threadId == tid;
+  }
+
+  /** Puts an event in a connected agent's thread, and tells the pages. */
+  private tell({ login, doc, bridge, tid }: AgentThread, event: LogEvent): void {
     const log = this.localLogOf(login, doc, bridge, tid);
-    if (place && log.items.some((i) => i.kind === "user" && i.id === user.id)) return;
-    const moved = place ? this.steers.insert(log, place) : false;
-    if (!place) {
-      reduce(log, user);
-      reduce(log, { t: "busy", busy: true });
-    }
-    this.saveLocalLog(login, doc, bridge, tid, log);
-    this.event(moved ? { type: "log", thread, log } : { type: "agent", thread, ev: user }, login, scope);
-    if (!place) this.event({ type: "agent", thread, ev: { t: "busy", busy: true } }, login, scope);
+    // Each line's time is this server's, never the bridge's clock.
+    const ev = stamp(log, event);
+    const touched = reduce(log, ev);
+    this.saveLocalLog(login, doc, bridge, tid, log, ev.t == "reset" ? 0 : touched >= 0 ? touched : log.items.length);
+    if (this.shows({ login, doc, bridge, tid }))
+      this.event({ type: "agent", thread: localThreadKey(bridge, tid), ev }, login, scopeOf(login, doc));
   }
 
   async agentPrompt(
@@ -448,91 +452,64 @@ export class PersonAgents {
     name?: string,
     id?: string,
     page?: unknown,
-    steer = false,
     retry?: PromptBody["retry"]
-  ): Promise<SteerAnswer> {
+  ): Promise<{ ok: boolean; reason?: string }> {
     const targetDoc = doc ?? null;
     const ctx = context?.slice(0, 4000) || null;
     this.origins.set(login, origin);
-    // A steer needs a receipt from this turn. A retry after sign-in must never steer.
-    const changed = { ok: false, reason: "the agent is busy or the conversation changed" };
-    if (retry && (steer || !id)) return changed;
-    if (steer && !id) return { ok: false, reason: "a steer needs the message's id" };
+    const changed = { ok: false, reason: "the conversation changed" };
+    if (retry && !id) return changed;
     const at = selected(this.bridgesOf(login), targetDoc);
     if (at.on == "away") return { ok: false, reason: `${at.label} is disconnected` };
     if (at.on == "connected") {
       const { bridge, thread, threadId: tid } = at;
+      const t = { login, doc: targetDoc, bridge: bridge.id, tid };
+      const route = targetDoc ? await this.platform.directory.route(targetDoc).catch(() => null) : null;
+      // It goes to the thread it was sent to, also with another agent picked meanwhile; one that has begun anew is another.
+      const agent = this.agentOf(t);
+      if (!agent && !this.shows(t)) return changed;
       const log = this.localLogOf(login, targetDoc, bridge.id, tid);
       if (id && log.items.some((i) => i.kind == "user" && i.id == id)) return { ok: true };
-      if (retry && (log.busy || !sameConversation(retry, thread, localChoice(bridge.id), log))) return changed;
-      if (steer && !bridge.steer) return { ok: false, reason: `${at.label} can't take a message during its turn` };
-      if (steer && !log.busy) return { ok: false, reason: "no turn is running" };
+      if (retry && !sameConversation(retry, thread, localChoice(bridge.id), log)) return changed;
       const files = checkAttachments(attached);
       if (typeof files == "string") return { ok: false, reason: files };
       if (!text.trim() && !files.length) return { ok: false, reason: "say something" };
-      const trimmed = text.slice(0, 20000);
       const refs = fileRefs(files);
-      const scope = scopeOf(login, targetDoc);
-      const message = (): PaneMessage => ({
-        login,
-        doc: targetDoc,
-        bridge: bridge.id,
-        tid,
-        user: { t: "user", text: trimmed, at: Date.now(), ...(refs.length ? { files: refs } : {}), ...(id ? { id } : {}) },
-      });
-      const turn = this.ended.get(log);
-      const key = bridgeKey(login, bridge.id);
-      const socket = this.bridgeSockets.get(key);
-      if (!steer) this.record(message());
-      const route = targetDoc ? await this.platform.directory.route(targetDoc).catch(() => null) : null;
-      const prompt: ToBridge = {
-        type: "prompt",
+      const later = !agent || log.busy || log.items.some(waits);
+      const mine = id ?? (later ? crypto.randomUUID() : undefined);
+      const user = {
+        t: "user" as const,
+        text: text.slice(0, 20000),
+        ...(refs.length ? { files: refs } : {}),
+        ...(mine ? { id: mine } : {}),
+      };
+      const prompt = {
+        type: "prompt" as const,
         doc: targetDoc,
         docAddress: route ? `/d/${route.id}` : null,
-        text: trimmed,
+        text: user.text,
         context: ctx,
         ...(files.length ? { files } : {}),
-        ...(id ? { id } : {}),
-        ...(steer ? { steer: true } : {}),
+        ...(mine ? { id: mine } : {}),
       };
-      if (steer) {
-        const now = selected(this.bridgesOf(login), targetDoc);
-        if (
-          !log.busy ||
-          turn !== this.ended.get(log) ||
-          socket !== this.bridgeSockets.get(key) ||
-          now.on != "connected" ||
-          now.thread !== thread ||
-          this.localLogOf(login, targetDoc, bridge.id, tid) !== log
-        )
-          return { ok: false, reason: "no turn is running" };
-        return this.steers.send(key, message(), log, () => this.sendBridge(login, bridge.id, prompt));
+      if (later && mine) {
+        this.waiting.add(t, { ...user, id: mine }, prompt);
+        return { ok: true };
       }
-      const sent = this.sendBridge(login, bridge.id, prompt);
-      if (!sent) {
-        const errEv = stamp(log, { t: "error", text: `${at.label} disconnected.` });
-        const idleEv: LogEvent = { t: "busy", busy: false };
-        reduce(log, errEv);
-        reduce(log, idleEv);
-        this.saveLocalLog(login, targetDoc, bridge.id, tid, log);
-        this.event({ type: "agent", thread, ev: errEv }, login, scope);
-        this.event({ type: "agent", thread, ev: idleEv }, login, scope);
-        return { ok: false, reason: `${at.label} disconnected` };
-      }
-      return { ok: true };
+      this.tell(t, user);
+      this.tell(t, { t: "busy", busy: true });
+      if (this.sendBridge(login, bridge.id, prompt)) return { ok: true };
+      this.tell(t, { t: "error", text: `${at.label} disconnected.` });
+      this.tell(t, { t: "busy", busy: false });
+      return { ok: false, reason: `${at.label} disconnected` };
     }
-    const current = this.agents.get(scopeOf(login, targetDoc))?.agent;
-    const turn = current && this.ended.get(current);
     const s = await this.session(login, targetDoc, origin, name);
     if (typeof s == "string") return { ok: false, reason: `the agent is off: ${s}` };
     const moved = () =>
-      retry &&
-      (s.agent.log().busy ||
-        !sameConversation(retry, selected(this.bridgesOf(login), targetDoc).thread, s.agent.modelChoice, s.agent.log()));
+      retry && !sameConversation(retry, selected(this.bridgesOf(login), targetDoc).thread, s.agent.modelChoice, s.agent.log());
     if (moved()) return changed;
     if (id && s.agent.log().items.some((i) => i.kind == "user" && i.id == id)) return { ok: true };
     // (While a run goes, prompt() steers it: agents/turn.ts.)
-    if (steer && !s.agent.log().busy) return { ok: false, reason: "no turn is running" };
     const files = checkAttachments(attached);
     if (typeof files == "string") return { ok: false, reason: files };
     if (!text.trim() && !files.length) return { ok: false, reason: "say something" };
@@ -543,11 +520,9 @@ export class PersonAgents {
           const bytes = Base64.decode(f.data);
           if (Result.isSuccess(bytes)) f.blob = (await Effect.runPromise(storeBlob(blobs, bytes.success))).hash;
         }
-    if (steer && (s.agent !== current || this.ended.get(s.agent) !== turn || !s.agent.log().busy))
-      return { ok: false, reason: "no turn is running" };
     if (moved()) return changed;
     s.page = page ?? null;
-    s.agent.prompt(text.slice(0, 20000), ctx, files, id);
+    s.agent.prompt(text.slice(0, 20000), ctx, files, id ?? crypto.randomUUID());
     return { ok: true };
   }
 
@@ -576,6 +551,7 @@ export class PersonAgents {
       const lScope = localScopeOf(login, doc, now.id, now.threadId);
       this.localLogs.set(lScope, emptyLog());
       this.chats.clear(lScope);
+      this.waiting.forget({ login, doc, bridge: now.id, tid: now.threadId });
       const nextThreadId = crypto.randomUUID();
       const res = bridgeStep(bState, { on: "reset", id: now.id, doc, nextThreadId });
       this.setBridgeState(login, res.state);
@@ -656,15 +632,11 @@ export class PersonAgents {
     const prev = this.bridgesOf(login);
     const res = id ? bridgeStep(prev, { on: "dismiss", id }) : null;
     if (!id || !res?.ok) return { ok: false as const, reason: "that connected agent isn't there" };
-    const had = prev.bridges.find((b) => b.id == id);
-    if (had) {
-      for (const d of had.docs) this.clearLocalBusy(login, d, id, bridgeThreadId(had, d));
-      if (had.global) this.clearLocalBusy(login, null, id, bridgeThreadId(had, null));
-    }
+    this.clearBusy(login, id);
+    this.waiting.drop(login, id);
     this.sendBridge(login, id, { type: "disconnect" });
     const sock = this.bridgeSockets.get(bridgeKey(login, id));
     this.bridgeSockets.delete(bridgeKey(login, id));
-    this.steers.drop(bridgeKey(login, id));
     if (sock) {
       this.sockToBridge.delete(sock.sockId);
       try {
@@ -854,7 +826,7 @@ export class PersonAgents {
       const tasks: Promise<void>[] = [];
       if (bridgeId && bridgeId != msg.id) tasks.push(this.disconnectBridge(info.login, bridgeId, sockId));
       bridgeId = msg.id;
-      const sock: BridgeSocket = { ...entry, id: bridgeId };
+      const sock: BridgeSocket = { ...entry, id: bridgeId, kept: msg.kept };
       const prev = this.bridgeSockets.get(bridgeKey(info.login, bridgeId));
       if (prev && prev.sockId != sockId) {
         this.sockToBridge.delete(prev.sockId);
@@ -890,6 +862,7 @@ export class PersonAgents {
           })
         )
       );
+      this.waiting.bridge(info.login, bridgeId);
       if (msg.version && msg.version != "dev") {
         const offer = () => {
           const b = assetManifest()?.bridge;
@@ -904,7 +877,7 @@ export class PersonAgents {
     if (!bridgeId || (info.onlyDoc && msg.doc != info.onlyDoc)) return Promise.resolve();
 
     if (msg.type == "bind") {
-      return applyAndNotify(
+      const bound = applyAndNotify(
         bridgeStep(this.bridgesOf(info.login), {
           on: "bind",
           id: bridgeId,
@@ -918,6 +891,8 @@ export class PersonAgents {
           ...(msg.reconnect ? { reconnect: true } : {}),
         })
       );
+      this.waiting.bridge(info.login, bridgeId);
+      return bound;
     }
 
     if (msg.type == "unbind") {
@@ -928,48 +903,34 @@ export class PersonAgents {
     }
 
     if (msg.type == "steered") {
-      this.steers.answer(
-        bridgeKey(info.login, bridgeId),
-        receiptId(msg.doc, msg.id),
-        msg.ok ? { ok: true } : { ok: false, reason: msg.reason ?? "the agent refused it", unconfirmed: msg.unconfirmed }
-      );
+      const got = msg.ok ? (msg.waiting ? "later" : "yes") : msg.unconfirmed ? "maybe" : msg.busy ? "busy" : "no";
+      this.waiting.answer(info.login, bridgeId, msg.doc, { id: msg.id, got, why: msg.reason });
       return Promise.resolve();
     }
 
+    const b = this.bridgesOf(info.login).bridges.find((x) => x.id == bridgeId);
+    if (!b) return Promise.resolve();
+    const t = { login: info.login, doc: msg.doc, bridge: bridgeId, tid: bridgeThreadId(b, msg.doc) };
+
     if (msg.type == "event") {
-      const bState = this.bridgesOf(info.login);
-      const b = bState.bridges.find((x) => x.id == bridgeId);
-      if (!b) return Promise.resolve();
-      const tid = bridgeThreadId(b, msg.doc);
-      const log = this.localLogOf(info.login, msg.doc, bridgeId, tid);
-      // Each line's time is this server's, never the bridge's clock.
-      const ev = stamp(log, msg.ev);
-      if (ev.t === "reset" || (ev.t === "busy" && !ev.busy)) this.ended.set(log, Symbol());
-      const touched = reduce(log, ev);
-      const from = ev.t == "reset" ? 0 : touched >= 0 ? touched : log.items.length;
-      this.saveLocalLog(info.login, msg.doc, bridgeId, tid, log, from);
-      if (isActive(bState, msg.doc, bridgeId)) {
-        this.event({ type: "agent", thread: localThreadKey(bridgeId, tid), ev }, info.login, scopeOf(info.login, msg.doc));
-      }
+      const { ev } = msg;
+      this.tell(t, ev);
+      if (ev.t == "read" || ev.t == "reset") this.waiting.forget(t);
+      if (ev.t == "read" || (ev.t == "busy" && !ev.busy) || (ev.t == "tool" && (ev.status == "done" || ev.status == "error")))
+        this.waiting.bridge(info.login, bridgeId);
       return Promise.resolve();
     }
 
     if (msg.type == "log") {
-      const bState = this.bridgesOf(info.login);
-      const b = bState.bridges.find((x) => x.id == bridgeId);
-      if (!b) return Promise.resolve();
-      const tid = bridgeThreadId(b, msg.doc);
-      const next: Log = { items: [...msg.log.items], busy: msg.log.busy, undoable: msg.log.undoable };
-      this.saveLocalLog(info.login, msg.doc, bridgeId, tid, next);
-      if (isActive(bState, msg.doc, bridgeId)) {
-        this.event({ type: "log", thread: localThreadKey(bridgeId, tid), log: next }, info.login, scopeOf(info.login, msg.doc));
-      }
+      const waiting = this.localLogOf(t.login, t.doc, t.bridge, t.tid).items.filter(waits);
+      const next: Log = { items: [...msg.log.items, ...waiting], busy: msg.log.busy, undoable: msg.log.undoable };
+      this.saveLocalLog(info.login, msg.doc, bridgeId, t.tid, next);
+      if (this.shows(t))
+        this.event({ type: "log", thread: localThreadKey(bridgeId, t.tid), log: next }, info.login, scopeOf(info.login, msg.doc));
       return Promise.resolve();
     }
 
     if (msg.type == "turn_done") {
-      const b = this.bridgesOf(info.login).bridges.find((x) => x.id === bridgeId);
-      if (b) this.ended.set(this.localLogOf(info.login, msg.doc, bridgeId, bridgeThreadId(b, msg.doc)), Symbol());
       if (!msg.doc) return Promise.resolve();
       const who = { login: info.login, ...(info.onlyDoc ? { onlyDoc: info.onlyDoc } : {}), via: VIA.token(info.label) };
       return this.platform.directory

@@ -199,6 +199,8 @@ export function selected(state: BridgeState, doc: string | null): Selected {
   return { on: "connected", bridge, ...local(bridge.id, bridgeLabelFor(bridge, doc), bridgeThreadId(bridge, doc)) };
 }
 
+export const bridgeKey = (login: string, id: string) => `${login}\n${id}`;
+
 /** Whether `doc`'s thread is on this bridge, connected now. */
 export function isActive(state: BridgeState, doc: string | null, id: string): boolean {
   const now = selected(state, doc);

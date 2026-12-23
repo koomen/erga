@@ -261,7 +261,9 @@ export class Agents {
     conn.unsubEvent = conn.handle.onEvent((ev: DriverEvent) => {
       if (ev.t == "busy") {
         this.setBusy(conn, ev.busy);
-        conn.client.sendEvent(targetDoc(), ev);
+        // (A message from another document can take the turn there: the one it left hears its end too.)
+        const others = ev.busy ? [] : conn.client.working.filter((d) => d !== targetDoc());
+        for (const doc of [targetDoc(), ...others]) conn.client.sendEvent(doc, ev);
         return;
       }
       if (ev.t == "held") {
@@ -330,7 +332,7 @@ export class Agents {
       return;
     }
 
-    // Once per message id, and a steer into the running turn or refused (deliveries.ts).
+    // Once per message id: into the turn that runs, or as the next one, or refused while the agent works (deliveries.ts).
     if (msg.type == "prompt")
       return deliverPrompt(conn, msg, {
         mount: (doc) => mountRef(this.d.folders.at(conn.origin, doc)),

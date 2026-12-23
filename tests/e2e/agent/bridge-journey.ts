@@ -1,7 +1,7 @@
 // Local ACP bridge checks inside tests/e2e/agent/turn.e2e.ts: no-key panel off, bridge connect, permission cards,
-// Yjs disk sync, a double-click on Send (no Stop), messages sent during a turn steer it at once (a refusal shows Not
-// sent; nothing goes at the turn's end; an idle send, and one sent while it is on its way steers, or shows Not sent if
-// it overtakes it; an unconfirmed steer, then the agent's late ok), blocked auto-expand, per-session thread isolation, disconnect notice without auto-switch, and reconnect.
+// Yjs disk sync, a double-click on Send (no Stop), messages sent during a turn steer it at once (one that waits for a step
+// says so until the agent reads it; one that the agent can't take now says so, and goes by itself when the turn ends; two
+// sent quickly stay in order), blocked auto-expand, per-session thread isolation, disconnect notice without auto-switch, and reconnect.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, type watch } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -95,9 +95,9 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
   const received: ToBridge[] = [];
   /** The fake agent asks before it edits; while `plain`, it only works, and the test ends its turn. */
   let plain = false;
-  /** Why the fake agent refuses a steer now; "": it takes it. */
-  let refuseSteer = "";
-  /** The fake agent says nothing of a steer yet (as an ACP agent, until its turn's end); the test answers for it. */
+  /** The fake agent refuses a message now: it works. */
+  let refuses = false;
+  /** The fake agent says nothing of a steer yet; the test answers for it. */
   let quietSteer = false;
   const ask = { t: "tool" as const, id: "bridge-call-1", name: "edit_file", path: "index.html" };
   const bridge = new ErgaBridgeClient({
@@ -117,8 +117,7 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
             type: "steered",
             doc: msg.doc,
             id: msg.id ?? "",
-            ok: !refuseSteer,
-            ...(refuseSteer ? { reason: refuseSteer } : {}),
+            ...(refuses ? { ok: false, busy: true } : { ok: true }),
           });
       } else if (msg.type == "prompt" && !plain) {
         bridge.sendEvent(msg.doc, {
@@ -213,112 +212,68 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
       ed.eval<string[]>(`[...document.querySelectorAll("#agent-log .msg-user:not(.pending):not(.failed)")].map((e) => e.textContent)`);
     const unsent = () =>
       ed.eval<string[]>(`[...document.querySelectorAll("#agent-log .msg-user.failed .send-failed")].map((e) => e.textContent)`);
+    quietSteer = true;
     await say(tab.page, "And in bold");
     await until(() => received.length == 2, 5_000, "the steer reaches the bridge with no other press");
     expect(received[1]).toMatchObject({ type: "prompt", text: "And in bold", steer: true });
+    // The agent has it, and reads it when its step ends: it says so, below the step, until then.
+    const bold = (received[1] as { id: string }).id;
+    const step = { t: "tool", id: "step", name: "run_command", path: "make" } as const;
+    const lastLines = () => ed.eval<string[]>(`[...document.querySelectorAll("#agent-log > *")].slice(-2).map((e) => e.innerText)`);
+    bridge.send({ type: "steered", doc: docId, id: bold, ok: true, waiting: true });
+    bridge.sendEvent(docId, { ...step, status: "running" });
+    await expect.poll(lastLines).toEqual(["Running command make", "And in bold\nWaiting. The agent reads it when this step ends."]);
+    bridge.sendEvent(docId, { ...step, status: "done" });
+    bridge.sendEvent(docId, { t: "read", id: bold });
+    quietSteer = false;
     await expect.poll(userLines).toEqual(["Update the heading", "Use the Erga Bridge (Recommended)", "And in bold"]);
-    // The agent refuses one (its turn moved on): it shows Not sent, with Try again, and goes to no next turn.
-    refuseSteer = "the turn has ended";
-    const beforeRefusal = tab.errors.length;
-    const [refusal] = await Promise.all([
-      page.waitForResponse((r) => r.request().method() == "POST" && r.url() == `${off.root}/api/agent?doc=${docId}`),
-      say(tab.page, "And in italics"),
-    ]);
-    expect(refusal.request().postDataJSON()).toMatchObject({ text: "And in italics", steer: true });
-    expect(refusal.status()).toBe(409);
-    await until(() => received.length == 3, 5_000, "the second steer reaches the bridge");
-    expect(received[2]).toMatchObject({ type: "prompt", text: "And in italics", steer: true });
-    await expect.poll(unsent).toEqual(["Not sent: the turn has ended. Try again"]);
-    // Chromium may log the refused POST. Take out just its one resource error, as in documents.e2e.ts.
-    const resourceError = "console.error: Failed to load resource: the server responded with a status of 409 (Conflict)";
-    const conflict = tab.errors.indexOf(resourceError, beforeRefusal);
-    if (conflict >= 0) tab.errors.splice(conflict, 1);
-    expect(await userLines()).toEqual(["Update the heading", "Use the Erga Bridge (Recommended)", "And in bold"]);
-    refuseSteer = "";
-    // The turn ends: nothing goes by itself, neither the steered message again nor the refused one.
+    // Pete (22 December) sent these words to an agent that takes nothing during its turn, and got "Not sent. Try again".
+    // The message says that it waits, and for what; it goes by itself when the turn ends, once.
+    refuses = true;
+    await say(tab.page, "slow it down please");
+    await expect.poll(lastLines).toEqual(["Working…", "slow it down please\nQueued. Will send when this turn ends."]);
+    expect(received.length).toBe(3);
+    expect(await unsent()).toEqual([]);
+    refuses = false;
     bridge.sendEvent(docId, { t: "text", delta: "Both done." });
     bridge.sendEvent(docId, { t: "busy", busy: false });
     bridge.turnDone(docId);
-    await answered(tab.page, "Both done.", 5_000);
-    await settle(tab.page);
-    expect(received.length).toBe(3);
-    expect(await box()).toEqual({ button: "Send", off: "true", hint: null, placeholder: "Ask the agent…", working: false });
-    // Try again, the person's own press, with the agent idle: the message goes as a new one, once.
-    await clickOn(tab.page, "#agent-log .msg-user.failed .send-failed button");
-    await until(() => received.length == 4, 5_000, "Try again sends it");
-    expect(received[3]).toMatchObject({ type: "prompt", text: "And in italics", id: (received[2] as { id?: string }).id });
-    expect(received[3]).not.toHaveProperty("steer");
-    await expect.poll(unsent).toEqual([]);
-    bridge.sendEvent(docId, { t: "text", delta: "Italics too." });
+    await until(() => received.length == 4, 5_000, "it goes with no press");
+    expect(received[3]).toEqual(received[2]);
+    bridge.sendEvent(docId, { t: "busy", busy: true });
+    await expect.poll(lastLines).toEqual(["Both done.", "slow it down please"]);
+    bridge.sendEvent(docId, { t: "text", delta: "Slower now." });
     bridge.sendEvent(docId, { t: "busy", busy: false });
     bridge.turnDone(docId);
-    await answered(tab.page, "Italics too.", 5_000);
-    // Idle, a message is sent at once, as before. One typed while the server doesn't have it yet (held here) steers the
-    // turn it starts: the pane already shows the agent at work.
+    await answered(tab.page, "Slower now.", 5_000);
+    await settle(tab.page);
+    expect(received.length).toBe(4);
+    expect(await box()).toEqual({ button: "Send", off: "true", hint: null, placeholder: "Ask the agent…", working: false });
+    // Two sent quickly, the first one's request slow (held here): the second doesn't overtake it, and steers its turn.
     const post = new RegExp(`/api/agent\\?doc=${docId}$`);
-    const posted = (text: string) =>
-      page.waitForRequest((r) => r.method() == "POST" && r.url().endsWith(`/api/agent?doc=${docId}`) && !!r.postData()?.includes(text));
-    const first = await hold(page, { url: post, method: "POST", body: '"One more thing"' });
-    const second = await hold(page, { url: post, method: "POST", body: '"And one after it"' });
+    const slow = await hold(page, { url: post, method: "POST", body: '"One more thing"' });
     await say(tab.page, "One more thing");
     await say(tab.page, "And one after it");
-    await until(async () => (await first.waiting()) == 1 && (await second.waiting()) == 1, 5_000, "both messages are posted");
-    const [firstPost] = await Promise.all([posted('"One more thing"'), first.pass()]);
-    expect(firstPost.postDataJSON()).not.toHaveProperty("steer");
-    await until(() => received.length == 5, 5_000, "the first message reaches the bridge");
-    const [secondPost] = await Promise.all([posted('"And one after it"'), second.pass()]);
-    expect(secondPost.postDataJSON()).toMatchObject({ text: "And one after it", steer: true });
-    await until(() => received.length == 6, 5_000, "the second steers the first one's turn");
-    expect(received[4]).not.toHaveProperty("steer");
-    expect(received[5]).toMatchObject({ type: "prompt", text: "And one after it", steer: true });
-    // The agent doesn't say in time that it has a steer (the server waits 20 s, steers.ts; here the tab gets at once
-    // the answer the server gives then, routes.ts): Delivery unconfirmed, with no Try again, which could send it twice.
-    // The agent's late ok puts it in the transcript, once.
-    quietSteer = true;
-    const late = await hold(page, { url: post, method: "POST", body: '"And underline it"' }, { answers: true });
-    await say(tab.page, "And underline it");
-    await until(() => received.length == 7, 5_000, "the steer reaches the bridge");
-    expect(received[6]).toMatchObject({ type: "prompt", text: "And underline it", steer: true });
-    await late.answer(200, { ok: true, unconfirmed: true });
-    const unconfirmed = page.locator("#agent-log .msg-user.unconfirmed");
-    await unconfirmed.getByText("Check status").click();
-    await unconfirmed.getByText("Check again").waitFor();
-    expect(received).toHaveLength(7);
-    bridge.sendEvent(docId, { t: "busy", busy: false });
-    bridge.turnDone(docId);
-    bridge.send({ type: "steered", doc: docId, id: (received[6] as { id?: string }).id ?? "", ok: true });
-    await expect.poll(async () => (await userLines()).slice(-3)).toEqual(["One more thing", "And one after it", "And underline it"]);
-    expect(await unconfirmed.count()).toBe(0);
-    quietSteer = false;
-    await Promise.all([first.end(), second.end(), late.end()]);
-    bridge.sendEvent(docId, { t: "text", delta: "Done." });
-    await answered(tab.page, "Done.", 5_000);
-    // The second overtakes the first on its way (a slow first request): no turn runs for it to go into, and it never
-    // waits for one. It shows Not sent at once, for the person's Try again; the first goes as before.
-    const slow = await hold(page, { url: post, method: "POST", body: '"Rename the page"' });
-    const quick = await hold(page, { url: post, method: "POST", body: '"Keep the date"' });
-    await say(tab.page, "Rename the page");
-    await say(tab.page, "Keep the date");
-    await until(async () => (await slow.waiting()) == 1 && (await quick.waiting()) == 1, 5_000, "both messages are posted");
-    const beforeOvertake = tab.errors.length;
-    await quick.pass();
-    await expect.poll(unsent).toEqual(["Not sent: no turn is running. Try again"]);
-    const overtaken = tab.errors.indexOf(resourceError, beforeOvertake);
-    if (overtaken >= 0) tab.errors.splice(overtaken, 1);
+    await until(async () => (await slow.waiting()) == 1, 5_000, "the first is posted");
+    await settle(tab.page);
+    expect(received.length).toBe(4);
     await slow.pass();
-    await until(() => received.length == 8, 5_000, "the first message reaches the bridge");
-    expect(received[7]).toMatchObject({ type: "prompt", text: "Rename the page" });
-    expect(received[7]).not.toHaveProperty("steer");
-    await Promise.all([slow.end(), quick.end()]);
-    bridge.sendEvent(docId, { t: "text", delta: "Renamed." });
+    await until(() => received.length == 6, 5_000, "both messages reach the bridge");
+    expect(received.slice(4).map((m) => m.type == "prompt" && [m.text, !!m.steer])).toEqual([
+      ["One more thing", false],
+      ["And one after it", true],
+    ]);
+    await slow.end();
+    await expect.poll(async () => (await userLines()).slice(-2)).toEqual(["One more thing", "And one after it"]);
+    bridge.sendEvent(docId, { t: "text", delta: "Done." });
     bridge.sendEvent(docId, { t: "busy", busy: false });
     bridge.turnDone(docId);
-    await answered(tab.page, "Renamed.", 5_000);
+    await answered(tab.page, "Done.", 5_000);
 
     // Sign-in refuses two ordinary browser sends while the bridge stays connected. A later GET must
     // leave the sign-in link opening elsewhere and the pane able to reconnect and hear both answers.
     received.length = 0;
-    const attempts: { id: string; text: string; files: { data: string }[]; steer?: boolean }[] = [];
+    const attempts: { id: string; text: string; files: { data: string }[] }[] = [];
     const since = tab.errors.length;
     await page.route(
       (url) => url.pathname == "/api/agent",
@@ -366,7 +321,7 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
       await until(() => received.length == 2 - n, 5000, "only the chosen message reaches the bridge");
       const before = attempts[n];
       const after = attempts.at(-1)!;
-      expect([after.id, after.text, after.files, after.steer]).toEqual([before.id, before.text, before.files, undefined]);
+      expect([after.id, after.text, after.files]).toEqual([before.id, before.text, before.files]);
       const last = received.at(-1);
       if (last?.type != "prompt") throw new Error("Expected a prompt");
       expect([last.id, last.text, last.steer, last.files?.[0]?.data]).toEqual([before.id, before.text, undefined, before.files[0]?.data]);
@@ -410,6 +365,11 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
     bridge.sendEvent(docId, { ...ask2, status: "done" });
 
     await pressOn(tab.page, "#agent-fab");
+    // Two on their way as the agent begins another conversation: the second, not posted yet, was for the first one.
+    const early = await hold(page, { url: post, method: "POST", body: '"On its way"' });
+    await say(page, "On its way");
+    await say(page, "Behind it");
+    await until(async () => (await early.waiting()) == 1, 5_000, "the first is posted");
     // A message half typed for the agent's first thread is not in its second one.
     await tab.page.focus("#agent-input");
     await tab.page.keyboard.type("for the first thread");
@@ -422,6 +382,11 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
       5_000,
       "2nd local thread"
     );
+    await early.answer(409, { reason: "the conversation changed" });
+    const behind = page.locator("#agent-log .msg-user.failed").filter({ hasText: "Behind it" });
+    await expect.poll(() => behind.textContent()).toMatch(/Not sent.*The conversation changed/s);
+    expect(received.some((m) => m.type == "prompt" && m.text == "Behind it")).toBe(false);
+    await early.end();
     bridge.sendEvent(docId, { t: "text", delta: "Fresh thread." });
     await answered(tab.page, "Fresh thread.", 5_000);
     expect(await answers(tab.page)).toEqual(["Fresh thread."]);
@@ -543,8 +508,8 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
       // machine the press was first, about one run in twelve on GitHub's runner.)
       bridge2.sendEvent(docId, { t: "busy", busy: true });
       await expect.poll(async () => (await box()).working).toBe(true);
-      // This bridge can't steer: the box says so, and promises no later delivery.
-      await expect.poll(async () => (await box()).placeholder).toBe("This agent can't be steered during a turn");
+      // This bridge can't steer: the box says when a message goes.
+      await expect.poll(async () => (await box()).placeholder).toBe("Send after this turn…");
       await pressOn(page, "#agent-model-btn");
       await pressOn(page, "#agent-menu .dc");
       expect(await menu()).toEqual([

@@ -1,11 +1,10 @@
 // How the daemon (bridge/core/daemon-agents.ts) gives the pane's message (`prompt`, protocol.ts) to its agent, and the ids
 // that one connection delivered (`Deliveries`): one id reaches the agent once. A retry of an id on its way, or taken,
-// gets that delivery's own answer and sends nothing. Keep uncertain receipts too. An id
-// that was refused, or failed, is forgotten, so the person's Try again sends it. A steer goes into the turn that runs
-// now, or is refused (the pane shows it Not sent): a refusal never turns into a prompt that waits. A prompt with the
-// id of a steer on its way waits for that steer: taken, it is that message; refused, the prompt goes. Only the last
-// KEEP ids are kept.
+// gets that delivery's own answer and sends nothing. Keep uncertain receipts too. An id that was refused, or failed, is
+// forgotten: Erga sends it again when the agent is free (agents/person/waiting.ts). A `steer` goes into the turn that
+// runs, or starts one, or is refused as the agent works: the bridge never keeps it. Only the last KEEP ids are kept.
 
+import { rmSync } from "node:fs";
 import type { ToBridge } from "../../contracts/bridge/protocol.ts";
 import type { Outcome } from "../drivers/stdio.ts";
 import { buildPromptText, saveAttachmentsToDisk, type MountNoteInput } from "./daemon-io.ts";
@@ -83,36 +82,47 @@ export interface DeliveryIO {
 
 /** Gives `msg` to the connection's agent once, and answers a steer with `steered`. */
 export async function deliverPrompt(conn: AgentConnection, msg: Prompt, io: DeliveryIO): Promise<void> {
-  if (!conn.docId) conn.activeDocId = msg.doc;
-  const steered = (r: Outcome): void => void conn.client.send({ type: "steered", doc: msg.doc, id: msg.id ?? "", ...r });
-  // A prompt with the id of a delivery that was taken is that message: sent once. One that was refused (a steer on
-  // its way when the prompt came): the server has the prompt as sent, so it goes now, once (a second copy that waited
-  // too finds the first one's delivery, and waits for it).
-  for (let before = conn.delivered.before(msg.id); before; before = conn.delivered.before(msg.id)) {
-    const r = await before;
-    if (msg.steer) return steered(r);
-    if (r.ok || r.unconfirmed) {
-      if (!conn.busy) conn.client.sendEvent(conn.docId ?? conn.activeDocId, { t: "busy", busy: false });
-      return;
-    }
-  }
-  const id = msg.id;
-  const steer = conn.handle.steer?.bind(conn.handle);
-  // A steer goes into the turn that runs now, or is refused: never on as a prompt that waits for the turn's end.
-  // (PersonAgents sends one only to an agent that said it steers, with its id; a malformed one is refused all the same.)
-  if (msg.steer && !(steer && id && conn.busy))
-    return steered({ ok: false, reason: conn.busy ? `${conn.label} can't take a message during its turn` : "no turn is running" });
+  const { id } = msg;
+  const before = conn.delivered.before(id);
+  const deliver = () => conn.delivered.before(id) ?? conn.delivered.send(id, () => give(conn, msg, io));
+  let r = await deliver();
+  // (Its turn ended as it refused the message, which starts the next.)
+  while (!r.ok && r.busy && !conn.busy) r = await deliver();
+  if (msg.steer) conn.client.send({ type: "steered", doc: msg.doc, id: id ?? "", ...r });
+  if (!r.ok && !before) io.log(`message to ${conn.id} not taken: ${r.reason}`);
+}
+
+async function give(conn: AgentConnection, msg: Prompt, io: DeliveryIO): Promise<Outcome> {
+  const { handle } = conn;
+  const steers = msg.steer && conn.busy;
+  if (steers && !handle.steer) return { ok: false, busy: true, reason: `${conn.label} works, and takes no message until its turn ends` };
   const mount = msg.doc ? io.mount(msg.doc) : undefined;
   const attachments = saveAttachmentsToDisk(conn.cwd, msg.files);
   const sendNotes = !conn.attached && !conn.sentInitialNotes;
   const text = conn.attached ? msg.text : buildPromptText(msg, mount, sendNotes);
-  if (sendNotes && mount) conn.sentInitialNotes = true;
-  // steer in this log has always meant the agent was busy when the prompt arrived (including plain prompts);
-  // msg.steer controls immediate delivery.
+  const taken = () => {
+    if (sendNotes && mount) conn.sentInitialNotes = true;
+    if (!conn.docId) conn.activeDocId = msg.doc;
+  };
+  // `steer` in this log says that the agent was busy when the message came.
   io.event(conn, { chars: msg.text.length, files: attachments.length, steer: conn.busy });
-  if (msg.steer && steer && id) return steered(await conn.delivered.send(id, () => steer({ id, text, attachments })));
-  const r = await conn.delivered.send(id, () =>
-    conn.handle.prompt({ text, rawText: msg.text, attachments }).then(() => ({ ok: true }) as const)
-  );
-  if (!r.ok) io.log(`message to ${conn.id} failed: ${r.reason}`);
+  if (steers && handle.steer) {
+    const r = await handle.steer({ id: msg.id ?? "", text, attachments });
+    if (!r.ok && !r.unconfirmed) {
+      // (Its next try saves them again.)
+      for (const { path } of attachments) if (path) rmSync(path, { force: true });
+      return { ...r, busy: true };
+    }
+    taken();
+    // (A document that the turn did not work for until now shows the agent at work.)
+    const doc = conn.docId ?? conn.activeDocId;
+    if (conn.busy != conn.client.working.includes(doc)) conn.client.sendEvent(doc, { t: "busy", busy: conn.busy });
+    return r;
+  }
+  if (handle.closed) return { ok: false, reason: `${conn.label} is closed` };
+  taken();
+  handle
+    .prompt({ text, rawText: msg.text, attachments })
+    .catch((e) => io.log(`message to ${conn.id} failed: ${e instanceof Error ? e.message : e}`));
+  return { ok: true };
 }

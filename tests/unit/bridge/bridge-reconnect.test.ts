@@ -283,6 +283,9 @@ test("ErgaBridgeClient buffers and coalesces mid-turn events across a transient 
             "turn_done",
             "steered",
           ]);
+          // (The same process: it knows the messages it was given, agents/person/waiting.ts.)
+          const hellos = hub.sockets.map((s) => JSON.parse(s.sentText[0]!) as { kept?: boolean });
+          expect(hellos.map((h) => h.kept)).toEqual([undefined, true]);
           const textFrame = frames.find((f) => f.type == "event" && (f.ev as { t: string }).t == "text");
           expect((textFrame?.ev as { delta: string } | undefined)?.delta).toBe(
             "We dropped the load balancer because its sign-in only handles browsers."

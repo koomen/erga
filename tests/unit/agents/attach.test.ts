@@ -1,7 +1,6 @@
 // The rules for files attached to an agent message.
 import { expect, test } from "bun:test";
 import { agentApi } from "../../../agents/person/routes";
-import { PersonAgents } from "../../../agents/person/sessions";
 import { TestAgents } from "../../helpers/person-agents.ts";
 import { respond } from "../../../server/http";
 import type { Platform } from "../../../server/platform";
@@ -83,7 +82,7 @@ test("the model gets images as images and text files as text, after the message"
 });
 
 // The agent's API (agents/person/routes.ts) with a person's agent that is on (the scripted model): the route's answer.
-test("the server refuses what the panel would: a PDF sent straight to the agent's API, with a reason; an unconfirmed steer it doesn't", async () => {
+test("the server refuses what the panel would: a PDF sent straight to the agent's API, with a reason", async () => {
   const script = { own: {}, server: {}, mode: "server" as const, off: [], model: "script" as const, effort: "medium" as const };
   const platform = {
     agentSettings: async () => script,
@@ -107,13 +106,4 @@ test("the server refuses what the panel would: a PDF sent straight to the agent'
   expect(((await r.json()) as { reason?: string }).reason).toContain("neither an image nor a text file");
   // Nothing of it reached the conversation.
   expect((await agents.conversation("ada", null)).items).toEqual([]);
-  // A steer its agent hasn't confirmed in time (steers.ts) is no refusal: the panel shows Delivery unconfirmed.
-  const steered: Parameters<PersonAgents["agentPrompt"]>[9][] = [];
-  agents.agentPrompt = async (...args: Parameters<PersonAgents["agentPrompt"]>) => {
-    steered.push(args[9]);
-    return { ok: false, unconfirmed: true, reason: "the agent hasn't confirmed it yet" };
-  };
-  const u = await send({ text: "And this", id: "s-1", steer: true });
-  expect([u.status, await u.json()]).toEqual([200, { ok: true, unconfirmed: true }]);
-  expect(steered).toEqual([true]);
 });
