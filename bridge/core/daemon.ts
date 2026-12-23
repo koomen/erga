@@ -26,6 +26,7 @@ import {
   startOAuthLoopback,
   stateDir,
 } from "./auth.ts";
+import { flagMessages } from "../attach/hook.ts";
 import { Agents, copyNote } from "./daemon-agents.ts";
 import { Folders, urlOf } from "./daemon-folders.ts";
 import { acquireDaemonLock, appendEvent, copyIntoManaged, type DaemonLockHandle, unlinkSocketIfOwned } from "./daemon-io.ts";
@@ -110,6 +111,7 @@ export class ErgaDaemon {
       if (this.ownsHome()) markCurrentHealthy(this.home);
     }, 5_000);
     this.event("start", undefined, { version: this.version, pid: process.pid });
+    flagMessages(this.home, false);
     await this.restoreBindings();
     return true;
   }
@@ -170,7 +172,7 @@ export class ErgaDaemon {
     }
     this.save();
 
-    let connection: { id: string; agent: string; label: string; sessionId: string; threadId: string } | undefined;
+    let connection: Extract<OpenDocumentResult, { ok: true }>["connection"];
     if (req.connect) {
       const bound = await this.agents.connect({
         origin,
@@ -185,7 +187,8 @@ export class ErgaDaemon {
         nonBlockingAuth: req.nonBlockingAuth,
       });
       if (!bound.ok) return bound;
-      connection = { id: bound.id, agent: bound.agent, label: bound.label, sessionId: bound.sessionId, threadId: bound.threadId };
+      const { id, agent, label, sessionId, threadId, hook } = bound;
+      connection = { id, agent, label, sessionId, threadId, ...(hook ? { hook } : {}) };
     }
 
     return {

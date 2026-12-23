@@ -3,8 +3,9 @@
 // without spawning an ACP subprocess.
 //
 // - Inbound delivery: `hc send` (Claude Code in hc), `agy agentapi send-message`
-//   (Antigravity), `codex queue --thread` (Codex), or `erga-bridge wait` fallback
-//   (Claude Code outside hc). A busy Codex steer goes only to its owning local app server.
+//   (Antigravity), `codex queue --thread` (Codex), or, for Claude Code outside hc, its
+//   hook during a turn (`hook.ts`) and `erga-bridge wait` else. A busy Codex steer goes
+//   only to its owning local app server.
 // - Outbound mirror: live O(new-bytes) JSONL transcript tailer (`transcript.ts`)
 //   mirroring BOTH pane-originated turns and terminal-typed turns, plus explicit
 //   `erga-bridge reply` fallback.
@@ -16,6 +17,7 @@ import { isPidAlive, withoutHcTerminalIdentity } from "../core/daemon-io.ts";
 import { attachmentNote, DriverEvents, type AgentHandle, type LocalAttachment } from "../drivers/stdio.ts";
 import { probeHcTerminal, resolveTranscriptPath, type AttachTarget, type HcTerminalInfo } from "./detect.ts";
 import { codexControl, codexStillOpen } from "./codex-steer.ts";
+import { HOOK_MAX } from "./hook.ts";
 import { INITIAL_MIRROR_STATE, mirrorStep, TranscriptTailer, type MirrorState, type MirrorInput } from "./transcript.ts";
 
 // ---------------------------------------------------------------- pure waiter state machine
@@ -23,6 +25,8 @@ import { INITIAL_MIRROR_STATE, mirrorStep, TranscriptTailer, type MirrorState, t
 export interface QueuedPanePrompt {
   readonly text: string;
   readonly rawText: string;
+  /** A message sent during a turn: the pane hears when the agent reads it. */
+  readonly id?: string;
 }
 
 export type WaiterState =
@@ -31,11 +35,24 @@ export type WaiterState =
 
 export type WaiterEvent =
   | { readonly on: "prompt"; readonly item: QueuedPanePrompt }
+  /** Sent during a turn: the hook takes it at the next step, and `wait` only if the turn ends before. */
+  | { readonly on: "steer"; readonly item: QueuedPanePrompt }
+  | { readonly on: "take" }
+  | { readonly on: "turn_end" }
   | { readonly on: "wait_start" }
   | { readonly on: "wait_cancel" }
   | { readonly on: "detach" };
 
-export type WaiterEffect = { readonly do: "deliver"; readonly item: QueuedPanePrompt } | { readonly do: "resolve_detached" };
+export type WaiterEffect =
+  | { readonly do: "deliver"; readonly item: QueuedPanePrompt }
+  | { readonly do: "hand"; readonly items: readonly QueuedPanePrompt[] }
+  | { readonly do: "resolve_detached" };
+
+/** What the hook gives for `queue`; "" when it is too long for it. */
+function hookText(queue: readonly QueuedPanePrompt[]): string {
+  const text = queue.map((m) => m.text).join("\n\n");
+  return text.length > HOOK_MAX ? "" : text;
+}
 
 export const INITIAL_WAITER_STATE: WaiterState = { at: "open", queue: [], waiting: false };
 
@@ -44,18 +61,24 @@ export function waiterStep(state: WaiterState, ev: WaiterEvent): { readonly stat
   if (state.at == "detached") {
     return { state, effect: ev.on == "wait_start" ? { do: "resolve_detached" } : null };
   }
+  /** The first of `queue` goes to the `wait` that is on. */
+  const wake = (queue: readonly QueuedPanePrompt[], waiting: boolean): ReturnType<typeof waiterStep> =>
+    waiting && queue.length
+      ? { state: { at: "open", queue: queue.slice(1), waiting: false }, effect: { do: "deliver", item: queue[0]! } }
+      : { state: { at: "open", queue, waiting }, effect: null };
   switch (ev.on) {
     case "prompt":
-      if (state.waiting) {
-        return { state: { at: "open", queue: state.queue, waiting: false }, effect: { do: "deliver", item: ev.item } };
-      }
-      return { state: { at: "open", queue: [...state.queue, ev.item], waiting: false }, effect: null };
+      return wake([...state.queue, ev.item], state.waiting);
+    case "steer":
+      return { state: { ...state, queue: [...state.queue, ev.item] }, effect: null };
     case "wait_start":
-      if (state.queue.length) {
-        const [item, ...rest] = state.queue;
-        return { state: { at: "open", queue: rest, waiting: false }, effect: { do: "deliver", item } };
-      }
-      return { state: { at: "open", queue: [], waiting: true }, effect: null };
+      return wake(state.queue, true);
+    case "turn_end":
+      return wake(state.queue, state.waiting);
+    case "take":
+      return hookText(state.queue)
+        ? { state: { ...state, queue: [] }, effect: { do: "hand", items: state.queue } }
+        : { state, effect: null };
     case "wait_cancel":
       return { state: { at: "open", queue: state.queue, waiting: false }, effect: null };
     case "detach":
@@ -192,6 +215,12 @@ export interface AttachedHandle extends AgentHandle {
   recoverTurn(): Promise<void>;
   /** Long-polls for the next pane prompt (for `erga-bridge wait` fallback mode). */
   waitNext(opts?: { signal?: AbortSignal; timeoutMs?: number }): Promise<WaitResult>;
+  /** What waits for Claude Code's hook, for the agent to read now; "" for nothing (hook.ts). */
+  take(): string;
+  /** Whether `take` has something. */
+  readonly holds: boolean;
+  /** The session goes. What still waits goes with it: the pane says so. */
+  detach(): void;
   /** Fallback outbound reply (`erga-bridge reply`) when transcript mirroring is unavailable or drifts. */
   explicitReply(text: string): void;
   /** Forces an immediate incremental transcript scan (tests & post-send). */
@@ -203,6 +232,10 @@ export interface AttachedHandleOptions {
   readonly pollMs?: number;
   readonly livenessMs?: number;
   readonly waiterWarnMs?: number;
+  /** Claude Code's settings have the bridge's hook. */
+  readonly hook?: boolean;
+  /** Messages wait, or no longer do (`holds`). */
+  readonly onHolds?: () => void;
   readonly connectionId?: string;
   readonly log?: (line: string) => void;
   readonly watch?: typeof watch;
@@ -288,6 +321,19 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
         }
       };
     }
+    if (target.delivery == "waiter") {
+      this.steer = async ({ id, text, attachments }) => {
+        if (!text.trim() && !attachments?.length) return { ok: false, reason: "say something" };
+        if (this.closed || !this.mirror.busy) return { ok: false, reason: "no turn is running" };
+        const item = { id, text: formatPanePrompt({ rawText: text, attachments }), rawText: text };
+        const hook = opts.hook && hookText([...this.queued, item]);
+        // (Else nothing gives it to the agent before the turn's end: Erga keeps it.)
+        if (!hook && (this.queued.length || !(this.waiter.at == "open" && this.waiter.waiting)))
+          return { ok: false, reason: "the session takes it when its turn ends" };
+        this.queue({ on: hook ? "steer" : "prompt", item });
+        return { ok: true, ...(hook ? { waiting: true } : {}) };
+      };
+    }
     if (target.agent == "codex" && target.delivery == "codex") {
       this.steer = async ({ id, text, attachments }) => {
         const turn = this.mirror.codexTurn;
@@ -340,9 +386,49 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
   private apply(input: MirrorInput): void {
     if (this.closed) return;
     this.idleChecks = 0;
+    this.step(input);
+  }
+
+  private step(input: MirrorInput): void {
     const res = mirrorStep(this.mirror, input);
     this.mirror = res.state;
     for (const ev of res.events) this.emit(ev);
+    if (!res.events.some((ev) => ev.t == "busy" && !ev.busy)) return;
+    this.queue({ on: "turn_end" });
+    if (this.queued.length) this.scheduleWaiterWarn();
+  }
+
+  private get queued(): readonly QueuedPanePrompt[] {
+    return this.waiter.at == "open" ? this.waiter.queue : [];
+  }
+
+  get holds(): boolean {
+    return Boolean(hookText(this.queued));
+  }
+
+  take(): string {
+    const effect = this.queue({ on: "take" });
+    return effect?.do == "hand" ? hookText(effect.items) : "";
+  }
+
+  detach(): void {
+    const last = this.queued.at(-1);
+    if (last?.id) this.emit({ t: "read", id: last.id });
+    if (last) this.emit({ t: "error", text: "The agent was disconnected before it read your last message." });
+    this.queue({ on: "detach" });
+  }
+
+  /** One event of the waiter's; the message that it delivers goes to the `wait` that is on. */
+  private queue(ev: WaiterEvent): WaiterEffect | null {
+    const { state, effect } = waiterStep(this.waiter, ev);
+    this.waiter = state;
+    if (!this.queued.length) this.clearWaiterWarn();
+    for (const { id } of effect?.do == "deliver" ? [effect.item] : effect?.do == "hand" ? effect.items : [])
+      if (id) this.emit({ t: "read", id });
+    if (effect?.do == "deliver") this.resolveWaiter({ ok: true, kind: "prompt", text: effect.item.text, rawText: effect.item.rawText });
+    if (effect?.do == "resolve_detached") this.resolveWaiter({ ok: true, kind: "detached" });
+    this.opts.onHolds?.();
+    return effect;
   }
 
   pokeTranscript(): void {
@@ -350,10 +436,7 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
   }
 
   explicitReply(text: string): void {
-    if (this.closed) return;
-    const res = mirrorStep(this.mirror, { on: "explicit_reply", text });
-    this.mirror = res.state;
-    for (const ev of res.events) this.emit(ev);
+    if (!this.closed) this.step({ on: "explicit_reply", text });
   }
 
   async prompt(input: { text: string; rawText?: string; attachments?: readonly LocalAttachment[] }): Promise<void> {
@@ -370,20 +453,10 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
 
   private async deliver(deliveredText: string, rawText: string): Promise<void> {
     // Record prompt BEFORE sending so fast transcripts never race and double-emit the user bubble.
-    const next = mirrorStep(this.mirror, { on: "pane_prompt", deliveredText, rawText });
-    this.mirror = next.state;
-    for (const ev of next.events) this.emit(ev);
-    this.idleChecks = 0;
+    this.apply({ on: "pane_prompt", deliveredText, rawText });
 
     if (this.target.delivery == "waiter") {
-      const step = waiterStep(this.waiter, { on: "prompt", item: { text: deliveredText, rawText } });
-      this.waiter = step.state;
-      if (step.effect?.do == "deliver") {
-        this.clearWaiterWarn();
-        this.resolveWaiter({ ok: true, kind: "prompt", text: step.effect.item.text, rawText: step.effect.item.rawText });
-      } else {
-        this.scheduleWaiterWarn();
-      }
+      if (!this.queue({ on: "prompt", item: { text: deliveredText, rawText } })) this.scheduleWaiterWarn();
       return;
     }
 
@@ -400,9 +473,7 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
       const detail = e instanceof Error ? e.message : String(e);
       this.opts.log?.(`attach prompt delivery failed (${this.target.delivery}): ${detail}`);
       this.emit({ t: "error", text: `Could not deliver message to ${this.target.label}: ${detail}` });
-      const done = mirrorStep(this.mirror, { on: "idle_check" });
-      this.mirror = done.state;
-      for (const ev of done.events) this.emit(ev);
+      this.step({ on: "idle_check" });
       // Verify whether the terminal actually exited so the pane flips to the disconnected banner promptly.
       await this.checkAlive();
     }
@@ -416,11 +487,10 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
     if (this.waiterResolve) {
       this.resolveWaiter({ ok: true, kind: "timeout" });
     }
-    const step = waiterStep(this.waiter, { on: "wait_start" });
-    this.waiter = step.state;
-    if (step.effect?.do == "resolve_detached") return Promise.resolve({ ok: true, kind: "detached" });
-    if (step.effect?.do == "deliver") {
-      return Promise.resolve({ ok: true, kind: "prompt", text: step.effect.item.text, rawText: step.effect.item.rawText });
+    const effect = this.queue({ on: "wait_start" });
+    if (effect?.do == "resolve_detached") return Promise.resolve({ ok: true, kind: "detached" });
+    if (effect?.do == "deliver") {
+      return Promise.resolve({ ok: true, kind: "prompt", text: effect.item.text, rawText: effect.item.rawText });
     }
 
     return new Promise<WaitResult>((resolve) => {
@@ -455,14 +525,12 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
 
   /** Detaches the bridge cleanly WITHOUT killing the running terminal session. */
   async close(): Promise<void> {
+    this.detach();
     this.markClosed(() => {
       this.clearWaiterWarn();
       this.tailer.stop();
       if (this.livenessTimer) clearInterval(this.livenessTimer);
       this.livenessTimer = null;
-      const step = waiterStep(this.waiter, { on: "detach" });
-      this.waiter = step.state;
-      if (step.effect?.do == "resolve_detached") this.resolveWaiter({ ok: true, kind: "detached" });
     });
   }
 
@@ -527,11 +595,7 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
     this.idleChecks = idle && this.mirror.busy ? this.idleChecks + 1 : 0;
     if (this.idleChecks >= 2) {
       this.tailer.poke();
-      if (this.mirror.busy) {
-        const done = mirrorStep(this.mirror, { on: "idle_check" });
-        this.mirror = done.state;
-        for (const ev of done.events) this.emit(ev);
-      }
+      if (this.mirror.busy) this.step({ on: "idle_check" });
       this.idleChecks = 0;
     }
     if (this.target.delivery == "antigravity") return;

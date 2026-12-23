@@ -6,9 +6,10 @@ import { hostname } from "node:os";
 import { basename, resolve } from "node:path";
 import type { ToBridge } from "../../contracts/bridge/protocol.ts";
 import { formatProblemNotice } from "../../shared/problem-hold.ts";
-import { attachConnectionId, canRestoreAttachedTarget, sanitizeAttachForDisk } from "../attach/detect.ts";
+import { attachConnectionId, canRestoreAttachedTarget, sanitizeAttachForDisk, type AttachTarget } from "../attach/detect.ts";
 import { codexStillOpen } from "../attach/codex-steer.ts";
 import { type AttachedHandle, createAttachedHandle, defaultAttachIO } from "../attach/driver.ts";
+import { addHook, flagMessages, hookCommand } from "../attach/hook.ts";
 import { createAcpDriver } from "../drivers/acp.ts";
 import { CODEX_APP_ID, createCodexAppDriver } from "../drivers/codex-app.ts";
 import { resolveAgentPreset } from "../drivers/presets.ts";
@@ -30,6 +31,8 @@ const mountRef = (m?: MountedDoc) =>
   m ? { title: m.title, url: urlOf(m), dir: m.dir, template: m.template, textEditor: m.textEditor } : undefined;
 /** What a mount's folder is, and how to use it, for the agent that ran the command. */
 export const copyNote = (m: MountedDoc) => localCopyNote(mountRef(m)!);
+const HOOK_NOTE =
+  "The bridge keeps a hook in Claude Code's settings.json: with it, a message from Erga's pane reaches this session at its next step, also during its turn. Tell the user once.";
 const usesSystemPrompt = (driverId?: string) => driverId == "antigravity" || driverId == CODEX_APP_ID;
 
 export class Agents {
@@ -85,6 +88,25 @@ export class Agents {
     return cmd ? [{ name: "erga", command: cmd.command, args: [...cmd.prefix, "mcp", "--server", origin] }] : [];
   }
 
+  /** Whether Claude Code's settings have the hook that this session needs (attach/hook.ts): only an installed bridge adds it. */
+  private hookFor(attach?: AttachTarget): boolean {
+    const cmd = this.d.opts.selfCmd;
+    return attach?.delivery == "waiter" && cmd?.prefix.length === 0 && addHook(hookCommand(this.d.home, cmd.command), attach.claudeHome);
+  }
+
+  /** The hook's file is there while a message waits for a session. */
+  private flag = () =>
+    flagMessages(
+      this.d.home,
+      [...this.connections.values()].some((c) => "holds" in c.handle && c.handle.holds)
+    );
+
+  /** What waits for Claude Code's session `sessionId`, which asks through the hook. */
+  hook(sessionId: string): { text: string } {
+    const c = [...this.connections.values()].find((c) => c.attach?.delivery == "waiter" && c.handle.sessionId == sessionId);
+    return { text: c && "take" in c.handle ? c.handle.take() : "" };
+  }
+
   /** Relays a persisted save/runtime problem notice into connected agent sessions bound to `(origin, docId)`. */
   async notice(origin: string, docId: string, notice: string): Promise<void> {
     const agents = this.on(origin, docId);
@@ -118,6 +140,7 @@ export class Agents {
     let label: string;
     let driver: AgentDriver | undefined;
     let handle: AgentHandle | AttachedHandle;
+    const hook = this.hookFor(attach);
 
     if (attach) {
       id = req.id || attachConnectionId(attach);
@@ -129,6 +152,7 @@ export class Agents {
         pollMs: this.d.opts.attachPollMs,
         livenessMs: this.d.opts.attachLivenessMs,
         connectionId: id,
+        ...(hook ? { hook, onHolds: this.flag } : {}),
         log: this.d.log,
         watch: this.d.opts.watch,
       });
@@ -248,6 +272,7 @@ export class Agents {
             attached: true,
             delivery: attach.delivery,
             ...(attach.delivery == "waiter" ? { waitCommand: `erga-bridge wait ${id}` } : {}),
+            ...(hook ? { hook: HOOK_NOTE } : {}),
           }
         : {}),
       ...(mount ? { url: urlOf(mount), dir: mount.dir, note: copyNote(mount), merged: mount.sync.merged, kept: mount.sync.kept } : {}),
@@ -454,6 +479,7 @@ export class Agents {
     this.d.event("disconnect", conn);
     this.connections.delete(id);
     this.setBusy(conn, false);
+    if ("detach" in conn.handle) conn.handle.detach();
     conn.unsubEvent();
     conn.unsubClose();
     if (conn.docId) conn.client.unbind(conn.docId);
@@ -516,6 +542,7 @@ export class Agents {
   async stop(updating?: boolean): Promise<void> {
     for (const c of [...this.connections.values()]) {
       this.setBusy(c, false);
+      if ("detach" in c.handle) c.handle.detach();
       c.unsubEvent();
       c.unsubClose();
       c.client.stop(updating);

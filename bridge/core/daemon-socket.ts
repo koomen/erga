@@ -52,6 +52,10 @@ export function serveCommands(d: ErgaDaemon): CommandServer {
             const body = (await req.json().catch(() => ({}))) as { id?: string; timeoutMs?: number };
             return Response.json(await d.agents.wait(body.id, { signal: req.signal, timeoutMs: body.timeoutMs }));
           }
+          if (url.pathname == "/hook" && req.method == "POST") {
+            const body = (await req.json()) as { sessionId?: string };
+            return Response.json(d.agents.hook(String(body.sessionId ?? "")));
+          }
           if (url.pathname == "/reply" && req.method == "POST") {
             const body = (await req.json()) as { id?: string; text?: string };
             return Response.json(d.agents.reply(body.id, String(body.text ?? "")));

@@ -105,7 +105,7 @@ export type OpenDocumentResult =
       title: string;
       files: string[];
       copiedFrom?: string;
-      connection?: { id: string; agent: string; label: string; sessionId: string; threadId: string };
+      connection?: { id: string; agent: string; label: string; sessionId: string; threadId: string; hook?: string };
     }
   | NeedsAuthResult;
 
@@ -123,6 +123,8 @@ export type ConnectAgentResult =
       attached?: boolean;
       delivery?: AttachDelivery;
       waitCommand?: string;
+      /** What the bridge has in Claude Code's settings (attach/hook.ts): the agent tells its user. */
+      hook?: string;
       url?: string;
       dir?: string;
       /** What `dir` is, and how to use it: the agent that ran the command reads it. */

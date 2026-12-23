@@ -240,8 +240,9 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
     bridge.turnDone(docId);
     await until(() => received.length == 4, 5_000, "it goes with no press");
     expect(received[3]).toEqual(received[2]);
-    bridge.sendEvent(docId, { t: "busy", busy: true });
     await expect.poll(lastLines).toEqual(["Both done.", "slow it down please"]);
+    bridge.sendEvent(docId, { t: "busy", busy: true });
+    await expect.poll(lastLines).toEqual(["slow it down please", "Working…"]);
     bridge.sendEvent(docId, { t: "text", delta: "Slower now." });
     bridge.sendEvent(docId, { t: "busy", busy: false });
     bridge.turnDone(docId);

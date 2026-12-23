@@ -20,6 +20,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { resolveConnectAttach, runAttachCommand } from "../attach/cli-ops.ts";
+import { answerHook } from "../attach/hook.ts";
 import { detectAgents } from "../drivers/presets.ts";
 import { CLIENT_NAME, defaultOrigin, ergaHome, login, LoginCancelledError, normalizeOrigin } from "./auth.ts";
 import { ErgaDaemon } from "./daemon.ts";
@@ -214,6 +215,8 @@ Usage:
       Detaches an attached session (leaving its terminal alive) or disconnects a standalone agent.
   erga-bridge wait    [id] [--timeout <sec>]
       Waits for the next pane message (fallback for sessions outside herdr-core).
+  erga-bridge hook
+      Claude Code runs this after each step, from the hook that connect adds to its settings.json: a message for its turn.
   erga-bridge reply   [id] <text>
       Sends an explicit reply and ends the current pane turn (fallback if transcript mirroring is unavailable).
   erga-bridge unmount <doc-id>
@@ -230,6 +233,13 @@ Usage:
 
 Edit a mounted document's files with any tool: each save syncs at once and merges with what others type.
 A file you delete there is deleted for everyone. What changes while the bridge is down merges at the next mount.`);
+    return;
+  }
+
+  if (cmd == "hook") {
+    // (A hook that fails would show an error in the session: a message that it can't get waits.)
+    const answer = await answerHook(await Bun.stdin.text()).catch(() => "");
+    if (answer) console.log(answer);
     return;
   }
 
