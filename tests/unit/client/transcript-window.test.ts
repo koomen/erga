@@ -34,17 +34,29 @@ function makeLongLog(count: number): Log {
 }
 
 describe("transcript-window", () => {
-  test("short transcripts keep hidden folded steps and disable virtualization", () => {
-    const log = makeLongLog(18);
-    const plan = buildRows(log, new Set(), 1_700_100_000_000);
-    // Short log includes folded steps as hidden rows (so existing DOM counts & time attributes stay intact).
-    expect(plan.rows.some((r) => r.kind == "item" && r.as == "hidden")).toBe(true);
-    const metrics = computeOffsets(plan.rows, log.items, new Map());
-    const win = computeWindow({ metrics, count: plan.rows.length, scrollTop: 0, clientHeight: 800, following: true });
-    expect(win).toEqual({ start: 0, end: plan.rows.length, topPad: 0, bottomPad: 0, virtualized: false });
+  test("16 px up from the end, a short chat keeps the reply and follow-up below the folded steps", () => {
+    // Twelve turns and a follow-up. The Worked lines take the row count over 80 while the folded steps still
+    // have their live measurements. The browser gives those hidden rows no height or gap.
+    const log = makeLongLog(73);
+    const { rows } = buildRows(log, new Set(), log.items.at(-1)!.at!);
+    expect(rows.length).toBeGreaterThan(WINDOW_THRESHOLD);
+    const heights = new Map(rows.map((r) => [r.key, r.kind == "worked" ? 22 : r.kind == "item" && r.as == "hidden" ? 15 : 40]));
+    const visible = rows.filter((r) => r.kind != "item" || r.as != "hidden");
+    const bottom = computeOffsets(visible, log.items, heights).total - 600;
+    const metrics = computeOffsets(rows, log.items, heights);
+    const win = computeWindow({ metrics, itemCount: log.items.length, scrollTop: bottom - 16, clientHeight: 600, following: false });
+    expect(win).toEqual({ start: 0, end: rows.length, topPad: 0, bottomPad: 0, virtualized: false });
   });
 
   test("long transcripts omit folded steps and mount only the viewport window + overscan", () => {
+    // A long log can still fit under the row limit once its steps fold.
+    const folded = makeLongLog(100);
+    const { rows } = buildRows(folded, new Set(), folded.items.at(-1)!.at!);
+    const compact = computeOffsets(rows, folded.items, new Map());
+    expect(
+      computeWindow({ metrics: compact, itemCount: folded.items.length, scrollTop: 0, clientHeight: 800, following: true }).virtualized
+    ).toBe(false);
+
     const log = makeLongLog(2000);
     const now = log.items.at(-1)!.at! + 1000;
     const plan = buildRows(log, new Set(), now);
@@ -56,7 +68,7 @@ describe("transcript-window", () => {
     const metrics = computeOffsets(plan.rows, log.items, new Map());
     const tail = computeWindow({
       metrics,
-      count: plan.rows.length,
+      itemCount: log.items.length,
       scrollTop: metrics.total,
       clientHeight: 800,
       following: true,
@@ -73,7 +85,7 @@ describe("transcript-window", () => {
     const midScroll = Math.floor(metrics.total / 2);
     const mid = computeWindow({
       metrics,
-      count: plan.rows.length,
+      itemCount: log.items.length,
       scrollTop: midScroll,
       clientHeight: 800,
       following: false,

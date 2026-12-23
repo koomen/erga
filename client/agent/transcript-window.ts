@@ -1,13 +1,13 @@
 // Pure virtual-window layout math for the agent panel's transcript (client/agent/agent-chat.ts).
 //
-// Short transcripts (<= WINDOW_THRESHOLD visible rows) mount directly with zero spacers so existing DOM structure
+// Short transcripts (<= WINDOW_THRESHOLD items or visible rows) mount directly with zero spacers so existing DOM structure
 // stays untouched. Long transcripts (hundreds or thousands of turns) build only visible rows (never mounting hidden
 // folded steps) and mount only the viewport window + OVERSCAN_PX, keeping DOM size O(1) for typing, scrolling, streaming,
 // and sessionStorage snapshots.
 
 import { dayName, dayStarts, planRoles, stretches, stretchLine, type Log, type LogItem } from "../../contracts/http/agent-log";
 
-/** Below this many visible rows, mount all rows directly with no spacers. */
+/** Only window a transcript when both its item count and its visible row count exceed this. */
 export const WINDOW_THRESHOLD = 80;
 /** Extra vertical pixels rendered above and below the scroll viewport for smooth wheel/trackpad scrolling. */
 export const OVERSCAN_PX = 800;
@@ -145,13 +145,17 @@ function findRowAt(offsets: readonly number[], count: number, target: number): n
  */
 export function computeWindow(opts: {
   metrics: LayoutMetrics;
-  count: number;
+  itemCount: number;
   scrollTop: number;
   clientHeight: number;
   following: boolean;
 }): WindowRange {
-  const { metrics, count, scrollTop, clientHeight, following } = opts;
-  if (count <= WINDOW_THRESHOLD) return { start: 0, end: count, topPad: 0, bottomPad: 0, virtualized: false };
+  const { metrics, itemCount, scrollTop, clientHeight, following } = opts;
+  const count = metrics.offsets.length - 1;
+  // Worked lines can push a short log over the row limit. Its hidden steps still have their old heights and
+  // gaps in the offsets, so using them to pick a window can put the reply below it on the first scroll up.
+  if (itemCount <= WINDOW_THRESHOLD || count <= WINDOW_THRESHOLD)
+    return { start: 0, end: count, topPad: 0, bottomPad: 0, virtualized: false };
 
   const viewH = Math.max(clientHeight, 600);
   let start: number;

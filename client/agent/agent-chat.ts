@@ -621,7 +621,7 @@ export function chat(opts: ChatOptions): Chat {
     const following = isFollowing();
     const nextWin = computeWindow({
       metrics,
-      count: rows.length,
+      itemCount: log.items.length,
       scrollTop: logEl.scrollTop,
       clientHeight: logEl.clientHeight,
       following,
@@ -811,9 +811,8 @@ export function chat(opts: ChatOptions): Chat {
       return;
     }
 
-    // Long transcript: mount only the active viewport window.
+    // A long transcript or a pending send: reconcile draws the window and any outgoing bubbles.
     logEl.textContent = "";
-    win = { start: 0, end: 0, topPad: 0, bottomPad: 0, virtualized: rows.length > WINDOW_THRESHOLD };
     if (isFollowing()) {
       reconcile(true);
       settle();
