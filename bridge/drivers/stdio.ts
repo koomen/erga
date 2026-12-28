@@ -137,13 +137,22 @@ export class DriverEvents {
   private listeners = new Set<(ev: DriverEvent) => void>();
   private closeListeners = new Set<() => void>();
   private ended = false;
+  private early: DriverEvent[] | null = null;
 
   get closed(): boolean {
     return this.ended;
   }
 
+  /** A session that runs already: what it says from now on waits for the first listener. */
+  protected keepEarly(): void {
+    this.early = [];
+  }
+
   onEvent(listener: (ev: DriverEvent) => void): () => void {
     this.listeners.add(listener);
+    const early = this.early ?? [];
+    this.early = null;
+    for (const ev of early) listener(ev);
     return () => this.listeners.delete(listener);
   }
 
@@ -157,6 +166,7 @@ export class DriverEvents {
   }
 
   protected emit(ev: DriverEvent): void {
+    this.early?.push(ev);
     for (const fn of [...this.listeners]) fn(ev);
   }
 

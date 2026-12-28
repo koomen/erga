@@ -401,7 +401,8 @@ test("an approval Codex asks for is answered once by its request id; a request t
   expect(events.at(-1)).toEqual({ t: "tool", id: "c1", name: "shell", path: "rm -rf build", status: "error", detail: "Denied" });
   expect(await h.answer("c1", true)).toBe(false);
 
-  codex.from({ id: "r8", method: "item/fileChange/requestApproval", params: { itemId: "f1" } });
+  // (Asked in another thread of the bridge's own server, a subagent's: nobody else can answer it.)
+  codex.from({ id: "r8", method: "item/fileChange/requestApproval", params: { threadId: "th-sub", itemId: "f1" } });
   expect(await h.answer("f1", true)).toBe(true);
   expect(codex.sent.at(-1)).toEqual({ id: "r8", result: { decision: "accept" } });
 

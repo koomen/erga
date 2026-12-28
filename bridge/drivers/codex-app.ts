@@ -1,10 +1,14 @@
 // Codex, run by the bridge through its app server (`codex app-server`: JSON-RPC over stdio, one JSON object a line,
-// with no "jsonrpc" field): `erga-bridge connect --agent codex-app-server`. Unlike Codex over ACP (presets.ts) or an
-// attached terminal Codex (attach/codex-steer.ts, which finds the turn on the terminal's own app server), the bridge
-// starts each turn itself and knows its id, so the pane's message can go into the turn that runs: `turn/steer` with
-// that id as `expectedTurnId` and the pane's message id as `clientUserMessageId`. The app server answers with the
-// turn's id, or refuses (no turn runs, or another one does): only an answer with exactly that id makes a steer ok
-// (AgentHandle.steer).
+// with no "jsonrpc" field): `erga-bridge connect --agent codex-app-server`. A Codex that runs in a terminal is a
+// client of an app server too, and the bridge joins that server as a second client (`joinCodexApp`, over the
+// server's socket: attach/codex-join.ts). Either way one session carries everything: the bridge knows each turn's
+// id, so the pane's message can go into the turn that runs: `turn/steer` with that id as `expectedTurnId` and the
+// pane's message id as `clientUserMessageId`. The app server answers with the turn's id, or refuses (no turn runs,
+// or another one does): only an answer with exactly that id makes a steer ok (AgentHandle.steer).
+//
+// The app server tells every client of a thread about every turn. A user message that another client sent (typed in
+// the terminal) shows in the pane; one that this bridge sent comes back with the id it gave (`clientId`), and the
+// pane has it already. An approval goes to every client: the first answer settles it (`serverRequest/resolved`).
 //
 // A prompt (not a steer: a notice) that comes while a turn runs is held for the turn's end (`held`),
 // as ACP's are (./turn.ts).
@@ -103,9 +107,9 @@ const textItem = (text: string) => ({ type: "text", text, text_elements: [] });
 
 /**
  * A message as the app server's input items: its text, an image by its path, or a file's note. The one shape for
- * `turn/start` and `turn/steer`, here and for an attached Codex (attach/codex-steer.ts).
+ * `turn/start` and `turn/steer`.
  */
-export function codexInput(text: string, attachments: readonly LocalAttachment[] = []): Input {
+function codexInput(text: string, attachments: readonly LocalAttachment[] = []): Input {
   const items: Input = text ? [textItem(text)] : [];
   for (const att of attachments) {
     if (att.kind == "image" && att.path) items.push({ type: "localImage", path: att.path });
@@ -115,17 +119,6 @@ export function codexInput(text: string, attachments: readonly LocalAttachment[]
 }
 
 const str = (v: unknown): string => (typeof v == "string" ? v : "");
-
-/** `turn/steer`'s params: `input` into turn `expectedTurnId` of the thread only, as the pane's message `clientUserMessageId`. */
-export const turnSteer = (threadId: string, expectedTurnId: string, clientUserMessageId: string, input: Input) => ({
-  threadId,
-  input,
-  expectedTurnId,
-  clientUserMessageId,
-});
-
-/** The turn `turn/steer`'s answer names: a receipt only when it is exactly the turn asked for. */
-export const steeredTurn = (result: unknown): string => str((result as { turnId?: unknown } | null | undefined)?.turnId);
 
 /** An item of the app server's as a tool line of the pane's, or null (a message, reasoning). */
 function toolOf(item: Record<string, unknown>): { name: string; path: string | null } | null {
@@ -148,6 +141,8 @@ function toolOf(item: Record<string, unknown>): { name: string; path: string | n
 }
 
 class CodexRefusal extends Error {}
+/** The app server runs no such thread (`joinCodexApp`). */
+export class CodexNotHeld extends Error {}
 
 class CodexAppHandle extends DriverEvents implements AgentHandle {
   readonly models = [] as const;
@@ -157,8 +152,15 @@ class CodexAppHandle extends DriverEvents implements AgentHandle {
   private approvals = new Map<string, { rpcId: string | number; name: string; path: string | null }>();
   /** Messages whose text came as deltas: their completed item adds nothing. */
   private streamed = new Set<string>();
+  /**
+   * The user messages of this bridge's own, by the id it gave them, and whether each is a steer: Codex names them when it
+   * tells every client about one.
+   */
+  private mine = new Map<string, "prompt" | "steer">();
   private turn: CodexTurn<Sent> = CODEX_IDLE;
   private threadId = "";
+  /** This bridge joined a thread that the app server runs for another client. */
+  private joined = false;
 
   constructor(
     private readonly port: CodexPort,
@@ -188,7 +190,7 @@ class CodexAppHandle extends DriverEvents implements AgentHandle {
     }
   }
 
-  private async open(opts: OpenSessionOptions): Promise<void> {
+  private async hello(): Promise<void> {
     this.port.listen(
       (msg) => this.handle(msg),
       () => {
@@ -198,6 +200,10 @@ class CodexAppHandle extends DriverEvents implements AgentHandle {
     );
     await this.request("initialize", { clientInfo: { name: "erga-bridge", title: "Erga", version: BRIDGE_VERSION } });
     this.port.send({ method: "initialized" });
+  }
+
+  private async open(opts: OpenSessionOptions): Promise<void> {
+    await this.hello();
     const config: Record<string, unknown> = {};
     for (const s of opts.mcpServers ?? []) {
       config[`mcp_servers.${s.name}.command`] = s.command;
@@ -222,6 +228,37 @@ class CodexAppHandle extends DriverEvents implements AgentHandle {
     if (!this.threadId) throw new Error("Codex started no thread.");
   }
 
+  /**
+   * Joins the thread that this app server runs for another client (a terminal), by its id alone: no setting of the
+   * thread's changes. Never loads or starts one: a thread the server doesn't hold is refused, since it may run in
+   * another process. A turn that runs already is taken up by its id.
+   *
+   * Trap: `thread/read` succeeds for a thread that is only a file on disk, with the status "notLoaded", and
+   * `thread/resume` would then load it. The status is the check.
+   */
+  async join(threadId: string): Promise<void> {
+    this.joined = true;
+    this.keepEarly();
+    // (A socket whose server is gone closes before it answers.)
+    await this.hello().catch((e) => Promise.reject(this.closed ? new CodexNotHeld("no server answers") : e));
+    const read = await this.request<{ thread?: { status?: { type?: unknown } } }>("thread/read", { threadId, includeTurns: false }).catch(
+      (e) => Promise.reject(e instanceof CodexRefusal ? new CodexNotHeld(e.message) : e)
+    );
+    const held = str(read.thread?.status?.type);
+    if (!held || held == "notLoaded") throw new CodexNotHeld(`the server doesn't hold thread ${threadId}`);
+    this.threadId = threadId;
+    const res = await this.request<{ thread?: { status?: { type?: unknown } } }>("thread/resume", { threadId, excludeTurns: true });
+    if (res.thread?.status?.type != "active" || this.turn.at != "idle") return;
+    const last = await this.request<{ data?: { id?: unknown; status?: unknown }[] }>("thread/turns/list", {
+      threadId,
+      limit: 1,
+      sortDirection: "desc",
+      itemsView: "notLoaded",
+    });
+    const turn = last.data?.[0];
+    if (turn?.status == "inProgress" && str(turn.id) && this.turn.at == "idle") this.go({ on: "started", turnId: str(turn.id) });
+  }
+
   async prompt(input: { text: string; attachments?: readonly LocalAttachment[] }): Promise<void> {
     if (this.closed) throw new Error("Codex is closed");
     const items = codexInput(input.text, input.attachments);
@@ -235,10 +272,13 @@ class CodexAppHandle extends DriverEvents implements AgentHandle {
     if ("reason" in target) return { ok: false, reason: target.reason };
     const items = codexInput(input.text, input.attachments);
     if (!items.length) return { ok: false, reason: "say something" };
+    this.mine.set(input.id, "steer");
     try {
-      const res = await this.request("turn/steer", turnSteer(this.threadId, target.turnId, input.id, items), STEER_MS);
+      // Into turn `expectedTurnId` of the thread only, as the pane's message `clientUserMessageId`.
+      const params = { threadId: this.threadId, input: items, expectedTurnId: target.turnId, clientUserMessageId: input.id };
+      const res = await this.request<{ turnId?: unknown } | null>("turn/steer", params, STEER_MS);
       // Only the app server's word that the turn it took it into is this one: no answer, or another turn, is no receipt.
-      const turnId = steeredTurn(res);
+      const turnId = str(res?.turnId);
       if (turnId !== target.turnId)
         return { ok: false, unconfirmed: true, reason: `Codex answered for turn ${turnId || "(none)"}, not ${target.turnId}` };
       return { ok: true, waiting: true };
@@ -264,7 +304,9 @@ class CodexAppHandle extends DriverEvents implements AgentHandle {
 
   private start(prompt: Sent): void {
     this.active = prompt;
-    this.request<{ turn?: { id?: unknown } }>("turn/start", { threadId: this.threadId, input: prompt.input }).then(
+    const clientUserMessageId = `erga-${crypto.randomUUID()}`;
+    this.mine.set(clientUserMessageId, "prompt");
+    this.request<{ turn?: { id?: unknown } }>("turn/start", { threadId: this.threadId, input: prompt.input, clientUserMessageId }).then(
       (r) => {
         const id = str(r?.turn?.id);
         if (this.active === prompt && id && this.turn.at == "starting") this.go({ on: "started", turnId: id });
@@ -325,6 +367,8 @@ class CodexAppHandle extends DriverEvents implements AgentHandle {
     }
     // A request of the app server's: an approval, or one this bridge doesn't serve.
     if (typeof msg.method == "string" && (typeof msg.id == "number" || typeof msg.id == "string")) {
+      // (A shared app server: another thread's request is its own clients'.)
+      if (this.joined && params.threadId && params.threadId !== this.threadId) return;
       if (msg.method == "item/commandExecution/requestApproval" || msg.method == "item/fileChange/requestApproval") {
         const command = msg.method == "item/commandExecution/requestApproval";
         const itemId = str(params.itemId) || `approval-${msg.id}`;
@@ -341,7 +385,8 @@ class CodexAppHandle extends DriverEvents implements AgentHandle {
           detail,
           call: { tool: name, args: command ? { command: str(params.command) } : {} },
         });
-      } else this.port.send({ id: msg.id, error: { code: -32601, message: `erga-bridge does not serve ${msg.method}` } });
+      } else if (!this.joined) this.port.send({ id: msg.id, error: { code: -32601, message: `erga-bridge does not serve ${msg.method}` } });
+      // (Joined: the terminal serves it. A refusal from here would settle it for the terminal too.)
       return;
     }
     if (params.threadId && params.threadId !== this.threadId) return;
@@ -368,10 +413,29 @@ class CodexAppHandle extends DriverEvents implements AgentHandle {
         if (tool && str(item.id)) this.emit({ t: "tool", id: str(item.id), ...tool, status: "running" });
         return;
       }
+      case "serverRequest/resolved": {
+        // Another client answered the approval: the pane's question goes.
+        for (const [itemId, a] of this.approvals) {
+          if (a.rpcId !== params.requestId) continue;
+          this.approvals.delete(itemId);
+          this.emit({ t: "tool", id: itemId, name: a.name, path: a.path, status: "running" });
+        }
+        return;
+      }
       case "item/completed": {
-        // The turn has read the pane's message: this comes when the step under way has ended.
-        if (item.type == "userMessage" && str(item.clientId)) {
-          this.emit({ t: "read", id: str(item.clientId) });
+        if (item.type == "userMessage") {
+          const id = str(item.clientId);
+          const own = this.mine.get(id);
+          this.mine.delete(id);
+          // The turn has read the pane's message: this comes when the step under way has ended.
+          if (own == "steer") this.emit({ t: "read", id });
+          if (own) return;
+          // A message another client sent (typed in the terminal).
+          const text = (Array.isArray(item.content) ? (item.content as { type?: unknown; text?: unknown }[]) : [])
+            .map((c) => (c.type == "text" ? str(c.text) : ""))
+            .filter(Boolean)
+            .join("\n");
+          if (text) this.emit({ t: "user", text });
           return;
         }
         if (item.type == "agentMessage" && !this.streamed.delete(str(item.id)) && str(item.text)) {
@@ -401,6 +465,54 @@ function spawnPort(cwd: string, log?: (line: string) => void): CodexPort {
     listen: (onMessage, onEnd) => readLines(proc, "codex", onMessage, onEnd, log),
     close: () => endProcess(proc),
   };
+}
+
+/** An app server that listens on a socket (`codex app-server --listen unix://`), as one more client of it. */
+export function socketPort(path: string): CodexPort {
+  const ws = new WebSocket(`ws+unix://${path}`);
+  const waiting: string[] = [];
+  let ended = false;
+  let end = () => {};
+  const finish = () => {
+    if (ended) return;
+    ended = true;
+    end();
+  };
+  ws.onopen = () => {
+    for (const line of waiting.splice(0)) ws.send(line);
+  };
+  ws.onclose = ws.onerror = finish;
+  return {
+    send(msg) {
+      const line = JSON.stringify(msg);
+      if (ws.readyState == WebSocket.OPEN) ws.send(line);
+      else if (ws.readyState == WebSocket.CONNECTING) waiting.push(line);
+    },
+    listen(onMessage, onEnd) {
+      end = onEnd;
+      ws.onmessage = (event) => {
+        let msg: unknown;
+        try {
+          msg = JSON.parse(String(event.data));
+        } catch {}
+        if (msg && typeof msg == "object" && !Array.isArray(msg)) onMessage(msg as Record<string, unknown>);
+      };
+      if (ended || ws.readyState >= WebSocket.CLOSING) queueMicrotask(onEnd);
+    },
+    close: () => ws.close(),
+  };
+}
+
+/** Joins thread `threadId` on the app server at `port`, which runs it for another client (CodexAppHandle.join). */
+export async function joinCodexApp(port: CodexPort, threadId: string, log?: (line: string) => void): Promise<AgentHandle> {
+  const handle = new CodexAppHandle(port, log);
+  try {
+    await handle.join(threadId);
+    return handle;
+  } catch (e) {
+    await handle.close();
+    throw e;
+  }
 }
 
 /** Opens a Codex session on the app server's `port` (tests give theirs). */

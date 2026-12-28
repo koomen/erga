@@ -1,4 +1,4 @@
-// A message for a Claude Code session outside herdr-core, in the middle of its turn. Claude Code runs the bridge's hook
+// A message for a Claude Code session in the middle of its turn. Claude Code runs the bridge's hook
 // (`erga-bridge hook`) after each step (PostToolBatch), and as it ends a turn (Stop): the hook takes what waits for that
 // session (driver.ts, `take`), and Claude Code gives it to the model before its next request. A long answer finishes first.
 //

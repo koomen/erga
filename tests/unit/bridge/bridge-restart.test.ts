@@ -36,7 +36,15 @@ test("a restarted daemon re-attaches its agent before its slow document loads, l
   const { root, home, close } = bridgeHome(origin);
 
   // What the daemon before saved: six mounts, and a Claude Code session attached on the slow one.
-  const attach = { agent: "claude-code", delivery: "hc", sessionId: "cc-1", cwd: root, label: "Claude Code", hcTerminalId: "t1" } as const;
+  const attach = {
+    agent: "claude-code",
+    delivery: "waiter",
+    sessionId: "cc-1",
+    cwd: root,
+    label: "Claude Code",
+    pid: 1,
+    pidStartedAt: "then",
+  } as const;
   mkdirSync(join(home, "state"), { recursive: true });
   writeFileSync(
     join(home, "state", "bindings.json"),
@@ -59,12 +67,10 @@ test("a restarted daemon re-attaches its agent before its slow document loads, l
     })
   );
   const io: AttachIO = {
-    async sendHc() {},
     async sendAntigravity() {},
-    async sendCodex() {},
-    probeHc: async (t) => ({ address: t, name: "cc", state: "live", exitCode: null, pid: 1 }),
     checkAntigravity: async () => "idle",
     isPidAlive: () => true,
+    pidStartedAt: () => "then",
   };
   const daemon = new ErgaDaemon({
     mountRetryMs: [60_000],
@@ -89,7 +95,7 @@ test("a restarted daemon re-attaches its agent before its slow document loads, l
     // restart then loses no mount.
     await daemon.agents.connect({
       origin,
-      attach: { agent: "codex", delivery: "codex", sessionId: "cx-1", codexHome: root, cwd: root, label: "Codex" },
+      attach: { agent: "claude-code", delivery: "waiter", sessionId: "cc-2", cwd: root, label: "Claude Code" },
     });
     const saved = JSON.parse(readFileSync(join(home, "state", "bindings.json"), "utf8")) as {
       mounts: { docId: string }[];

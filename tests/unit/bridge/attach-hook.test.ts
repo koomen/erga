@@ -1,4 +1,4 @@
-// A message for a Claude Code session outside herdr-core, in the middle of its turn (bridge/attach/hook.ts): the bridge
+// A message for a Claude Code session in the middle of its turn (bridge/attach/hook.ts): the bridge
 // adds its hook to Claude Code's settings, the hook gives the session what waits for it, once, and what no step took goes
 // to `erga-bridge wait` at the turn's end. The test runs the hook's command as Claude Code does, with a real daemon.
 // (With the real Claude Code: bun dev/steering.ts hook, and hook-end.)

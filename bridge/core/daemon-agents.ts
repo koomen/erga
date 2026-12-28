@@ -7,8 +7,8 @@ import { basename, resolve } from "node:path";
 import type { ToBridge } from "../../contracts/bridge/protocol.ts";
 import { formatProblemNotice } from "../../shared/problem-hold.ts";
 import { attachConnectionId, canRestoreAttachedTarget, sanitizeAttachForDisk, type AttachTarget } from "../attach/detect.ts";
-import { codexStillOpen } from "../attach/codex-steer.ts";
-import { type AttachedHandle, createAttachedHandle, defaultAttachIO } from "../attach/driver.ts";
+import { joinCodex } from "../attach/codex-join.ts";
+import { attachedAlive, type AttachedHandle, createAttachedHandle, defaultAttachIO, waiterNext } from "../attach/driver.ts";
 import { addHook, flagMessages, hookCommand } from "../attach/hook.ts";
 import { createAcpDriver } from "../drivers/acp.ts";
 import { CODEX_APP_ID, createCodexAppDriver } from "../drivers/codex-app.ts";
@@ -109,15 +109,16 @@ export class Agents {
 
   /** Relays a persisted save/runtime problem notice into connected agent sessions bound to `(origin, docId)`. */
   async notice(origin: string, docId: string, notice: string): Promise<void> {
-    const agents = this.on(origin, docId);
-    for (const c of agents) {
+    // At once: for some, it ends with the turn that it starts.
+    const tell = async (c: AgentConnection) => {
       try {
         if (c.handle.notify) await c.handle.notify(notice);
         else await c.handle.prompt({ text: notice });
       } catch (e) {
         this.d.log(`could not deliver problem notice to ${c.id}: ${e instanceof Error ? e.message : e}`);
       }
-    }
+    };
+    await Promise.all(this.on(origin, docId).map(tell));
   }
 
   /** Mounts optional document, attaches a live terminal session (or spawns standalone ACP), and bridges it to Erga. */
@@ -144,18 +145,22 @@ export class Agents {
 
     if (attach) {
       id = req.id || attachConnectionId(attach);
-      if (this.connections.has(id)) await this.disconnect(id);
       agentId = attach.agent;
       label = req.label || attach.label;
-      handle = createAttachedHandle(attach, {
-        io: this.d.opts.attachIO,
-        pollMs: this.d.opts.attachPollMs,
-        livenessMs: this.d.opts.attachLivenessMs,
-        connectionId: id,
-        ...(hook ? { hook, onHolds: this.flag } : {}),
-        log: this.d.log,
-        watch: this.d.opts.watch,
-      });
+      handle =
+        attach.delivery == "codex"
+          ? await joinCodex(attach, { port: this.d.opts.codexPort, log: this.d.log })
+          : createAttachedHandle(attach, {
+              io: this.d.opts.attachIO,
+              pollMs: this.d.opts.attachPollMs,
+              livenessMs: this.d.opts.attachLivenessMs,
+              connectionId: id,
+              ...(hook ? { hook, onHolds: this.flag } : {}),
+              log: this.d.log,
+              watch: this.d.opts.watch,
+            });
+      // (Only now: a join that was refused leaves the connection there was.)
+      if (this.connections.has(id)) await this.disconnect(id);
     } else {
       driver =
         this.d.opts.driverFactory?.(req) ??
@@ -233,15 +238,15 @@ export class Agents {
       sentInitialNotes: Boolean(attach || (mount && usesSystemPrompt(driver?.id))),
     };
 
-    this.wire(conn);
     this.connections.set(id, conn);
 
     try {
-      // Register the binding before open so hello and bind precede any buffered terminal output.
+      // Register the binding before open so hello and bind precede any buffered terminal output: also the turn that a
+      // joined Codex is in, which it says as it is wired.
       if (docId) {
         client.bind(docId, { label, sessionId: handle.sessionId, threadId, cwd, ...(attached ? { attached: true } : {}) });
       }
-      if ("recoverTurn" in handle) await handle.recoverTurn();
+      this.wire(conn);
       if (handle.closed) throw new Error("Agent closed while connecting");
       await client.start();
       if (this.d.stopped) throw new Error("Daemon stopped");
@@ -271,7 +276,7 @@ export class Agents {
         ? {
             attached: true,
             delivery: attach.delivery,
-            ...(attach.delivery == "waiter" ? { waitCommand: `erga-bridge wait ${id}` } : {}),
+            ...(attach.delivery == "waiter" ? waiterNext(id) : {}),
             ...(hook ? { hook: HOOK_NOTE } : {}),
           }
         : {}),
@@ -463,6 +468,8 @@ export class Agents {
     const found = this.findAttached(id);
     if (!found) return { ok: false as const, error: "No matching attached session found. Run `erga-bridge status`." };
     const res = await found.handle.waitNext(opts);
+    // The daemon stops, to update itself: the session is not detached, and its wait asks the next daemon.
+    if (res.kind == "detached" && this.d.stopped) return { ok: true as const, kind: "restarting" as const, id: found.conn.id };
     return { ...res, id: found.conn.id };
   }
 
@@ -495,14 +502,10 @@ export class Agents {
     const attachIO = this.d.opts.attachIO ?? defaultAttachIO;
     for (const c of saved) {
       if (this.d.stopped) return;
-      // Attached live sessions NEVER respawn as ACP duplicates on daemon restart.
+      // Attached live sessions NEVER respawn as ACP duplicates on daemon restart. One that is alive comes back:
+      // Claude Code by its own process, Codex by joining its server again (which refuses a conversation it lost).
       if (!c.attached || !canRestoreAttachedTarget(c.attach)) continue;
-      const alive = c.attach.hcTerminalId
-        ? await attachIO
-            .probeHc(c.attach.hcTerminalId, c.attach.hcSocket)
-            .then((i) => Boolean(i && i.state == "live" && i.exitCode == null))
-        : !c.attach.pid || attachIO.isPidAlive(c.attach.pid);
-      if (!alive && (!c.attach.hcTerminalId || !(await codexStillOpen(c.attach)))) continue;
+      if (c.attach.delivery != "codex" && !attachedAlive(c.attach, attachIO)) continue;
       await this.connect({
         id: c.id,
         origin: c.origin,

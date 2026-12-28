@@ -21,12 +21,10 @@ import { bridgeHome, docOf, fakeErga, noopWatch } from "../../helpers/erga-doc.t
 import { until } from "../../helpers/until.ts";
 
 const io: AttachIO = {
-  async sendHc() {},
   async sendAntigravity() {},
-  async sendCodex() {},
-  probeHc: async (t) => ({ address: t, name: "cc", state: "live", exitCode: null, pid: 1 }),
   checkAntigravity: async () => "idle",
   isPidAlive: () => true,
+  pidStartedAt: () => "then",
 };
 
 /**
@@ -76,7 +74,7 @@ function harness(answer: () => number | Promise<number>, waits: number[], agents
     sessionId: id,
     threadId: id,
     attached: true,
-    attach: { agent: "claude-code", delivery: "hc", sessionId: id, cwd: root, label: "Claude Code", hcTerminalId: id },
+    attach: { agent: "claude-code", delivery: "waiter", sessionId: id, cwd: root, label: "Claude Code", pid: 1, pidStartedAt: "then" },
   });
   mkdirSync(join(home, "state"), { recursive: true });
   const bindings = join(home, "state", "bindings.json");

@@ -187,8 +187,8 @@ export class ErgaDaemon {
         nonBlockingAuth: req.nonBlockingAuth,
       });
       if (!bound.ok) return bound;
-      const { id, agent, label, sessionId, threadId, hook } = bound;
-      connection = { id, agent, label, sessionId, threadId, ...(hook ? { hook } : {}) };
+      const { id, agent, label, sessionId, threadId, waitCommand, next, hook } = bound;
+      connection = { id, agent, label, sessionId, threadId, waitCommand, next, hook };
     }
 
     return {

@@ -3,15 +3,11 @@
 // Kept outside bridge/core/cli.ts so cli.ts stays small and merge-friendly.
 
 import { readFileSync } from "node:fs";
-import { daemonRpc, parseDocumentRef } from "../core/daemon-io.ts";
-import {
-  attachConnectionId,
-  decideConnectCaller,
-  probeHcTerminal,
-  resolveTranscriptPath,
-  type AttachTarget,
-  type ConnectFlags,
-} from "./detect.ts";
+import { daemonRpc, parseDocumentRef, pidStartedAt } from "../core/daemon-io.ts";
+import { attachConnectionId, decideConnectCaller, resolveTranscriptPath, type AttachTarget, type ConnectFlags } from "./detect.ts";
+
+/** How long `erga-bridge wait` waits for a bridge that restarts, and for its saved session to come back. */
+const RESTART_MS = 60_000;
 
 export type CliAttachResolution =
   | { readonly kind: "spawn" }
@@ -32,9 +28,7 @@ export async function resolveConnectAttach(
     label: typeof flags.label == "string" ? flags.label : undefined,
     cwd: typeof flags.cwd == "string" ? flags.cwd : undefined,
   };
-  const hcId = !cf.new && !cf.acp && !cf.resume ? env.HC_TERMINAL_ID?.trim() : undefined;
-  const hcInfo = hcId ? await probeHcTerminal(hcId, { hcSocket: env.HC_TERMINAL_SOCKET?.trim() }) : null;
-  const decision = decideConnectCaller({ env, cwd, flags: cf, hcInfo });
+  const decision = decideConnectCaller({ env, cwd, flags: cf, startedAt: pidStartedAt });
   if (decision.kind == "spawn") return { kind: "spawn" };
   if (decision.kind == "refuse") return { kind: "refuse", error: decision.error };
   const transcriptPath = resolveTranscriptPath(decision.target);
@@ -80,14 +74,26 @@ export async function runAttachCommand(
     const id = (typeof flags.id == "string" ? flags.id : pos[0]) || inferredConnectionId();
     const timeoutMs = typeof flags.timeout == "string" && Number(flags.timeout) > 0 ? Number(flags.timeout) * 1_000 : 0;
     const deadline = timeoutMs > 0 ? Date.now() + timeoutMs : 0;
+    let restartUntil = 0;
     while (true) {
+      const asked = Date.now();
       const chunkMs = deadline > 0 ? Math.min(300_000, Math.max(1_000, deadline - Date.now())) : 300_000;
       const res = await daemonRpc<{ ok?: boolean; kind?: string; text?: string; rawText?: string; id?: string; error?: string }>(
         "/wait",
         { ...(id ? { id } : {}), timeoutMs: chunkMs },
         chunkMs + 10_000
       );
-      if (!res) throw new Error("Local Erga bridge daemon is not running.");
+      // The bridge restarts to update itself, and a saved session comes back: wait for it, then ask again.
+      const away = !res || res.kind == "restarting";
+      if (away || (!res.ok && Date.now() < restartUntil)) {
+        // (A bridge that held this call for a while was back: this is another restart. No longer than --timeout.)
+        if (away && Date.now() - asked > 5_000) restartUntil = 0;
+        if (away) restartUntil ||= Math.min(Date.now() + RESTART_MS, deadline || Infinity);
+        if (away && Date.now() >= restartUntil) throw new Error("Local Erga bridge daemon is not running.");
+        await new Promise((r) => setTimeout(r, Math.min(1_000, Math.max(0, restartUntil - Date.now()))));
+        continue;
+      }
+      restartUntil = 0;
       if (!res.ok) {
         console.log(JSON.stringify(res, null, 2));
         process.exit(1);
@@ -99,7 +105,14 @@ export async function runAttachCommand(
         }
         continue;
       }
-      console.log(JSON.stringify(res, null, 2));
+      // The agent that ran this reads it: the page's chat reaches it only while this command runs.
+      const next =
+        res.kind == "prompt"
+          ? { next: "Answer this message here, then run this command again in the background." }
+          : res.kind == "replaced"
+            ? { next: "Another `erga-bridge wait` runs for this session now. Don't run this one again." }
+            : {};
+      console.log(JSON.stringify({ ...res, ...next }, null, 2));
       return;
     }
   }

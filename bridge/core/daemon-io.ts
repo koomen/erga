@@ -48,9 +48,8 @@ export const localCopyNote = (m: MountNoteInput): string => {
 
 /**
  * Environment variables that identify a specific `hc` (herdr-core) terminal.
- * Stripped when spawning the bridge daemon or invoking `hc send` so the daemon
- * never claims to be the terminal that started it (which makes `hc` tag pane
- * messages as `<hc from="t1">`) and is not tied to that terminal's cleanup scope.
+ * Stripped when spawning the bridge daemon, and what it runs, so none of them claims to be the terminal that
+ * started the bridge, or ends with that terminal's cleanup scope.
  */
 export const HC_TERMINAL_IDENTITY_VARS = ["HC_TERMINAL_ID", "HC_SCOPE", "OSC7577_TOKEN"] as const;
 
@@ -146,6 +145,21 @@ export function isPidAlive(pid: number): boolean {
     return true;
   } catch (e) {
     return (e as NodeJS.ErrnoException)?.code == "EPERM";
+  }
+}
+
+/**
+ * When process `pid` started, as `ps` says it, or null if none runs. One fixed text for one process: `ps` writes it in
+ * its caller's time zone and language, and the command that saves it and the daemon that compares it differ in both.
+ */
+export function pidStartedAt(pid: number): string | null {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  try {
+    const env = { ...process.env, LC_ALL: "C", TZ: "UTC" };
+    const out = Bun.spawnSync(["ps", "-o", "lstart=", "-p", String(pid)], { env, stdout: "pipe", stderr: "ignore" });
+    return out.exitCode == 0 ? out.stdout.toString().trim() || null : null;
+  } catch {
+    return null;
   }
 }
 

@@ -1,9 +1,9 @@
-// bun dev/steering.ts claude-code|pi|opencode|antigravity|hc|agy|hook|hook-end [runs] on macOS.
+// bun dev/steering.ts claude-code|pi|opencode|antigravity|agy|hook|hook-end [runs] on macOS.
 // Put the binaries on PATH, including claude-agent-acp (0.117.1) and pi-acp (0.0.36 with Pi 1.10.0).
 // Each trial runs a new profile. The local model stops before requesting a file read. Only the next
 // request, with both the tool result and exactly one copy of this trial's correction, earns "Short draft".
 // A queued correction would arrive after "Wrong draft". A second turn or a duplicate echo also fails.
-// hook: Claude Code in a terminal that isn't herdr-core's, whose settings get the bridge's hook while it runs
+// hook: Claude Code in a terminal (this script's own, made with hc), whose settings get the bridge's hook while it runs
 // (bridge/attach/hook.ts). hook-end: the correction comes in its last answer, which the turn goes on after.
 import { chmodSync, existsSync, mkdtempSync } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -178,12 +178,10 @@ async function one(agent: string, home: string) {
     },
   });
   let handle: AgentHandle | undefined;
-  let typed: ((text: string) => void) | undefined;
   let hook = () => {};
   let terminal = "";
   let agy: ReturnType<typeof Bun.spawn> | undefined;
   let commands: ReturnType<typeof serveCommands> | undefined;
-  const hooked = agent.startsWith("hook");
   const timeout = AbortSignal.timeout(45000);
   const failed = new Promise<never>((_, reject) => timeout.addEventListener("abort", () => reject(new Error("timeout"))));
   try {
@@ -206,7 +204,7 @@ async function one(agent: string, home: string) {
       assert(/^(127\.0\.0\.1|localhost|\[::1\]):\d+$/.test(target.lsAddress ?? ""));
       assert(!target.appDataDir || target.appDataDir.startsWith(home + "/"));
       handle = createAttachedHandle({ ...target, agyBin: Bun.which("agy")! });
-    } else if (agent === "hc" || hooked) {
+    } else if (agent.startsWith("hook")) {
       const sessionId = crypto.randomUUID();
       await write(".claude.json", {
         hasCompletedOnboarding: true,
@@ -225,27 +223,23 @@ async function one(agent: string, home: string) {
       const attachedTo = createAttachedHandle(
         {
           agent: "claude-code",
-          ...(hooked ? { delivery: "waiter" } : { delivery: "hc", hcTerminalId: terminal }),
+          delivery: "waiter",
           cwd,
           label: "Test",
           sessionId,
           claudeHome: join(home, ".claude"),
         },
-        hooked ? { hook: true, onHolds: () => flagMessages(erga, attachedTo.holds) } : {}
+        { hook: true, onHolds: () => flagMessages(erga, attachedTo.holds) }
       );
       handle = attachedTo;
-      if (hooked) {
-        commands = serveCommands({ home: erga, agents: { hook: () => ({ text: attachedTo.take() }) } } as unknown as ErgaDaemon);
-        const launcher = join(erga, "erga-bridge");
-        await Bun.write(
-          launcher,
-          "#!/bin/sh\nexec " + [process.execPath, join(import.meta.dir, "../bridge/core/cli.ts")].map(quote).join(" ") + ' "$@"\n'
-        );
-        chmodSync(launcher, 0o700);
-        // (A person types in it: its pane's messages come by the hook alone.)
-        typed = (text) => void hc("send", terminal, text);
-        hook = () => assert.equal(addHook(hookCommand(erga, launcher), join(home, ".claude")), true);
-      }
+      commands = serveCommands({ home: erga, agents: { hook: () => ({ text: attachedTo.take() }) } } as unknown as ErgaDaemon);
+      const launcher = join(erga, "erga-bridge");
+      await Bun.write(
+        launcher,
+        "#!/bin/sh\nexec " + [process.execPath, join(import.meta.dir, "../bridge/core/cli.ts")].map(quote).join(" ") + ' "$@"\n'
+      );
+      chmodSync(launcher, 0o700);
+      hook = () => assert.equal(addHook(hookCommand(erga, launcher), join(home, ".claude")), true);
     } else {
       const cfg = resolveAgentPreset({ agent });
       assert(!cfg.command.endsWith("bunx"), "install the ACP adapter on PATH");
@@ -273,15 +267,15 @@ async function one(agent: string, home: string) {
 
     if (terminal) {
       // Establish an interactive session and see its first idle transition.
-      const say = async (text: string) => (typed ? typed(text) : await handle!.prompt({ text }));
-      await say("Say hello");
+      // (A person types in it: its pane's messages come by the hook alone.)
+      hc("send", terminal, "Say hello");
       await Promise.race([ended.promise, failed]);
       output = "";
       turns = 0;
       ended = Promise.withResolvers<void>();
       busy = Promise.withResolvers<void>();
       hook();
-      await say(start);
+      hc("send", terminal, start);
     }
     const done = terminal || agy ? ended.promise : handle.prompt({ text: start });
     await Promise.race([
@@ -351,8 +345,7 @@ async function trial(agent: string) {
     assert.equal(await run(process.execPath, "--no-env-file", import.meta.path, "trial", agent), 0);
   } finally {
     try {
-      if ((agent === "hc" || agent.startsWith("hook")) && existsSync(socket))
-        assert.equal(await run(Bun.which("hc")!, "server", "stop"), 0);
+      if (agent.startsWith("hook") && existsSync(socket)) assert.equal(await run(Bun.which("hc")!, "server", "stop"), 0);
     } finally {
       await rm(home, { recursive: true, force: true, maxRetries: 5 });
     }
@@ -373,7 +366,7 @@ if (agent === "trial" || agent === "attach") {
     await fetch("http://localhost/", { unix: join(home, "test.sock"), method: "POST", body: JSON.stringify(result.target) });
   }
 } else {
-  assert(["claude-code", "pi", "opencode", "antigravity", "hc", "agy", "hook", "hook-end"].includes(agent), "choose a steering path");
+  assert(["claude-code", "pi", "opencode", "antigravity", "agy", "hook", "hook-end"].includes(agent), "choose a steering path");
   assert(Number.isInteger(Number(runs)) && Number(runs) > 0);
   for (let i = 1; i <= Number(runs); i++) {
     await trial(agent);
